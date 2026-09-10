@@ -1308,7 +1308,7 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.import-limit-reset')).toBeNull()
   })
 
-  it('distinguishes same-title album choices by duration and performer without selecting a match', async () => {
+  it('shows track numbers and available durations in both album track choosers without selecting a match', async () => {
     const fixtures = importerFixtures()
     const base = fixtures.collectionPage.rows[0]
     const album = {
@@ -1317,6 +1317,7 @@ describe('mounted native interaction boundaries', () => {
       trackUris: ['spotify:track:original', 'spotify:track:cover', 'spotify:track:zero', 'spotify:track:legacy'],
       trackNames: Array(4).fill('This Is Halloween') as string[],
       trackArtists: ['Cast', 'Cover Artist', '', 'Demo Artist'],
+      trackNumbers: [1, 7, null],
       trackDurations: [196, 217, 0],
     }
     const page = {
@@ -1337,17 +1338,28 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(view.querySelector('.import-ambiguity-select')).not.toBeNull())
     const select = view.querySelector<HTMLSelectElement>('select[aria-label="Choose track match for This is Halloween"]')!
     expect([...select.options].slice(1).map((option) => option.text)).toEqual([
-      'This Is Halloween · 3:16 — Cast — Selected Release',
-      'This Is Halloween · 3:37 — Cover Artist — Selected Release',
-      'This Is Halloween · — — Various Artists — Selected Release',
-      'This Is Halloween · — — Demo Artist — Selected Release',
+      '1. This Is Halloween · 3:16 — Cast — Selected Release',
+      '7. This Is Halloween · 3:37 — Cover Artist — Selected Release',
+      '3. This Is Halloween — Various Artists — Selected Release',
+      '4. This Is Halloween — Demo Artist — Selected Release',
     ])
     expect(select.value).toBe('')
+    expect(invokeMock.mock.calls.some(([command]) => /select_match|spotify_search|collection_search/.test(command))).toBe(false)
+    await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Change Track…')!.click())
+    const picker = view.querySelector<HTMLSelectElement>('.import-picker-album-tracks select')!
+    expect([...picker.options].slice(1).map((option) => option.text)).toEqual([
+      '1. This Is Halloween · 3:16',
+      '7. This Is Halloween · 3:37',
+      '3. This Is Halloween',
+      '4. This Is Halloween',
+    ])
+    await selectValue(picker, 'spotify:track:cover')
     expect(invokeMock.mock.calls.some(([command]) => /select_match|spotify_search|collection_search/.test(command))).toBe(false)
     if (process.env.RETUNE_DURATION_PREVIEW) {
       const { writeFileSync, readFileSync } = await import('node:fs')
       writeFileSync(process.env.RETUNE_DURATION_PREVIEW, '<!doctype html><html data-theme="light"><meta charset="utf-8"><style>' + ['src/index.css', 'src/App.css', 'src/lastfmImporter.css'].map((path) => readFileSync(path, 'utf8')).join('\n') + '</style><body>' + view.innerHTML + '</body></html>')
     }
+    await act(async () => [...view.querySelectorAll('.import-picker-dialog button')].find((button) => button.textContent === 'Cancel')!.click())
     await selectValue(select, 'spotify:track:cover')
     expect(invokeMock).toHaveBeenCalledWith('lastfm_import_select_match', { batchId: 1, id: 'source-1', uri: 'spotify:track:cover' })
     await waitFor(() => expect(view.querySelector('.import-play-button')).not.toBeNull())

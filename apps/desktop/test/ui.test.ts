@@ -297,8 +297,8 @@ test('Last.fm collection ambiguities rank exact selected-album choices by existi
     { uri: 'spotify:album:a', matched: 14, uniqueCoverage: 14 },
     { uri: 'spotify:album:b', matched: 9, uniqueCoverage: 9 },
   ]), [
-    { uri: 'spotify:track:album-a', track: 'Track A', artist: '', durationSecs: null, album: 'Album A', projectedMatches: 15, totalTracks: 16, recommended: true },
-    { uri: 'spotify:track:album-b', track: 'Track B', artist: '', durationSecs: null, album: 'Album B', projectedMatches: 10, totalTracks: 12, recommended: false },
+    { uri: 'spotify:track:album-a', track: 'Track A', trackNo: 1, artist: '', durationSecs: null, album: 'Album A', projectedMatches: 15, totalTracks: 16, recommended: true },
+    { uri: 'spotify:track:album-b', track: 'Track B', trackNo: 1, artist: '', durationSecs: null, album: 'Album B', projectedMatches: 10, totalTracks: 12, recommended: false },
   ])
   assert.equal(collectionAmbiguousChoices('source', { ...match, trackMatches: { source: 'spotify:track:album-a' } }, albums, albums.map((album) => album.uri), []).length, 0)
   assert.equal(collectionAmbiguousChoices('source', match, albums, ['spotify:album:a'], []).length, 0)

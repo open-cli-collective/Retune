@@ -205,6 +205,7 @@ export type ImportCollectionSuggestionMatch = {
 export type CollectionAmbiguousChoice = {
   uri: string
   track: string
+  trackNo: number
   artist: string
   durationSecs: number | null
   album: string
@@ -216,7 +217,7 @@ export type CollectionAmbiguousChoice = {
 export function collectionAmbiguousChoices(
   sourceId: string,
   match: ImportCollectionSuggestionMatch | null,
-  albums: Array<{ uri: string; name: string; artist?: string; trackUris: string[]; trackNames: string[]; trackArtists?: string[]; trackDurations?: number[] }>,
+  albums: Array<{ uri: string; name: string; artist?: string; trackUris: string[]; trackNames: string[]; trackArtists?: string[]; trackNumbers?: (number | null)[]; trackDurations?: number[] }>,
   selectedAlbumUris: string[],
   coverage: Array<{ uri: string; matched: number; uniqueCoverage: number }>,
 ): CollectionAmbiguousChoice[] {
@@ -229,6 +230,7 @@ export function collectionAmbiguousChoices(
     return album.trackUris.flatMap((uri, index) => supportedUris.has(uri) ? [{
       uri,
       track: album.trackNames[index] || `Track ${index + 1}`,
+      trackNo: album.trackNumbers?.[index] ?? index + 1,
       artist: album.trackArtists?.[index] || album.artist || '',
       durationSecs: album.trackDurations?.[index] || null,
       album: album.name,
