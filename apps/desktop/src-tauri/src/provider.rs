@@ -23,6 +23,28 @@ const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
 #[cfg(not(test))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
+pub(crate) fn backfill_cached_durations(
+    library: &mut retune_core::model::Library,
+    catalog: &retune_spotify::catalog::SpotifyCatalog,
+) -> bool {
+    let durations = library
+        .tracks()
+        .iter()
+        .chain(library.removed_tracks())
+        .filter(|track| track.duration.is_zero())
+        .filter_map(|track| {
+            let duration = catalog.complete_track(&track.uri)?.duration_ms?;
+            (duration > 0).then(|| {
+                (
+                    track.uri.clone(),
+                    std::time::Duration::from_millis(duration),
+                )
+            })
+        })
+        .collect();
+    library.fill_missing_durations(&durations)
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LibraryKind {
     Tracks,

@@ -20,7 +20,8 @@ same text merges their Retune album group.
 - Track rating overrides album rating; absent track rating inherits the album.
 - The first category divergence records the provider category. The override
   marker is shown only while current and original categories differ.
-- Provider upsert refreshes track/disc, release date, kind, bitrate, and provider category.
+- Provider upsert refreshes positive durations, track/disc, release date, kind, bitrate, and provider category.
+  Missing or zero provider durations never erase a known length.
   It preserves overlay name/artist/album/rating and play history. `added_at` is
   backfilled when missing and takes the earliest credible discovered value; a
   later provider timestamp never moves it forward.

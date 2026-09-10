@@ -383,6 +383,9 @@ impl Library {
     }
 
     fn update(track: &mut TrackRecord, incoming: NewTrack) -> TrackId {
+        if !incoming.duration.is_zero() {
+            track.duration = incoming.duration;
+        }
         track.track_no = incoming.track_no;
         track.disc_no = incoming.disc_no;
         track.kind = incoming.kind;
@@ -532,6 +535,21 @@ impl Library {
         }
         merge_history_times(track, earliest, latest);
         true
+    }
+
+    /// Fills unknown durations by exact URI without changing overlays or merge identities.
+    pub fn fill_missing_durations(&mut self, durations: &HashMap<String, Duration>) -> bool {
+        let mut changed = false;
+        for track in self.tracks.iter_mut().chain(&mut self.decisions.removed) {
+            if let Some(duration) = durations
+                .get(&track.uri)
+                .filter(|duration| track.duration.is_zero() && !duration.is_zero())
+            {
+                track.duration = *duration;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn fill_missing_metadata(
@@ -839,6 +857,7 @@ mod tests {
         let mut library = Library::new();
         let mut original = track("one", "Rock", "Artist", "Album");
         original.added_at = Some(100);
+        original.duration = Duration::ZERO;
         let id = library.upsert(original);
         assert!(library.merge_history_absolute("one", Some(9), None, Some(123)));
 
@@ -847,6 +866,7 @@ mod tests {
         changed.release_date = Some("2024-02-03".into());
         changed.kind = Some("MPEG audio file".into());
         changed.bitrate_kbps = Some(192);
+        changed.duration = Duration::from_millis(176_346);
         library.upsert(changed);
 
         let track = library.get(id).unwrap();
@@ -855,6 +875,17 @@ mod tests {
         assert_eq!(track.release_date.as_deref(), Some("2024-02-03"));
         assert_eq!(track.kind.as_deref(), Some("MPEG audio file"));
         assert_eq!(track.bitrate_kbps, Some(192));
+        assert_eq!(track.duration, Duration::from_millis(176_346));
+
+        let missing_duration = NewTrack {
+            uri: "one".into(),
+            ..NewTrack::default()
+        };
+        library.upsert_all([missing_duration]);
+        assert_eq!(
+            library.get(id).unwrap().duration,
+            Duration::from_millis(176_346)
+        );
     }
 
     #[test]

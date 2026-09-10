@@ -1212,6 +1212,23 @@ fn finish_startup(
     let catalog_task = tauri::async_runtime::spawn(async move {
         match catalog_hydration.await {
             Ok(Ok(true)) => {
+                let repair_app = catalog_app.clone();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    let state = repair_app.state::<AppState>();
+                    state.library.mutate(|library| {
+                        let catalog = state
+                            .spotify_catalog
+                            .lock()
+                            .expect("Spotify catalog mutex poisoned");
+                        Ok(provider::backfill_cached_durations(library, &catalog))
+                    })
+                })
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => notify_error(&catalog_app, error),
+                    Err(error) => notify_error(&catalog_app, error.to_string()),
+                }
                 let _ = emit_main(&catalog_app, "library-changed", ());
             }
             Ok(Ok(false)) => {
@@ -1841,6 +1858,75 @@ mod tests {
         );
 
         assert!(tauri::async_runtime::block_on(hydration).unwrap().unwrap());
+    }
+
+    #[test]
+    fn cached_duration_backfill_repairs_only_missing_lengths_and_persists() {
+        use retune_core::model::NewTrack;
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let mut catalog = SpotifyCatalog::default();
+        for (uri, duration, cached) in [
+            ("missing", 0, Some(176_346)),
+            ("known", 90, Some(100_000)),
+            ("unknown", 0, None),
+            ("zero", 0, Some(0)),
+            ("removed", 0, Some(42_000)),
+        ] {
+            let id = library.add(NewTrack {
+                uri: format!("spotify:track:{uri}"),
+                name: "Overlay title".into(),
+                duration: Duration::from_secs(duration),
+                ..NewTrack::default()
+            });
+            library
+                .set_track_rating(id, Some(Rating::new(5).unwrap()))
+                .unwrap();
+            library.merge_history_absolute(
+                &format!("spotify:track:{uri}"),
+                Some(17),
+                Some(10),
+                Some(100),
+            );
+            if uri == "removed" {
+                library.remove_tracks(&[id]).unwrap();
+            }
+            catalog.observe_track(&SpotifyTrack {
+                uri: format!("spotify:track:{uri}"),
+                name: "Provider title".into(),
+                duration_ms: cached,
+                track_number: None,
+                disc_number: None,
+                artists: vec![],
+                album: None,
+            });
+        }
+        let mut expected = library.tracks().to_vec();
+        expected[0].duration = Duration::from_millis(176_346);
+        let mut expected_removed = library.removed_tracks().to_vec();
+        expected_removed[0].duration = Duration::from_secs(42);
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        assert!(state
+            .mutate(|library| Ok(provider::backfill_cached_durations(library, &catalog)))
+            .unwrap());
+        let repaired = state.snapshot();
+        assert_eq!(repaired.tracks(), expected);
+        assert_eq!(repaired.removed_tracks(), expected_removed);
+        assert_eq!(
+            FsOverlayStore::new(directory.path())
+                .load()
+                .unwrap()
+                .unwrap(),
+            repaired
+        );
+        let before = fs::read(directory.path().join("library.json")).unwrap();
+        assert!(!state
+            .mutate(|library| Ok(provider::backfill_cached_durations(library, &catalog)))
+            .unwrap());
+        assert_eq!(
+            fs::read(directory.path().join("library.json")).unwrap(),
+            before
+        );
     }
 
     #[tokio::test]

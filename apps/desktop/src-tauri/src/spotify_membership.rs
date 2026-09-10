@@ -587,6 +587,7 @@ pub(crate) async fn save_tracks_locked<T: Transport, S: TokenStore>(
         .collect::<Vec<_>>();
     let mut tracks = cached_tracks
         .into_iter()
+        .filter(|track| !track.duration.is_zero())
         .map(|mut track| {
             track.added_at = Some(added_at);
             (track.uri.clone(), track)
@@ -789,6 +790,60 @@ mod tests {
         assert!(store_error.source().is_some());
     }
 
+    #[tokio::test]
+    async fn saved_track_with_missing_preview_duration_uses_cached_spotify_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = crate::library_state::LibraryState::new(
+            Library::new(),
+            FsOverlayStore::new(directory.path()),
+        );
+        let membership = SpotifyMembership::new(
+            SpotifyLibraryState::default(),
+            crate::store::FsSpotifyLibraryStore::new(directory.path()),
+        );
+        let client = fake_client(
+            [Response::json(204, serde_json::Value::Null)],
+            "user-library-modify",
+        );
+        let track = retune_spotify::client::Track {
+            uri: "spotify:track:one".into(),
+            name: "One".into(),
+            duration_ms: Some(176_346),
+            track_number: Some(1),
+            disc_number: Some(1),
+            artists: vec![],
+            album: None,
+        };
+        client.catalog().lock().unwrap().observe_track(&track);
+        let ids = save_tracks(
+            &client,
+            &membership,
+            &library.owner(),
+            &FsCooldownStore::new(directory.path()),
+            vec![track.uri.clone()],
+            vec![NewTrack {
+                uri: track.uri.clone(),
+                ..NewTrack::default()
+            }],
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            library
+                .snapshot()
+                .get(retune_core::model::TrackId(ids[0]))
+                .unwrap()
+                .duration,
+            Duration::from_millis(176_346)
+        );
+        assert_eq!(client.transport().requests().len(), 1);
+        assert_eq!(
+            client.transport().requests()[0].url,
+            "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3Aone"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn membership_save_does_not_block_tokio_and_publishes_atomically() {
         let directory = tempfile::tempdir().unwrap();
@@ -861,6 +916,7 @@ mod tests {
             uri: "spotify:track:one".into(),
             name: "One".into(),
             source: SourceId::Music,
+            duration: Duration::from_secs(180),
             ..NewTrack::default()
         };
         let save = {
@@ -925,6 +981,7 @@ mod tests {
             uri: "spotify:track:one".into(),
             name: "One".into(),
             source: SourceId::Music,
+            duration: Duration::from_secs(180),
             ..NewTrack::default()
         };
 
@@ -1129,6 +1186,7 @@ mod tests {
             uri: "spotify:track:one".into(),
             name: "One".into(),
             source: SourceId::Music,
+            duration: Duration::from_secs(180),
             ..NewTrack::default()
         };
         std::fs::create_dir(directory.path().join("spotify-library.json")).unwrap();

@@ -262,7 +262,12 @@ Startup constructs the client with an empty catalog and hydrates the persisted
 snapshot on blocking work. Hydration and flush share one gate; the loaded value
 installs only while the initial generation is untouched, so a concurrent client
 observation wins instead of being overwritten. Successful installation
-invalidates the Library projection, while load failure is surfaced by the shell.
+fills missing durations on active and removed Library tracks from complete cached
+track metadata by exact URI, using the existing atomic library owner on blocking
+work. It preserves known durations and all overlays and history, then invalidates
+the Library projection; load or repair failure is surfaced by the shell. This
+repair makes no Spotify requests. Cached import previews with missing durations
+fall back to the shared client's track metadata before materializing a new record.
 
 ## Search contract
 
