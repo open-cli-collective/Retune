@@ -234,7 +234,7 @@ describe('mounted native interaction boundaries', () => {
     expect(messages()).toEqual(['Iris is unavailable.'])
   })
 
-  it.each([true, false])('plays an importer match through the main player (connected: %s)', async (initiallyConnected) => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])('plays an importer match through the main player (connected: %s, library match: %s)', async (initiallyConnected, libraryMatch) => {
     const fixtures = importerFixtures()
     const page = fixtures.pages.get(1)!
     const candidate = page.rows[0].matchResult.candidates[0]
@@ -276,7 +276,7 @@ describe('mounted native interaction boundaries', () => {
       }
       if (command === 'play_tracks') {
         const resource = (args!.resources as Array<{ id: number; uri: string }>)[0]
-        playback = { ...playback, trackId: resource.id, uri: resource.uri, elapsed: 0, isPlaying: true }
+        playback = { ...playback, trackId: libraryMatch ? 99 : resource.id, uri: resource.uri, name: resource.uri === 'spotify:track:matched' ? 'Matched Recording' : 'Other Recording', durationSecs: resource.uri === 'spotify:track:matched' ? 180 : 240, elapsed: 0, isPlaying: true }
         publishPlayback()
         return 'started'
       }
@@ -303,6 +303,16 @@ describe('mounted native interaction boundaries', () => {
     }
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('play_tracks', { resources: [{ id: expect.any(Number), uri: 'spotify:track:matched' }], startIndex: 0 }))
     expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Matched Recording')
+    const position = view.querySelector<HTMLInputElement>('input[aria-label="Playback position"]')!
+    expect(position.disabled).toBe(false)
+    expect(position.max).toBe('180')
+    await act(async () => { playback = { ...playback, elapsed: 45 }; publishPlayback() })
+    expect(position.value).toBe('45')
+    expect(position.style.getPropertyValue('--progress')).toBe('25%')
+    expect(view.querySelector('.progress-row time:last-child')?.textContent).toBe('-2:15')
+    position.value = '60'
+    await act(async () => position.dispatchEvent(new Event('input', { bubbles: true })))
+    expect(invokeMock).toHaveBeenCalledWith('player_seek', { seconds: 60 })
     expect(importer.querySelectorAll('.import-track-row.selected')).toHaveLength(0)
     expect(invokeMock.mock.calls.some(([command]) => ['lastfm_import_apply', 'lastfm_import_review', 'lastfm_import_select_match'].includes(command))).toBe(false)
     expect(play.textContent).toBe('⏸Pause')
@@ -319,6 +329,8 @@ describe('mounted native interaction boundaries', () => {
     expect(other.textContent).toBe('⏸Pause')
     expect(play.textContent).toBe('▶Play')
     expect(playback.uri).toBe('spotify:track:other')
+    expect(position.max).toBe('240')
+    expect(position.value).toBe('0')
     await act(async () => view.querySelector('[data-track-id="55"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     expect(playback.uri).toBe('spotify:track:main')
     expect(other.textContent).toBe('▶Play')

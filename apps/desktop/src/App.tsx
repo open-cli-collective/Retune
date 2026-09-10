@@ -960,14 +960,14 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
   }
   const nativeElapsed = useSyncExternalStore(progress?.subscribe ?? noProgressSubscription, progress?.getSnapshot ?? (() => playing?.elapsed ?? 0))
   const elapsed = !playing ? 0 : playing.simulated ? playing.elapsed : nativeElapsed
-  const shown = playing?.external ? {
-    name: `${playing.name ?? 'Unknown Track'} (Spotify)`,
+  const shown = playing?.external || (!track && playing?.uri) ? {
+    name: `${playing.name ?? 'Unknown Track'}${playing.external ? ' (Spotify)' : ''}`,
     art: playing.art ?? '',
     alb: playing.alb ?? '',
     durationSecs: playing.durationSecs ?? 0,
   } : track
-  const duration = shown?.durationSecs ?? 0
-  const uri = playing?.external ? playing.uri : track?.uri
+  const duration = playing?.durationSecs || shown?.durationSecs || 0
+  const uri = playing?.uri ?? track?.uri
   const artwork = useArtwork(uri, 128)
   return <header className="transport">
     <div className="transport-controls">

@@ -9,6 +9,9 @@ Listening does not apply an import decision. Rust resolves authoritative playbac
 metadata through the existing resource resolver. The importer subscribes before
 reading its initial playback snapshot and receives only the controlled Spotify
 track URI and playing flag; elapsed-time updates do not refresh the review.
+The main transport prefers the controller's duration over queue metadata and
+falls back to its track metadata when a resolved library ID differs from the
+temporary queue ID, so importer playback keeps its display and seek range.
 
 The main window sends native elapsed-only changes to a per-player presentation
 store subscribed by the transport. Queue, origin, metadata, playback flags, and
