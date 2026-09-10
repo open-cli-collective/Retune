@@ -836,7 +836,9 @@ function App() {
               />
             </>
           )}
-          {state.error && <div className="error-banner">{state.error}</div>}
+          <div className="error-toasts" aria-live="polite" aria-relevant="additions">
+            {state.errors.map((error) => <div key={error.id} className="error-banner"><span>{error.message}</span><button type="button" aria-label={`Dismiss error: ${error.message}`} title="Dismiss error" onClick={() => dispatch({ type: 'dismiss-error', id: error.id })}>×</button></div>)}
+          </div>
           <StatusBar view={view} unit={labels[state.source].item} browsePending={state.browsePending} syncPhase={state.syncPhase} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} lastfmRemaining={Math.max(state.lastfmImport.remaining, state.lastfmImport.pendingReview)} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={libraryEmpty} />
         </section>
       </div>

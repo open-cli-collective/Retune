@@ -195,6 +195,45 @@ describe('Spotify and Last.fm status bar', () => {
 })
 
 describe('mounted native interaction boundaries', () => {
+  it('stacks repeated errors and dismisses only the chosen toast across a library refresh', async () => {
+    let channel: { onmessage: (event: MainEvent) => void }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') return { facets: { cats: [], arts: [], albs: [] }, tracks: [], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } } }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus({ connected: false })
+      if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
+      return null
+    })
+    const view = await render(<App />)
+    const messages = () => [...view.querySelectorAll('.error-banner > span')].map((node) => node.textContent)
+    await act(async () => {
+      channel.onmessage({ type: 'operationError', payload: 'Iris is unavailable.' })
+      channel.onmessage({ type: 'operationError', payload: 'Could not save changes.' })
+      channel.onmessage({ type: 'operationError', payload: 'Iris is unavailable.' })
+    })
+    expect(messages()).toEqual(['Iris is unavailable.', 'Could not save changes.', 'Iris is unavailable.'])
+
+    const browseCalls = invokeMock.mock.calls.filter(([command]) => command === 'browse').length
+    await emitNativeEvent('library-changed', null)
+    await waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === 'browse').length).toBeGreaterThan(browseCalls))
+    expect(messages()).toHaveLength(3)
+    const dismiss = view.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error: Iris is unavailable."]')!
+    dismiss.focus()
+    await act(async () => {
+      expect(key(dismiss, 'Enter').defaultPrevented).toBe(false)
+      dismiss.click()
+    })
+    expect(messages()).toEqual(['Could not save changes.', 'Iris is unavailable.'])
+    await act(async () => channel.onmessage({ type: 'operationRecovered' }))
+    expect(messages()).toEqual([])
+    await act(async () => channel.onmessage({ type: 'operationError', payload: 'Iris is unavailable.' }))
+    expect(messages()).toEqual(['Iris is unavailable.'])
+  })
+
   it.each([true, false])('plays an importer match through the main player (connected: %s)', async (initiallyConnected) => {
     const fixtures = importerFixtures()
     const page = fixtures.pages.get(1)!

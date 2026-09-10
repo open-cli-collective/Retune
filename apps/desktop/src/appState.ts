@@ -20,7 +20,8 @@ export type State = {
   viewKey?: string
   browsePending: boolean
   revision: number
-  error?: string
+  errors: { id: number; message: string }[]
+  nextErrorId: number
   notice?: string
   info?: InfoDialog
   preferences: boolean
@@ -46,6 +47,7 @@ export type Action =
   | { type: 'browsePending'; pending: boolean }
   | { type: 'error'; error: string }
   | { type: 'clear-error' }
+  | { type: 'dismiss-error'; id: number }
   | { type: 'source'; source: Source }
   | { type: 'playlist'; id?: string }
   | { type: 'select'; facet: keyof Selection; values: string[] }
@@ -130,6 +132,8 @@ export const initialState: State = {
   viewKey: undefined,
   browsePending: false,
   revision: 0,
+  errors: [],
+  nextErrorId: 0,
   preferences: false,
   setup: false,
   playbackAuthorization: null,
@@ -146,13 +150,15 @@ export const initialState: State = {
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'view':
-      return { ...state, view: action.view, viewKey: action.key, browsePending: false, error: undefined }
+      return { ...state, view: action.view, viewKey: action.key, browsePending: false }
     case 'browsePending':
       return { ...state, browsePending: action.pending }
     case 'error':
-      return { ...state, error: action.error, syncProgress: undefined }
+      return { ...state, errors: [{ id: state.nextErrorId, message: action.error }, ...state.errors], nextErrorId: state.nextErrorId + 1, syncProgress: undefined }
     case 'clear-error':
-      return { ...state, error: undefined }
+      return { ...state, errors: [] }
+    case 'dismiss-error':
+      return { ...state, errors: state.errors.filter((error) => error.id !== action.id) }
     case 'source':
       return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyNavigation: undefined, selectedPlaylist: undefined, selectedTrackIds: new Set(), selectionAnchor: undefined }
     case 'playlist':
