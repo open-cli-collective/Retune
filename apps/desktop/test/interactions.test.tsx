@@ -1365,6 +1365,48 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(view.querySelector('.import-play-button')).not.toBeNull())
   })
 
+  it.each(['collection', 'release'])('maps an unmapped %s row directly from cached selected album tracks', async (kind) => {
+    const fixtures = importerFixtures()
+    const base = fixtures.collectionPage.rows[0]
+    const album = {
+      ...fixtures.collectionPage.collection.cachedAlbums[0],
+      trackUris: ['spotify:track:grs', 'spotify:track:bgn'],
+      trackNames: ['Enigma Variations, Op. 36: Var. 11. Allegro di molto "G.R.S."', 'Enigma Variations, Op. 36: Var. 12. Andante "B.G.N."'],
+      trackNumbers: [12, 13], trackDurations: [61, 159],
+    }
+    const page = {
+      ...fixtures.collectionPage,
+      rows: [{ ...base, source: { ...base.source, track: 'Variation 11: G.R.S.' }, matchResult: { ...base.matchResult, selectedUri: kind === 'release' ? album.uri : null, trackMatches: {}, candidates: kind === 'release' ? [album] : [] } }],
+      collection: kind === 'collection' ? { ...fixtures.collectionPage.collection, cachedAlbums: [album, fixtures.searchCandidate] } : null,
+    }
+    const selection = deferred<typeof page>()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
+      if (command === 'lastfm_import_page') return page
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      if (command === 'lastfm_import_select_match') return selection.promise
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.textContent).toContain('Unmapped'))
+    const select = view.querySelector<HTMLSelectElement>('select[aria-label="Choose track match for Variation 11: G.R.S."]')
+    expect(select).not.toBeNull()
+    expect([...select!.options].slice(1).map((option) => option.text)).toEqual([
+      '12. Enigma Variations, Op. 36: Var. 11. Allegro di molto "G.R.S." · 1:01',
+      '13. Enigma Variations, Op. 36: Var. 12. Andante "B.G.N." · 2:39',
+    ])
+    expect(select!.value).toBe('')
+    expect(invokeMock.mock.calls.some(([command]) => /select_match|spotify_search|collection_search/.test(command))).toBe(false)
+    await selectValue(select!, album.trackUris[0])
+    expect(invokeMock).toHaveBeenCalledWith('lastfm_import_select_match', { batchId: 1, id: 'source-1', uri: album.trackUris[0] })
+    expect(select!.disabled).toBe(true)
+    expect(view.querySelector('.import-picker-dialog')).toBeNull()
+    await act(async () => selection.resolve({ ...page, rows: [{ ...page.rows[0], matchResult: { ...page.rows[0].matchResult, selectedUri: album.uri, candidates: [album], trackMatches: { 'source-1': album.trackUris[0] } } }] }))
+    await waitFor(() => expect(view.querySelector('.import-play-button')).not.toBeNull())
+  })
+
   it('shows track-picker duration and assessments in provider order', async () => {
     const fixtures = importerFixtures()
     const base = fixtures.collectionPage.rows[0]
