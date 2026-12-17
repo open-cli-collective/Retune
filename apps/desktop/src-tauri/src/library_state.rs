@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
 };
 
-use retune_core::model::Library;
+use retune_core::model::{AlbumKey, Library, Rating};
 
 use crate::{
     restore_latch::RestoreMutationState,
@@ -255,6 +255,36 @@ impl LibraryState {
             }
             Some(RowChange::Overlay(positions.into()))
         })
+    }
+
+    pub(crate) fn set_album_rating(
+        &self,
+        key: AlbumKey,
+        rating: Option<Rating>,
+    ) -> Result<(), String> {
+        self.owner().mutate_with_change(
+            |library| {
+                library.set_album_rating(key.clone(), rating);
+                Ok(())
+            },
+            |_, saved| {
+                // Explicit overrides mask the album. Even if every row has
+                // one, the global edit count and selected album can change.
+                let positions = saved
+                    .tracks()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        t.source == key.source
+                            && t.art == key.art
+                            && t.alb == key.alb
+                            && t.rating.is_none()
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                Some(RowChange::Overlay(positions))
+            },
+        )
     }
 
     pub(crate) async fn mutate_async<T: Send + 'static>(

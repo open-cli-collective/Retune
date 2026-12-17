@@ -476,6 +476,28 @@ test('hidden row edits and plays patch the same cached track before filtering', 
   assert.deepEqual(before.tracks[0].rating, browseRow[18])
 })
 
+test('album updates refresh selected facets and inherited rows when returning to the source', async () => {
+  const all = browseReply(1)
+  const { tracks, ...facet } = all
+  const inherited = { stars: 3, explicit: false }
+  const replies = [
+    all,
+    { ...facet, trackIds: [42], albumRating: 3, statsRevision: 1, playUpdates: [],
+      overlay: { tracks: [[42, false, inherited]], overlayEdits: 2 } },
+    { revision: 1, statsRevision: 1, matchingIds: null },
+  ]
+  const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
+  await gateway.browse('music', {})
+  const selected = await gateway.browse('music', { alb: ['Debut'] })
+  assert.equal(selected.albumRating, 3)
+  assert.deepEqual(selected.tracks[0].rating, inherited)
+  const source = await gateway.browse('music', {})
+  assert.equal(source.albumRating, null)
+  assert.equal(source.tracks[0], selected.tracks[0])
+  assert.equal(source.counts.overlayEdits, 2)
+  assert.equal(tracks[0][18].stars, 4)
+})
+
 test('sparse matches resolve by source position and reject invalid IDs', async () => {
   const rows = Array.from({ length: 100 }, (_, i) => [100 - i, ...browseRow.slice(1)])
   const replies = [

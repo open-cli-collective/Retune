@@ -95,8 +95,9 @@ failure falls back to the ordinary browse path. No rows are persisted.
 
 The gateway indexes at most one complete source by track ID. Each request
 may offer the revision that supplied its index. Rust binds that revision to
-the source and the current metadata generation. Saved plays, track ratings and
-enabled status changes keep the generation, including rating-only Get Info saves. Changes to track
+the source and the current metadata generation. Saved plays, track and album
+ratings, and enabled status changes keep the generation, including rating-only
+Get Info saves. Changes to track
 text, imports, restores and save recovery start a new generation. A mismatch
 returns full rows. On a match Rust can
 return just the ordered IDs alongside fresh facets, counts and album data.
@@ -110,7 +111,10 @@ A response may advance `statsRevision` with `playUpdates`, an array of
 rows hidden by filters. For track edits, the response also includes an
 `overlay` with the global `overlayEdits` count and `tracks` tuples of
 `[id, enabled, effectiveRating]`. The gateway copies the array and replaces changed
-tracks before applying search or facet IDs. Older renders retain their
+tracks before applying search or facet IDs. Album rating changes update
+inheriting tracks with the same source, artist and album. Explicit track
+ratings take precedence. Selected album details come from the fresh facet
+response even if no tracks inherit the rating. Older renders retain their
 original objects. Only the latest request can advance the cache.
 
 The library owner publishes the immutable snapshot, metadata generation

@@ -804,14 +804,16 @@ fn browse_json(
     let play_updates = if reuse && known_stats != Some(stats_revision) {
         use crate::library_state::RowChange;
         let mut plays = Vec::new();
-        let mut edits = Vec::new();
+        let mut edits = None;
         for change in snapshot.changed.unwrap_or_default() {
             match change {
                 RowChange::Play(position) => plays.extend(position),
-                RowChange::Overlay(positions) => edits.extend_from_slice(&positions),
+                RowChange::Overlay(positions) => edits
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(&positions),
             }
         }
-        if !edits.is_empty() {
+        if let Some(edits) = edits {
             overlay = Some(OverlayUpdates {
                 tracks: changed_tracks(library, source, edits)
                     .map(|track| {
@@ -1029,10 +1031,9 @@ pub(super) async fn set_album_rating(
         .map(|stars| Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string()))
         .transpose()?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().library.mutate(|library| {
-            library.set_album_rating(AlbumKey { source, art, alb }, rating);
-            Ok(())
-        })
+        app.state::<AppState>()
+            .library
+            .set_album_rating(AlbumKey { source, art, alb }, rating)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1277,6 +1278,72 @@ mod tests {
         assert!(edited
             .take_initial(&state.browse_snapshot(None), source, &empty, None)
             .is_none());
+    }
+
+    #[test]
+    fn album_updates_respect_artist_source_and_explicit_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let first = library.add(metadata_track("one", "Rock", "Queen", "Live"));
+        let second = library.add(metadata_track("two", "Rock", "Queen", "Live"));
+        library.add(metadata_track("three", "Jazz", "Ella", "Live"));
+        library.add(NewTrack {
+            source: SourceId::Podcasts,
+            ..metadata_track("four", "Rock", "Queen", "Live")
+        });
+        library.set_track_rating(first, Rating::new(5)).unwrap();
+        let key = AlbumKey::of(library.get(first).unwrap());
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let browse = |stats| -> serde_json::Value {
+            let sel = SelectionDto {
+                art: vec!["Queen".into()],
+                alb: vec!["Live".into()],
+                ..Default::default()
+            };
+            serde_json::from_str(
+                &browse_json(
+                    state.browse_snapshot(Some(stats)),
+                    &versions,
+                    SourceId::Music,
+                    sel,
+                    None,
+                    Some(1),
+                    Some(stats),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        state.set_album_rating(key.clone(), Rating::new(3)).unwrap();
+        let rated = browse(0);
+        assert_eq!(rated["albumRating"], 3);
+        assert_eq!(
+            rated["overlay"]["tracks"],
+            serde_json::json!([[second.0,true,{"stars":3,"explicit":false}]])
+        );
+        assert_eq!(
+            rated["counts"]["overlayEdits"],
+            rated["overlay"]["overlayEdits"]
+        );
+        state.set_album_rating(key.clone(), None).unwrap();
+        let cleared = browse(1);
+        assert!(cleared["albumRating"].is_null());
+        assert_eq!(
+            cleared["overlay"]["tracks"],
+            serde_json::json!([[second.0, true, null]])
+        );
+        state
+            .edit_tracks(|lib| {
+                lib.set_track_rating(second, Rating::new(2))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        state.set_album_rating(key, Rating::new(4)).unwrap();
+        let masked = browse(3);
+        assert_eq!(masked["albumRating"], 4);
+        assert_eq!(masked["overlay"]["tracks"], serde_json::json!([]));
+        assert_eq!(masked["overlay"]["overlayEdits"], 3);
     }
 
     #[test]
