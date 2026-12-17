@@ -43,9 +43,9 @@ pub(super) struct SelectionDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct BrowseView {
+struct BrowseView<'a> {
     facets: FacetsView,
-    tracks: Vec<TrackView>,
+    tracks: Vec<TrackView<'a>>,
     album_rating: Option<u8>,
     album_rating_artist: Option<String>,
     album_rating_ambiguous: bool,
@@ -69,13 +69,13 @@ pub(super) struct MetadataValues {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TrackView {
+struct TrackView<'a> {
     id: u64,
-    uri: String,
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
+    uri: &'a str,
+    name: &'a str,
+    art: &'a str,
+    alb: &'a str,
+    cat: &'a str,
     disc_no: Option<u32>,
     track_no: Option<u32>,
     duration_secs: u64,
@@ -83,23 +83,23 @@ struct TrackView {
     play_count: u32,
     last_played_at: Option<u64>,
     added_at: Option<u64>,
-    release_date: Option<String>,
-    kind: Option<String>,
+    release_date: Option<&'a str>,
+    kind: Option<&'a str>,
     bitrate_kbps: Option<u32>,
     overridden: bool,
     is_local: bool,
     rating: Option<RatingView>,
 }
 
-impl TrackView {
-    fn from_track(track: &TrackRecord, rating: Option<EffectiveRating>) -> Self {
+impl<'a> TrackView<'a> {
+    fn from_track(track: &'a TrackRecord, rating: Option<EffectiveRating>) -> Self {
         Self {
             id: track.id.0,
-            uri: track.uri.clone(),
-            name: track.name.clone(),
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            cat: track.cat.clone(),
+            uri: &track.uri,
+            name: &track.name,
+            art: &track.art,
+            alb: &track.alb,
+            cat: &track.cat,
             disc_no: track.disc_no,
             track_no: track.track_no,
             duration_secs: track.duration.as_secs(),
@@ -107,8 +107,8 @@ impl TrackView {
             play_count: track.play_count,
             last_played_at: track.last_played_at,
             added_at: track.added_at,
-            release_date: track.release_date.clone(),
-            kind: track.kind.clone(),
+            release_date: track.release_date.as_deref(),
+            kind: track.kind.as_deref(),
             bitrate_kbps: track.bitrate_kbps,
             overridden: track
                 .orig_cat
@@ -547,16 +547,20 @@ pub(super) async fn browse(
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
-) -> Result<BrowseView, String> {
+) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         project_library(&state.library, |library| {
-            browse_view(library, source, sel, query)
+            // Serialize while the immutable snapshot is alive, off the async runtime.
+            let view = browse_view(library, source, sel, query);
+            serde_json::to_string(&view)
+                .map(tauri::ipc::Response::new)
+                .map_err(|error| error.to_string())
         })
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }
 
 fn browse_view(
@@ -564,7 +568,7 @@ fn browse_view(
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
-) -> BrowseView {
+) -> BrowseView<'_> {
     let mut selection = Selection::default();
     selection.select_cat(sel.cat);
     selection.select_art(sel.art);
@@ -892,7 +896,7 @@ mod tests {
 
         assert_eq!((view.play_count, view.last_played_at), (4, Some(123)));
         assert_eq!(view.added_at, Some(100));
-        assert_eq!(view.kind.as_deref(), Some("Spotify"));
+        assert_eq!(view.kind, Some("Spotify"));
         assert_eq!(view.bitrate_kbps, None);
     }
 
@@ -992,8 +996,8 @@ mod tests {
                 let mut samples = Vec::new();
                 for iteration in 0..6 {
                     let start = Instant::now();
-                    let result = project_library(&state, |snapshot| {
-                        browse_view(
+                    project_library(&state, |snapshot| {
+                        let result = browse_view(
                             snapshot,
                             SourceId::Music,
                             SelectionDto {
@@ -1002,10 +1006,10 @@ mod tests {
                                 alb: vec![],
                             },
                             Some(query.into()),
-                        )
+                        );
+                        assert_eq!(result.tracks.len(), expected);
+                        black_box(result);
                     });
-                    assert_eq!(result.tracks.len(), expected);
-                    black_box(result);
                     if iteration > 0 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
                     }

@@ -80,6 +80,10 @@ import the raw Tauri core invoke API. Commands use serializable DTOs for bounded
 request/response work. Artwork uses a raw response path with canonical library
 membership validation and an 8 MiB bound rather than JSON-encoded bytes.
 
+Library browse borrows track strings from one immutable snapshot and serializes
+the result on the blocking worker. Tauri receives the finished JSON response
+and the snapshot can be released before delivery to the webview.
+
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,
