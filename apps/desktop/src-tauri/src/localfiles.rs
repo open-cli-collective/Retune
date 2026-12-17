@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use retune_audio::{audio_kind, import_file, scan_paths, ImportedFile, MAX_SCAN_FAILURE_DETAILS};
-use retune_core::model::{Library, NewTrack, SourceId};
+use retune_core::model::{Library, NewTrack, SourceId, TrackRecord};
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::Serialize;
 use url::Url;
@@ -123,17 +123,23 @@ fn average_bitrate(bytes: u64, duration: std::time::Duration) -> Option<u32> {
         .then(|| ((bytes as f64 * 8.0 / duration.as_secs_f64() / 1000.0).round()) as u32)
 }
 
+fn needs_metadata(track: &TrackRecord) -> bool {
+    track.added_at.is_none()
+        || (track.uri.starts_with("spotify:") && track.kind.is_none())
+        || (track.uri.starts_with("file:")
+            && (track.kind.is_none() || track.bitrate_kbps.is_none()))
+}
+
+pub(crate) fn needs_backfill(library: &Library) -> bool {
+    library.tracks().iter().any(needs_metadata)
+}
+
 pub(crate) fn backfill_metadata(library: &mut Library) -> bool {
     let now = unix_now();
     let updates = library
         .tracks()
         .iter()
-        .filter(|track| {
-            track.added_at.is_none()
-                || (track.uri.starts_with("spotify:") && track.kind.is_none())
-                || (track.uri.starts_with("file:")
-                    && (track.kind.is_none() || track.bitrate_kbps.is_none()))
-        })
+        .filter(|track| needs_metadata(track))
         .map(|track| {
             let (kind, bitrate_kbps) = if track.uri.starts_with("spotify:") {
                 (track.kind.is_none().then(|| "Spotify".into()), None)
@@ -344,6 +350,21 @@ mod tests {
 
         assert_eq!((summary.imported, summary.duplicates), (0, 1));
         assert_eq!(library.tracks()[0].name, "Concurrent edit wins");
+    }
+
+    #[test]
+    fn startup_can_skip_backfill_when_all_metadata_is_present() {
+        let mut library = Library::new();
+        library.add(map_file(import_file(fixture("cc0-audio.mp3")).unwrap()));
+        assert!(!needs_backfill(&library));
+        library.add(NewTrack {
+            uri: "spotify:track:missing-kind".into(),
+            added_at: Some(1),
+            ..NewTrack::default()
+        });
+        assert!(needs_backfill(&library));
+        assert!(backfill_metadata(&mut library));
+        assert!(!needs_backfill(&library));
     }
 
     #[test]

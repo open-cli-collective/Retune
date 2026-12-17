@@ -1246,8 +1246,12 @@ fn finish_startup(
     tauri::async_runtime::spawn(async move {
         let event_app = backfill_app.clone();
         match tauri::async_runtime::spawn_blocking(move || {
-            backfill_app
-                .state::<AppState>()
+            let state = backfill_app.state::<AppState>();
+            // Avoid cloning the entire library just to discover there is no work.
+            if !localfiles::needs_backfill(&state.library.read_snapshot()) {
+                return Ok(false);
+            }
+            state
                 .library
                 .mutate(|library| Ok(localfiles::backfill_metadata(library)))
         })
