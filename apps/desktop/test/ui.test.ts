@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
 import { createOrderedView } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
@@ -1217,6 +1218,23 @@ test('ordered views replace changed rows and keep stable ties without comparing 
   assert.deepEqual(order([rows[2], rows[1], rows[0]]), [rows[2], rows[1], rows[0]])
   assert.deepEqual(order([]), [])
   assert.deepEqual(order(rows), original)
+})
+
+test('row patches only skip scans for the exact snapshots, including sorted positions', () => {
+  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
+  const rows = [{ rank: 2, plays: 0 }, { rank: 1, plays: 0 }]
+  const before = order(rows)
+  const edit = replaceRow(rows, 0, { rank: 2, plays: 1 })
+  const after = order(edit)
+  assert.equal(replacementIndex(before, after), 1)
+  assert.equal(after[1], edit[0])
+  const skipped = replaceRow(edit, 1, { rank: 3, plays: 1 })
+  const latest = replaceRow(skipped, 0, { rank: 2, plays: 2 })
+  assert.equal(replacementIndex(edit, latest), undefined)
+  assert.deepEqual(order(latest), latest)
+  const moved = replaceRow(latest, 1, { rank: 1, plays: 2 })
+  assert.deepEqual(order(moved), [moved[1], moved[0]])
+  assert.throws(() => replaceRow(rows, 2, rows[0]), RangeError)
 })
 
 test('stable ordered patches preserve older results and refresh every replacement in a batch', () => {

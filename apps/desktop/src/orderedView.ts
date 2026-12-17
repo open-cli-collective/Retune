@@ -1,3 +1,5 @@
+import { replaceRow, replacementIndex } from './rowPatch.ts'
+
 // One projector per ordering. Input snapshots and their rows are immutable.
 // Positions preserve the input order of ties, including duplicate records.
 export function createOrderedView<T>(compare: (left: T, right: T) => number) {
@@ -6,11 +8,13 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
   let sorted: T[] = []
   return (rows: readonly T[]): T[] => {
     let changed: number | undefined
+    const hint = replacementIndex(previous, rows)
     let replacement: number | undefined
     let replacements = 0
     let rebuild = previous.length !== rows.length
     if (!rebuild) {
-      for (let i = 0; i < rows.length; i++) {
+      const end = hint === undefined ? rows.length : hint + 1
+      for (let i = hint ?? 0; i < end; i++) {
         if (rows[i] === previous[i]) continue
         replacements++
         replacement = i
@@ -42,8 +46,7 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
     }
     if (!rebuild && changed === undefined && replacements === 1 && replacement !== undefined) {
       // Preserve the old snapshot without gathering every row in sorted order.
-      sorted = sorted.slice()
-      sorted[order.indexOf(replacement)] = rows[replacement]
+      sorted = replaceRow(sorted, order.indexOf(replacement), rows[replacement])
     } else {
       sorted = order.map(i => rows[i])
     }

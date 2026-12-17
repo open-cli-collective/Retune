@@ -441,6 +441,10 @@ Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary
 search, breaking ties by original position. Multiple changed keys or a new
 result size require a fresh sort. Every projection returns the latest rows.
+For one replaced row, the gateway records its position against the exact
+old and new arrays using weak keys. Ordering and layout can check that
+position alone. A missed update, different filter or unrelated snapshot
+falls back to comparing the arrays.
 
 ## Library data subscriptions
 

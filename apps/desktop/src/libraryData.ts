@@ -1,3 +1,4 @@
+import { replacementIndex } from './rowPatch.ts'
 import type { BrowseView, Track } from './types.ts'
 
 const sameValues = (a: string[], b: string[]) =>
@@ -41,7 +42,9 @@ export type LibraryData = ReturnType<typeof createLibraryData>
 
 function sameLayout(previous: Track[], next: Track[]) {
   if (previous.length !== next.length) return false
-  for (let i = 0; i < next.length; i++) {
+  const changed = replacementIndex(previous, next)
+  const end = changed === undefined ? next.length : changed + 1
+  for (let i = changed ?? 0; i < end; i++) {
     const row = next[i]
     const old = previous[i]
     if (row !== old && (row.id !== old.id || row.uri !== old.uri

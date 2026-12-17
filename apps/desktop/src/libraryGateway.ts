@@ -1,3 +1,4 @@
+import { replaceRow } from './rowPatch.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
 
@@ -30,14 +31,19 @@ function applyUpdates(cache: SourceCache, { statsRevision = 0, playUpdates, over
   if (statsRevision <= cache.statsRevision || !playUpdates) throw new Error('Unexpected playback revision')
   // Keep previous renders and any other in-flight browse on their original snapshot.
   if (!playUpdates.length && !overlay) return { ...cache, statsRevision }
-  const tracks = cache.view.tracks.slice()
+  const single = playUpdates.length + (overlay?.tracks.length ?? 0) === 1
+  let tracks = single ? cache.view.tracks : cache.view.tracks.slice()
+  function update(index: number, track: Track) {
+    if (single) tracks = replaceRow(tracks, index, track)
+    else tracks[index] = track
+  }
   for (const [id, playCount, lastPlayedAt] of playUpdates) {
     const index = positionOf(cache, id)
-    tracks[index] = { ...tracks[index], playCount, lastPlayedAt }
+    update(index, { ...tracks[index], playCount, lastPlayedAt })
   }
   for (const [id, enabled, rating] of overlay?.tracks ?? []) {
     const index = positionOf(cache, id)
-    tracks[index] = { ...tracks[index], enabled, rating }
+    update(index, { ...tracks[index], enabled, rating })
   }
   const counts = overlay ? { ...cache.view.counts, overlayEdits: overlay.overlayEdits } : cache.view.counts
   return { ...cache, statsRevision, view: { ...cache.view, tracks, counts } }
