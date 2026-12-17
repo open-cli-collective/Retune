@@ -262,7 +262,58 @@ mod album_rating_serde {
     }
 }
 
+/// Absolute, replay-safe values for fields changed by ordinary listening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackState {
+    pub id: TrackId,
+    pub enabled: bool,
+    pub rating: Option<Rating>,
+    pub play_count: u32,
+    pub last_played_at: Option<u64>,
+}
+
+impl TrackState {
+    pub fn record_play(&mut self, played_at: u64) {
+        self.play_count = self.play_count.saturating_add(1);
+        self.last_played_at = Some(
+            self.last_played_at
+                .map_or(played_at, |last| last.max(played_at)),
+        );
+    }
+}
+
+impl From<&TrackRecord> for TrackState {
+    fn from(t: &TrackRecord) -> Self {
+        Self {
+            id: t.id,
+            enabled: t.enabled,
+            rating: t.rating,
+            play_count: t.play_count,
+            last_played_at: t.last_played_at,
+        }
+    }
+}
+
 impl Library {
+    /// Positions are scoped to a catalog snapshot. Never patch a different ID.
+    pub fn apply_track_state(
+        &mut self,
+        position: usize,
+        state: TrackState,
+    ) -> Result<(), UnknownTrack> {
+        let track = self
+            .tracks
+            .get_mut(position)
+            .filter(|t| t.id == state.id)
+            .ok_or(UnknownTrack(state.id))?;
+        track.enabled = state.enabled;
+        track.rating = state.rating;
+        track.play_count = state.play_count;
+        track.last_played_at = state.last_played_at;
+        Ok(())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -485,7 +536,20 @@ impl Library {
     }
 
     pub fn record_play(&mut self, uri: &str, played_at: u64) -> bool {
-        self.merge_history_additive(uri, 1, None, Some(played_at))
+        let uri = self.canonical_uri(uri).to_owned();
+        let Some(track) = self
+            .tracks
+            .iter_mut()
+            .chain(&mut self.decisions.removed)
+            .find(|track| track.uri == uri)
+        else {
+            return false;
+        };
+        let mut state = TrackState::from(&*track);
+        state.record_play(played_at);
+        track.play_count = state.play_count;
+        track.last_played_at = state.last_played_at;
+        true
     }
 
     pub fn merge_history_additive(

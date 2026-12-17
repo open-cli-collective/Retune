@@ -34,6 +34,13 @@ same text merges their Retune album group.
   before mutating, then use one transient ID index for the batch.
 - Restoring replaces the library after validating the imported envelope.
 
+For live plays the owner prepares a small absolute `TrackState` against an
+immutable snapshot. The write gate spans persistence and publication. After
+commit, the owner drops its read reference and applies the state with
+`Arc::make_mut`. Readers holding the old snapshot keep their original values.
+Archived tracks use full replacement. See [persistence](persistence.md) for
+checkpoint and recovery rules.
+
 Overlay edits never mutate source-file tags or Spotify metadata.
 
 Library and playlist views share fixed-height row windowing. The complete

@@ -18,7 +18,8 @@ their contents are read.
 
 | File | Contents |
 | --- | --- |
-| `library.json` | Version 2 core library, overlay, removed records, and merge history |
+| `library.json` | Version 2 checkpoint including removed records and merge history |
+| `library-state-{0,1}.json` | Active generation's absolute user edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |
@@ -445,9 +446,22 @@ in-memory state.
 
 ## Recovery and portability
 
-A corrupt library file is quarantined with a timestamped `.corrupt-*` suffix;
-Retune starts with an empty library and reports the problem rather than
-overwriting the evidence.
+The desktop store reads standalone v1/v2 libraries and migrates on the first
+write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
+Its low bit selects a state file. Under the library write gate, a structural
+save syncs an empty state in the inactive slot, then atomically switches the
+checkpoint and removes the obsolete slot best effort. Only the referenced
+generation is live, even after an interrupted replacement.
+
+Live plays replace only the small state file. Each position carries its track
+ID and absolute values, so reopening cannot count a play twice. Above 512 KiB
+the store folds those values into a new checkpoint. Archive edits, restore,
+and sync continue to operate on complete logical libraries. Missing, invalid,
+or mismatched active state stops loading. Invalid legacy libraries retain the
+timestamped quarantine and recovery notice.
+
+Use Backup/Export before downgrading or transferring a library. Older releases
+read only the checkpoint and cannot see subsequent state-file edits.
 
 Backup/export produces JSON or gzip containing the core library plus portable
 settings, playlist cache, and optional `lastfmMappings`. Restore validates and

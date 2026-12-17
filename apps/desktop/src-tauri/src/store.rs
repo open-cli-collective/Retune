@@ -12,7 +12,6 @@ use std::sync::{atomic::AtomicBool, atomic::AtomicUsize, Barrier};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use retune_core::io::{export_json, import};
 use retune_core::model::Library;
 use retune_spotify::catalog::SpotifyCatalog;
 use retune_spotify::client::{endpoint_family, SearchSource};
@@ -24,6 +23,9 @@ use crate::{
     playback::{PlaybackBackend, RepeatMode},
     playlists::PlaylistCache,
 };
+
+mod catalog;
+pub(crate) use catalog::UserEdit;
 
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 const MAX_CREDENTIAL_BYTES: u64 = 1024 * 1024;
@@ -98,6 +100,10 @@ pub type StoreResult<T> = Result<T, StoreError>;
 pub trait OverlayStore {
     fn load(&self) -> StoreResult<Option<Library>>;
     fn save(&self, library: &Library) -> StoreResult<()>;
+
+    fn save_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
+        self.save(&edit.candidate(before))
+    }
 
     fn exists(&self) -> StoreResult<bool> {
         Ok(true)
@@ -1662,7 +1668,7 @@ impl OverlayStore for FsOverlayStore {
 
     fn load(&self) -> StoreResult<Option<Library>> {
         match read_limited(&self.path, MAX_LIBRARY_BYTES) {
-            Ok(bytes) => Ok(Some(import(&bytes)?)),
+            Ok(bytes) => self.load_catalog(&bytes).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -1673,7 +1679,15 @@ impl OverlayStore for FsOverlayStore {
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
-        atomic_write(&self.path, &export_json(library), None).map_err(Into::into)
+        self.checkpoint(library)
+    }
+
+    fn save_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.lock().unwrap().take() {
+            hook.pause()?;
+        }
+        self.persist_edit(before, edit)
     }
 }
 
@@ -3492,7 +3506,7 @@ mod tests {
         store.save(&fixture::library()).unwrap();
 
         assert!(dir.path().join("library.json").is_file());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

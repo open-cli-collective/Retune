@@ -3,11 +3,11 @@ use std::{
     sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
 };
 
-use retune_core::model::{AlbumKey, Library, Rating};
+use retune_core::model::{AlbumKey, Library, Rating, TrackState};
 
 use crate::{
     restore_latch::RestoreMutationState,
-    store::{FsOverlayStore, OverlayStore},
+    store::{FsOverlayStore, OverlayStore, UserEdit},
 };
 
 // These updates never change search inputs, source membership or storage order.
@@ -63,6 +63,10 @@ impl PublishedLibrary {
 
     fn publish_change(&mut self, library: Library, change: RowChange) {
         self.snapshot = Arc::new(library);
+        self.note_change(change);
+    }
+
+    fn note_change(&mut self, change: RowChange) {
         self.stats += 1;
         self.changes.push_back(change);
         // An oversized edit drops even its own entry. Only readers that
@@ -535,6 +539,48 @@ fn save_and_publish(
     restore_mutations: &RestoreMutationState,
     publish: impl FnOnce(&mut PublishedLibrary, Library),
 ) -> Result<(), String> {
+    commit(
+        store,
+        current,
+        restore_mutations,
+        || store.save(&next),
+        || next.clone(),
+    )?;
+    publish(&mut current.lock().expect("library mutex poisoned"), next);
+    Ok(())
+}
+
+// Caller owns the write gate. The old snapshot remains readable during I/O.
+// Only a concurrent reader retaining that snapshot forces a deep copy.
+fn save_edit(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    restore_mutations: &RestoreMutationState,
+    before: Arc<Library>,
+    edit: UserEdit,
+    change: RowChange,
+) -> Result<(), String> {
+    commit(
+        store,
+        current,
+        restore_mutations,
+        || store.save_edit(&before, &edit),
+        || edit.candidate(&before),
+    )?;
+    drop(before);
+    let mut published = current.lock().expect("library mutex poisoned");
+    edit.apply(Arc::make_mut(&mut published.snapshot));
+    published.note_change(change);
+    Ok(())
+}
+
+fn commit(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    restore_mutations: &RestoreMutationState,
+    save: impl FnOnce() -> crate::store::StoreResult<()>,
+    candidate: impl FnOnce() -> Library,
+) -> Result<(), String> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
         Err(error) => {
@@ -542,16 +588,13 @@ fn save_and_publish(
             return Err(error.to_string());
         }
     };
-    match store.save(&next) {
-        Ok(()) => {
-            publish(&mut current.lock().expect("library mutex poisoned"), next);
-            Ok(())
-        }
+    match save() {
+        Ok(()) => Ok(()),
         Err(error) => {
             let message = error.to_string();
             let before = published_library(current);
             match store.load() {
-                Ok(Some(actual)) if actual == next => {
+                Ok(Some(actual)) if actual == candidate() => {
                     current
                         .lock()
                         .expect("library mutex poisoned")
@@ -580,18 +623,33 @@ pub(crate) fn record_play_with(
     let _transaction_state = wait_for_transaction(transaction)?;
     let _write_gate = write_gate.lock().expect("library write gate poisoned");
     restore_mutations.ensure_allowed()?;
-    let mut next = published_library(library).as_ref().clone();
-    if !next.record_play(uri, played_at) {
-        return Ok(false);
-    }
-    let canonical = next.canonical_uri(uri);
-    let position = next
+    let before = published_library(library);
+    let canonical = before.canonical_uri(uri);
+    if let Some(position) = before
         .tracks()
         .iter()
-        .position(|track| track.uri == canonical);
-    save_and_publish(store, library, next, restore_mutations, |current, saved| {
-        current.publish_change(saved, RowChange::Play(position));
-    })?;
+        .position(|track| track.uri == canonical)
+    {
+        let mut track = TrackState::from(&before.tracks()[position]);
+        track.record_play(played_at);
+        save_edit(
+            store,
+            library,
+            restore_mutations,
+            before,
+            UserEdit::Track(position, track),
+            RowChange::Play(Some(position)),
+        )?;
+    } else {
+        // Removed recordings are archived in the checkpoint.
+        let mut next = before.as_ref().clone();
+        if !next.record_play(uri, played_at) {
+            return Ok(false);
+        }
+        save_and_publish(store, library, next, restore_mutations, |current, saved| {
+            current.publish_change(saved, RowChange::Play(None));
+        })?;
+    }
     Ok(true)
 }
 
