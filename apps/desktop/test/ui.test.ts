@@ -1166,6 +1166,15 @@ test('only the latest play intent can populate playback authorization and retry 
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Current native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' }, tracksB), SYNTHETIC_BASE)
 })
 
+test('equal primary keys break ties by disc, track, artist, album and genre', () => {
+  const base = { name: 'Song', discNo: 1, trackNo: 1, art: 'A', alb: 'A', cat: 'A' }
+  const tracks = [base, { ...base, cat: 'B' }, { ...base, alb: 'B' }, { ...base, art: 'B' },
+    { ...base, trackNo: 2 }, { ...base, discNo: 2 }]
+  const reversed = [...tracks].reverse()
+  assert.deepEqual([...reversed].sort((a, b) => compareTracks(a as never, b as never, 'name', false)), tracks)
+  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a as never, b as never, 'name', true)), reversed)
+})
+
 test('track and disc sorts keep multi-disc albums in playback order', () => {
   const track = (discNo: number | null, trackNo: number) => ({ discNo, trackNo } as never)
   const tracks = [track(2, 1), track(1, 2), track(null, 1), track(1, 3)]

@@ -170,9 +170,15 @@ export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, s
     || (left.trackNo ?? Number.MAX_SAFE_INTEGER) - (right.trackNo ?? Number.MAX_SAFE_INTEGER)
 }
 
+// Build the primary and tie-break keys once per column, outside the sort loop.
+const sortColumns = new Map(LIBRARY_DEFAULT_COLUMN_ORDER.map(column => {
+  const ties: ColumnKey[] = ['disc', 'track', 'artist', 'album', 'genre']
+  const keys = column === 'track' ? ties : [column, ...ties.filter(key => key !== column)]
+  return [column, keys]
+}))
+
 export const compareTracks = (left: SortableTrack, right: SortableTrack, column: ColumnKey, desc: boolean, ignoreLeadingThe = false) => {
-  const primary: ColumnKey[] = column === 'track' ? ['disc', 'track'] : [column]
-  const columns = [...primary, ...(['disc', 'track', 'artist', 'album', 'genre'] as ColumnKey[]).filter((key) => !primary.includes(key))]
+  const columns = sortColumns.get(column)!
   for (const key of columns) {
     const a = sortValue(left, key)
     const b = sortValue(right, key)
