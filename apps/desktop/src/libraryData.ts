@@ -72,8 +72,50 @@ export function projectTracks(data: LibraryData | null, order?: (rows: Track[]) 
     return result
   }
 
+  // Subscribe upstream only while this projection has a consumer. A known
+  // position can bypass every other row, including the entire viewport.
+  type Listener = () => void
+  const slots = new Map<number | 'layout', Set<Listener>>()
+  let disconnect: (() => void) | undefined
+  function subscribe(slot: number | 'layout', listener: Listener) {
+    if (!disconnect && data) {
+      let published = getSnapshot()
+      let publishedLayout = layout
+      disconnect = data.subscribe(() => {
+        const before = published
+        const beforeLayout = publishedLayout
+        published = getSnapshot()
+        publishedLayout = layout
+        if (published === before) return
+        if (layout !== beforeLayout) slots.get('layout')?.forEach(notify => notify())
+        const changed = replacementIndex(before, published)
+        if (changed !== undefined) {
+          slots.get(changed)?.forEach(notify => notify())
+        } else {
+          // Reorders, filtered results and multi-row changes can affect
+          // several slots. Only mounted positions need checking.
+          for (const [index, listeners] of slots) {
+            if (index !== 'layout' && before[index] !== published[index]) listeners.forEach(notify => notify())
+          }
+        }
+      })
+    }
+    const listeners = slots.get(slot) ?? new Set<Listener>()
+    slots.set(slot, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) slots.delete(slot)
+      if (!slots.size) {
+        disconnect?.()
+        disconnect = undefined
+      }
+    }
+  }
+
   return {
-    subscribe: data?.subscribe ?? (() => () => {}),
+    subscribeLayout: (listener: Listener) => subscribe('layout', listener),
+    subscribeRow: (index: number, listener: Listener) => subscribe(index, listener),
     getSnapshot,
     getLayout() {
       getSnapshot()

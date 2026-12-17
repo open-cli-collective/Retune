@@ -457,7 +457,10 @@ the full snapshot. Pending navigations and playlists retain their regular
 refresh path. Commands such as Play and Get Info read the current ordered
 snapshot at invocation. The list subscribes to ordering, accessible labels
 and drag/menu identity. Each mounted row reads its current content separately
-so offscreen content changes do not require a list render. The data session and projection have no UI or IPC
+so offscreen content changes do not require a list render. The projection
+routes a confirmed replacement to its mounted position. After reorders or
+batch edits it checks mounted positions for changed objects. The final
+unsubscribe disconnects the projection from its source. The data session and projection have no UI or IPC
 dependencies.
 
 ## Library selection

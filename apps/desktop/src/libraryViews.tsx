@@ -1,6 +1,6 @@
 import type { TrackProjection } from './libraryData.ts'
 import type { TrackSelection } from './trackSelection.ts'
-import { memo, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
@@ -171,7 +171,6 @@ export function TrackContextMenu({ x, y, onClose, onPlaylist, onGoToAlbum, onGoT
 
 // Keep row geometry and input handlers on the live list. Cell content only
 // depends on this track, its presentation and the commands available to it.
-const noSubscription = () => () => {}
 const LibraryCells = memo(function LibraryCells({ track: initial, projection, index, onEnabled, columns, facetTitle, playing, selected, onInfo, onRate }: {
   track: Track
   projection?: TrackProjection
@@ -184,7 +183,9 @@ const LibraryCells = memo(function LibraryCells({ track: initial, projection, in
   onInfo?: (id: number) => void
   onRate: (id: number, stars: number) => void
 }) {
-  const track = useSyncExternalStore(projection?.subscribe ?? noSubscription,
+  const subscribe = useCallback((notify: () => void) =>
+    projection?.subscribeRow(index, notify) ?? (() => {}), [projection, index])
+  const track = useSyncExternalStore(subscribe,
     () => projection?.getSnapshot()[index] ?? initial)
   return <>
     <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={`${track.enabled ? 'Exclude' : 'Include'} ${track.name} from sequential playback`} title={track.enabled ? 'Uncheck to skip during sequential playback' : 'Check to include in sequential playback'} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
@@ -198,7 +199,7 @@ type LibraryTrackListProps = Omit<React.ComponentProps<typeof TrackList>,
   'tracks' | 'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection; projection: TrackProjection }
 
 export function LibraryTrackList({ selection, projection, ...props }: LibraryTrackListProps) {
-  const tracks = useSyncExternalStore(projection.subscribe, projection.getLayout)
+  const tracks = useSyncExternalStore(projection.subscribeLayout, projection.getLayout)
   const { ids, anchor } = useSyncExternalStore(selection.subscribe, selection.getSnapshot)
   return <TrackList {...props} projection={projection} tracks={tracks} selectedIds={ids} selectionAnchor={anchor}
     onClearSelection={() => selection.reset()}

@@ -383,7 +383,7 @@ test('library edits publish current rows to commands without replacing the shell
   const projection = projectTracks(data)
   const layout = projection.getLayout()
   let changes = 0
-  const unsubscribe = projection.subscribe(() => changes++)
+  const unsubscribe = projection.subscribeRow(0, () => changes++)
   const updated = await library.browse('music', {})
   assert.equal(data.update(updated), true)
   assert.equal(data.getSnapshot().counts.overlayEdits, 5)
@@ -400,6 +400,38 @@ test('library edits publish current rows to commands without replacing the shell
   assert.notEqual(projection.getLayout(), layout)
   assert.equal(projection.getLayout()[0].name, 'Renamed')
   assert.equal(changes, 1)
+})
+
+test('row subscriptions skip offscreen changes, handle reorders and reconnect with fresh positions', async () => {
+  const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
+  const replies = [browseReply(1, [browseRow, second]),
+    { revision: 1, matchingIds: null, statsRevision: 1, playUpdates: [[45, 20, 1]] },
+    { revision: 1, matchingIds: null, statsRevision: 2, playUpdates: [[42, 21, 2]] }]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const data = createLibraryData(await library.browse('music', {}))
+  const projection = projectTracks(data)
+  const calls: string[] = []
+  const stopLayout = projection.subscribeLayout(() => calls.push('layout'))
+  const stopFirst = projection.subscribeRow(0, () => calls.push('first'))
+  data.update(await library.browse('music', {}))
+  assert.deepEqual(calls, [])
+  assert.equal(projection.getSnapshot()[1].playCount, 20)
+  data.update(await library.browse('music', {}))
+  assert.deepEqual(calls, ['first'])
+  const stopSecond = projection.subscribeRow(1, () => calls.push('second'))
+  const snapshot = data.getSnapshot()
+  data.update({ ...snapshot, tracks: [...snapshot.tracks].reverse() })
+  assert.deepEqual(calls, ['first', 'layout', 'first', 'second'])
+  stopFirst()
+  stopSecond()
+  stopLayout()
+  calls.length = 0
+  data.update(snapshot)
+  const stop = projection.subscribeRow(1, () => calls.push('second'))
+  assert.equal(projection.getSnapshot()[1].id, 45)
+  data.update({ ...snapshot, tracks: [snapshot.tracks[0], { ...snapshot.tracks[1], enabled: true }] })
+  assert.deepEqual(calls, ['second'])
+  stop()
 })
 
 test('only a complete source can supply cached tracks and edits retire its revision', async () => {

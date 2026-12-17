@@ -369,7 +369,7 @@ function App() {
     return () => {
       browseMounted.current = false
     }
-  }, [])
+  }, [drainBrowse])
 
   useEffect(() => {
     let active = true
