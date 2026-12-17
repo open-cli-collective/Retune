@@ -345,8 +345,7 @@ fn album_rating_view(
 }
 
 fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
-    let mut albums = BTreeSet::new();
-    let mut overlay_edits = 0;
+    let mut overlay_edits = library.active_album_rating_count();
     let mut per_source = PerSourceView {
         music: 0,
         podcasts: 0,
@@ -358,7 +357,6 @@ fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
             SourceId::Podcasts => per_source.podcasts += 1,
             SourceId::Audiobooks => per_source.audiobooks += 1,
         }
-        albums.insert(AlbumKey::of(track));
         overlay_edits += usize::from(track.rating.is_some())
             + usize::from(!track.enabled)
             + usize::from(
@@ -368,10 +366,6 @@ fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
                     .is_some_and(|original| original != &track.cat),
             );
     }
-    overlay_edits += albums
-        .iter()
-        .filter(|album| library.album_rating(album).is_some())
-        .count();
 
     CountsView {
         tracks: visible.len(),

@@ -624,9 +624,29 @@ impl Library {
         self.album_ratings.get(key).copied()
     }
 
+    /// Count a rated album once if any active track still belongs to it.
+    /// Ratings can outlive their last visible track after an edit or removal.
+    pub fn active_album_rating_count(&self) -> usize {
+        let mut unmatched: HashSet<_> = self
+            .album_ratings
+            .keys()
+            .map(|key| (key.source, key.art.as_str(), key.alb.as_str()))
+            .collect();
+        for track in &self.tracks {
+            if unmatched.is_empty() {
+                break;
+            }
+            unmatched.remove(&(track.source, track.art.as_str(), track.alb.as_str()));
+        }
+        self.album_ratings.len() - unmatched.len()
+    }
+
     /// Effective rating = track override ?? album rating ?? unrated.
     pub fn effective_rating(&self, track: &TrackRecord) -> Option<EffectiveRating> {
         track.rating.map(EffectiveRating::Explicit).or_else(|| {
+            if self.album_ratings.is_empty() {
+                return None;
+            }
             self.album_rating(&AlbumKey::of(track))
                 .map(EffectiveRating::Inherited)
         })
@@ -1049,6 +1069,33 @@ mod tests {
             library.effective_rating(library.get(id).unwrap()),
             Some(EffectiveRating::Inherited(rating(4)))
         );
+    }
+
+    #[test]
+    fn active_album_ratings_require_an_exact_live_album_and_count_duplicates_once() {
+        let mut library = Library::new();
+        let id = library.add(track("one", "Rock", "Artist", "Album"));
+        library.add(track("two", "Rock", "Artist", "Album"));
+        let key = AlbumKey::of(library.get(id).unwrap());
+        assert_eq!(library.active_album_rating_count(), 0);
+        for album in [
+            key.clone(),
+            AlbumKey {
+                source: SourceId::Podcasts,
+                ..key.clone()
+            },
+            AlbumKey {
+                art: "Other".into(),
+                ..key.clone()
+            },
+            AlbumKey {
+                alb: "Other".into(),
+                ..key
+            },
+        ] {
+            library.set_album_rating(album, Some(rating(4)));
+        }
+        assert_eq!(library.active_album_rating_count(), 1);
     }
 
     #[test]
