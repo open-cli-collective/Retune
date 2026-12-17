@@ -1,5 +1,5 @@
 import type { TrackSelection } from './trackSelection.ts'
-import { useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
@@ -168,6 +168,22 @@ export function TrackContextMenu({ x, y, onClose, onPlaylist, onGoToAlbum, onGoT
   </ContextMenu>
 }
 
+// Keep row geometry and input handlers on the live list. Cell content only
+// depends on this track, its presentation and the commands available to it.
+const LibraryCells = memo(function LibraryCells({ track, columns, facetTitle, playing, selected, onInfo, onRate }: {
+  track: Track
+  columns: ColumnKey[]
+  facetTitle: string
+  playing: false | 'playing' | 'paused'
+  selected: boolean
+  onInfo?: (id: number) => void
+  onRate: (id: number, stars: number) => void
+}) {
+  return columns.map(column => <TrackCell key={column} track={track} column={column} facetTitle={facetTitle}
+    playing={playing} selected={selected} onInfo={onInfo && (() => onInfo(track.id))}
+    onRate={stars => onRate(track.id, stars)} />)
+})
+
 type LibraryTrackListProps = Omit<React.ComponentProps<typeof TrackList>,
   'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection }
 
@@ -210,7 +226,7 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
   const resize = useRef<{ column: ColumnKey; pointerId: number; startX: number; startWidth: number; scale: number } | undefined>(undefined)
   useEffect(() => setLiveWidths(columnWidths), [columnWidths])
   const headings = trackColumnHeadings(label)
-  const visibleColumns = visibleColumnOrder(columnOrder, hiddenColumns)
+  const visibleColumns = useMemo(() => visibleColumnOrder(columnOrder, hiddenColumns), [columnOrder, hiddenColumns])
   const columns = trackGridColumns(visibleColumns, liveWidths)
   const moveColumn = (event: React.PointerEvent<HTMLSpanElement>) => {
     const active = columnDrag.current
@@ -320,7 +336,9 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
           setMenu({ x: event.clientX, y: event.clientY, trackId: track.id })
         }}>
           <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={`${track.enabled ? 'Exclude' : 'Include'} ${track.name} from sequential playback`} title={track.enabled ? 'Uncheck to skip during sequential playback' : 'Check to include in sequential playback'} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
-          {visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isPlaying ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selectedIds.has(track.id)} onInfo={() => onInfo(track.id)} onRate={(stars) => onRate(track.id, stars)} />)}
+          <LibraryCells track={track} columns={visibleColumns} facetTitle={headings.genre} selected={selectedIds.has(track.id)}
+            playing={isPlaying ? playing?.isPlaying ? 'playing' : 'paused' : false}
+            onInfo={selectedIds.has(track.id) ? onInfo : undefined} onRate={onRate} />
         </div>
       })}</div>}
     </div></div>

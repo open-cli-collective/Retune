@@ -1468,6 +1468,36 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(playCount)
   })
 
+  it('keeps selection on the right library row when rating reorders its cells', async () => {
+    const first = { ...track(1, 'First'), rating: { stars: 3, explicit: true } }
+    let second = track(2, 'Second')
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return { ...defaultSettings, sortColumn: 'rating', sortDesc: false }
+      if (command === 'browse') return {
+        facets: { cats: [], arts: [], albs: [] }, tracks: [first, second],
+        albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+        counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'click_track_star') second = { ...second, rating: { stars: args?.stars as number, explicit: true } }
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<App />)
+    const row = view.querySelector<HTMLElement>('[data-track-id="2"]')!
+    expect(row.getAttribute('aria-posinset')).toBe('2')
+    await act(async () => row.click())
+    await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="1 stars"]')!.click())
+    expect(invokeMock).toHaveBeenCalledWith('click_track_star', { id: 2, stars: 1 })
+    expect(view.querySelector('[data-track-id]')).toBe(row)
+    expect(row.classList.contains('selected')).toBe(true)
+    expect(row.querySelector('[aria-label="1 out of 5 stars"]')).not.toBeNull()
+    expect(row.querySelector('[aria-label="Get info for Second"]')).not.toBeNull()
+  })
+
   it('rates a playlist track without capturing the star click for reordering', async () => {
     let song = track(1, 'Man of Stone')
     invokeMock.mockImplementation(async (command, args) => {

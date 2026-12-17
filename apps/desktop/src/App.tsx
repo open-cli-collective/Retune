@@ -469,9 +469,11 @@ function App() {
       .then(() => dispatch({ type: 'refresh' }))
       .catch(() => dispatch({ type: 'error', error: 'Couldn’t update track playback inclusion. Your library is unchanged. Try again.' }))
   }
-  const rate = (key: string, mutation: () => Promise<unknown>) => {
+  const rate = useCallback((key: string, mutation: () => Promise<unknown>) => {
     void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => dispatch({ type: 'refresh' }), () => dispatch({ type: 'error', error: 'Couldn’t update the rating. Your library is unchanged. Try again.' }))
-  }
+  }, [])
+  const rateTrack = useCallback((id: number, stars: number) =>
+    rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars)), [rate])
   const navigateSpotify = (track: Pick<Track, 'uri'>, destination: 'album' | 'artist') => spotifyGateway.resolveTrackDestination(track.uri, destination)
     .then((entry) => dispatch({ type: 'spotifyNavigate', entry }))
     .catch(() => dispatch({ type: 'error', error: `Couldn’t open this Spotify ${destination}. Your library is unchanged. Try again.` }))
@@ -773,7 +775,7 @@ function App() {
             hiddenColumns={playlistLayout.hiddenColumns}
             onBack={() => dispatch({ type: 'playlist' })}
             onPlay={(id, tracks, sortColumn, sortDesc) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc })}
-            onRate={(id, stars) => rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars))}
+            onRate={rateTrack}
             onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: 'Couldn’t open this playlist in Spotify. Try again.' }))}
             onPlaylist={setPlaylistSubject}
             onInfo={(tracks) => {
@@ -820,7 +822,7 @@ function App() {
                 onSetup={() => dispatch({ type: 'setup', open: true })}
                 onPlay={(id) => player.start(id, displayedTracks, { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
                 onEnabled={(id, enabled) => mutate(() => libraryGateway.setTrackEnabled(id, enabled))}
-                onRate={(id, stars) => rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars))}
+                onRate={rateTrack}
                 onInfo={openInfo}
                 onMerge={(tracks) => setTrackDecision({ kind: 'merge', ids: tracks.map((track) => track.id) })}
                 onRemoveRetune={(tracks) => setTrackDecision({ kind: 'remove', tracks, spotify: false })}
