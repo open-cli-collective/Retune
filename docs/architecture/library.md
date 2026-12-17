@@ -451,7 +451,9 @@ counts, duration and result size agree, the list can update independently.
 Changes to that summary replace the whole view. The edit count is read from
 the full snapshot. Pending navigations and playlists retain their regular
 refresh path. Commands such as Play and Get Info read the current ordered
-snapshot at invocation. The data session and projection have no UI or IPC
+snapshot at invocation. The list subscribes to ordering, accessible labels
+and drag/menu identity. Each mounted row reads its current content separately
+so offscreen content changes do not require a list render. The data session and projection have no UI or IPC
 dependencies.
 
 ## Library selection

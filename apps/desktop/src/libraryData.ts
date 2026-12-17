@@ -39,19 +39,42 @@ export function createLibraryData(initial: BrowseView) {
 
 export type LibraryData = ReturnType<typeof createLibraryData>
 
+function sameLayout(previous: Track[], next: Track[]) {
+  if (previous.length !== next.length) return false
+  for (let i = 0; i < next.length; i++) {
+    const row = next[i]
+    const old = previous[i]
+    if (row !== old && (row.id !== old.id || row.uri !== old.uri
+      || row.name !== old.name || row.art !== old.art || row.isLocal !== old.isLocal)) return false
+  }
+  return true
+}
+
 const empty: Track[] = []
 export function projectTracks(data: LibraryData | null, order?: (rows: Track[]) => Track[]) {
   let previous: Track[] | undefined
   let result: Track[] = empty
+  let layout: Track[] = empty
+
+  function getSnapshot() {
+    const rows = data?.getSnapshot().tracks ?? empty
+    if (previous !== rows) {
+      const next = order ? order(rows) : rows
+      // The list owns position, accessible labels, drag identity and menu
+      // eligibility. Visible cells consume their own current row separately.
+      if (!sameLayout(result, next)) layout = next
+      result = next
+      previous = rows
+    }
+    return result
+  }
+
   return {
     subscribe: data?.subscribe ?? (() => () => {}),
-    getSnapshot() {
-      const rows = data?.getSnapshot().tracks ?? empty
-      if (previous !== rows) {
-        result = order ? order(rows) : rows
-        previous = rows
-      }
-      return result
+    getSnapshot,
+    getLayout() {
+      getSnapshot()
+      return layout
     },
   }
 }

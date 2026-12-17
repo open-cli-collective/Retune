@@ -475,11 +475,11 @@ function App() {
     getCurrentWindow().setTitle(title).catch(reportInfrastructureError)
   }, [reportInfrastructureError, state.source])
 
-  const mutate = (mutation: () => Promise<unknown>) => {
-    mutation()
+  const setTrackEnabled = useCallback((id: number, enabled: boolean) => {
+    libraryGateway.setTrackEnabled(id, enabled)
       .then(() => refreshRows.current())
       .catch(() => dispatch({ type: 'error', error: 'Couldn’t update track playback inclusion. Your library is unchanged. Try again.' }))
-  }
+  }, [])
   const rate = useCallback((key: string, mutation: () => Promise<unknown>) => {
     void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => refreshRows.current(), () => dispatch({ type: 'error', error: 'Couldn’t update the rating. Your library is unchanged. Try again.' }))
   }, [])
@@ -833,7 +833,7 @@ function App() {
                 onActivate={() => setActivePane('track')}
                 onSetup={() => dispatch({ type: 'setup', open: true })}
                 onPlay={(id) => player.start(id, projection.getSnapshot(), { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
-                onEnabled={(id, enabled) => mutate(() => libraryGateway.setTrackEnabled(id, enabled))}
+                onEnabled={setTrackEnabled}
                 onRate={rateTrack}
                 onInfo={openInfo}
                 onMerge={(tracks) => setTrackDecision({ kind: 'merge', ids: tracks.map((track) => track.id) })}

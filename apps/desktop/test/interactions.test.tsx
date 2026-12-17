@@ -1468,6 +1468,44 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(playCount)
   })
 
+  it('drops superseded row refreshes and plays the current enabled rows after an isolated edit', async () => {
+    const first = track(1, 'First')
+    const second = track(2, 'Second')
+    const snapshot = (row: Track): BrowseView => ({
+      facets: { cats: [], arts: [], albs: [] }, tracks: [first, row],
+      albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+      counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
+    })
+    const stale = deferred<BrowseView>()
+    const latest = deferred<BrowseView>()
+    const replies = [snapshot(second), stale.promise, latest.promise]
+    invokeMock.mockImplementation(async command => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'browse') return replies.shift()
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'play_tracks') return 'started'
+      return null
+    })
+    const view = await render(<App />)
+    const row = view.querySelector<HTMLElement>('[data-track-id="2"]')!
+    const enabled = row.querySelector<HTMLInputElement>('input')!
+    await act(async () => row.querySelector<HTMLButtonElement>('[aria-label="4 stars"]')!.click())
+    await act(async () => enabled.click())
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
+    const rated = { ...second, rating: { stars: 4, explicit: true } }
+    await act(async () => stale.resolve(snapshot(rated)))
+    expect(row.querySelector('[aria-label="Unrated"]')).not.toBeNull()
+    await act(async () => latest.resolve(snapshot({ ...rated, enabled: false })))
+    expect(row.querySelector('[aria-label="4 out of 5 stars"]')).not.toBeNull()
+    expect(enabled.checked).toBe(false)
+    await act(async () => { view.querySelector('[data-track-id="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(invokeMock).toHaveBeenCalledWith('play_tracks', { resources: [{ id: 1, uri: first.uri }], startIndex: 0 })
+  })
+
   it('keeps selection on the right library row when rating reorders its cells', async () => {
     const first = { ...track(1, 'First'), rating: { stars: 3, explicit: true } }
     let second = track(2, 'Second')
