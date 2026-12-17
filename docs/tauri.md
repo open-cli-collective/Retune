@@ -103,6 +103,13 @@ position and filters the source for broad hits. Both paths preserve the
 original order, facets and global counts. A null ID
 list means every track matches. An empty list means none match.
 
+Rust keeps up to eight recent partial searches for the current revision,
+with at most one library's worth of track positions across those searches.
+When a normalized query contains a cached query, only the smallest applicable
+set of candidates needs to be checked. A source switch or new publication
+(including a saved play count) clears the history on the next browse.
+Late searches cannot populate a newer revision.
+
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,

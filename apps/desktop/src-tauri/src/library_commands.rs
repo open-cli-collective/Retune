@@ -48,17 +48,58 @@ pub(super) struct BrowseRevision {
     library: Weak<Library>,
     source: Option<SourceId>,
     version: u64,
+    searches: Vec<SearchCandidates>,
+}
+
+struct SearchCandidates {
+    query: String,
+    positions: Arc<Vec<usize>>,
 }
 
 impl BrowseRevision {
     fn version_for(&mut self, snapshot: &Arc<Library>, source: SourceId) -> u64 {
         let current = Arc::downgrade(snapshot);
         if self.source != Some(source) || !self.library.ptr_eq(&current) {
+            self.searches.clear();
             self.version += 1;
             self.library = current;
             self.source = Some(source);
         }
         self.version
+    }
+
+    fn candidates(&self, revision: u64, query: &str) -> Option<Arc<Vec<usize>>> {
+        if self.version != revision {
+            return None;
+        }
+        // Every hit must contain every substring of the normalized query.
+        self.searches
+            .iter()
+            .filter(|entry| query.contains(&entry.query))
+            .min_by_key(|entry| entry.positions.len())
+            .map(|entry| Arc::clone(&entry.positions))
+    }
+
+    fn remember(&mut self, revision: u64, query: String, positions: Vec<usize>, limit: usize) {
+        if self.version != revision {
+            return;
+        }
+        // Bound both retained search text and total track positions. Entries are
+        // newest first so backspacing can reuse a recent, broader result.
+        self.searches.retain(|entry| entry.query != query);
+        self.searches.insert(
+            0,
+            SearchCandidates {
+                query,
+                positions: Arc::new(positions),
+            },
+        );
+        self.searches.truncate(8);
+        let mut retained = 0;
+        self.searches.retain(|entry| {
+            retained += entry.positions.len();
+            retained <= limit
+        });
     }
 }
 
@@ -613,22 +654,53 @@ fn matches_query(track: &TrackRecord, query: &str) -> bool {
             .any(|value| value.to_lowercase().contains(query))
 }
 
-fn query_matches(library: &Library, source: SourceId, query: &str, revision: u64) -> QueryMatches {
+fn query_matches(
+    library: &Library,
+    source: SourceId,
+    query: &str,
+    revision: u64,
+    revisions: &Mutex<BrowseRevision>,
+) -> QueryMatches {
     let query = query.trim().to_lowercase();
+    let previous = revisions
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .candidates(revision, &query);
+    let tracks = library.tracks();
+    let mut positions = Vec::new();
+    // Only partial results are cached, so a refinement cannot match all.
+    let all = if let Some(prior) = previous {
+        for &index in prior.iter() {
+            if matches_query(&tracks[index], &query) {
+                positions.push(index);
+            }
+        }
+        false
+    } else {
+        let mut count = 0;
+        for (index, track) in tracks.iter().enumerate() {
+            if track.source == source {
+                count += 1;
+                if matches_query(track, &query) {
+                    positions.push(index);
+                }
+            }
+        }
+        positions.len() == count
+    };
     let mut total_secs = 0;
     let mut ids = Vec::new();
-    let mut all = true;
-    for track in library
-        .tracks()
-        .iter()
-        .filter(|track| track.source == source)
-    {
-        if matches_query(track, &query) {
-            ids.push(track.id.0);
-            total_secs += track.duration.as_secs();
-        } else {
-            all = false;
+    for &index in &positions {
+        total_secs += tracks[index].duration.as_secs();
+        if !all {
+            ids.push(tracks[index].id.0);
         }
+    }
+    if !all {
+        revisions
+            .lock()
+            .expect("browse revision mutex poisoned")
+            .remember(revision, query, positions, tracks.len());
     }
     QueryMatches {
         revision,
@@ -649,8 +721,8 @@ pub(super) async fn browse(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let snapshot = state.library.read_snapshot();
-        let revision = app
-            .state::<Mutex<BrowseRevision>>()
+        let revisions = app.state::<Mutex<BrowseRevision>>();
+        let revision = revisions
             .lock()
             .expect("browse revision mutex poisoned")
             .version_for(&snapshot, source);
@@ -666,6 +738,7 @@ pub(super) async fn browse(
                 source,
                 query.as_deref().unwrap_or_default(),
                 revision,
+                &revisions,
             ))
         } else {
             serde_json::to_string(&browse_view(
@@ -1057,6 +1130,49 @@ mod tests {
     }
 
     #[test]
+    fn search_refinements_and_backspacing_agree_with_cold_scans() {
+        let library = Arc::new(fixture::library());
+        let revisions = Mutex::new(BrowseRevision::default());
+        let source = SourceId::Music;
+        let version = revisions.lock().unwrap().version_for(&library, source);
+        for query in [
+            "  EAG ",
+            "eagles",
+            "the eagles",
+            "eag",
+            "eaglezzz",
+            "eaglezzzz",
+            "queen",
+            "",
+        ] {
+            let hits = query_matches(&library, source, query, version, &revisions);
+            let cold = query_matches(&library, source, query, version, &Mutex::default());
+            assert_eq!(hits.matching_ids, cold.matching_ids);
+            assert_eq!(hits.total_secs, cold.total_secs);
+        }
+        let mut state = revisions.lock().unwrap();
+        assert!(state.candidates(version, "eaglezzzzz").unwrap().is_empty());
+        assert!(state.candidates(version, "eagles").is_some());
+        let next = state.version_for(&Arc::new(fixture::library()), source);
+        state.remember(version, "late".into(), vec![0], 10);
+        assert!(state.searches.is_empty());
+        assert!(state.candidates(next, "eagles").is_none());
+    }
+
+    #[test]
+    fn search_history_bounds_entries_and_retained_positions() {
+        let mut state = BrowseRevision::default();
+        for i in 0..12 {
+            state.remember(0, i.to_string(), vec![], 3);
+        }
+        assert_eq!(state.searches.len(), 8);
+        state.remember(0, "first".into(), vec![0, 1], 3);
+        state.remember(0, "second".into(), vec![1, 2], 3);
+        assert_eq!(state.searches.len(), 1);
+        assert_eq!(state.searches[0].query, "second");
+    }
+
+    #[test]
     fn query_matches_agree_with_full_browse_including_zero_and_all() {
         let library = fixture::library();
         for source in [SourceId::Music, SourceId::Podcasts, SourceId::Audiobooks] {
@@ -1067,7 +1183,7 @@ mod tests {
                     alb: vec![],
                 };
                 let full = browse_view(&library, source, selection, Some(query.into()), 1, None);
-                let hits = query_matches(&library, source, query, 1);
+                let hits = query_matches(&library, source, query, 1, &Mutex::default());
                 assert_eq!(hits.total_secs, full.counts.total_secs);
                 let BrowseTracks::Tracks(rows) = full.tracks else {
                     panic!("expected full rows")
