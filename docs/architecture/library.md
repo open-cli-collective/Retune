@@ -42,6 +42,13 @@ rows plus the focused row mount in the DOM. Playlist identity remains the
 upstream entry index, including duplicate URIs. Keyboard reveal and pointer
 insertion operate on the complete order, independently of mounted row indices.
 
+Genre, artist and album columns use the same windowing hook. They retain the
+selection anchor, first and last buttons, and last focused button with its
+neighbors for prefix jumps and keyboard traversal. Range selection and
+playback still use the complete ordered values. Text sorting shares a
+locale-aware collator, including the original-label tie-break when ignoring
+a leading "The".
+
 ## Track removal and merge decisions
 
 `Library` owns persistent local removal and merge decisions. Removing tracks

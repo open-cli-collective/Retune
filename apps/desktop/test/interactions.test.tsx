@@ -2750,6 +2750,36 @@ describe('type-ahead behavior', () => {
     expect(commits).toEqual([prefix, newer])
   })
 
+  it('keeps offscreen artist prefix matches, Tab neighbours and range selection in the full order', async () => {
+    const arts = Array.from({ length: 5000 }, (_, index) => index === 4000 ? 'Zebra' : `Artist ${index}`)
+    const browse: BrowseView = {
+      facets: { cats: ['Rock'], arts, albs: ['Album'] }, tracks: [track(1, 'Song')],
+      albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+      counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
+    }
+    invokeMock.mockImplementation(async command => {
+      if (command === 'browse') return browse
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'playlists_list') return []
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      return null
+    })
+    const view = await render(<App />)
+    const artists = view.querySelector<HTMLElement>('[data-facet="art"]')!
+    const row = (index: number) => artists.querySelector<HTMLButtonElement>(`[data-row-index="${index}"]`)
+    expect(row(4001)).toBeNull()
+    await act(async () => { row(0)!.focus(); key(row(0)!, 'z') })
+    await waitFor(() => expect(document.activeElement).toBe(row(4001)))
+    expect(row(4000)?.textContent).toBe('Artist 3999')
+    expect(row(4002)?.textContent).toBe('Artist 4001')
+    expect(artists.querySelectorAll('button').length).toBeLessThan(100)
+    await act(async () => { row(5000)!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
+    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({ sel: { cat: [], art: arts.slice(4000), alb: [] } }))
+  })
+
   it('coalesces local queries behind one active browse, retains compatible rows, and skips Spotify typing', async () => {
     const initial: BrowseView = { facets: { cats: ['Classic Metal', 'Classic Rock'], arts: ['Artist'], albs: ['Album'] }, tracks: [track(1, 'Alpha One'), track(2, 'Alpha Two')], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } } }
     const held: ReturnType<typeof deferred<BrowseView>>[] = []
