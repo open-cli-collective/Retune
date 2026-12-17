@@ -413,6 +413,23 @@ test('overlapping browse responses use their own snapshot and reject unknown IDs
   await assert.rejects(library.browse('music', {}), /Unexpected library revision/)
 })
 
+test('sparse matches resolve by source position and reject invalid IDs', async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => [100 - i, ...browseRow.slice(1)])
+  const replies = [
+    browseReply(1, rows),
+    { revision: 1, matchingIds: [1, 50, 100], totalSecs: 693 },
+    { revision: 1, matchingIds: [1, 1], totalSecs: 462 },
+    { revision: 1, matchingIds: [101], totalSecs: 231 },
+  ]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const all = await library.browse('music', {})
+  const hits = await library.browse('music', {}, 'song')
+  assert.deepEqual(hits.tracks.map(t => t.id), [100, 50, 1])
+  assert.equal(hits.tracks[0], all.tracks[0])
+  await assert.rejects(library.browse('music', {}, 'duplicate'), /Duplicate library track/)
+  await assert.rejects(library.browse('music', {}, 'missing'), /Missing library track/)
+})
+
 test('query matches preserve canonical order and counts without replacing the complete source', async () => {
   const replies = [
     browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]),

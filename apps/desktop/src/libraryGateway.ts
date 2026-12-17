@@ -12,7 +12,30 @@ type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
   { tracks: BrowseRow[] } | { trackIds: number[] }
 )
 type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
-type SourceCache = { view: BrowseView; source: Source; revision: number; tracks: Map<number, Track> }
+type SourceCache = { view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+
+function positionOf(cache: SourceCache, id: number): number {
+  const index = cache.positions.get(id)
+  if (index === undefined) throw new Error('Missing library track')
+  return index
+}
+
+function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
+  const source = cache.view.tracks
+  // Small results need only their own positions. For broad queries a linear
+  // scan avoids sorting most of the source.
+  if (ids.length * 16 < source.length) {
+    const positions = ids.map(id => positionOf(cache, id)).sort((a, b) => a - b)
+    return positions.map((position, index) => {
+      if (positions[index - 1] === position) throw new Error('Duplicate library track')
+      return source[position]
+    })
+  }
+  const matches = new Set(ids)
+  const tracks = source.filter(track => matches.has(track.id))
+  if (tracks.length !== ids.length) throw new Error('Missing library track')
+  return tracks
+}
 
 function unpackTrack(row: BrowseRow): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
@@ -51,19 +74,13 @@ export function createLibraryGateway(invoke: Invoker) {
         if (offered?.revision !== view.revision) throw new Error('Unexpected library revision')
         if (view.matchingIds === null) return offered.view
         // Rust scans in insertion order. Keep the source's stable browse order.
-        const ids = new Set(view.matchingIds)
-        const tracks = offered.view.tracks.filter(track => ids.has(track.id))
-        if (tracks.length !== view.matchingIds.length) throw new Error('Missing library track')
+        const tracks = orderedMatches(offered, view.matchingIds)
         return { ...offered.view, tracks, counts: { ...offered.view.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
       }
       if ('trackIds' in view) {
         const { trackIds, revision, ...rest } = view
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
-        const tracks = trackIds.map(id => {
-          const track = offered.tracks.get(id)
-          if (!track) throw new Error('Missing library track')
-          return track
-        })
+        const tracks = trackIds.map(id => offered.view.tracks[positionOf(offered, id)])
         return { ...rest, tracks }
       }
       const { tracks: rows, revision, ...rest } = view
@@ -73,9 +90,9 @@ export function createLibraryGateway(invoke: Invoker) {
         cache = undefined
         if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
           && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
-          const byId = new Map<number, Track>()
-          for (const track of tracks) byId.set(track.id, track)
-          if (byId.size === tracks.length) cache = { view: result, source, revision, tracks: byId }
+          const positions = new Map<number, number>()
+          tracks.forEach((track, index) => positions.set(track.id, index))
+          if (positions.size === tracks.length) cache = { view: result, source, revision, positions }
         }
       }
       return result

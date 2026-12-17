@@ -98,8 +98,9 @@ the browse. No new commands or permissions are needed.
 
 Only an unfiltered, complete source can seed that index. When the revision
 matches and no facets are selected, Rust sends the matching IDs in storage
-order and the visible duration. The gateway filters the cached source in its
-original browse order, preserving its facets and global counts. A null ID
+order and the visible duration. The gateway sorts sparse hits by cached browse
+position and filters the source for broad hits. Both paths preserve the
+original order, facets and global counts. A null ID
 list means every track matches. An empty list means none match.
 
 The core event bus carries targeted, payload-free invalidations such as library,
