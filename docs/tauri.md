@@ -87,6 +87,15 @@ use fixed field order to avoid repeating property names. Only the library
 gateway unpacks them. Rust and TypeScript share the contract fixture in
 `apps/desktop/test/fixtures/browse-row.json`.
 
+The gateway indexes at most one complete source by track ID. Each request
+may offer the revision that supplied its index. Rust binds that revision to
+the source and the exact published library using a weak reference. A mismatch
+returns full rows, including after an edit or restore. On a match Rust can
+return just the ordered IDs alongside fresh facets, counts and album data.
+The gateway resolves them against the index offered by that request, even
+if another request finishes first. Unknown IDs or mismatched revisions fail
+the browse. No new commands or permissions are needed.
+
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,

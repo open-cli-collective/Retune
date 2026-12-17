@@ -8,7 +8,10 @@ type BrowseRow = [
   releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
   overridden: boolean, isLocal: boolean, rating: Track['rating'],
 ]
-type BrowseResponse = Omit<BrowseView, 'tracks'> & { tracks: BrowseRow[] | Track[] }
+type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
+  { tracks: BrowseRow[] } | { trackIds: number[] }
+)
+type SourceCache = { source: Source; revision: number; tracks: Map<number, Track> }
 
 function unpackTrack(row: BrowseRow): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
@@ -29,15 +32,41 @@ export const libraryEvents = {
 } as const
 
 export function createLibraryGateway(invoke: Invoker) {
+  let cache: SourceCache | undefined
+  let latest = 0
   return {
-    async browse(source: Source, sel: Selection, query?: string | null) {
-      const view = await invoke<BrowseResponse>('browse', {
+    async browse(source: Source, sel: Selection, query?: string | null): Promise<BrowseView> {
+      const request = ++latest
+      // Keep the exact map offered by this request, even across overlapping navigations.
+      const offered = cache?.source === source ? cache : undefined
+      const view = await invoke<BrowseResponse | BrowseView>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
+        ...(offered && { knownRevision: offered.revision }),
       })
-      if (!Array.isArray(view.tracks[0])) return view as BrowseView
-      return { ...view, tracks: (view.tracks as BrowseRow[]).map(unpackTrack) }
+      if (!('revision' in view)) return view
+      if ('trackIds' in view) {
+        const { trackIds, revision, ...rest } = view
+        if (offered?.revision !== revision) throw new Error('Unexpected library revision')
+        const tracks = trackIds.map(id => {
+          const track = offered.tracks.get(id)
+          if (!track) throw new Error('Missing library track')
+          return track
+        })
+        return { ...rest, tracks }
+      }
+      const { tracks: rows, revision, ...rest } = view
+      const tracks = rows.map(unpackTrack)
+      if (request === latest) {
+        cache = undefined
+        if (tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
+          const byId = new Map<number, Track>()
+          for (const track of tracks) byId.set(track.id, track)
+          if (byId.size === tracks.length) cache = { source, revision, tracks: byId }
+        }
+      }
+      return { ...rest, tracks }
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

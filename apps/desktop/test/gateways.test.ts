@@ -367,8 +367,54 @@ test('app gateway preserves shell command names and argument shapes', async () =
 
 const browseRow = JSON.parse(readFileSync(new URL('./fixtures/browse-row.json', import.meta.url), 'utf8'))
 
+function browseReply(revision: number, tracks = [browseRow], total = tracks.length) {
+  return { revision, tracks, facets: { cats: ['Rock'], arts: ['Björk'], albs: ['Debut'] },
+    counts: { tracks: tracks.length, totalSecs: 231 * tracks.length, perSource: { music: total, podcasts: 0, audiobooks: 0 } },
+    albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false }
+}
+
+test('only a complete source can supply cached tracks and edits retire its revision', async () => {
+  const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
+  const requests: unknown[] = []
+  const replies = [
+    browseReply(1, [browseRow], 2),
+    browseReply(1, [browseRow, second]),
+    { revision: 1, trackIds: [45, 42] },
+    browseReply(2, [[42, 'file:///changed', ...browseRow.slice(2)]]),
+    { revision: 2, trackIds: [42] },
+    browseReply(3, []),
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    requests.push(args?.knownRevision)
+    return replies.shift() as T
+  })
+  await library.browse('music', {}, 'one')
+  const all = await library.browse('music', {})
+  const selected = await library.browse('music', { cat: ['Rock'] })
+  assert.deepEqual(selected.tracks.map(t => t.id), [45, 42])
+  assert.equal(selected.tracks[1], all.tracks[0])
+  await library.browse('music', {})
+  assert.equal((await library.browse('music', { cat: ['Rock'] })).tracks[0].uri, 'file:///changed')
+  await library.browse('podcasts', {})
+  assert.deepEqual(requests, [undefined, undefined, 1, 1, 2, undefined])
+})
+
+test('overlapping browse responses use their own snapshot and reject unknown IDs', async () => {
+  let resolve!: (value: unknown) => void
+  const held = new Promise<unknown>(done => { resolve = done })
+  const replies = [browseReply(1), held, browseReply(2), { revision: 2, trackIds: [99] }, { revision: 1, trackIds: [42] }]
+  const library = createLibraryGateway(async <T>() => await replies.shift() as T)
+  const first = await library.browse('music', {})
+  const pending = library.browse('music', { art: ['Björk'] })
+  await library.browse('music', {})
+  resolve({ revision: 1, trackIds: [42] })
+  assert.equal((await pending).tracks[0], first.tracks[0])
+  await assert.rejects(library.browse('music', {}), /Missing library track/)
+  await assert.rejects(library.browse('music', {}), /Unexpected library revision/)
+})
+
 test('library gateway restores every field from the native browse row', async () => {
-  const library = createLibraryGateway(async <T>() => ({ tracks: [browseRow] }) as T)
+  const library = createLibraryGateway(async <T>() => browseReply(1) as T)
   const view = await library.browse('music', {})
   assert.deepEqual(view.tracks, [{
     id: 42, uri: 'file:///M%C3%BAsica/song.flac', name: 'Song "A" 🎵', art: 'Björk', alb: 'Debut',

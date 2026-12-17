@@ -1153,6 +1153,7 @@ fn finish_startup(
     let lastfm_enabled = settings.lastfm_scrobbling;
     let lastfm_import_startup = Arc::clone(&lastfm_import);
     let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
+    app.manage(Mutex::new(library_commands::BrowseRevision::default()));
     app.manage(AppState {
         library: LibraryState::new_with_restore_state(
             library,

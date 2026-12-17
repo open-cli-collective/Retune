@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, Weak,
     },
 };
 
@@ -41,11 +41,41 @@ pub(super) struct SelectionDto {
     alb: Vec<String>,
 }
 
+// A weak reference distinguishes publications even if the allocator reuses
+// addresses. No old library contents are retained by the revision tracker.
+#[derive(Default)]
+pub(super) struct BrowseRevision {
+    library: Weak<Library>,
+    source: Option<SourceId>,
+    version: u64,
+}
+
+impl BrowseRevision {
+    fn version_for(&mut self, snapshot: &Arc<Library>, source: SourceId) -> u64 {
+        let current = Arc::downgrade(snapshot);
+        if self.source != Some(source) || !self.library.ptr_eq(&current) {
+            self.version += 1;
+            self.library = current;
+            self.source = Some(source);
+        }
+        self.version
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BrowseTracks<'a> {
+    Tracks(Vec<TrackView<'a>>),
+    TrackIds(Vec<u64>),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BrowseView<'a> {
     facets: FacetsView,
-    tracks: Vec<TrackView<'a>>,
+    revision: u64,
+    #[serde(flatten)]
+    tracks: BrowseTracks<'a>,
     album_rating: Option<u8>,
     album_rating_artist: Option<String>,
     album_rating_ambiguous: bool,
@@ -573,17 +603,22 @@ pub(super) async fn browse(
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
+    known_revision: Option<u64>,
 ) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        project_library(&state.library, |library| {
-            // Serialize while the immutable snapshot is alive, off the async runtime.
-            let view = browse_view(library, source, sel, query);
-            serde_json::to_string(&view)
-                .map(tauri::ipc::Response::new)
-                .map_err(|error| error.to_string())
-        })
+        let snapshot = state.library.read_snapshot();
+        let revision = app
+            .state::<Mutex<BrowseRevision>>()
+            .lock()
+            .expect("browse revision mutex poisoned")
+            .version_for(&snapshot, source);
+        let view = browse_view(&snapshot, source, sel, query, revision, known_revision);
+        // Serialize while the immutable snapshot is alive, off the async runtime.
+        serde_json::to_string(&view)
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -594,6 +629,8 @@ fn browse_view(
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
+    revision: u64,
+    known_revision: Option<u64>,
 ) -> BrowseView<'_> {
     let mut selection = Selection::default();
     selection.select_cat(sel.cat);
@@ -611,12 +648,19 @@ fn browse_view(
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, &selection, &selected_tracks);
     let counts = counts(library, &selected_tracks);
-    let tracks = selected_tracks
-        .into_iter()
-        .map(|track| TrackView::from_track(track, library.effective_rating(track)))
-        .collect();
+    let tracks = if known_revision == Some(revision) {
+        BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
+    } else {
+        BrowseTracks::Tracks(
+            selected_tracks
+                .into_iter()
+                .map(|track| TrackView::from_track(track, library.effective_rating(track)))
+                .collect(),
+        )
+    };
 
     BrowseView {
+        revision,
         facets: FacetsView {
             cats: facet_view.cats,
             arts: facet_view.arts,
@@ -906,6 +950,56 @@ mod tests {
     }
 
     #[test]
+    fn browse_revision_is_bound_to_one_source_and_publication() {
+        let mut versions = BrowseRevision::default();
+        let snapshot = Arc::new(fixture::library());
+        let revision = versions.version_for(&snapshot, SourceId::Music);
+        assert_eq!(revision, versions.version_for(&snapshot, SourceId::Music));
+        let podcasts = versions.version_for(&snapshot, SourceId::Podcasts);
+        assert_ne!(revision, podcasts);
+        let returned = versions.version_for(&snapshot, SourceId::Music);
+        assert_ne!(returned, revision);
+        let next = Arc::new(snapshot.as_ref().clone());
+        drop(snapshot);
+        assert_ne!(returned, versions.version_for(&next, SourceId::Music));
+    }
+
+    #[test]
+    fn browse_only_reuses_rows_for_an_exact_revision_match() {
+        let library = fixture::library();
+        let response = |known| {
+            let selection = SelectionDto {
+                cat: vec!["Rock".into()],
+                art: vec![],
+                alb: vec![],
+            };
+            serde_json::to_value(browse_view(
+                &library,
+                SourceId::Music,
+                selection,
+                None,
+                7,
+                known,
+            ))
+            .unwrap()
+        };
+        let full = response(None);
+        assert_eq!(full, response(Some(6)));
+        let ids = response(Some(7));
+        assert!(ids.get("tracks").is_none());
+        assert_eq!(ids["facets"], full["facets"]);
+        assert_eq!(ids["counts"], full["counts"]);
+        let expected: Vec<_> = full["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| &row[0])
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(ids["trackIds"], serde_json::json!(expected));
+    }
+
+    #[test]
     fn browse_row_matches_the_gateway_fixture() {
         let row = TrackView {
             id: 42,
@@ -1063,8 +1157,12 @@ mod tests {
                                 alb: vec![],
                             },
                             Some(query.into()),
+                            1,
+                            None,
                         );
-                        assert_eq!(result.tracks.len(), expected);
+                        assert!(
+                            matches!(&result.tracks, BrowseTracks::Tracks(rows) if rows.len() == expected)
+                        );
                         black_box(result);
                     });
                     if iteration > 0 {
