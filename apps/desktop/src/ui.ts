@@ -152,10 +152,12 @@ const sortValue = (track: SortableTrack, column: ColumnKey): string | number | n
   return track.releaseDate
 }
 
+const musicCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+
 export const compareMusicText = (left: string, right: string, ignoreLeadingThe: boolean) => {
   const key = (value: string) => ignoreLeadingThe ? value.replace(/^the\s+(?=\S)/i, '') : value
-  return key(left).localeCompare(key(right), undefined, { sensitivity: 'base' })
-    || left.localeCompare(right, undefined, { sensitivity: 'base' })
+  return musicCollator.compare(key(left), key(right))
+    || musicCollator.compare(left, right)
 }
 
 export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, selection: Selection) => {

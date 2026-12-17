@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-// Both lists have fixed CSS row heights; scroll offsets are unscaled by CSS zoom.
+// Windowed lists have fixed row heights; scroll offsets are unscaled by CSS zoom.
 export function useTrackWindow(count: number, rowHeight: number, focusedIndex: number) {
   const scroll = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })

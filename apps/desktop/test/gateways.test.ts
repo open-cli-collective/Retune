@@ -365,11 +365,201 @@ test('app gateway preserves shell command names and argument shapes', async () =
   ])
 })
 
+const browseRow = JSON.parse(readFileSync(new URL('./fixtures/browse-row.json', import.meta.url), 'utf8'))
+
+function browseReply(revision: number, tracks = [browseRow], total = tracks.length) {
+  return { revision, tracks, facets: { cats: ['Rock'], arts: ['Björk'], albs: ['Debut'] },
+    counts: { tracks: tracks.length, totalSecs: 231 * tracks.length, perSource: { music: total, podcasts: 0, audiobooks: 0 } },
+    albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false }
+}
+
+test('only a complete source can supply cached tracks and edits retire its revision', async () => {
+  const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
+  const requests: unknown[] = []
+  const replies = [
+    browseReply(1, [browseRow], 2),
+    browseReply(1, [browseRow, second]),
+    { revision: 1, trackIds: [45, 42] },
+    browseReply(2, [[42, 'file:///changed', ...browseRow.slice(2)]]),
+    { revision: 2, trackIds: [42] },
+    browseReply(3, []),
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    requests.push(args?.knownRevision)
+    return replies.shift() as T
+  })
+  await library.browse('music', {}, 'one')
+  const all = await library.browse('music', {})
+  const selected = await library.browse('music', { cat: ['Rock'] })
+  assert.deepEqual(selected.tracks.map(t => t.id), [45, 42])
+  assert.equal(selected.tracks[1], all.tracks[0])
+  await library.browse('music', {})
+  assert.equal((await library.browse('music', { cat: ['Rock'] })).tracks[0].uri, 'file:///changed')
+  await library.browse('podcasts', {})
+  assert.deepEqual(requests, [undefined, undefined, 1, 1, 2, undefined])
+})
+
+test('overlapping browse responses use their own snapshot and reject unknown IDs', async () => {
+  let resolve!: (value: unknown) => void
+  const held = new Promise<unknown>(done => { resolve = done })
+  const replies = [browseReply(1), held, browseReply(2), { revision: 2, trackIds: [99] }, { revision: 1, trackIds: [42] }]
+  const library = createLibraryGateway(async <T>() => await replies.shift() as T)
+  const first = await library.browse('music', {})
+  const pending = library.browse('music', { art: ['Björk'] })
+  await library.browse('music', {})
+  resolve({ revision: 1, trackIds: [42] })
+  assert.equal((await pending).tracks[0], first.tracks[0])
+  await assert.rejects(library.browse('music', {}), /Missing library track/)
+  await assert.rejects(library.browse('music', {}), /Unexpected library revision/)
+})
+
+test('playback patches update even hidden tracks without mutating older browse snapshots', async () => {
+  const requests: unknown[] = []
+  const rows = [browseRow, [43, ...browseRow.slice(1)]]
+  let finish!: (value: unknown) => void
+  const pending = new Promise(resolve => { finish = resolve })
+  const replies = [
+    { ...browseReply(1, rows), statsRevision: 5 },
+    pending,
+    { revision: 1, statsRevision: 7, matchingIds: [43], totalSecs: 231, playUpdates: [[42, 31, 701]] },
+    { revision: 1, statsRevision: 7, matchingIds: null },
+    { revision: 1, statsRevision: 8, trackIds: [42], playUpdates: [[42, 32, 702]] },
+    { revision: 1, statsRevision: 9, matchingIds: null, playUpdates: [[99, 1, 703]] },
+    { revision: 1, statsRevision: 9, matchingIds: null },
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    requests.push(args?.knownStats)
+    return await replies.shift() as T
+  })
+  const initial = await library.browse('music', {})
+  const old = library.browse('music', {})
+  const filtered = await library.browse('music', {}, 'hidden')
+  finish({ revision: 1, statsRevision: 6, matchingIds: null, playUpdates: [[42, 30, 700]] })
+  assert.equal((await old).tracks[0].playCount, 30)
+  assert.equal(filtered.tracks[0], initial.tracks[1])
+  const all = await library.browse('music', {})
+  assert.equal(all.tracks[0].playCount, 31)
+  assert.equal(all.tracks[0].lastPlayedAt, 701)
+  assert.equal(initial.tracks[0].playCount, browseRow[10])
+  const selected = await library.browse('music', { cat: ['Rock'] })
+  assert.equal(selected.tracks[0].playCount, 32)
+  assert.equal(all.tracks[0].playCount, 31)
+  await assert.rejects(library.browse('music', {}), /Missing library track/)
+  await assert.rejects(library.browse('music', {}), /Unexpected playback revision/)
+  assert.deepEqual(requests, [undefined, 5, 5, 7, 7, 8, 8])
+})
+
+test('hidden row edits and plays patch the same cached track before filtering', async () => {
+  const rows = [browseRow, [43, ...browseRow.slice(1)]]
+  const rating = { stars: 5, explicit: true }
+  const replies = [
+    browseReply(1, rows),
+    { revision: 1, statsRevision: 2, matchingIds: [43], totalSecs: 231, playUpdates: [[42, 20, 123]],
+      overlay: { tracks: [[42, true, rating]], overlayEdits: 3 } },
+    { revision: 1, statsRevision: 2, matchingIds: null },
+    { revision: 1, statsRevision: 3, matchingIds: null, playUpdates: [],
+      overlay: { tracks: [[42, false, null]], overlayEdits: 2 } },
+  ]
+  const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
+  const before = await gateway.browse('music', {})
+  const filtered = await gateway.browse('music', {}, 'hidden')
+  assert.equal(filtered.tracks[0], before.tracks[1])
+  assert.equal(filtered.counts.overlayEdits, 3)
+  const all = await gateway.browse('music', {})
+  assert.deepEqual(all.tracks[0], { ...before.tracks[0], enabled: true, rating, playCount: 20, lastPlayedAt: 123 })
+  const cleared = await gateway.browse('music', {})
+  assert.equal(cleared.tracks[0].rating, null)
+  assert.equal(cleared.tracks[0].enabled, false)
+  assert.equal(cleared.counts.overlayEdits, 2)
+  assert.equal(all.tracks[0].rating, rating)
+  assert.equal(before.tracks[0].enabled, false)
+  assert.deepEqual(before.tracks[0].rating, browseRow[18])
+})
+
+test('album updates refresh selected facets and inherited rows when returning to the source', async () => {
+  const all = browseReply(1)
+  const { tracks, ...facet } = all
+  const inherited = { stars: 3, explicit: false }
+  const replies = [
+    all,
+    { ...facet, trackIds: [42], albumRating: 3, statsRevision: 1, playUpdates: [],
+      overlay: { tracks: [[42, false, inherited]], overlayEdits: 2 } },
+    { revision: 1, statsRevision: 1, matchingIds: null },
+  ]
+  const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
+  await gateway.browse('music', {})
+  const selected = await gateway.browse('music', { alb: ['Debut'] })
+  assert.equal(selected.albumRating, 3)
+  assert.deepEqual(selected.tracks[0].rating, inherited)
+  const source = await gateway.browse('music', {})
+  assert.equal(source.albumRating, null)
+  assert.equal(source.tracks[0], selected.tracks[0])
+  assert.equal(source.counts.overlayEdits, 2)
+  assert.equal(tracks[0][18].stars, 4)
+})
+
+test('sparse matches resolve by source position and reject invalid IDs', async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => [100 - i, ...browseRow.slice(1)])
+  const replies = [
+    browseReply(1, rows),
+    { revision: 1, matchingIds: [1, 50, 100], totalSecs: 693 },
+    { revision: 1, matchingIds: [1, 1], totalSecs: 462 },
+    { revision: 1, matchingIds: [101], totalSecs: 231 },
+  ]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const all = await library.browse('music', {})
+  const hits = await library.browse('music', {}, 'song')
+  assert.deepEqual(hits.tracks.map(t => t.id), [100, 50, 1])
+  assert.equal(hits.tracks[0], all.tracks[0])
+  await assert.rejects(library.browse('music', {}, 'duplicate'), /Duplicate library track/)
+  await assert.rejects(library.browse('music', {}, 'missing'), /Missing library track/)
+})
+
+test('query matches preserve canonical order and counts without replacing the complete source', async () => {
+  const replies = [
+    browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]),
+    { revision: 1, matchingIds: [44, 42], totalSecs: 462 },
+    { revision: 1, matchingIds: [], totalSecs: 0 },
+    { revision: 1, matchingIds: null, totalSecs: 693 },
+    { revision: 1, matchingIds: [999], totalSecs: 10 },
+  ]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const all = await library.browse('music', {})
+  const hits = await library.browse('music', {}, 'a')
+  assert.deepEqual(hits.tracks.map(t => t.id), [42, 44])
+  assert.equal(hits.facets, all.facets)
+  assert.deepEqual(hits.counts, { ...all.counts, tracks: 2, totalSecs: 462 })
+  assert.deepEqual((await library.browse('music', {}, 'missing')).tracks, [])
+  assert.equal(await library.browse('music', {}), all)
+  await assert.rejects(library.browse('music', {}, 'broken'), /Missing library track/)
+})
+
+test('a filtered view covering every track cannot seed the source order', async () => {
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    assert.equal(args?.knownRevision, undefined)
+    return browseReply(1) as T
+  })
+  await library.browse('music', { art: ['Björk'] })
+  await library.browse('music', {}, 'a')
+  await library.browse('music', {})
+})
+
+test('library gateway restores every field from the native browse row', async () => {
+  const library = createLibraryGateway(async <T>() => browseReply(1) as T)
+  const view = await library.browse('music', {})
+  assert.deepEqual(view.tracks, [{
+    id: 42, uri: 'file:///M%C3%BAsica/song.flac', name: 'Song "A" 🎵', art: 'Björk', alb: 'Debut',
+    cat: 'Rock', discNo: 2, trackNo: 7, durationSecs: 231, enabled: false, playCount: 19,
+    lastPlayedAt: 1700000123, addedAt: 1600000000, releaseDate: '1993-07-05', kind: 'FLAC',
+    bitrateKbps: 940, overridden: true, isLocal: true, rating: { stars: 4, explicit: false },
+  }])
+})
+
 test('library gateway preserves command names and argument shapes', async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
-    return undefined as T
+    return (command === 'browse' ? { tracks: [] } : undefined) as T
   }
   const library = createLibraryGateway(invoke)
 

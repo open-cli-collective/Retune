@@ -226,7 +226,6 @@ function App() {
   const displayedTracks = useMemo(() => state.settings.sortColumn
     ? [...tracks].sort((left, right) => compareTracks(left, right, state.settings.sortColumn!, state.settings.sortDesc, state.settings.ignoreLeadingThe))
     : state.settings.ignoreLeadingThe ? [...tracks].sort((left, right) => compareBrowseTracks(left, right, state.sel)) : tracks, [state.settings.sortColumn, state.settings.sortDesc, state.settings.ignoreLeadingThe, state.sel, tracks])
-  const selectedTracks = displayedTracks.filter((track) => state.selectedTrackIds.has(track.id))
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
@@ -303,6 +302,7 @@ function App() {
   }
   const openInfo = (id?: number) => {
     cancelTrackInfoLoad(infoGeneration)
+    const selectedTracks = displayedTracks.filter((track) => state.selectedTrackIds.has(track.id))
     if (selectedTracks.length > 1) {
       dispatch({ type: 'info', info: { kind: 'multiple', tracks: selectedTracks } })
       return
@@ -953,11 +953,13 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
 }) {
   const [queryDraft, setQueryDraft] = useState(query)
   const queryTimer = useRef(0)
+  const lastQueryEdit = useRef(-Infinity)
   const previousQueryReset = useRef(queryReset)
   useEffect(() => {
     // Only navigation resets the edit buffer; an applied query may be an older edit.
     if (previousQueryReset.current === queryReset) return
     previousQueryReset.current = queryReset
+    lastQueryEdit.current = -Infinity
     window.clearTimeout(queryTimer.current)
     setQueryDraft(query)
   }, [query, queryReset])
@@ -1024,7 +1026,14 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
         const next = event.target.value
         setQueryDraft(next)
         window.clearTimeout(queryTimer.current)
-        queryTimer.current = window.setTimeout(() => onQuery(next), 80)
+        // Coalesce rapid edits and broad first-letter searches before crossing IPC.
+        const now = performance.now()
+        const rapidEdit = now - lastQueryEdit.current < 80
+        lastQueryEdit.current = now
+        const coalesce = scope === 'spotify' || next.trim().length === 1 || rapidEdit
+        const refining = query.trim().length > 0 && next.startsWith(query) && next.length > query.length
+        const delay = coalesce ? 80 : refining ? 0 : 20
+        queryTimer.current = window.setTimeout(() => onQuery(next), delay)
       }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
       <div className="search-scope">
         <div className="scope-pills" aria-label="Search scope">

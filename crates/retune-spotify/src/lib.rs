@@ -22,6 +22,11 @@ pub enum Error {
     TokenRequestTimeout,
     #[error("Spotify authorization was denied: {0}")]
     AccessDenied(String),
+    #[error("Spotify HTTP client initialization failed: {source}")]
+    ClientInitialization {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("HTTP transport error: {0}")]
     Transport(String),
     #[error("HTTP transport error: {source}")]

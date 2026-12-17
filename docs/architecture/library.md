@@ -42,6 +42,20 @@ rows plus the focused row mount in the DOM. Playlist identity remains the
 upstream entry index, including duplicate URIs. Keyboard reveal and pointer
 insertion operate on the complete order, independently of mounted row indices.
 
+Genre, artist and album columns use the same windowing hook. They retain the
+selection anchor, first and last buttons, and last focused button with its
+neighbors for prefix jumps and keyboard traversal. Range selection and
+playback still use the complete ordered values. Text sorting shares a
+locale-aware collator, including the original-label tie-break when ignoring
+a leading "The".
+
+The library search and import queue filter keep their drafts local and apply
+the latest edit after 20 ms of quiet. Library searches wait 80 ms for a single
+character or edits less than 80 ms apart. Browse allows one active
+request and one replaceable pending request. Spotify search has separate
+timers. The importer reuses normalized text by queue item identity within a
+window. Edits must replace changed items so the search text stays current.
+
 ## Track removal and merge decisions
 
 `Library` owns persistent local removal and merge decisions. Removing tracks
@@ -364,6 +378,14 @@ albums, both, or neither.
 The search field owns its immediate edit buffer and coalesces updates to the
 applied query. Delayed query echoes never replace newer text or cancel its
 pending update. Only an explicit navigation reset clears the edit buffer.
+
+Read-only browse, playlist and metadata projections take a shared reference
+to one immutable library revision under the mutex, then release the mutex
+before projecting. A writer prepares a separate candidate and publishes a new
+revision at the existing persistence or recovery boundary. Readers already in
+flight retain their original revision. Search filters the source and facet
+intersection before computing stable sort keys. The query never narrows the
+facet columns.
 
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are

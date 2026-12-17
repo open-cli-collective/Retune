@@ -58,6 +58,8 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
   </div>
 }
 
+const facetRowHeight = 17
+
 function FacetColumn({ facet, title, values, selected, anchor, onActivate, onSelect, onPlay, onPrefix, onContextMenu }: {
   facet: keyof Selection
   title: string
@@ -70,6 +72,17 @@ function FacetColumn({ facet, title, values, selected, anchor, onActivate, onSel
   onPrefix: (event: React.KeyboardEvent) => boolean
   onContextMenu: (event: React.MouseEvent, value?: string) => void
 }) {
+  const [focused, setFocused] = useState<number | null>(null)
+  // Prefix and arrow navigation scroll the anchor into view on the next frame.
+  const anchorIndex = anchor === undefined ? 0 : values.indexOf(anchor) + 1
+  const { scroll, readViewport, indices } = useTrackWindow(values.length + 1, facetRowHeight, anchorIndex)
+  // Keep both Tab entry points and the focused button's neighbours in DOM order.
+  const rows = new Set([0, values.length, ...indices])
+  if (focused !== null && focused <= values.length) {
+    rows.add(focused)
+    if (focused > 0) rows.add(focused - 1)
+    if (focused < values.length) rows.add(focused + 1)
+  }
   const select = (value: string, event: React.MouseEvent) => {
     if (event.shiftKey) {
       const start = Math.max(0, values.indexOf(anchor ?? values[0]))
@@ -83,13 +96,22 @@ function FacetColumn({ facet, title, values, selected, anchor, onActivate, onSel
   }
   return <div className="facet-column" data-facet={facet} onMouseDown={onActivate} onContextMenu={onContextMenu}>
     <div className="column-header">{title}</div>
-    <div className="facet-list">
-      <button data-row-index={0} className={!selected?.length ? 'active' : ''} onClick={() => onSelect([], undefined)} onDoubleClick={() => onPlay([], undefined)} onKeyDown={onPrefix}>All ({values.length} {title}s)</button>
-      {values.map((value, index) => {
-        const label = facetLabel(title, value)
-        const meta = label !== value
-        return <button key={value} data-row-index={index + 1} className={`${selected?.includes(value) ? 'active' : ''} ${meta ? 'meta' : ''}`} onClick={(event) => select(value, event)} onDoubleClick={() => onPlay([value], value)} onKeyDown={onPrefix} onContextMenu={(event) => { event.currentTarget.focus(); onContextMenu(event, value) }} title={meta ? 'Tracks without genre metadata' : value}>{label}</button>
-      })}
+    <div className="facet-list" ref={scroll} onScroll={readViewport}>
+      <div style={{ position: 'relative', height: (values.length + 1) * facetRowHeight }}>
+        {[...rows].sort((a, b) => a - b).map((index) => {
+          const props = {
+            'data-row-index': index,
+            style: { top: index * facetRowHeight, height: facetRowHeight },
+            onFocus: () => setFocused(index),
+            onKeyDown: onPrefix,
+          }
+          if (index === 0) return <button key="all" {...props} className={!selected?.length ? 'active' : ''} onClick={() => onSelect([], undefined)} onDoubleClick={() => onPlay([], undefined)}>All ({values.length} {title}s)</button>
+          const value = values[index - 1]
+          const label = facetLabel(title, value)
+          const meta = label !== value
+          return <button key={`value:${value}`} {...props} className={`${selected?.includes(value) ? 'active' : ''} ${meta ? 'meta' : ''} ${index % 2 ? 'alternate' : ''}`} onClick={(event) => select(value, event)} onDoubleClick={() => onPlay([value], value)} onContextMenu={(event) => { event.currentTarget.focus(); onContextMenu(event, value) }} title={meta ? 'Tracks without genre metadata' : value}>{label}</button>
+        })}
+      </div>
     </div>
   </div>
 }
@@ -160,10 +182,11 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
   const [menu, setMenu] = useState<{ x: number; y: number; trackId?: number }>()
   const [focusedTrackId, setFocusedTrackId] = useState<number>()
   const rowHeight = 18
-  const rovingTrackId = tracks.some((track) => track.id === focusedTrackId)
-    ? focusedTrackId
-    : tracks.find((track) => selectedIds.has(track.id))?.id ?? tracks[0]?.id
-  const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(tracks.length, rowHeight, tracks.findIndex(track => track.id === rovingTrackId))
+  let rovingIndex = focusedTrackId === undefined ? -1 : tracks.findIndex(track => track.id === focusedTrackId)
+  if (rovingIndex < 0 && selectedIds.size) rovingIndex = tracks.findIndex(track => selectedIds.has(track.id))
+  if (rovingIndex < 0 && tracks.length) rovingIndex = 0
+  const rovingTrackId = tracks[rovingIndex]?.id
+  const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(tracks.length, rowHeight, rovingIndex)
   const revealSelection = useEffectEvent((id: number) => {
     const index = tracks.findIndex((track) => track.id === id)
     if (index >= 0) { reveal(index); setFocusedTrackId(id) }

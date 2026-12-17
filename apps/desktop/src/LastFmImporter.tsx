@@ -1041,7 +1041,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
     const next = event.currentTarget.value
     setDraft(next)
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => onValue(next), 100)
+    timer.current = window.setTimeout(() => onValue(next), 20)
   }} onBlur={() => commit(draft)} onKeyDown={(event) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       event.preventDefault()
@@ -1099,7 +1099,9 @@ export default function LastFmImporter() {
   const activeQueue = useMemo(() => activeImportQueue(orderedQueue, ignoringBatches), [orderedQueue, ignoringBatches])
   const archiveQueue = useMemo(() => archivedImportQueue(orderedQueue), [orderedQueue])
   const visibleQueue = queueView === 'archives' ? archiveQueue : activeQueue
-  const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter), [visibleQueue, queueFilter])
+  // Queue edits replace the affected item, so unchanged rows can reuse their search text.
+  const [searchText] = useState(() => new WeakMap<ImportQueueItem, string>())
+  const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter, searchText), [visibleQueue, queueFilter, searchText])
   const selectableFilteredQueue = queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : []
   const selectAllBatches = useRef<HTMLInputElement>(null)
   const selectedBatchIds = activeQueue.filter((item) => item.status !== 'failed' && selectedBatchPages.has(item.page)).map((item) => item.page)

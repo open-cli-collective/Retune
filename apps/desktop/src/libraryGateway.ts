@@ -1,5 +1,71 @@
 import { tauriInvoker, type Invoker } from './ipc.ts'
-import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
+import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
+
+type BrowseRow = [
+  id: number, uri: string, name: string, art: string, alb: string, cat: string,
+  discNo: number | null, trackNo: number | null, durationSecs: number, enabled: boolean,
+  playCount: number, lastPlayedAt: number | null, addedAt: number | null,
+  releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
+  overridden: boolean, isLocal: boolean, rating: Track['rating'],
+]
+type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
+  { tracks: BrowseRow[] } | { trackIds: number[] }
+)
+type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
+type RowUpdates = {
+  overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
+  statsRevision?: number
+  playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
+}
+type SourceCache = { statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+
+function positionOf(cache: SourceCache, id: number): number {
+  const index = cache.positions.get(id)
+  if (index === undefined) throw new Error('Missing library track')
+  return index
+}
+
+function applyUpdates(cache: SourceCache, { statsRevision = 0, playUpdates, overlay }: RowUpdates): SourceCache {
+  if (statsRevision === cache.statsRevision && !playUpdates && !overlay) return cache
+  if (statsRevision <= cache.statsRevision || !playUpdates) throw new Error('Unexpected playback revision')
+  // Keep previous renders and any other in-flight browse on their original snapshot.
+  if (!playUpdates.length && !overlay) return { ...cache, statsRevision }
+  const tracks = cache.view.tracks.slice()
+  for (const [id, playCount, lastPlayedAt] of playUpdates) {
+    const index = positionOf(cache, id)
+    tracks[index] = { ...tracks[index], playCount, lastPlayedAt }
+  }
+  for (const [id, enabled, rating] of overlay?.tracks ?? []) {
+    const index = positionOf(cache, id)
+    tracks[index] = { ...tracks[index], enabled, rating }
+  }
+  const counts = overlay ? { ...cache.view.counts, overlayEdits: overlay.overlayEdits } : cache.view.counts
+  return { ...cache, statsRevision, view: { ...cache.view, tracks, counts } }
+}
+
+function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
+  const source = cache.view.tracks
+  // Small results need only their own positions. For broad queries a linear
+  // scan avoids sorting most of the source.
+  if (ids.length * 16 < source.length) {
+    const positions = ids.map(id => positionOf(cache, id)).sort((a, b) => a - b)
+    return positions.map((position, index) => {
+      if (positions[index - 1] === position) throw new Error('Duplicate library track')
+      return source[position]
+    })
+  }
+  const matches = new Set(ids)
+  const tracks = source.filter(track => matches.has(track.id))
+  if (tracks.length !== ids.length) throw new Error('Missing library track')
+  return tracks
+}
+
+function unpackTrack(row: BrowseRow): Track {
+  const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+    lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating] = row
+  return { id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+    lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating }
+}
 
 type TrackEdit = Partial<Pick<TrackInfo, 'name' | 'art' | 'alb' | 'cat'>> & {
   ratingChange?: { stars: number | null }
@@ -13,13 +79,52 @@ export const libraryEvents = {
 } as const
 
 export function createLibraryGateway(invoke: Invoker) {
+  let cache: SourceCache | undefined
+  let latest = 0
   return {
-    browse(source: Source, sel: Selection, query?: string | null) {
-      return invoke<BrowseView>('browse', {
+    async browse(source: Source, sel: Selection, query?: string | null): Promise<BrowseView> {
+      const request = ++latest
+      // Keep the exact map offered by this request, even across overlapping navigations.
+      const offered = cache?.source === source ? cache : undefined
+      const response = await invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
+        ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
+      if (!('revision' in response)) return response
+      const { revision, statsRevision = 0, playUpdates, overlay, ...view } = response
+      if (!('tracks' in view)) {
+        if (offered?.revision !== revision) throw new Error('Unexpected library revision')
+        const updated = applyUpdates(offered, { statsRevision, playUpdates, overlay })
+        let result: BrowseView
+        if ('matchingIds' in view) {
+          result = updated.view
+          if (view.matchingIds !== null) {
+            const tracks = orderedMatches(updated, view.matchingIds)
+            result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
+          }
+        } else {
+          const { trackIds, ...rest } = view
+          const tracks = trackIds.map(id => updated.view.tracks[positionOf(updated, id)])
+          result = { ...rest, tracks }
+        }
+        if (request === latest) cache = updated
+        return result
+      }
+      const { tracks: rows, ...rest } = view
+      const tracks = rows.map(unpackTrack)
+      const result = { ...rest, tracks }
+      if (request === latest) {
+        cache = undefined
+        if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
+          && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
+          const positions = new Map<number, number>()
+          tracks.forEach((track, index) => positions.set(track.id, index))
+          if (positions.size === tracks.length) cache = { view: result, source, revision, statsRevision, positions }
+        }
+      }
+      return result
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

@@ -1153,12 +1153,13 @@ fn finish_startup(
     let lastfm_enabled = settings.lastfm_scrobbling;
     let lastfm_import_startup = Arc::clone(&lastfm_import);
     let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
+    let library =
+        LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
+    app.manage(Mutex::new(library_commands::BrowseRevision::startup(
+        &library,
+    )));
     app.manage(AppState {
-        library: LibraryState::new_with_restore_state(
-            library,
-            store,
-            Arc::clone(&restore_mutations),
-        ),
+        library,
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
             spotify_library_store,
@@ -1245,8 +1246,12 @@ fn finish_startup(
     tauri::async_runtime::spawn(async move {
         let event_app = backfill_app.clone();
         match tauri::async_runtime::spawn_blocking(move || {
-            backfill_app
-                .state::<AppState>()
+            let state = backfill_app.state::<AppState>();
+            // Avoid cloning the entire library just to discover there is no work.
+            if !localfiles::needs_backfill(&state.library.read_snapshot()) {
+                return Ok(false);
+            }
+            state
                 .library
                 .mutate(|library| Ok(localfiles::backfill_metadata(library)))
         })
@@ -1391,6 +1396,10 @@ fn finish_startup(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // Retune installs its own menu as soon as settings are available. Avoid
+    // making AppKit initialize a temporary Edit menu during window creation.
+    #[cfg(target_os = "macos")]
+    let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(window) = app.get_webview_window("main") {
@@ -1584,6 +1593,31 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
+    #[cfg(target_os = "macos")]
+    {
+        // Keep Quit available if recovery is slow or startup fails before
+        // install_file_menu. Check on the main thread to avoid replacing it.
+        let handle = app.handle().clone();
+        let ready = startup_ready.clone();
+        tauri::async_runtime::spawn(async move {
+            if matches!(
+                tokio::time::timeout(Duration::from_secs(1), await_startup(ready)).await,
+                Ok(Ok(()))
+            ) {
+                return;
+            }
+            let main = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if main.menu().is_none() {
+                    if let Err(error) =
+                        tauri::menu::Menu::default(&main).and_then(|menu| main.set_menu(menu))
+                    {
+                        log::warn!("Could not install fallback menu: {error}");
+                    }
+                }
+            });
+        });
+    }
     let mut ready = false;
     app.run(move |app, event| match event {
         tauri::RunEvent::Ready => ready = true,
@@ -2101,7 +2135,7 @@ mod tests {
             "Album",
         ));
         library.merge_history_absolute("spotify:track:track", Some(3), None, None);
-        let library = Mutex::new(library);
+        let library = Mutex::new(library_state::PublishedLibrary::new(library));
         let store = RecordingOverlayStore::default();
         let write_gate = Mutex::new(());
         let transaction = LibraryTransactionState::default();
@@ -2129,12 +2163,12 @@ mod tests {
         .unwrap());
 
         let current = library.lock().unwrap();
-        let track = current.get(id).unwrap();
+        let track = current.snapshot.get(id).unwrap();
         assert_eq!(track.play_count, 4);
         assert_eq!(track.last_played_at, Some(123));
         let saves = store.0.lock().unwrap();
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0], *current);
+        assert_eq!(saves[0], *current.snapshot);
     }
 
     #[test]

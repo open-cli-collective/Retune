@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::{Error, Result};
@@ -73,17 +73,31 @@ pub trait Transport: Send + Sync {
 }
 
 #[derive(Clone)]
-pub struct HttpTransport(reqwest::Client);
+pub struct HttpTransport(Arc<tokio::sync::OnceCell<reqwest::Client>>);
 
 impl HttpTransport {
     pub fn new() -> Self {
-        Self(
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("reqwest client"),
-        )
+        Self(Arc::new(tokio::sync::OnceCell::new()))
+    }
+
+    async fn client(&self) -> Result<&reqwest::Client> {
+        self.0
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(|| {
+                    reqwest::Client::builder()
+                        .connect_timeout(Duration::from_secs(10))
+                        .timeout(Duration::from_secs(30))
+                        .build()
+                })
+                .await
+                .map_err(|source| Error::ClientInitialization {
+                    source: Box::new(source),
+                })?
+                .map_err(|source| Error::ClientInitialization {
+                    source: Box::new(source),
+                })
+            })
+            .await
     }
 }
 
@@ -107,7 +121,7 @@ impl Transport for HttpTransport {
             } else {
                 API_RESPONSE_BODY_LIMIT
             };
-            let mut builder = self.0.request(method, request.url);
+            let mut builder = self.client().await?.request(method, request.url);
             for (name, value) in request.headers {
                 builder = builder.header(name, value);
             }
@@ -283,6 +297,15 @@ mod tests {
 
         assert_eq!(TOKEN_RESPONSE_BODY_LIMIT, 64 * 1024);
         assert_eq!(API_RESPONSE_BODY_LIMIT, 8 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn cloned_transports_share_one_lazy_http_client() {
+        let transport = HttpTransport::new();
+        let other = transport.clone();
+        assert!(!transport.0.initialized());
+        let (a, b) = tokio::join!(transport.client(), other.client());
+        assert!(std::ptr::eq(a.unwrap(), b.unwrap()));
     }
 
     #[tokio::test]

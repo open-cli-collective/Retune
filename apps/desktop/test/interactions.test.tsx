@@ -2737,8 +2737,16 @@ describe('type-ahead behavior', () => {
     }
     const view = await render(<StrictMode><SearchHarness /></StrictMode>)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
+    if (surface === 'main') {
+      await typeInput(input, prefix[0])
+      await act(async () => { vi.advanceTimersByTime(50) })
+      await typeInput(input, prefix.slice(0, -1))
+      await act(async () => { vi.advanceTimersByTime(50) })
+    }
     await typeInput(input, prefix)
-    await act(async () => { vi.advanceTimersByTime(100) })
+    await act(async () => { vi.advanceTimersByTime(10) })
+    expect(commits).toEqual([])
+    await act(async () => { vi.advanceTimersByTime(surface === 'main' ? 70 : 10) })
     expect(commits).toEqual([prefix])
     const newer = `${prefix}x`
     await typeInput(input, newer)
@@ -2746,8 +2754,57 @@ describe('type-ahead behavior', () => {
     await act(async () => acknowledge(prefix))
     expect(input.value).toBe(newer)
     expect(input.selectionStart).toBe(2)
-    await act(async () => { vi.advanceTimersByTime(100) })
+    await act(async () => { vi.advanceTimersByTime(20) })
     expect(commits).toEqual([prefix, newer])
+  })
+
+  it.each(['library', 'spotify'] as const)('only expedites settled library refinements in %s', async scope => {
+    vi.useFakeTimers()
+    const commits: string[] = []
+    const view = await render(<TransportBar
+      playing={null} query="eag" queryReset={0} scope={scope} volume={50} searchRef={createRef<HTMLInputElement>()}
+      onQuery={value => commits.push(value)} onScope={() => {}} onPlay={() => {}} onPrev={() => {}} onNext={() => {}} onVolume={() => {}} onSeek={() => {}} onOrigin={() => {}} onArtwork={() => {}}
+    />)
+    const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInput(input, 'eagl')
+    await act(async () => { vi.advanceTimersByTime(1) })
+    const immediate = scope === 'library' ? ['eagl'] : []
+    expect(commits).toEqual(immediate)
+    await typeInput(input, 'eagle')
+    await act(async () => { vi.advanceTimersByTime(79) })
+    expect(commits).toEqual(immediate)
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(commits).toEqual([...immediate, 'eagle'])
+  })
+
+  it('keeps offscreen artist prefix matches, Tab neighbours and range selection in the full order', async () => {
+    const arts = Array.from({ length: 5000 }, (_, index) => index === 4000 ? 'Zebra' : `Artist ${index}`)
+    const browse: BrowseView = {
+      facets: { cats: ['Rock'], arts, albs: ['Album'] }, tracks: [track(1, 'Song')],
+      albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+      counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
+    }
+    invokeMock.mockImplementation(async command => {
+      if (command === 'browse') return browse
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'playlists_list') return []
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      return null
+    })
+    const view = await render(<App />)
+    const artists = view.querySelector<HTMLElement>('[data-facet="art"]')!
+    const row = (index: number) => artists.querySelector<HTMLButtonElement>(`[data-row-index="${index}"]`)
+    expect(row(4001)).toBeNull()
+    await act(async () => { row(0)!.focus(); key(row(0)!, 'z') })
+    await waitFor(() => expect(document.activeElement).toBe(row(4001)))
+    expect(row(4000)?.textContent).toBe('Artist 3999')
+    expect(row(4002)?.textContent).toBe('Artist 4001')
+    expect(artists.querySelectorAll('button').length).toBeLessThan(100)
+    await act(async () => { row(5000)!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
+    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({ sel: { cat: [], art: arts.slice(4000), alb: [] } }))
   })
 
   it('coalesces local queries behind one active browse, retains compatible rows, and skips Spotify typing', async () => {

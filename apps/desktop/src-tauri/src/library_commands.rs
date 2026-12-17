@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -27,11 +27,11 @@ pub(super) fn project_library<T>(
     library: &crate::library_state::LibraryState,
     project: impl FnOnce(&Library) -> T,
 ) -> T {
-    let snapshot = library.snapshot();
+    let snapshot = library.read_snapshot();
     project(&snapshot)
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct SelectionDto {
     #[serde(default)]
     cat: Vec<String>,
@@ -41,11 +41,123 @@ pub(super) struct SelectionDto {
     alb: Vec<String>,
 }
 
+#[derive(Default)]
+pub(super) struct BrowseRevision {
+    metadata: u64,
+    source: Option<SourceId>,
+    version: u64,
+    searches: Vec<SearchCandidates>,
+    initial: Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>,
+}
+
+struct SearchCandidates {
+    query: String,
+    positions: Arc<Vec<usize>>,
+}
+
+impl BrowseRevision {
+    // Reserve the initial music revision before exposing the state to commands.
+    // The first browse consumes the worker, even if it needs a different view.
+    pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
+        let mut revisions = Self::default();
+        let snapshot = library.browse_snapshot(None);
+        let revision = revisions.version_for(snapshot.metadata, SourceId::Music);
+        revisions.initial = Some(tauri::async_runtime::spawn_blocking(move || {
+            let view = browse_view(
+                &snapshot.library,
+                SourceId::Music,
+                SelectionDto::default(),
+                None,
+                revision,
+                None,
+            );
+            serde_json::to_string(&BrowseReply {
+                view,
+                stats_revision: snapshot.stats,
+                play_updates: None,
+                overlay: None,
+            })
+        }));
+        revisions
+    }
+
+    fn take_initial(
+        &mut self,
+        snapshot: &crate::library_state::BrowseSnapshot,
+        source: SourceId,
+        sel: &SelectionDto,
+        query: Option<&str>,
+    ) -> Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>> {
+        let initial = self.initial.take()?;
+        (source == SourceId::Music
+            && snapshot.metadata == self.metadata
+            && snapshot.stats == 0
+            && sel.cat.is_empty()
+            && sel.art.is_empty()
+            && sel.alb.is_empty()
+            && query.unwrap_or_default().is_empty())
+        .then_some(initial)
+    }
+
+    fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
+        if self.source != Some(source) || self.metadata != metadata {
+            self.searches.clear();
+            self.version += 1;
+            self.metadata = metadata;
+            self.source = Some(source);
+        }
+        self.version
+    }
+
+    fn candidates(&self, revision: u64, query: &str) -> Option<Arc<Vec<usize>>> {
+        if self.version != revision {
+            return None;
+        }
+        // Every hit must contain every substring of the normalized query.
+        self.searches
+            .iter()
+            .filter(|entry| query.contains(&entry.query))
+            .min_by_key(|entry| entry.positions.len())
+            .map(|entry| Arc::clone(&entry.positions))
+    }
+
+    fn remember(&mut self, revision: u64, query: String, positions: Vec<usize>, limit: usize) {
+        if self.version != revision {
+            return;
+        }
+        // Bound both retained search text and total track positions. Entries are
+        // newest first so backspacing can reuse a recent, broader result.
+        self.searches.retain(|entry| entry.query != query);
+        self.searches.insert(
+            0,
+            SearchCandidates {
+                query,
+                positions: Arc::new(positions),
+            },
+        );
+        self.searches.truncate(8);
+        let mut retained = 0;
+        self.searches.retain(|entry| {
+            retained += entry.positions.len();
+            retained <= limit
+        });
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct BrowseView {
+enum BrowseTracks<'a> {
+    Tracks(Vec<TrackView<'a>>),
+    TrackIds(Vec<u64>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowseView<'a> {
     facets: FacetsView,
-    tracks: Vec<TrackView>,
+    revision: u64,
+    #[serde(flatten)]
+    tracks: BrowseTracks<'a>,
     album_rating: Option<u8>,
     album_rating_artist: Option<String>,
     album_rating_ambiguous: bool,
@@ -67,15 +179,13 @@ pub(super) struct MetadataValues {
     cats: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TrackView {
+struct TrackView<'a> {
     id: u64,
-    uri: String,
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
+    uri: &'a str,
+    name: &'a str,
+    art: &'a str,
+    alb: &'a str,
+    cat: &'a str,
     disc_no: Option<u32>,
     track_no: Option<u32>,
     duration_secs: u64,
@@ -83,23 +193,23 @@ struct TrackView {
     play_count: u32,
     last_played_at: Option<u64>,
     added_at: Option<u64>,
-    release_date: Option<String>,
-    kind: Option<String>,
+    release_date: Option<&'a str>,
+    kind: Option<&'a str>,
     bitrate_kbps: Option<u32>,
     overridden: bool,
     is_local: bool,
     rating: Option<RatingView>,
 }
 
-impl TrackView {
-    fn from_track(track: &TrackRecord, rating: Option<EffectiveRating>) -> Self {
+impl<'a> TrackView<'a> {
+    fn from_track(track: &'a TrackRecord, rating: Option<EffectiveRating>) -> Self {
         Self {
             id: track.id.0,
-            uri: track.uri.clone(),
-            name: track.name.clone(),
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            cat: track.cat.clone(),
+            uri: &track.uri,
+            name: &track.name,
+            art: &track.art,
+            alb: &track.alb,
+            cat: &track.cat,
             disc_no: track.disc_no,
             track_no: track.track_no,
             duration_secs: track.duration.as_secs(),
@@ -107,8 +217,8 @@ impl TrackView {
             play_count: track.play_count,
             last_played_at: track.last_played_at,
             added_at: track.added_at,
-            release_date: track.release_date.clone(),
-            kind: track.kind.clone(),
+            release_date: track.release_date.as_deref(),
+            kind: track.kind.as_deref(),
             bitrate_kbps: track.bitrate_kbps,
             overridden: track
                 .orig_cat
@@ -117,6 +227,34 @@ impl TrackView {
             is_local: track.uri.starts_with("file:"),
             rating: rating.map(rating_view),
         }
+    }
+}
+
+// The gateway restores named fields. Keep this order in sync with BrowseRow.
+impl Serialize for TrackView<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut row = serializer.serialize_tuple(19)?;
+        row.serialize_element(&self.id)?;
+        row.serialize_element(&self.uri)?;
+        row.serialize_element(&self.name)?;
+        row.serialize_element(&self.art)?;
+        row.serialize_element(&self.alb)?;
+        row.serialize_element(&self.cat)?;
+        row.serialize_element(&self.disc_no)?;
+        row.serialize_element(&self.track_no)?;
+        row.serialize_element(&self.duration_secs)?;
+        row.serialize_element(&self.enabled)?;
+        row.serialize_element(&self.play_count)?;
+        row.serialize_element(&self.last_played_at)?;
+        row.serialize_element(&self.added_at)?;
+        row.serialize_element(&self.release_date)?;
+        row.serialize_element(&self.kind)?;
+        row.serialize_element(&self.bitrate_kbps)?;
+        row.serialize_element(&self.overridden)?;
+        row.serialize_element(&self.is_local)?;
+        row.serialize_element(&self.rating)?;
+        row.end()
     }
 }
 
@@ -345,8 +483,7 @@ fn album_rating_view(
 }
 
 fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
-    let mut albums = BTreeSet::new();
-    let mut overlay_edits = 0;
+    let mut overlay_edits = library.active_album_rating_count();
     let mut per_source = PerSourceView {
         music: 0,
         podcasts: 0,
@@ -358,7 +495,6 @@ fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
             SourceId::Podcasts => per_source.podcasts += 1,
             SourceId::Audiobooks => per_source.audiobooks += 1,
         }
-        albums.insert(AlbumKey::of(track));
         overlay_edits += usize::from(track.rating.is_some())
             + usize::from(!track.enabled)
             + usize::from(
@@ -368,10 +504,6 @@ fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
                     .is_some_and(|original| original != &track.cat),
             );
     }
-    overlay_edits += albums
-        .iter()
-        .filter(|album| library.album_rating(album).is_some())
-        .count();
 
     CountsView {
         tracks: visible.len(),
@@ -547,22 +679,231 @@ fn format_import_failures(summary: &localfiles::ImportSummary) -> Option<String>
     ))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueryMatches {
+    revision: u64,
+    // None means the complete cached source still matches.
+    matching_ids: Option<Vec<u64>>,
+    total_secs: u64,
+}
+
+fn matches_query(track: &TrackRecord, query: &str) -> bool {
+    query.is_empty()
+        || [&track.name, &track.art, &track.alb, &track.cat]
+            .iter()
+            .any(|value| value.to_lowercase().contains(query))
+}
+
+fn query_matches(
+    library: &Library,
+    source: SourceId,
+    query: &str,
+    revision: u64,
+    revisions: &Mutex<BrowseRevision>,
+) -> QueryMatches {
+    let query = query.trim().to_lowercase();
+    let previous = revisions
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .candidates(revision, &query);
+    let tracks = library.tracks();
+    let mut positions = Vec::new();
+    // Only partial results are cached, so a refinement cannot match all.
+    let all = if let Some(prior) = previous {
+        for &index in prior.iter() {
+            if matches_query(&tracks[index], &query) {
+                positions.push(index);
+            }
+        }
+        false
+    } else {
+        let mut count = 0;
+        for (index, track) in tracks.iter().enumerate() {
+            if track.source == source {
+                count += 1;
+                if matches_query(track, &query) {
+                    positions.push(index);
+                }
+            }
+        }
+        positions.len() == count
+    };
+    let mut total_secs = 0;
+    let mut ids = Vec::new();
+    for &index in &positions {
+        total_secs += tracks[index].duration.as_secs();
+        if !all {
+            ids.push(tracks[index].id.0);
+        }
+    }
+    if !all {
+        revisions
+            .lock()
+            .expect("browse revision mutex poisoned")
+            .remember(revision, query, positions, tracks.len());
+    }
+    QueryMatches {
+        revision,
+        matching_ids: (!all).then_some(ids),
+        total_secs,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowseReply<T> {
+    #[serde(flatten)]
+    view: T,
+    stats_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<OverlayUpdates>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayUpdates {
+    tracks: Vec<(u64, bool, Option<RatingView>)>,
+    overlay_edits: usize,
+}
+
+fn changed_tracks(
+    library: &Library,
+    source: SourceId,
+    mut positions: Vec<usize>,
+) -> impl Iterator<Item = &TrackRecord> {
+    positions.sort_unstable();
+    positions.dedup();
+    positions
+        .into_iter()
+        .map(|i| &library.tracks()[i])
+        .filter(move |track| track.source == source)
+}
+
+fn browse_json(
+    snapshot: crate::library_state::BrowseSnapshot,
+    revisions: &Mutex<BrowseRevision>,
+    source: SourceId,
+    sel: SelectionDto,
+    query: Option<String>,
+    known_revision: Option<u64>,
+    known_stats: Option<u64>,
+) -> serde_json::Result<String> {
+    let revision = revisions
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .version_for(snapshot.metadata, source);
+    let library = &snapshot.library;
+    let stats_revision = snapshot.stats;
+    // The client needs a complete bridge from its own cursor. If the history
+    // expired, even a matching metadata revision must receive fresh rows.
+    let reuse = known_revision == Some(revision) && snapshot.changed.is_some();
+    let mut overlay = None;
+    let play_updates = if reuse && known_stats != Some(stats_revision) {
+        use crate::library_state::RowChange;
+        let mut plays = Vec::new();
+        let mut edits = None;
+        for change in snapshot.changed.unwrap_or_default() {
+            match change {
+                RowChange::Play(position) => plays.extend(position),
+                RowChange::Overlay(positions) => edits
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(&positions),
+            }
+        }
+        if let Some(edits) = edits {
+            overlay = Some(OverlayUpdates {
+                tracks: changed_tracks(library, source, edits)
+                    .map(|track| {
+                        (
+                            track.id.0,
+                            track.enabled,
+                            library.effective_rating(track).map(rating_view),
+                        )
+                    })
+                    .collect(),
+                overlay_edits: counts(library, &[]).overlay_edits,
+            });
+        }
+        Some(
+            changed_tracks(library, source, plays)
+                .map(|track| (track.id.0, track.play_count, track.last_played_at))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    if reuse && sel.cat.is_empty() && sel.art.is_empty() && sel.alb.is_empty() {
+        let view = query_matches(
+            library,
+            source,
+            query.as_deref().unwrap_or_default(),
+            revision,
+            revisions,
+        );
+        serde_json::to_string(&BrowseReply {
+            view,
+            stats_revision,
+            play_updates,
+            overlay,
+        })
+    } else {
+        let view = browse_view(
+            library,
+            source,
+            sel,
+            query,
+            revision,
+            reuse.then_some(revision),
+        );
+        serde_json::to_string(&BrowseReply {
+            view,
+            stats_revision,
+            play_updates,
+            overlay,
+        })
+    }
+}
+
 #[tauri::command]
 pub(super) async fn browse(
     app: tauri::AppHandle,
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
-) -> Result<BrowseView, String> {
+    known_revision: Option<u64>,
+    known_stats: Option<u64>,
+) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
+    let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
+    let initial = app
+        .state::<Mutex<BrowseRevision>>()
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .take_initial(&snapshot, source, &sel, query.as_deref());
+    if let Some(worker) = initial {
+        if let Ok(Ok(json)) = worker.await {
+            return Ok(tauri::ipc::Response::new(json));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        project_library(&state.library, |library| {
-            browse_view(library, source, sel, query)
-        })
+        let revisions = app.state::<Mutex<BrowseRevision>>();
+        let json = browse_json(
+            snapshot,
+            &revisions,
+            source,
+            sel,
+            query,
+            known_revision,
+            known_stats,
+        );
+        json.map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }
 
 fn browse_view(
@@ -570,7 +911,9 @@ fn browse_view(
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
-) -> BrowseView {
+    revision: u64,
+    known_revision: Option<u64>,
+) -> BrowseView<'_> {
     let mut selection = Selection::default();
     selection.select_cat(sel.cat);
     selection.select_art(sel.art);
@@ -578,24 +921,25 @@ fn browse_view(
 
     let facet_view = browse::facets(library, source, &selection);
     let query = query.unwrap_or_default().trim().to_lowercase();
-    let selected_tracks = browse::tracks(library, source, &selection)
-        .into_iter()
-        .filter(|track| {
-            query.is_empty()
-                || [&track.name, &track.art, &track.alb, &track.cat]
-                    .iter()
-                    .any(|value| value.to_lowercase().contains(&query))
-        })
-        .collect::<Vec<_>>();
+    let selected_tracks = browse::matching_tracks(library, source, &selection, |track| {
+        matches_query(track, &query)
+    });
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, &selection, &selected_tracks);
     let counts = counts(library, &selected_tracks);
-    let tracks = selected_tracks
-        .into_iter()
-        .map(|track| TrackView::from_track(track, library.effective_rating(track)))
-        .collect();
+    let tracks = if known_revision == Some(revision) {
+        BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
+    } else {
+        BrowseTracks::Tracks(
+            selected_tracks
+                .into_iter()
+                .map(|track| TrackView::from_track(track, library.effective_rating(track)))
+                .collect(),
+        )
+    };
 
     BrowseView {
+        revision,
         facets: FacetsView {
             cats: facet_view.cats,
             arts: facet_view.arts,
@@ -637,7 +981,7 @@ pub(super) async fn click_track_star(
 ) -> Result<(), String> {
     let rating = Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().library.mutate(|library| {
+        app.state::<AppState>().library.edit_tracks(|library| {
             library
                 .click_track_star(TrackId(id), rating)
                 .map_err(|error| error.to_string())
@@ -655,11 +999,14 @@ pub(super) async fn set_track_enabled(
 ) -> Result<(), String> {
     let mutation_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        mutation_app.state::<AppState>().library.mutate(|library| {
-            library
-                .set_track_enabled(TrackId(id), enabled)
-                .map_err(|error| error.to_string())
-        })
+        mutation_app
+            .state::<AppState>()
+            .library
+            .edit_tracks(|library| {
+                library
+                    .set_track_enabled(TrackId(id), enabled)
+                    .map_err(|error| error.to_string())
+            })
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -684,10 +1031,9 @@ pub(super) async fn set_album_rating(
         .map(|stars| Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string()))
         .transpose()?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().library.mutate(|library| {
-            library.set_album_rating(AlbumKey { source, art, alb }, rating);
-            Ok(())
-        })
+        app.state::<AppState>()
+            .library
+            .set_album_rating(AlbumKey { source, art, alb }, rating)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -719,7 +1065,7 @@ pub(super) async fn edit_track(
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<AppState>()
             .library
-            .mutate(|library| apply_track_info(library, id, &edit, rating_change))
+            .edit_tracks(|library| apply_track_info(library, id, &edit, rating_change))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -738,7 +1084,7 @@ pub(super) async fn set_track_infos(
         mutation_app
             .state::<AppState>()
             .library
-            .mutate(|library| apply_track_infos(library, &ids, &edit))
+            .edit_tracks(|library| apply_track_infos(library, &ids, &edit))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -814,11 +1160,14 @@ mod tests {
         ));
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
+        let original = state.read_snapshot();
         let projection_state = Arc::clone(&state);
         let projection = std::thread::spawn(move || {
-            project_library(&projection_state, |_| {
+            project_library(&projection_state, |snapshot| {
+                assert!(std::ptr::eq(snapshot, original.as_ref()));
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
+                assert!(snapshot.tracks().is_empty());
             });
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -881,6 +1230,504 @@ mod tests {
         assert!(!TrackView::from_track(library.get(spotify).unwrap(), None).is_local);
     }
 
+    #[tokio::test]
+    async fn startup_reply_matches_live_browse_once_and_rejects_intervening_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = LibraryState::new(fixture::library(), FsOverlayStore::new(directory.path()));
+        let source = SourceId::Music;
+        let empty = SelectionDto::default();
+        let mut revisions = BrowseRevision::startup(&state);
+        let snapshot = state.browse_snapshot(None);
+        let task = revisions
+            .take_initial(&snapshot, source, &empty, None)
+            .unwrap();
+        assert!(revisions
+            .take_initial(&snapshot, source, &empty, None)
+            .is_none());
+        let live = browse_json(
+            snapshot,
+            &Mutex::new(revisions),
+            source,
+            SelectionDto::default(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), live);
+
+        let mut filtered = BrowseRevision::startup(&state);
+        assert!(filtered
+            .take_initial(&state.browse_snapshot(None), source, &empty, Some("q"))
+            .is_none());
+        assert!(filtered.initial.is_none());
+        let mut played = BrowseRevision::startup(&state);
+        let mut edited = BrowseRevision::startup(&state);
+        let library = state.read_snapshot();
+        let track = &library.tracks()[0];
+        state.record_play(&track.uri, 123).unwrap();
+        assert!(played
+            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .is_none());
+        state
+            .mutate(|lib| {
+                lib.set_track_enabled(track.id, !track.enabled).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert!(edited
+            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .is_none());
+    }
+
+    #[test]
+    fn album_updates_respect_artist_source_and_explicit_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let first = library.add(metadata_track("one", "Rock", "Queen", "Live"));
+        let second = library.add(metadata_track("two", "Rock", "Queen", "Live"));
+        library.add(metadata_track("three", "Jazz", "Ella", "Live"));
+        library.add(NewTrack {
+            source: SourceId::Podcasts,
+            ..metadata_track("four", "Rock", "Queen", "Live")
+        });
+        library.set_track_rating(first, Rating::new(5)).unwrap();
+        let key = AlbumKey::of(library.get(first).unwrap());
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let browse = |stats| -> serde_json::Value {
+            let sel = SelectionDto {
+                art: vec!["Queen".into()],
+                alb: vec!["Live".into()],
+                ..Default::default()
+            };
+            serde_json::from_str(
+                &browse_json(
+                    state.browse_snapshot(Some(stats)),
+                    &versions,
+                    SourceId::Music,
+                    sel,
+                    None,
+                    Some(1),
+                    Some(stats),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        state.set_album_rating(key.clone(), Rating::new(3)).unwrap();
+        let rated = browse(0);
+        assert_eq!(rated["albumRating"], 3);
+        assert_eq!(
+            rated["overlay"]["tracks"],
+            serde_json::json!([[second.0,true,{"stars":3,"explicit":false}]])
+        );
+        assert_eq!(
+            rated["counts"]["overlayEdits"],
+            rated["overlay"]["overlayEdits"]
+        );
+        state.set_album_rating(key.clone(), None).unwrap();
+        let cleared = browse(1);
+        assert!(cleared["albumRating"].is_null());
+        assert_eq!(
+            cleared["overlay"]["tracks"],
+            serde_json::json!([[second.0, true, null]])
+        );
+        state
+            .edit_tracks(|lib| {
+                lib.set_track_rating(second, Rating::new(2))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        state.set_album_rating(key, Rating::new(4)).unwrap();
+        let masked = browse(3);
+        assert_eq!(masked["albumRating"], 4);
+        assert_eq!(masked["overlay"]["tracks"], serde_json::json!([]));
+        assert_eq!(masked["overlay"]["overlayEdits"], 3);
+    }
+
+    #[test]
+    fn toggling_inclusion_patches_the_current_value_and_skips_no_ops() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let id = library.add(metadata_track("file:///song", "Rock", "Queen", "Debut"));
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let set_enabled = |enabled| {
+            state
+                .edit_tracks(|lib| {
+                    lib.set_track_enabled(id, enabled)
+                        .map_err(|e| e.to_string())
+                })
+                .unwrap()
+        };
+        let browse = |stats| -> serde_json::Value {
+            serde_json::from_str(
+                &browse_json(
+                    state.browse_snapshot(Some(stats)),
+                    &versions,
+                    SourceId::Music,
+                    SelectionDto::default(),
+                    None,
+                    Some(1),
+                    Some(stats),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        set_enabled(false);
+        set_enabled(false);
+        let disabled = browse(0);
+        assert_eq!(disabled["statsRevision"], 1);
+        assert_eq!(
+            disabled["overlay"]["tracks"],
+            serde_json::json!([[id.0, false, null]])
+        );
+        assert_eq!(disabled["overlay"]["overlayEdits"], 1);
+        set_enabled(true);
+        let restored = browse(0);
+        assert_eq!(restored["revision"], 1);
+        assert_eq!(
+            restored["overlay"]["tracks"],
+            serde_json::json!([[id.0, true, null]])
+        );
+        assert_eq!(restored["overlay"]["overlayEdits"], 0);
+    }
+
+    #[test]
+    fn rating_only_edits_keep_searches_but_changed_text_requires_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let id = library.add(metadata_track("file:///one", "Rock", "Queen", "Debut"));
+        let other = library.add(metadata_track("file:///two", "Jazz", "Ella", "Live"));
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let browse = |stats, query: &str| -> serde_json::Value {
+            serde_json::from_str(
+                &browse_json(
+                    state.browse_snapshot(Some(stats)),
+                    &versions,
+                    SourceId::Music,
+                    SelectionDto::default(),
+                    Some(query.into()),
+                    Some(1),
+                    Some(stats),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        browse(0, "ell");
+        let candidates = versions.lock().unwrap().candidates(1, "ell").unwrap();
+        state
+            .edit_tracks(|lib| {
+                lib.click_track_star(id, Rating::new(4).unwrap())
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        state.record_play("file:///one", 123).unwrap();
+        let result = browse(0, "ella");
+        assert_eq!(result["matchingIds"], serde_json::json!([other.0]));
+        assert_eq!(
+            result["overlay"]["tracks"],
+            serde_json::json!([[id.0,true,{"stars":4,"explicit":true}]])
+        );
+        assert_eq!(result["overlay"]["overlayEdits"], 1);
+        assert_eq!(result["playUpdates"], serde_json::json!([[id.0, 1, 123]]));
+        // Get Info sends existing metadata along with the rating.
+        let mut edit = TrackEditDto {
+            name: None,
+            art: Some("Queen".into()),
+            alb: None,
+            cat: None,
+            rating_change: Some(RatingChangeDto { stars: None }),
+        };
+        state
+            .edit_tracks(|lib| {
+                apply_track_infos(
+                    lib,
+                    &[id.0, other.0],
+                    &TrackEditDto {
+                        name: None,
+                        art: None,
+                        alb: None,
+                        cat: None,
+                        rating_change: Some(RatingChangeDto { stars: Some(5) }),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(browse(2, "ella")["overlay"]["overlayEdits"], 2);
+        state
+            .edit_tracks(|lib| apply_track_info(lib, id.0, &edit, rating_change(&edit)?))
+            .unwrap();
+        assert_eq!(
+            browse(3, "ella")["overlay"]["tracks"],
+            serde_json::json!([[id.0, true, null]])
+        );
+        assert!(Arc::ptr_eq(
+            &candidates,
+            &versions.lock().unwrap().candidates(1, "ell").unwrap()
+        ));
+        edit.art = Some("Ella".into());
+        state
+            .edit_tracks(|lib| apply_track_info(lib, id.0, &edit, rating_change(&edit)?))
+            .unwrap();
+        let changed = browse(4, "ella");
+        assert_ne!(changed["revision"], 1);
+        assert_eq!(changed["tracks"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn plays_keep_search_candidates_and_patch_hidden_rows_until_a_metadata_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = fixture::library();
+        let first = &library.tracks()[0];
+        let (id, uri, count) = (first.id, first.uri.clone(), first.play_count);
+        let other = library
+            .tracks()
+            .iter()
+            .find(|t| t.source != SourceId::Music)
+            .unwrap()
+            .uri
+            .clone();
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let browse = |revision, stats, query: &str, cat: Vec<String>| -> serde_json::Value {
+            let json = browse_json(
+                state.browse_snapshot(stats),
+                &versions,
+                SourceId::Music,
+                SelectionDto {
+                    cat,
+                    art: vec![],
+                    alb: vec![],
+                },
+                Some(query.to_owned()),
+                revision,
+                stats,
+            )
+            .unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let full = browse(None, None, "", vec![]);
+        let revision = full["revision"].as_u64().unwrap();
+        assert_eq!(full["statsRevision"], 0);
+        let hits = browse(Some(revision), Some(0), "queen", vec![]);
+        assert!(hits["matchingIds"].is_array());
+        let prior = versions
+            .lock()
+            .unwrap()
+            .candidates(revision, "queen")
+            .unwrap();
+        let old = state.read_snapshot();
+        state.record_play(&uri, 200).unwrap();
+        state.record_play(&uri, 100).unwrap();
+        state.record_play(&other, 300).unwrap();
+        assert_eq!(old.get(id).unwrap().play_count, count);
+        let narrowed = browse(Some(revision), Some(0), "queens", vec![]);
+        assert_eq!(narrowed["revision"], revision);
+        assert_eq!(narrowed["statsRevision"], 3);
+        assert_eq!(
+            narrowed["playUpdates"],
+            serde_json::json!([[id.0, count + 2, 200]])
+        );
+        assert!(Arc::ptr_eq(
+            &prior,
+            &versions
+                .lock()
+                .unwrap()
+                .candidates(revision, "queen")
+                .unwrap()
+        ));
+        let facet = browse(Some(revision), Some(2), "", vec!["Rock".into()]);
+        assert!(facet["trackIds"].is_array());
+        assert_eq!(facet["playUpdates"], serde_json::json!([]));
+        let caught_up = browse(Some(revision), Some(3), "", vec![]);
+        assert!(caught_up.get("playUpdates").is_none());
+        assert!(caught_up["matchingIds"].is_null());
+        assert!(browse(Some(revision), Some(4), "", vec![])["tracks"].is_array());
+        state
+            .mutate(|lib| {
+                lib.edit(
+                    id,
+                    TrackEdit {
+                        name: Some("Queens reunited".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let edited = browse(Some(revision), Some(3), "queens", vec![]);
+        assert_ne!(edited["revision"], revision);
+        assert_eq!(edited["statsRevision"], 0);
+        assert!(edited["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row[0] == id.0));
+        assert!(versions.lock().unwrap().searches.is_empty());
+    }
+
+    #[test]
+    fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
+        let mut versions = BrowseRevision::default();
+        let revision = versions.version_for(1, SourceId::Music);
+        assert_eq!(revision, versions.version_for(1, SourceId::Music));
+        let podcasts = versions.version_for(1, SourceId::Podcasts);
+        assert_ne!(revision, podcasts);
+        let returned = versions.version_for(1, SourceId::Music);
+        assert_ne!(returned, revision);
+        assert_ne!(returned, versions.version_for(2, SourceId::Music));
+    }
+
+    #[test]
+    fn browse_only_reuses_rows_for_an_exact_revision_match() {
+        let library = fixture::library();
+        let response = |known| {
+            let selection = SelectionDto {
+                cat: vec!["Rock".into()],
+                art: vec![],
+                alb: vec![],
+            };
+            serde_json::to_value(browse_view(
+                &library,
+                SourceId::Music,
+                selection,
+                None,
+                7,
+                known,
+            ))
+            .unwrap()
+        };
+        let full = response(None);
+        assert_eq!(full, response(Some(6)));
+        let ids = response(Some(7));
+        assert!(ids.get("tracks").is_none());
+        assert_eq!(ids["facets"], full["facets"]);
+        assert_eq!(ids["counts"], full["counts"]);
+        let expected: Vec<_> = full["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| &row[0])
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(ids["trackIds"], serde_json::json!(expected));
+    }
+
+    #[test]
+    fn search_refinements_and_backspacing_agree_with_cold_scans() {
+        let library = Arc::new(fixture::library());
+        let revisions = Mutex::new(BrowseRevision::default());
+        let source = SourceId::Music;
+        let version = revisions.lock().unwrap().version_for(1, source);
+        for query in [
+            "  EAG ",
+            "eagles",
+            "the eagles",
+            "eag",
+            "eaglezzz",
+            "eaglezzzz",
+            "queen",
+            "",
+        ] {
+            let hits = query_matches(&library, source, query, version, &revisions);
+            let cold = query_matches(&library, source, query, version, &Mutex::default());
+            assert_eq!(hits.matching_ids, cold.matching_ids);
+            assert_eq!(hits.total_secs, cold.total_secs);
+        }
+        let mut state = revisions.lock().unwrap();
+        assert!(state.candidates(version, "eaglezzzzz").unwrap().is_empty());
+        assert!(state.candidates(version, "eagles").is_some());
+        let next = state.version_for(2, source);
+        state.remember(version, "late".into(), vec![0], 10);
+        assert!(state.searches.is_empty());
+        assert!(state.candidates(next, "eagles").is_none());
+    }
+
+    #[test]
+    fn search_history_bounds_entries_and_retained_positions() {
+        let mut state = BrowseRevision::default();
+        for i in 0..12 {
+            state.remember(0, i.to_string(), vec![], 3);
+        }
+        assert_eq!(state.searches.len(), 8);
+        state.remember(0, "first".into(), vec![0, 1], 3);
+        state.remember(0, "second".into(), vec![1, 2], 3);
+        assert_eq!(state.searches.len(), 1);
+        assert_eq!(state.searches[0].query, "second");
+    }
+
+    #[test]
+    fn query_matches_agree_with_full_browse_including_zero_and_all() {
+        let library = fixture::library();
+        for source in [SourceId::Music, SourceId::Podcasts, SourceId::Audiobooks] {
+            for query in ["", "  ROCK ", "bohemian", "no such recording"] {
+                let selection = SelectionDto {
+                    cat: vec![],
+                    art: vec![],
+                    alb: vec![],
+                };
+                let full = browse_view(&library, source, selection, Some(query.into()), 1, None);
+                let hits = query_matches(&library, source, query, 1, &Mutex::default());
+                assert_eq!(hits.total_secs, full.counts.total_secs);
+                let BrowseTracks::Tracks(rows) = full.tracks else {
+                    panic!("expected full rows")
+                };
+                if query.is_empty() {
+                    assert!(hits.matching_ids.is_none());
+                }
+                let mut actual = hits.matching_ids.unwrap_or_else(|| {
+                    library
+                        .tracks()
+                        .iter()
+                        .filter(|track| track.source == source)
+                        .map(|track| track.id.0)
+                        .collect()
+                });
+                let mut expected: Vec<_> = rows.iter().map(|row| row.id).collect();
+                actual.sort_unstable();
+                expected.sort_unstable();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn browse_row_matches_the_gateway_fixture() {
+        let row = TrackView {
+            id: 42,
+            uri: "file:///M%C3%BAsica/song.flac",
+            name: r#"Song "A" 🎵"#,
+            art: "Björk",
+            alb: "Debut",
+            cat: "Rock",
+            disc_no: Some(2),
+            track_no: Some(7),
+            duration_secs: 231,
+            enabled: false,
+            play_count: 19,
+            last_played_at: Some(1700000123),
+            added_at: Some(1600000000),
+            release_date: Some("1993-07-05"),
+            kind: Some("FLAC"),
+            bitrate_kbps: Some(940),
+            overridden: true,
+            is_local: true,
+            rating: Some(RatingView {
+                stars: 4,
+                explicit: false,
+            }),
+        };
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/browse-row.json")).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), expected);
+    }
+
     #[test]
     fn track_view_exposes_metadata_fields() {
         let mut library = Library::new();
@@ -898,7 +1745,7 @@ mod tests {
 
         assert_eq!((view.play_count, view.last_played_at), (4, Some(123)));
         assert_eq!(view.added_at, Some(100));
-        assert_eq!(view.kind.as_deref(), Some("Spotify"));
+        assert_eq!(view.kind, Some("Spotify"));
         assert_eq!(view.bitrate_kbps, None);
     }
 
@@ -987,26 +1834,35 @@ mod tests {
                     &format!("Album {}", index % 5000),
                 )
             }));
-            for query in ["", "track", "missing-match"] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+            for (query, expected) in [
+                ("", size),
+                ("track", size),
+                ("track 9876", 1),
+                ("missing-match", 0),
+            ] {
                 let mut samples = Vec::new();
                 for iteration in 0..6 {
                     let start = Instant::now();
-                    let snapshot = library.clone();
-                    let result = browse_view(
-                        &snapshot,
-                        SourceId::Music,
-                        SelectionDto {
-                            cat: vec![],
-                            art: vec![],
-                            alb: vec![],
-                        },
-                        Some(query.into()),
-                    );
-                    assert_eq!(
-                        result.tracks.len(),
-                        if query == "missing-match" { 0 } else { size }
-                    );
-                    black_box(result);
+                    project_library(&state, |snapshot| {
+                        let result = browse_view(
+                            snapshot,
+                            SourceId::Music,
+                            SelectionDto {
+                                cat: vec![],
+                                art: vec![],
+                                alb: vec![],
+                            },
+                            Some(query.into()),
+                            1,
+                            None,
+                        );
+                        assert!(
+                            matches!(&result.tracks, BrowseTracks::Tracks(rows) if rows.len() == expected)
+                        );
+                        black_box(result);
+                    });
                     if iteration > 0 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
                     }

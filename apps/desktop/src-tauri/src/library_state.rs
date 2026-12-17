@@ -1,15 +1,100 @@
-use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
+};
 
-use retune_core::model::Library;
+use retune_core::model::{AlbumKey, Library, Rating};
 
 use crate::{
     restore_latch::RestoreMutationState,
     store::{FsOverlayStore, OverlayStore},
 };
 
+// These updates never change search inputs, source membership or storage order.
+const UPDATE_WINDOW: usize = 128;
+const MAX_CHANGED_ROWS: usize = 10_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RowChange {
+    Play(Option<usize>),
+    Overlay(Arc<[usize]>),
+}
+
+impl RowChange {
+    fn len(&self) -> usize {
+        match self {
+            Self::Play(_) => 1,
+            Self::Overlay(positions) => positions.len(),
+        }
+    }
+}
+
+pub(crate) struct PublishedLibrary {
+    pub(crate) snapshot: Arc<Library>,
+    metadata: u64,
+    stats: u64,
+    changes: VecDeque<RowChange>,
+}
+
+pub(crate) struct BrowseSnapshot {
+    pub(crate) library: Arc<Library>,
+    pub(crate) metadata: u64,
+    pub(crate) stats: u64,
+    // None requires a full refresh. Removed recordings have no visible position.
+    pub(crate) changed: Option<Vec<RowChange>>,
+}
+
+impl PublishedLibrary {
+    pub(crate) fn new(library: Library) -> Self {
+        Self {
+            snapshot: Arc::new(library),
+            metadata: 0,
+            stats: 0,
+            changes: VecDeque::new(),
+        }
+    }
+
+    fn replace(&mut self, library: Library) {
+        self.snapshot = Arc::new(library);
+        self.metadata += 1;
+        self.stats = 0;
+        self.changes.clear();
+    }
+
+    fn publish_change(&mut self, library: Library, change: RowChange) {
+        self.snapshot = Arc::new(library);
+        self.stats += 1;
+        self.changes.push_back(change);
+        // An oversized edit drops even its own entry. Only readers that
+        // missed it need full rows, and search candidates remain usable.
+        let mut rows: usize = self.changes.iter().map(RowChange::len).sum();
+        while self.changes.len() > UPDATE_WINDOW || rows > MAX_CHANGED_ROWS {
+            rows -= self
+                .changes
+                .pop_front()
+                .expect("nonempty update window")
+                .len();
+        }
+    }
+
+    fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
+        let changed = known_stats.and_then(|known| {
+            let gap = usize::try_from(self.stats.checked_sub(known)?).ok()?;
+            let start = self.changes.len().checked_sub(gap)?;
+            Some(self.changes.range(start..).cloned().collect())
+        });
+        BrowseSnapshot {
+            library: Arc::clone(&self.snapshot),
+            metadata: self.metadata,
+            stats: self.stats,
+            changed,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LibraryState {
-    current: Arc<Mutex<Library>>,
+    current: Arc<Mutex<PublishedLibrary>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -18,7 +103,7 @@ pub(crate) struct LibraryState {
 
 #[derive(Clone)]
 pub(crate) struct LibraryOwner {
-    library: Arc<Mutex<Library>>,
+    library: Arc<Mutex<PublishedLibrary>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -61,6 +146,21 @@ pub(crate) struct LibraryRestore<'a> {
     _transaction: LibraryTransactionGuard,
 }
 
+/// Legacy callers borrow the current library without being able to replace it.
+pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, PublishedLibrary>);
+
+impl std::ops::Deref for LibraryReadGuard<'_> {
+    type Target = Library;
+
+    fn deref(&self) -> &Library {
+        &self.0.snapshot
+    }
+}
+
+fn published_library(current: &Mutex<PublishedLibrary>) -> Arc<Library> {
+    Arc::clone(&current.lock().expect("library mutex poisoned").snapshot)
+}
+
 impl LibraryState {
     #[cfg(test)]
     pub(crate) fn new(current: Library, store: FsOverlayStore) -> Self {
@@ -73,7 +173,7 @@ impl LibraryState {
         restore_mutations: Arc<RestoreMutationState>,
     ) -> Self {
         Self {
-            current: Arc::new(Mutex::new(current)),
+            current: Arc::new(Mutex::new(PublishedLibrary::new(current))),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),
@@ -81,14 +181,27 @@ impl LibraryState {
         }
     }
 
-    // Temporary compatibility for read-only callers while the shell modules move
-    // behind this owner one at a time.
-    pub(crate) fn lock(&self) -> LockResult<MutexGuard<'_, Library>> {
-        self.current.lock()
+    pub(crate) fn lock(&self) -> LockResult<LibraryReadGuard<'_>> {
+        self.current
+            .lock()
+            .map(LibraryReadGuard)
+            .map_err(|error| std::sync::PoisonError::new(LibraryReadGuard(error.into_inner())))
+    }
+
+    // Projections retain the published revision while writers prepare a new one.
+    pub(crate) fn read_snapshot(&self) -> Arc<Library> {
+        published_library(&self.current)
+    }
+
+    pub(crate) fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
+        self.current
+            .lock()
+            .expect("library mutex poisoned")
+            .browse_snapshot(known_stats)
     }
 
     pub(crate) fn snapshot(&self) -> Library {
-        self.current.lock().expect("library mutex poisoned").clone()
+        self.read_snapshot().as_ref().clone()
     }
 
     #[cfg(test)]
@@ -117,6 +230,63 @@ impl LibraryState {
         self.owner().mutate(mutation)
     }
 
+    // Get Info can submit unchanged text alongside a new rating. Inspect
+    // the actual saved differences before deciding whether positions are safe.
+    pub(crate) fn edit_tracks(
+        &self,
+        edit: impl FnOnce(&mut Library) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.owner().mutate_with_change(edit, |before, after| {
+            let mut positions = Vec::new();
+            if before.tracks().len() != after.tracks().len() {
+                return None;
+            }
+            for (i, (old, new)) in before.tracks().iter().zip(after.tracks()).enumerate() {
+                if old == new {
+                    continue;
+                }
+                let mut expected = old.clone();
+                expected.rating = new.rating;
+                expected.enabled = new.enabled;
+                if &expected != new {
+                    return None;
+                }
+                positions.push(i);
+            }
+            Some(RowChange::Overlay(positions.into()))
+        })
+    }
+
+    pub(crate) fn set_album_rating(
+        &self,
+        key: AlbumKey,
+        rating: Option<Rating>,
+    ) -> Result<(), String> {
+        self.owner().mutate_with_change(
+            |library| {
+                library.set_album_rating(key.clone(), rating);
+                Ok(())
+            },
+            |_, saved| {
+                // Explicit overrides mask the album. Even if every row has
+                // one, the global edit count and selected album can change.
+                let positions = saved
+                    .tracks()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        t.source == key.source
+                            && t.art == key.art
+                            && t.alb == key.alb
+                            && t.rating.is_none()
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                Some(RowChange::Overlay(positions))
+            },
+        )
+    }
+
     pub(crate) async fn mutate_async<T: Send + 'static>(
         &self,
         mutation: impl FnOnce(&mut Library) -> Result<T, String> + Send + 'static,
@@ -131,7 +301,7 @@ impl LibraryState {
     ) -> Result<T, String> {
         let write_gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
-        let mut next = self.current.lock().expect("library mutex poisoned").clone();
+        let mut next = self.snapshot();
         let value = mutation(&mut next)?;
         save_library_candidate(
             self.store.as_ref(),
@@ -172,7 +342,10 @@ impl LibraryState {
         _transaction: &LibraryTransactionGuard,
         next: Library,
     ) {
-        *self.current.lock().expect("library mutex poisoned") = next;
+        self.current
+            .lock()
+            .expect("library mutex poisoned")
+            .replace(next);
     }
 
     pub(crate) fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, String> {
@@ -202,28 +375,42 @@ impl LibraryState {
 impl LibraryOwner {
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, String> {
         let current = self.library.lock().expect("library mutex poisoned");
-        Ok(read(&current))
+        Ok(read(&current.snapshot))
     }
 
     pub(crate) fn mutate<T>(
         &self,
         mutation: impl FnOnce(&mut Library) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.mutate_with_change(mutation, |_, _| None)
+    }
+
+    fn mutate_with_change<T>(
+        &self,
+        mutation: impl FnOnce(&mut Library) -> Result<T, String>,
+        classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
+    ) -> Result<T, String> {
         let _transaction_state = wait_for_transaction(self.transaction.as_ref())?;
         let write_gate = self.write_gate.lock().expect("library write gate poisoned");
         #[cfg(test)]
         self.restore_mutations.after_wait();
         self.restore_mutations.ensure_allowed()?;
-        let mut next = self.library.lock().expect("library mutex poisoned").clone();
+        let current = published_library(&self.library);
+        let mut next = current.as_ref().clone();
         let value = mutation(&mut next)?;
-        if *self.library.lock().expect("library mutex poisoned") == next {
+        if *current == next {
             return Ok(value);
         }
-        save_library_candidate(
+        let change = classify(&current, &next);
+        save_and_publish(
             self.store.as_ref(),
             &self.library,
             next,
             &self.restore_mutations,
+            |published, saved| match change {
+                Some(change) => published.publish_change(saved, change),
+                None => published.replace(saved),
+            },
         )?;
         drop(write_gate);
         Ok(value)
@@ -253,9 +440,10 @@ impl LibraryOwner {
                 let _transaction_state = wait_for_transaction(&transaction)?;
                 let _write_gate = write_gate.lock().expect("library write gate poisoned");
                 restore_mutations.ensure_allowed()?;
-                let mut next = library.lock().expect("library mutex poisoned").clone();
+                let current = published_library(&library);
+                let mut next = current.as_ref().clone();
                 let value = mutation(&mut next)?;
-                if *library.lock().expect("library mutex poisoned") == next {
+                if *current == next {
                     return Ok((value, owner));
                 }
                 save_library_candidate(store.as_ref(), &library, next, &restore_mutations)?;
@@ -271,11 +459,7 @@ impl LibraryOwner {
 
 impl LibraryRestore<'_> {
     pub(crate) fn snapshot(&self) -> Library {
-        self.state
-            .current
-            .lock()
-            .expect("library mutex poisoned")
-            .clone()
+        self.state.snapshot()
     }
 
     pub(crate) fn replace(&self, next: Library) -> Result<(), String> {
@@ -288,7 +472,11 @@ impl LibraryRestore<'_> {
     }
 
     pub(crate) fn install_recovered(&self, next: Library) {
-        *self.state.current.lock().expect("library mutex poisoned") = next;
+        self.state
+            .current
+            .lock()
+            .expect("library mutex poisoned")
+            .replace(next);
     }
 }
 
@@ -327,9 +515,25 @@ fn wait_for_transaction(state: &LibraryTransactionState) -> Result<MutexGuard<'_
 
 fn save_library_candidate(
     store: &impl OverlayStore,
-    current: &Mutex<Library>,
+    current: &Mutex<PublishedLibrary>,
     next: Library,
     restore_mutations: &RestoreMutationState,
+) -> Result<(), String> {
+    save_and_publish(
+        store,
+        current,
+        next,
+        restore_mutations,
+        PublishedLibrary::replace,
+    )
+}
+
+fn save_and_publish(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    next: Library,
+    restore_mutations: &RestoreMutationState,
+    publish: impl FnOnce(&mut PublishedLibrary, Library),
 ) -> Result<(), String> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
@@ -340,17 +544,20 @@ fn save_library_candidate(
     };
     match store.save(&next) {
         Ok(()) => {
-            *current.lock().expect("library mutex poisoned") = next;
+            publish(&mut current.lock().expect("library mutex poisoned"), next);
             Ok(())
         }
         Err(error) => {
             let message = error.to_string();
-            let before = current.lock().expect("library mutex poisoned").clone();
+            let before = published_library(current);
             match store.load() {
                 Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("library mutex poisoned") = actual;
+                    current
+                        .lock()
+                        .expect("library mutex poisoned")
+                        .replace(actual);
                 }
-                Ok(Some(actual)) if actual == before => {}
+                Ok(Some(actual)) if actual == *before => {}
                 Ok(None) if !existed_before => {}
                 Err(crate::store::StoreError::Io(error))
                     if error.kind() == std::io::ErrorKind::IsADirectory => {}
@@ -363,7 +570,7 @@ fn save_library_candidate(
 
 pub(crate) fn record_play_with(
     store: &impl OverlayStore,
-    library: &Mutex<Library>,
+    library: &Mutex<PublishedLibrary>,
     write_gate: &Mutex<()>,
     transaction: &LibraryTransactionState,
     restore_mutations: &RestoreMutationState,
@@ -373,11 +580,18 @@ pub(crate) fn record_play_with(
     let _transaction_state = wait_for_transaction(transaction)?;
     let _write_gate = write_gate.lock().expect("library write gate poisoned");
     restore_mutations.ensure_allowed()?;
-    let mut next = library.lock().expect("library mutex poisoned").clone();
+    let mut next = published_library(library).as_ref().clone();
     if !next.record_play(uri, played_at) {
         return Ok(false);
     }
-    save_library_candidate(store, library, next, restore_mutations)?;
+    let canonical = next.canonical_uri(uri);
+    let position = next
+        .tracks()
+        .iter()
+        .position(|track| track.uri == canonical);
+    save_and_publish(store, library, next, restore_mutations, |current, saved| {
+        current.publish_change(saved, RowChange::Play(position));
+    })?;
     Ok(true)
 }
 
@@ -391,6 +605,41 @@ mod tests {
     use retune_core::model::NewTrack;
 
     use super::*;
+
+    #[test]
+    fn playback_window_rolls_without_expiring_current_readers() {
+        let mut current = PublishedLibrary::new(Library::new());
+        for i in 0..UPDATE_WINDOW * 3 {
+            current.publish_change(Library::new(), RowChange::Play(Some(i)));
+            let fresh = current.browse_snapshot(Some(i as u64));
+            assert_eq!(fresh.changed, Some(vec![RowChange::Play(Some(i))]));
+            assert_eq!(fresh.metadata, 0);
+        }
+        assert!(current.browse_snapshot(Some(0)).changed.is_none());
+        let oldest = current.stats - UPDATE_WINDOW as u64;
+        assert_eq!(
+            current.browse_snapshot(Some(oldest)).changed.unwrap().len(),
+            UPDATE_WINDOW
+        );
+        assert!(current.browse_snapshot(Some(oldest - 1)).changed.is_none());
+        current.replace(Library::new());
+        assert_eq!(current.metadata, 1);
+        assert!(current.changes.is_empty());
+    }
+
+    #[test]
+    fn bulky_edits_expire_old_cursors_without_changing_search_metadata() {
+        let mut current = PublishedLibrary::new(Library::new());
+        current.publish_change(
+            Library::new(),
+            RowChange::Overlay(vec![0; MAX_CHANGED_ROWS + 1].into()),
+        );
+        assert!(current.browse_snapshot(Some(0)).changed.is_none());
+        assert!(current.changes.is_empty());
+        current.publish_change(Library::new(), RowChange::Play(Some(0)));
+        assert!(current.browse_snapshot(Some(1)).changed.is_some());
+        assert_eq!(current.metadata, 0);
+    }
 
     #[tokio::test]
     async fn unchanged_mutations_skip_the_save() {
@@ -606,7 +855,7 @@ mod tests {
             uri: "file:///song.mp3".into(),
             ..NewTrack::default()
         });
-        let library = Arc::new(Mutex::new(current));
+        let library = Arc::new(Mutex::new(PublishedLibrary::new(current)));
         let store = Arc::new(BlockingStore {
             state: Mutex::new((false, false)),
             changed: Condvar::new(),

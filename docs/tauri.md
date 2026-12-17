@@ -80,6 +80,65 @@ import the raw Tauri core invoke API. Commands use serializable DTOs for bounded
 request/response work. Artwork uses a raw response path with canonical library
 membership validation and an 8 MiB bound rather than JSON-encoded bytes.
 
+Library browse borrows track strings from one immutable snapshot and serializes
+the result on the blocking worker. Tauri receives the finished JSON response
+and the snapshot can be released before delivery to the webview. Track rows
+use fixed field order to avoid repeating property names. Only the library
+gateway unpacks them. Rust and TypeScript share the contract fixture in
+`apps/desktop/test/fixtures/browse-row.json`.
+
+At startup a worker prepares the initial unfiltered Music response while
+the main window loads. Only the first browse can consume it, and only for
+the original metadata generation and playback state. Another source, query,
+facet selection or intervening write discards the prepared response. Worker
+failure falls back to the ordinary browse path. No rows are persisted.
+
+The gateway indexes at most one complete source by track ID. Each request
+may offer the revision that supplied its index. Rust binds that revision to
+the source and the current metadata generation. Saved plays, track and album
+ratings, and enabled status changes keep the generation, including rating-only
+Get Info saves. Changes to track
+text, imports, restores and save recovery start a new generation. A mismatch
+returns full rows. On a match Rust can
+return just the ordered IDs alongside fresh facets, counts and album data.
+The gateway resolves them against the index offered by that request, even
+if another request finishes first. Unknown IDs or mismatched revisions fail
+the browse. No new commands or permissions are needed.
+
+The gateway also offers the cached update cursor as `knownStats`.
+A response may advance `statsRevision` with `playUpdates`, an array of
+`[id, playCount, lastPlayedAt]` tuples for the whole cached source, including
+rows hidden by filters. For track edits, the response also includes an
+`overlay` with the global `overlayEdits` count and `tracks` tuples of
+`[id, enabled, effectiveRating]`. The gateway copies the array and replaces changed
+tracks before applying search or facet IDs. Album rating changes update
+inheriting tracks with the same source, artist and album. Explicit track
+ratings take precedence. Selected album details come from the fresh facet
+response even if no tracks inherit the rating. Older renders retain their
+original objects. Only the latest request can advance the cache.
+
+The library owner publishes the immutable snapshot, metadata generation
+and update cursor under one lock. The in-memory history covers at most 128
+updates and 10,000 track positions combined. A client within that window receives the latest
+absolute values once per changed track in its source. A play in another
+source or on a removed recording can advance the cursor with an empty
+update list. Missing, future or expired cursors require fresh rows. Active
+readers can keep advancing indefinitely within the same generation.
+
+Only an unfiltered, complete source can seed that index. When the revision
+matches and no facets are selected, Rust sends the matching IDs in storage
+order and the visible duration. The gateway sorts sparse hits by cached browse
+position and filters the source for broad hits. Both paths preserve the
+original order, facets and global counts. A null ID
+list means every track matches. An empty list means none match.
+
+Rust keeps up to eight recent partial searches for the current revision,
+with at most one library's worth of track positions across those searches.
+When a normalized query contains a cached query, only the smallest applicable
+set of candidates needs to be checked. A source switch or new metadata
+generation clears the history on the next browse.
+Late searches cannot populate a newer revision.
+
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,
@@ -115,7 +174,10 @@ Startup performs crash recovery and reads the overlay, membership, playlists,
 settings, and cooldown on an owned blocking task before publishing authoritative
 in-memory state. Setup returns while that task runs; the application command
 dispatcher waits for its success or rejects calls with the startup failure.
-Native menu/media composition remains on the main thread. Early native actions
+Native menu/media composition remains on the main thread. On macOS the
+settings-backed Retune menu is normally the first menu. If startup fails
+or takes more than a second without installing it, the default menu provides
+Quit until the Retune menu is ready. Early native actions
 are ignored until state exists, and exit waits for startup recovery to complete
 before the normal drain. Long hydration and follow-up connection work is
 owned by spawned tasks; startup notices are published through the main
@@ -123,6 +185,10 @@ channel. Persistent mutations use their owning gate and detached completion so
 caller cancellation cannot leave durable state newer than an authoritative
 cache. Related multi-file changes use recovery journals where an atomic file
 replacement alone cannot express the logical transaction.
+
+Last.fm and Spotify each initialize their HTTP client on first use.
+Concurrent requests and transport clones share the respective client. Platform certificate and proxy setup
+runs on a blocking worker and a failed initialization can be retried.
 
 Filesystem serialization, writes, directory synchronization, credential-store
 calls, and other blocking native work use Tokio's blocking pool. Mutexes are
