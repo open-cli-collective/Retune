@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex,
     },
 };
 
@@ -41,11 +41,9 @@ pub(super) struct SelectionDto {
     alb: Vec<String>,
 }
 
-// A weak reference distinguishes publications even if the allocator reuses
-// addresses. No old library contents are retained by the revision tracker.
 #[derive(Default)]
 pub(super) struct BrowseRevision {
-    library: Weak<Library>,
+    metadata: u64,
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
@@ -57,12 +55,11 @@ struct SearchCandidates {
 }
 
 impl BrowseRevision {
-    fn version_for(&mut self, snapshot: &Arc<Library>, source: SourceId) -> u64 {
-        let current = Arc::downgrade(snapshot);
-        if self.source != Some(source) || !self.library.ptr_eq(&current) {
+    fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
+        if self.source != Some(source) || self.metadata != metadata {
             self.searches.clear();
             self.version += 1;
-            self.library = current;
+            self.metadata = metadata;
             self.source = Some(source);
         }
         self.version
@@ -709,6 +706,78 @@ fn query_matches(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowseReply<T> {
+    #[serde(flatten)]
+    view: T,
+    stats_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
+}
+
+fn browse_json(
+    snapshot: crate::library_state::BrowseSnapshot,
+    revisions: &Mutex<BrowseRevision>,
+    source: SourceId,
+    sel: SelectionDto,
+    query: Option<String>,
+    known_revision: Option<u64>,
+    known_stats: Option<u64>,
+) -> serde_json::Result<String> {
+    let revision = revisions
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .version_for(snapshot.metadata, source);
+    let library = &snapshot.library;
+    let stats_revision = snapshot.stats;
+    // The client needs a complete bridge from its own cursor. If the history
+    // expired, even a matching metadata revision must receive fresh rows.
+    let reuse = known_revision == Some(revision) && snapshot.changed.is_some();
+    let play_updates = if reuse && known_stats != Some(stats_revision) {
+        snapshot.changed.map(|mut positions| {
+            positions.sort_unstable();
+            positions.dedup();
+            positions
+                .into_iter()
+                .map(|i| &library.tracks()[i])
+                .filter(|track| track.source == source)
+                .map(|track| (track.id.0, track.play_count, track.last_played_at))
+                .collect()
+        })
+    } else {
+        None
+    };
+    if reuse && sel.cat.is_empty() && sel.art.is_empty() && sel.alb.is_empty() {
+        let view = query_matches(
+            library,
+            source,
+            query.as_deref().unwrap_or_default(),
+            revision,
+            revisions,
+        );
+        serde_json::to_string(&BrowseReply {
+            view,
+            stats_revision,
+            play_updates,
+        })
+    } else {
+        let view = browse_view(
+            library,
+            source,
+            sel,
+            query,
+            revision,
+            reuse.then_some(revision),
+        );
+        serde_json::to_string(&BrowseReply {
+            view,
+            stats_revision,
+            play_updates,
+        })
+    }
+}
+
 #[tauri::command]
 pub(super) async fn browse(
     app: tauri::AppHandle,
@@ -716,40 +785,22 @@ pub(super) async fn browse(
     sel: SelectionDto,
     query: Option<String>,
     known_revision: Option<u64>,
+    known_stats: Option<u64>,
 ) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let snapshot = state.library.read_snapshot();
+        let snapshot = state.library.browse_snapshot(known_stats);
         let revisions = app.state::<Mutex<BrowseRevision>>();
-        let revision = revisions
-            .lock()
-            .expect("browse revision mutex poisoned")
-            .version_for(&snapshot, source);
-        // Search alone preserves source order, facet lists and global counts.
-        // Serialize while the immutable snapshot is alive, off the async runtime.
-        let json = if known_revision == Some(revision)
-            && sel.cat.is_empty()
-            && sel.art.is_empty()
-            && sel.alb.is_empty()
-        {
-            serde_json::to_string(&query_matches(
-                &snapshot,
-                source,
-                query.as_deref().unwrap_or_default(),
-                revision,
-                &revisions,
-            ))
-        } else {
-            serde_json::to_string(&browse_view(
-                &snapshot,
-                source,
-                sel,
-                query,
-                revision,
-                known_revision,
-            ))
-        };
+        let json = browse_json(
+            snapshot,
+            &revisions,
+            source,
+            sel,
+            query,
+            known_revision,
+            known_stats,
+        );
         json.map(tauri::ipc::Response::new)
             .map_err(|error| error.to_string())
     })
@@ -1080,18 +1131,108 @@ mod tests {
     }
 
     #[test]
-    fn browse_revision_is_bound_to_one_source_and_publication() {
+    fn plays_keep_search_candidates_and_patch_hidden_rows_until_a_metadata_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = fixture::library();
+        let first = &library.tracks()[0];
+        let (id, uri, count) = (first.id, first.uri.clone(), first.play_count);
+        let other = library
+            .tracks()
+            .iter()
+            .find(|t| t.source != SourceId::Music)
+            .unwrap()
+            .uri
+            .clone();
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let browse = |revision, stats, query: &str, cat: Vec<String>| -> serde_json::Value {
+            let json = browse_json(
+                state.browse_snapshot(stats),
+                &versions,
+                SourceId::Music,
+                SelectionDto {
+                    cat,
+                    art: vec![],
+                    alb: vec![],
+                },
+                Some(query.to_owned()),
+                revision,
+                stats,
+            )
+            .unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let full = browse(None, None, "", vec![]);
+        let revision = full["revision"].as_u64().unwrap();
+        assert_eq!(full["statsRevision"], 0);
+        let hits = browse(Some(revision), Some(0), "queen", vec![]);
+        assert!(hits["matchingIds"].is_array());
+        let prior = versions
+            .lock()
+            .unwrap()
+            .candidates(revision, "queen")
+            .unwrap();
+        let old = state.read_snapshot();
+        state.record_play(&uri, 200).unwrap();
+        state.record_play(&uri, 100).unwrap();
+        state.record_play(&other, 300).unwrap();
+        assert_eq!(old.get(id).unwrap().play_count, count);
+        let narrowed = browse(Some(revision), Some(0), "queens", vec![]);
+        assert_eq!(narrowed["revision"], revision);
+        assert_eq!(narrowed["statsRevision"], 3);
+        assert_eq!(
+            narrowed["playUpdates"],
+            serde_json::json!([[id.0, count + 2, 200]])
+        );
+        assert!(Arc::ptr_eq(
+            &prior,
+            &versions
+                .lock()
+                .unwrap()
+                .candidates(revision, "queen")
+                .unwrap()
+        ));
+        let facet = browse(Some(revision), Some(2), "", vec!["Rock".into()]);
+        assert!(facet["trackIds"].is_array());
+        assert_eq!(facet["playUpdates"], serde_json::json!([]));
+        let caught_up = browse(Some(revision), Some(3), "", vec![]);
+        assert!(caught_up.get("playUpdates").is_none());
+        assert!(caught_up["matchingIds"].is_null());
+        assert!(browse(Some(revision), Some(4), "", vec![])["tracks"].is_array());
+        state
+            .mutate(|lib| {
+                lib.edit(
+                    id,
+                    TrackEdit {
+                        name: Some("Queens reunited".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let edited = browse(Some(revision), Some(3), "queens", vec![]);
+        assert_ne!(edited["revision"], revision);
+        assert_eq!(edited["statsRevision"], 0);
+        assert!(edited["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row[0] == id.0));
+        assert!(versions.lock().unwrap().searches.is_empty());
+    }
+
+    #[test]
+    fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
         let mut versions = BrowseRevision::default();
-        let snapshot = Arc::new(fixture::library());
-        let revision = versions.version_for(&snapshot, SourceId::Music);
-        assert_eq!(revision, versions.version_for(&snapshot, SourceId::Music));
-        let podcasts = versions.version_for(&snapshot, SourceId::Podcasts);
+        let revision = versions.version_for(1, SourceId::Music);
+        assert_eq!(revision, versions.version_for(1, SourceId::Music));
+        let podcasts = versions.version_for(1, SourceId::Podcasts);
         assert_ne!(revision, podcasts);
-        let returned = versions.version_for(&snapshot, SourceId::Music);
+        let returned = versions.version_for(1, SourceId::Music);
         assert_ne!(returned, revision);
-        let next = Arc::new(snapshot.as_ref().clone());
-        drop(snapshot);
-        assert_ne!(returned, versions.version_for(&next, SourceId::Music));
+        assert_ne!(returned, versions.version_for(2, SourceId::Music));
     }
 
     #[test]
@@ -1134,7 +1275,7 @@ mod tests {
         let library = Arc::new(fixture::library());
         let revisions = Mutex::new(BrowseRevision::default());
         let source = SourceId::Music;
-        let version = revisions.lock().unwrap().version_for(&library, source);
+        let version = revisions.lock().unwrap().version_for(1, source);
         for query in [
             "  EAG ",
             "eagles",
@@ -1153,7 +1294,7 @@ mod tests {
         let mut state = revisions.lock().unwrap();
         assert!(state.candidates(version, "eaglezzzzz").unwrap().is_empty());
         assert!(state.candidates(version, "eagles").is_some());
-        let next = state.version_for(&Arc::new(fixture::library()), source);
+        let next = state.version_for(2, source);
         state.remember(version, "late".into(), vec![0], 10);
         assert!(state.searches.is_empty());
         assert!(state.candidates(next, "eagles").is_none());

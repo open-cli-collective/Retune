@@ -1,4 +1,7 @@
-use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
+};
 
 use retune_core::model::Library;
 
@@ -7,9 +10,69 @@ use crate::{
     store::{FsOverlayStore, OverlayStore},
 };
 
+// Positions remain stable only across record_play. All other publications
+// start a new metadata generation, including restores and save recovery.
+const PLAY_WINDOW: usize = 128;
+
+pub(crate) struct PublishedLibrary {
+    pub(crate) snapshot: Arc<Library>,
+    metadata: u64,
+    stats: u64,
+    plays: VecDeque<Option<usize>>,
+}
+
+pub(crate) struct BrowseSnapshot {
+    pub(crate) library: Arc<Library>,
+    pub(crate) metadata: u64,
+    pub(crate) stats: u64,
+    // None requires a full refresh. Removed recordings have no visible position.
+    pub(crate) changed: Option<Vec<usize>>,
+}
+
+impl PublishedLibrary {
+    pub(crate) fn new(library: Library) -> Self {
+        Self {
+            snapshot: Arc::new(library),
+            metadata: 0,
+            stats: 0,
+            plays: VecDeque::new(),
+        }
+    }
+
+    fn replace(&mut self, library: Library) {
+        self.snapshot = Arc::new(library);
+        self.metadata += 1;
+        self.stats = 0;
+        self.plays.clear();
+    }
+
+    fn publish_play(&mut self, library: Library, position: Option<usize>) {
+        self.snapshot = Arc::new(library);
+        self.stats += 1;
+        if self.plays.len() == PLAY_WINDOW {
+            self.plays.pop_front();
+        }
+        self.plays.push_back(position);
+    }
+
+    fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
+        let changed = known_stats.and_then(|known| {
+            let gap = usize::try_from(self.stats.checked_sub(known)?).ok()?;
+            let start = self.plays.len().checked_sub(gap)?;
+            Some(self.plays.range(start..).flatten().copied().collect())
+        });
+        BrowseSnapshot {
+            library: Arc::clone(&self.snapshot),
+            metadata: self.metadata,
+            stats: self.stats,
+            changed,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LibraryState {
-    current: Arc<Mutex<Arc<Library>>>,
+    current: Arc<Mutex<PublishedLibrary>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -18,7 +81,7 @@ pub(crate) struct LibraryState {
 
 #[derive(Clone)]
 pub(crate) struct LibraryOwner {
-    library: Arc<Mutex<Arc<Library>>>,
+    library: Arc<Mutex<PublishedLibrary>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -62,18 +125,18 @@ pub(crate) struct LibraryRestore<'a> {
 }
 
 /// Legacy callers borrow the current library without being able to replace it.
-pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, Arc<Library>>);
+pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, PublishedLibrary>);
 
 impl std::ops::Deref for LibraryReadGuard<'_> {
     type Target = Library;
 
     fn deref(&self) -> &Library {
-        &self.0
+        &self.0.snapshot
     }
 }
 
-fn published_library(current: &Mutex<Arc<Library>>) -> Arc<Library> {
-    Arc::clone(&current.lock().expect("library mutex poisoned"))
+fn published_library(current: &Mutex<PublishedLibrary>) -> Arc<Library> {
+    Arc::clone(&current.lock().expect("library mutex poisoned").snapshot)
 }
 
 impl LibraryState {
@@ -88,7 +151,7 @@ impl LibraryState {
         restore_mutations: Arc<RestoreMutationState>,
     ) -> Self {
         Self {
-            current: Arc::new(Mutex::new(Arc::new(current))),
+            current: Arc::new(Mutex::new(PublishedLibrary::new(current))),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),
@@ -106,6 +169,13 @@ impl LibraryState {
     // Projections retain the published revision while writers prepare a new one.
     pub(crate) fn read_snapshot(&self) -> Arc<Library> {
         published_library(&self.current)
+    }
+
+    pub(crate) fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
+        self.current
+            .lock()
+            .expect("library mutex poisoned")
+            .browse_snapshot(known_stats)
     }
 
     pub(crate) fn snapshot(&self) -> Library {
@@ -193,7 +263,10 @@ impl LibraryState {
         _transaction: &LibraryTransactionGuard,
         next: Library,
     ) {
-        *self.current.lock().expect("library mutex poisoned") = Arc::new(next);
+        self.current
+            .lock()
+            .expect("library mutex poisoned")
+            .replace(next);
     }
 
     pub(crate) fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, String> {
@@ -223,7 +296,7 @@ impl LibraryState {
 impl LibraryOwner {
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, String> {
         let current = self.library.lock().expect("library mutex poisoned");
-        Ok(read(&current))
+        Ok(read(&current.snapshot))
     }
 
     pub(crate) fn mutate<T>(
@@ -307,7 +380,11 @@ impl LibraryRestore<'_> {
     }
 
     pub(crate) fn install_recovered(&self, next: Library) {
-        *self.state.current.lock().expect("library mutex poisoned") = Arc::new(next);
+        self.state
+            .current
+            .lock()
+            .expect("library mutex poisoned")
+            .replace(next);
     }
 }
 
@@ -346,9 +423,25 @@ fn wait_for_transaction(state: &LibraryTransactionState) -> Result<MutexGuard<'_
 
 fn save_library_candidate(
     store: &impl OverlayStore,
-    current: &Mutex<Arc<Library>>,
+    current: &Mutex<PublishedLibrary>,
     next: Library,
     restore_mutations: &RestoreMutationState,
+) -> Result<(), String> {
+    save_and_publish(
+        store,
+        current,
+        next,
+        restore_mutations,
+        PublishedLibrary::replace,
+    )
+}
+
+fn save_and_publish(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    next: Library,
+    restore_mutations: &RestoreMutationState,
+    publish: impl FnOnce(&mut PublishedLibrary, Library),
 ) -> Result<(), String> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
@@ -359,15 +452,18 @@ fn save_library_candidate(
     };
     match store.save(&next) {
         Ok(()) => {
-            *current.lock().expect("library mutex poisoned") = Arc::new(next);
+            publish(&mut current.lock().expect("library mutex poisoned"), next);
             Ok(())
         }
         Err(error) => {
             let message = error.to_string();
-            let before = current.lock().expect("library mutex poisoned").clone();
+            let before = published_library(current);
             match store.load() {
                 Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("library mutex poisoned") = Arc::new(actual);
+                    current
+                        .lock()
+                        .expect("library mutex poisoned")
+                        .replace(actual);
                 }
                 Ok(Some(actual)) if actual == *before => {}
                 Ok(None) if !existed_before => {}
@@ -382,7 +478,7 @@ fn save_library_candidate(
 
 pub(crate) fn record_play_with(
     store: &impl OverlayStore,
-    library: &Mutex<Arc<Library>>,
+    library: &Mutex<PublishedLibrary>,
     write_gate: &Mutex<()>,
     transaction: &LibraryTransactionState,
     restore_mutations: &RestoreMutationState,
@@ -396,7 +492,14 @@ pub(crate) fn record_play_with(
     if !next.record_play(uri, played_at) {
         return Ok(false);
     }
-    save_library_candidate(store, library, next, restore_mutations)?;
+    let canonical = next.canonical_uri(uri);
+    let position = next
+        .tracks()
+        .iter()
+        .position(|track| track.uri == canonical);
+    save_and_publish(store, library, next, restore_mutations, |current, saved| {
+        current.publish_play(saved, position);
+    })?;
     Ok(true)
 }
 
@@ -410,6 +513,27 @@ mod tests {
     use retune_core::model::NewTrack;
 
     use super::*;
+
+    #[test]
+    fn playback_window_rolls_without_expiring_current_readers() {
+        let mut current = PublishedLibrary::new(Library::new());
+        for i in 0..PLAY_WINDOW * 3 {
+            current.publish_play(Library::new(), Some(i));
+            let fresh = current.browse_snapshot(Some(i as u64));
+            assert_eq!(fresh.changed, Some(vec![i]));
+            assert_eq!(fresh.metadata, 0);
+        }
+        assert!(current.browse_snapshot(Some(0)).changed.is_none());
+        let oldest = current.stats - PLAY_WINDOW as u64;
+        assert_eq!(
+            current.browse_snapshot(Some(oldest)).changed.unwrap().len(),
+            PLAY_WINDOW
+        );
+        assert!(current.browse_snapshot(Some(oldest - 1)).changed.is_none());
+        current.replace(Library::new());
+        assert_eq!(current.metadata, 1);
+        assert!(current.plays.is_empty());
+    }
 
     #[tokio::test]
     async fn unchanged_mutations_skip_the_save() {
@@ -625,7 +749,7 @@ mod tests {
             uri: "file:///song.mp3".into(),
             ..NewTrack::default()
         });
-        let library = Arc::new(Mutex::new(Arc::new(current)));
+        let library = Arc::new(Mutex::new(PublishedLibrary::new(current)));
         let store = Arc::new(BlockingStore {
             state: Mutex::new((false, false)),
             changed: Condvar::new(),
