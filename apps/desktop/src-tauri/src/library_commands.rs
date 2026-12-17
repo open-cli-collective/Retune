@@ -997,11 +997,14 @@ pub(super) async fn set_track_enabled(
 ) -> Result<(), String> {
     let mutation_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        mutation_app.state::<AppState>().library.mutate(|library| {
-            library
-                .set_track_enabled(TrackId(id), enabled)
-                .map_err(|error| error.to_string())
-        })
+        mutation_app
+            .state::<AppState>()
+            .library
+            .edit_tracks(|library| {
+                library
+                    .set_track_enabled(TrackId(id), enabled)
+                    .map_err(|error| error.to_string())
+            })
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -1274,6 +1277,55 @@ mod tests {
         assert!(edited
             .take_initial(&state.browse_snapshot(None), source, &empty, None)
             .is_none());
+    }
+
+    #[test]
+    fn toggling_inclusion_patches_the_current_value_and_skips_no_ops() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let id = library.add(metadata_track("file:///song", "Rock", "Queen", "Debut"));
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let versions = Mutex::new(BrowseRevision::default());
+        let set_enabled = |enabled| {
+            state
+                .edit_tracks(|lib| {
+                    lib.set_track_enabled(id, enabled)
+                        .map_err(|e| e.to_string())
+                })
+                .unwrap()
+        };
+        let browse = |stats| -> serde_json::Value {
+            serde_json::from_str(
+                &browse_json(
+                    state.browse_snapshot(Some(stats)),
+                    &versions,
+                    SourceId::Music,
+                    SelectionDto::default(),
+                    None,
+                    Some(1),
+                    Some(stats),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        set_enabled(false);
+        set_enabled(false);
+        let disabled = browse(0);
+        assert_eq!(disabled["statsRevision"], 1);
+        assert_eq!(
+            disabled["overlay"]["tracks"],
+            serde_json::json!([[id.0, false, null]])
+        );
+        assert_eq!(disabled["overlay"]["overlayEdits"], 1);
+        set_enabled(true);
+        let restored = browse(0);
+        assert_eq!(restored["revision"], 1);
+        assert_eq!(
+            restored["overlay"]["tracks"],
+            serde_json::json!([[id.0, true, null]])
+        );
+        assert_eq!(restored["overlay"]["overlayEdits"], 0);
     }
 
     #[test]

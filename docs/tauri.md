@@ -95,8 +95,8 @@ failure falls back to the ordinary browse path. No rows are persisted.
 
 The gateway indexes at most one complete source by track ID. Each request
 may offer the revision that supplied its index. Rust binds that revision to
-the source and the current metadata generation. Saved plays and track ratings
-keep the generation, including rating-only Get Info saves. Changes to track
+the source and the current metadata generation. Saved plays, track ratings and
+enabled status changes keep the generation, including rating-only Get Info saves. Changes to track
 text, imports, restores and save recovery start a new generation. A mismatch
 returns full rows. On a match Rust can
 return just the ordered IDs alongside fresh facets, counts and album data.
