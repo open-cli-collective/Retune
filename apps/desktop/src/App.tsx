@@ -413,7 +413,7 @@ function App() {
   ), [reportInfrastructureError])
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
-  useTauriEvent(libraryEvents.changed, () => dispatch({ type: 'refresh' }), reportInfrastructureError)
+  useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)
   useTauriEvent<string>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase || undefined }), reportInfrastructureError)
   useTauriEvent<{ tracks: number; fraction: number }>(spotifyEvents.syncProgressCount, (progress) => dispatch({ type: 'syncProgress', progress }), reportInfrastructureError)
   useTauriEvent(spotifyEvents.playlistsChanged, () => dispatch({ type: 'playlistsRefresh' }), reportInfrastructureError)

@@ -1468,6 +1468,34 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(playCount)
   })
 
+  it('publishes play counts in place and replaces the summary when the library grows', async () => {
+    let songs = [track(1, 'First')]
+    invokeMock.mockImplementation(async command => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'browse') return {
+        facets: { cats: [], arts: [], albs: [] }, tracks: songs,
+        albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+        counts: { tracks: songs.length, totalSecs: songs.length * 180, perSource: { music: songs.length, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<App />)
+    const first = view.querySelector<HTMLElement>('[data-track-id="1"]')!
+    songs = [{ ...songs[0], playCount: 12345 }]
+    await emitNativeEvent('library-changed', null)
+    expect(first.textContent).toContain('12345')
+    expect(view.querySelector('[data-track-id="1"]')).toBe(first)
+    songs = [...songs, track(2, 'Second')]
+    await emitNativeEvent('library-changed', null)
+    expect(view.querySelector('.source-count')?.textContent).toBe('2')
+    expect(view.querySelector('[data-track-id="2"]')).not.toBeNull()
+  })
+
   it('drops superseded row refreshes and plays the current enabled rows after an isolated edit', async () => {
     const first = track(1, 'First')
     const second = track(2, 'Second')

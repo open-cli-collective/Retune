@@ -444,7 +444,7 @@ result size require a fresh sort. Every projection returns the latest rows.
 
 ## Library data subscriptions
 
-After a rating or inclusion edit completes, a settled library view requests
+After a rating, inclusion edit or library change event, a settled view requests
 confirmed data through the same serialized browse queue used for navigation.
 Only the latest request can publish. When the facets, album header, source
 counts, duration and result size agree, the list can update independently.
