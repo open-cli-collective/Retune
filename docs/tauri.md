@@ -176,8 +176,8 @@ caller cancellation cannot leave durable state newer than an authoritative
 cache. Related multi-file changes use recovery journals where an atomic file
 replacement alone cannot express the logical transaction.
 
-The Last.fm request executor initializes its HTTP client on first use.
-Concurrent requests share the client. Platform certificate and proxy setup
+Last.fm and Spotify each initialize their HTTP client on first use.
+Concurrent requests and transport clones share the respective client. Platform certificate and proxy setup
 runs on a blocking worker and a failed initialization can be retried.
 
 Filesystem serialization, writes, directory synchronization, credential-store
