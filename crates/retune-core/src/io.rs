@@ -39,6 +39,26 @@ pub fn export_json(library: &Library) -> Vec<u8> {
 /// Accepts current exports and legacy v1 libraries without track decisions.
 /// A handwritten-envelope fixture test pins that v1 files load forever.
 pub fn import(bytes: &[u8]) -> Result<Library, ImportError> {
+    // Decode normal saves directly into the validated model. Building a Value
+    // first allocates a second tree of strings and maps for the entire library.
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        version: u32,
+        library: Library,
+    }
+    // Serde also accepts positional arrays for structs. Only object envelopes
+    // are part of the export format.
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        if let Ok(Envelope {
+            version: 1..=SCHEMA_VERSION,
+            library,
+        }) = serde_json::from_slice(bytes)
+        {
+            return Ok(library);
+        }
+    }
+    // Preserve the original error precedence for malformed or future envelopes,
+    // even if their library payload no longer matches our schema.
     let mut envelope: serde_json::Value = serde_json::from_slice(bytes)?;
     let object = envelope
         .as_object_mut()
@@ -154,6 +174,22 @@ mod tests {
             ..NewTrack::default()
         });
         assert_eq!(id.0, 8);
+    }
+
+    #[test]
+    fn direct_import_still_requires_a_supported_object_envelope() {
+        let payload = serde_json::to_string(&library()).unwrap();
+        for invalid in [
+            format!("[1,{payload}]"),
+            format!(r#"{{"version":0,"library":{payload}}}"#),
+        ] {
+            assert!(matches!(
+                import(invalid.as_bytes()),
+                Err(ImportError::MissingEnvelope)
+            ));
+        }
+        let reordered = format!(r#"  {{"library":{payload},"version":2}}"#);
+        assert_eq!(import(reordered.as_bytes()).unwrap(), library());
     }
 
     #[test]
