@@ -3,7 +3,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -12,6 +12,7 @@ use retune_core::{
     model::{
         AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackEdit, TrackId, TrackRecord,
     },
+    search::SearchIndex,
 };
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,7 @@ pub(super) struct BrowseRevision {
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
+    index: Arc<OnceLock<Option<SearchIndex>>>,
     initial: Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>,
 }
 
@@ -101,6 +103,9 @@ impl BrowseRevision {
 
     fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
         if self.source != Some(source) || self.metadata != metadata {
+            if self.metadata != metadata {
+                self.index = Arc::default();
+            }
             self.searches.clear();
             self.version += 1;
             self.metadata = metadata;
@@ -703,16 +708,29 @@ fn query_matches(
     revisions: &Mutex<BrowseRevision>,
 ) -> QueryMatches {
     let query = query.trim().to_lowercase();
-    let previous = revisions
-        .lock()
-        .expect("browse revision mutex poisoned")
-        .candidates(revision, &query);
+    // Build only on demand, outside the revision lock. A late query may
+    // finish using its own index but cannot populate a newer generation.
+    let (previous, slot) = {
+        let state = revisions.lock().expect("browse revision mutex poisoned");
+        let slot = (state.version == revision && !query.is_empty() && !query.contains('\0'))
+            .then(|| Arc::clone(&state.index));
+        (state.candidates(revision, &query), slot)
+    };
+    let index = slot.as_ref().and_then(|slot| {
+        slot.get_or_init(|| SearchIndex::build(library, 32 * 1024 * 1024))
+            .as_ref()
+    });
+    let matches = |i, track: &TrackRecord| {
+        index
+            .and_then(|index| index.matches(i, &query))
+            .unwrap_or_else(|| matches_query(track, &query))
+    };
     let tracks = library.tracks();
     let mut positions = Vec::new();
     // Only partial results are cached, so a refinement cannot match all.
     let all = if let Some(prior) = previous {
         for &index in prior.iter() {
-            if matches_query(&tracks[index], &query) {
+            if matches(index, &tracks[index]) {
                 positions.push(index);
             }
         }
@@ -722,7 +740,7 @@ fn query_matches(
         for (index, track) in tracks.iter().enumerate() {
             if track.source == source {
                 count += 1;
-                if matches_query(track, &query) {
+                if matches(index, track) {
                     positions.push(index);
                 }
             }
@@ -1611,6 +1629,44 @@ mod tests {
             .collect();
         assert!(!expected.is_empty());
         assert_eq!(ids["trackIds"], serde_json::json!(expected));
+    }
+
+    #[test]
+    fn search_index_is_lazy_and_tracks_only_metadata_revisions() {
+        let mut library = fixture::library();
+        let revisions = Mutex::new(BrowseRevision::default());
+        let source = SourceId::Music;
+        let rev = revisions.lock().unwrap().version_for(0, source);
+        let old = Arc::clone(&revisions.lock().unwrap().index);
+        query_matches(&library, source, "", rev, &revisions);
+        assert!(old.get().is_none());
+        let search = |lib: &Library, version| {
+            query_matches(lib, source, "eag", version, &revisions).matching_ids
+        };
+        let hits = search(&library, rev);
+        assert!(old.get().unwrap().is_some());
+        let id = library.tracks()[0].id;
+        library.set_track_enabled(id, false).unwrap();
+        library
+            .click_track_star(id, Rating::new(3).unwrap())
+            .unwrap();
+        assert_eq!(search(&library, rev), hits);
+        assert!(Arc::ptr_eq(&old, &revisions.lock().unwrap().index));
+        let next = revisions.lock().unwrap().version_for(1, source);
+        let new = Arc::clone(&revisions.lock().unwrap().index);
+        assert!(!Arc::ptr_eq(&old, &new));
+        search(&library, rev);
+        assert!(new.get().is_none());
+        library.add(NewTrack {
+            uri: "local:extra".into(),
+            name: "Eagle".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            search(&library, next),
+            query_matches(&library, source, "eag", next, &Mutex::default()).matching_ids
+        );
+        assert!(new.get().unwrap().is_some());
     }
 
     #[test]

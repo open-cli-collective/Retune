@@ -76,6 +76,14 @@ request and one replaceable pending request. Spotify search has separate
 timers. The importer reuses normalized text by queue item identity within a
 window. Edits must replace changed items so the search text stays current.
 
+For unfiltered browse queries with reusable rows, the first nonempty search
+builds a lowercase text index in the core. Field separators prevent matches
+across title, artist, album, and category. The desktop keeps one index per
+metadata revision, built outside the revision lock. Plays, star clicks, and
+enabled changes reuse it. A metadata replacement gives new requests a fresh
+slot so late workers cannot install stale text. Literal NUL queries and indexes
+above the 32 MiB retained buffer budget use the field-by-field scan.
+
 ## Track removal and merge decisions
 
 `Library` owns persistent local removal and merge decisions. Removing tracks
