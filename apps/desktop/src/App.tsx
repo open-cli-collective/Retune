@@ -1030,7 +1030,9 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
         const now = performance.now()
         const rapidEdit = now - lastQueryEdit.current < 80
         lastQueryEdit.current = now
-        const delay = scope === 'spotify' || next.trim().length === 1 || rapidEdit ? 80 : 20
+        const coalesce = scope === 'spotify' || next.trim().length === 1 || rapidEdit
+        const refining = query.trim().length > 0 && next.startsWith(query) && next.length > query.length
+        const delay = coalesce ? 80 : refining ? 0 : 20
         queryTimer.current = window.setTimeout(() => onQuery(next), delay)
       }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
       <div className="search-scope">

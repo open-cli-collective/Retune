@@ -2758,6 +2758,25 @@ describe('type-ahead behavior', () => {
     expect(commits).toEqual([prefix, newer])
   })
 
+  it.each(['library', 'spotify'] as const)('only expedites settled library refinements in %s', async scope => {
+    vi.useFakeTimers()
+    const commits: string[] = []
+    const view = await render(<TransportBar
+      playing={null} query="eag" queryReset={0} scope={scope} volume={50} searchRef={createRef<HTMLInputElement>()}
+      onQuery={value => commits.push(value)} onScope={() => {}} onPlay={() => {}} onPrev={() => {}} onNext={() => {}} onVolume={() => {}} onSeek={() => {}} onOrigin={() => {}} onArtwork={() => {}}
+    />)
+    const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
+    await typeInput(input, 'eagl')
+    await act(async () => { vi.advanceTimersByTime(1) })
+    const immediate = scope === 'library' ? ['eagl'] : []
+    expect(commits).toEqual(immediate)
+    await typeInput(input, 'eagle')
+    await act(async () => { vi.advanceTimersByTime(79) })
+    expect(commits).toEqual(immediate)
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(commits).toEqual([...immediate, 'eagle'])
+  })
+
   it('keeps offscreen artist prefix matches, Tab neighbours and range selection in the full order', async () => {
     const arts = Array.from({ length: 5000 }, (_, index) => index === 4000 ? 'Zebra' : `Artist ${index}`)
     const browse: BrowseView = {
