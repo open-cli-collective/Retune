@@ -48,14 +48,13 @@ pub fn import(bytes: &[u8]) -> Result<Library, ImportError> {
     }
     // Serde also accepts positional arrays for structs. Only object envelopes
     // are part of the export format.
-    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-        if let Ok(Envelope {
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
+        && let Ok(Envelope {
             version: 1..=SCHEMA_VERSION,
             library,
         }) = serde_json::from_slice(bytes)
-        {
-            return Ok(library);
-        }
+    {
+        return Ok(library);
     }
     // Preserve the original error precedence for malformed or future envelopes,
     // even if their library payload no longer matches our schema.
