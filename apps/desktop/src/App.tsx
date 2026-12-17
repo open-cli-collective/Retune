@@ -953,11 +953,13 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
 }) {
   const [queryDraft, setQueryDraft] = useState(query)
   const queryTimer = useRef(0)
+  const lastQueryEdit = useRef(-Infinity)
   const previousQueryReset = useRef(queryReset)
   useEffect(() => {
     // Only navigation resets the edit buffer; an applied query may be an older edit.
     if (previousQueryReset.current === queryReset) return
     previousQueryReset.current = queryReset
+    lastQueryEdit.current = -Infinity
     window.clearTimeout(queryTimer.current)
     setQueryDraft(query)
   }, [query, queryReset])
@@ -1024,7 +1026,12 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
         const next = event.target.value
         setQueryDraft(next)
         window.clearTimeout(queryTimer.current)
-        queryTimer.current = window.setTimeout(() => onQuery(next), 80)
+        // Coalesce rapid edits and broad first-letter searches before crossing IPC.
+        const now = performance.now()
+        const rapidEdit = now - lastQueryEdit.current < 80
+        lastQueryEdit.current = now
+        const delay = scope === 'spotify' || next.trim().length === 1 || rapidEdit ? 80 : 20
+        queryTimer.current = window.setTimeout(() => onQuery(next), delay)
       }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
       <div className="search-scope">
         <div className="scope-pills" aria-label="Search scope">

@@ -2737,8 +2737,16 @@ describe('type-ahead behavior', () => {
     }
     const view = await render(<StrictMode><SearchHarness /></StrictMode>)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
+    if (surface === 'main') {
+      await typeInput(input, prefix[0])
+      await act(async () => { vi.advanceTimersByTime(50) })
+      await typeInput(input, prefix.slice(0, -1))
+      await act(async () => { vi.advanceTimersByTime(50) })
+    }
     await typeInput(input, prefix)
-    await act(async () => { vi.advanceTimersByTime(100) })
+    await act(async () => { vi.advanceTimersByTime(10) })
+    expect(commits).toEqual([])
+    await act(async () => { vi.advanceTimersByTime(surface === 'main' ? 70 : 10) })
     expect(commits).toEqual([prefix])
     const newer = `${prefix}x`
     await typeInput(input, newer)
@@ -2746,7 +2754,7 @@ describe('type-ahead behavior', () => {
     await act(async () => acknowledge(prefix))
     expect(input.value).toBe(newer)
     expect(input.selectionStart).toBe(2)
-    await act(async () => { vi.advanceTimersByTime(100) })
+    await act(async () => { vi.advanceTimersByTime(20) })
     expect(commits).toEqual([prefix, newer])
   })
 

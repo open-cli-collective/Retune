@@ -49,6 +49,13 @@ playback still use the complete ordered values. Text sorting shares a
 locale-aware collator, including the original-label tie-break when ignoring
 a leading "The".
 
+The library search and import queue filter keep their drafts local and apply
+the latest edit after 20 ms of quiet. Library searches wait 80 ms for a single
+character or edits less than 80 ms apart. Browse allows one active
+request and one replaceable pending request. Spotify search has separate
+timers. The importer reuses normalized text by queue item identity within a
+window. Edits must replace changed items so the search text stays current.
+
 ## Track removal and merge decisions
 
 `Library` owns persistent local removal and merge decisions. Removing tracks
