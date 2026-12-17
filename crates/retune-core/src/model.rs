@@ -263,8 +263,7 @@ mod album_rating_serde {
 }
 
 /// Absolute, replay-safe values for fields changed by ordinary listening.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackState {
     pub id: TrackId,
     pub enabled: bool,

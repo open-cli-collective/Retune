@@ -455,8 +455,10 @@ generation is live, even after an interrupted replacement.
 
 Live plays, track and album ratings, and enabled toggles replace only the
 small state file. Each album edit uses the full album key and a nullable
-rating so clearing a checkpoint rating survives restart. Each position carries its track
-ID and absolute values, so reopening cannot count a play twice. Above 512 KiB
+rating so clearing a checkpoint rating survives restart. Track rows are
+strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
+and last-played timestamp. All six fields are required. Absolute values make
+replay idempotent. Above 512 KiB
 the store folds those values into a new checkpoint. Archive edits, restore,
 and sync continue to operate on complete logical libraries. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the

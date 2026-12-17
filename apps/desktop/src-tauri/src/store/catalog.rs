@@ -1,7 +1,6 @@
 //! A checkpoint selects one of two user-state slots. Only the selected slot
 //! is live. The write gate serializes both kinds of commit.
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{self, Read},
     path::PathBuf,
@@ -9,7 +8,7 @@ use std::{
 
 use retune_core::{
     io::{import, SCHEMA_VERSION},
-    model::{AlbumKey, Library, Rating, TrackState},
+    model::{AlbumKey, Library, Rating, TrackId, TrackState},
 };
 use serde::{Deserialize, Serialize};
 
@@ -44,11 +43,45 @@ impl UserEdit {
     }
 }
 
+// Store a sorted array of fixed-length tuples. Every value (including nulls)
+// is required. This compact encoding is private to the desktop state file.
+#[derive(Serialize, Deserialize)]
+struct Row(usize, TrackId, bool, Option<Rating>, u32, Option<u64>);
+
+impl Row {
+    fn new(position: usize, t: TrackState) -> Self {
+        Self(
+            position,
+            t.id,
+            t.enabled,
+            t.rating,
+            t.play_count,
+            t.last_played_at,
+        )
+    }
+
+    fn apply(self, library: &mut Library) -> io::Result<()> {
+        let Self(position, id, enabled, rating, play_count, last_played_at) = self;
+        library
+            .apply_track_state(
+                position,
+                TrackState {
+                    id,
+                    enabled,
+                    rating,
+                    play_count,
+                    last_played_at,
+                },
+            )
+            .map_err(|e| invalid(e.to_string()))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     generation: u64,
-    tracks: BTreeMap<usize, TrackState>,
+    tracks: Vec<Row>,
     // A null rating clears an override in the checkpoint.
     #[serde(default)]
     albums: Vec<(AlbumKey, Option<Rating>)>,
@@ -92,6 +125,9 @@ impl FsOverlayStore {
         if state.generation != generation {
             return Err(invalid("User state belongs to a different catalog").into());
         }
+        if state.tracks.windows(2).any(|rows| rows[0].0 >= rows[1].0) {
+            return Err(invalid("Duplicate or unordered track state").into());
+        }
         Ok(state)
     }
 
@@ -125,10 +161,8 @@ impl FsOverlayStore {
             for (key, rating) in edits.albums {
                 library.set_album_rating(key, rating);
             }
-            for (position, state) in edits.tracks {
-                library
-                    .apply_track_state(position, state)
-                    .map_err(|e| invalid(e.to_string()))?;
+            for row in edits.tracks {
+                row.apply(&mut library)?;
             }
         }
         Ok(library)
@@ -153,7 +187,7 @@ impl FsOverlayStore {
         }
         let state = State {
             generation,
-            tracks: BTreeMap::new(),
+            tracks: Vec::new(),
             albums: Vec::new(),
         };
         atomic_write(&self.slot(generation), &serde_json::to_vec(&state)?, None)?;
@@ -178,7 +212,11 @@ impl FsOverlayStore {
                 }
             }
             UserEdit::Track(position, track) => {
-                state.tracks.insert(*position, *track);
+                let row = Row::new(*position, *track);
+                match state.tracks.binary_search_by_key(position, |row| row.0) {
+                    Ok(index) => state.tracks[index] = row,
+                    Err(index) => state.tracks.insert(index, row),
+                }
             }
         }
         let bytes = serde_json::to_vec(&state)?;
@@ -201,6 +239,41 @@ mod tests {
     };
     use retune_core::io::export_json;
     use std::fs;
+
+    #[test]
+    fn out_of_order_edits_are_sorted_and_duplicates_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        for i in [2, 0, 1, 2] {
+            let uri = owner.read_snapshot().tracks()[i].uri.clone();
+            owner.record_play(&uri, 5).unwrap();
+        }
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        let mut state = store.state(generation).unwrap();
+        assert_eq!(state.tracks.len(), 3);
+        state.tracks[1].0 = 0;
+        fs::write(store.slot(generation), serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(store.load().is_err());
+    }
+
+    #[test]
+    fn edits_larger_than_the_limit_roll_into_a_complete_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let mut key = AlbumKey::of(&library.tracks()[0]);
+        key.alb = "a".repeat(MAX_STATE_BYTES as usize);
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        owner.set_album_rating(key, Rating::new(4)).unwrap();
+        assert_ne!(store.generation().unwrap(), generation);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
 
     #[test]
     fn album_clear_masks_checkpoint_and_survives_portable_export() {
@@ -267,7 +340,7 @@ mod tests {
         assert_eq!(owner.snapshot(), library);
         assert_eq!(store.load().unwrap().unwrap(), library);
         let mut state = store.state(generation).unwrap();
-        state.tracks.get_mut(&0).unwrap().id = library.tracks()[1].id;
+        state.tracks[0].1 = library.tracks()[1].id;
         fs::write(&slot, serde_json::to_vec(&state).unwrap()).unwrap();
         assert!(store.load().is_err());
         state.tracks.clear();
