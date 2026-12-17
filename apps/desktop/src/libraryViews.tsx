@@ -182,10 +182,11 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
   const [menu, setMenu] = useState<{ x: number; y: number; trackId?: number }>()
   const [focusedTrackId, setFocusedTrackId] = useState<number>()
   const rowHeight = 18
-  const rovingTrackId = tracks.some((track) => track.id === focusedTrackId)
-    ? focusedTrackId
-    : tracks.find((track) => selectedIds.has(track.id))?.id ?? tracks[0]?.id
-  const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(tracks.length, rowHeight, tracks.findIndex(track => track.id === rovingTrackId))
+  let rovingIndex = focusedTrackId === undefined ? -1 : tracks.findIndex(track => track.id === focusedTrackId)
+  if (rovingIndex < 0 && selectedIds.size) rovingIndex = tracks.findIndex(track => selectedIds.has(track.id))
+  if (rovingIndex < 0 && tracks.length) rovingIndex = 0
+  const rovingTrackId = tracks[rovingIndex]?.id
+  const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(tracks.length, rowHeight, rovingIndex)
   const revealSelection = useEffectEvent((id: number) => {
     const index = tracks.findIndex((track) => track.id === id)
     if (index >= 0) { reveal(index); setFocusedTrackId(id) }
