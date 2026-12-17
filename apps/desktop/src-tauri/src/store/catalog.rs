@@ -9,7 +9,7 @@ use std::{
 
 use retune_core::{
     io::{import, SCHEMA_VERSION},
-    model::{Library, TrackState},
+    model::{AlbumKey, Library, Rating, TrackState},
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +24,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 pub(crate) enum UserEdit {
     Track(usize, TrackState),
+    Album(AlbumKey, Option<Rating>),
 }
 
 impl UserEdit {
     pub(crate) fn apply(&self, library: &mut Library) {
         match self {
+            Self::Album(key, rating) => library.set_album_rating(key.clone(), *rating),
             Self::Track(position, state) => library
                 .apply_track_state(*position, *state)
                 .expect("edit prepared against the same catalog under the write gate"),
@@ -47,6 +49,9 @@ impl UserEdit {
 struct State {
     generation: u64,
     tracks: BTreeMap<usize, TrackState>,
+    // A null rating clears an override in the checkpoint.
+    #[serde(default)]
+    albums: Vec<(AlbumKey, Option<Rating>)>,
 }
 
 // The generation is always the first field, so writes only read a fixed
@@ -116,7 +121,11 @@ impl FsOverlayStore {
             return Err(invalid("Unexpected catalog header").into());
         }
         if let Some(generation) = generation {
-            for (position, state) in self.state(generation)?.tracks {
+            let edits = self.state(generation)?;
+            for (key, rating) in edits.albums {
+                library.set_album_rating(key, rating);
+            }
+            for (position, state) in edits.tracks {
                 library
                     .apply_track_state(position, state)
                     .map_err(|e| invalid(e.to_string()))?;
@@ -145,6 +154,7 @@ impl FsOverlayStore {
         let state = State {
             generation,
             tracks: BTreeMap::new(),
+            albums: Vec::new(),
         };
         atomic_write(&self.slot(generation), &serde_json::to_vec(&state)?, None)?;
         atomic_write(&self.path, &bytes, None)?;
@@ -160,6 +170,13 @@ impl FsOverlayStore {
         };
         let mut state = self.state(generation)?;
         match edit {
+            UserEdit::Album(key, rating) => {
+                if let Some((_, value)) = state.albums.iter_mut().find(|(k, _)| k == key) {
+                    *value = *rating;
+                } else {
+                    state.albums.push((key.clone(), *rating));
+                }
+            }
             UserEdit::Track(position, track) => {
                 state.tracks.insert(*position, *track);
             }
@@ -184,6 +201,27 @@ mod tests {
     };
     use retune_core::io::export_json;
     use std::fs;
+
+    #[test]
+    fn album_clear_masks_checkpoint_and_survives_portable_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = fixture::library();
+        let key = AlbumKey::of(&library.tracks()[0]);
+        library.set_album_rating(key.clone(), Rating::new(3));
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        owner.set_album_rating(key.clone(), Rating::new(5)).unwrap();
+        owner.set_album_rating(key.clone(), None).unwrap();
+        assert_eq!(
+            store.state(generation).unwrap().albums,
+            vec![(key.clone(), None)]
+        );
+        let reloaded = store.load().unwrap().unwrap();
+        assert_eq!(reloaded.album_rating(&key), None);
+        assert_eq!(import(&export_json(&reloaded)).unwrap(), owner.snapshot());
+    }
 
     #[test]
     fn legacy_migration_and_interrupted_checkpoint_preserve_live_edits() {

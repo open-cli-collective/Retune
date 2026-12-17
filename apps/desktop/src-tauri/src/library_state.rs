@@ -298,28 +298,31 @@ impl LibraryState {
         key: AlbumKey,
         rating: Option<Rating>,
     ) -> Result<(), String> {
-        self.owner().mutate_with_change(
-            |library| {
-                library.set_album_rating(key.clone(), rating);
-                Ok(())
-            },
-            |_, saved| {
-                // Explicit overrides mask the album. Even if every row has
-                // one, the global edit count and selected album can change.
-                let positions = saved
-                    .tracks()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        t.source == key.source
-                            && t.art == key.art
-                            && t.alb == key.alb
-                            && t.rating.is_none()
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                Some(RowChange::Overlay(positions))
-            },
+        let _transaction = wait_for_transaction(&self.transaction)?;
+        let _gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        let before = self.read_snapshot();
+        if before.album_rating(&key) == rating {
+            return Ok(());
+        }
+        // Only inherited rows need redraws. The selected album and global
+        // edit count still change when every row has an explicit override.
+        let positions = before
+            .tracks()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.source == key.source && t.art == key.art && t.alb == key.alb && t.rating.is_none()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        save_edit(
+            self.store.as_ref(),
+            &self.current,
+            &self.restore_mutations,
+            before,
+            UserEdit::Album(key, rating),
+            RowChange::Overlay(positions),
         )
     }
 

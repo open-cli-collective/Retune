@@ -38,6 +38,7 @@ For live plays, star clicks, and enabled toggles the owner prepares a small abso
 immutable snapshot. The write gate spans persistence and publication. After
 commit, the owner drops its read reference and applies the state with
 `Arc::make_mut`. Readers holding the old snapshot keep their original values.
+Album edits persist one keyed value and notify only inheriting rows.
 Archived tracks use full replacement. See [persistence](persistence.md) for
 checkpoint and recovery rules.
 

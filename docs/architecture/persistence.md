@@ -453,7 +453,9 @@ save syncs an empty state in the inactive slot, then atomically switches the
 checkpoint and removes the obsolete slot best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
-Live plays, track star clicks, and enabled toggles replace only the small state file. Each position carries its track
+Live plays, track and album ratings, and enabled toggles replace only the
+small state file. Each album edit uses the full album key and a nullable
+rating so clearing a checkpoint rating survives restart. Each position carries its track
 ID and absolute values, so reopening cannot count a play twice. Above 512 KiB
 the store folds those values into a new checkpoint. Archive edits, restore,
 and sync continue to operate on complete logical libraries. Missing, invalid,
