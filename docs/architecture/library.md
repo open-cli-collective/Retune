@@ -40,7 +40,7 @@ persistence and publication. After commit, the owner drops its read
 reference and applies the state with
 `Arc::make_mut`. Readers holding the old snapshot keep their original values.
 The core exposes live tracks as an indexed, iterable `Tracks` collection.
-Snapshots share 64-record pages. Updating a shared row copies its page and
+Snapshots share 128-record pages. Updating a shared row copies its page and
 keeps untouched pages shared. Each record stores its ID and listening state
 inline and holds a shared `TrackMetadata` reference. Rating, enabled, and play
 updates leave the original metadata allocation intact. Text and technical

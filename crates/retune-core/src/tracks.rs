@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-const PAGE: usize = 64;
+const PAGE: usize = 128;
 type Page = Arc<Vec<TrackRecord>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
