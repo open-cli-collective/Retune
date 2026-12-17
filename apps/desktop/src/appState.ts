@@ -1,3 +1,4 @@
+import { createLibraryData, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, type TrackSelection } from './trackSelection.ts'
 import { LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, rememberSelection, restoreSelection, selectionAfterFacet } from './ui.ts'
 import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
@@ -16,7 +17,7 @@ export type State = {
   settings: Settings
   settingsHydrated: boolean
   systemDark: boolean
-  view: BrowseView | null
+  view: LibraryData | null
   viewKey?: string
   browsePending: boolean
   revision: number
@@ -148,7 +149,7 @@ export function reducer(state: State, action: Action): State {
       return { ...base, source: origin.source, sel, query: origin.query ?? '', savedSelections: rememberSelection(state.savedSelections, origin.source, sel) }
     }
     case 'view':
-      return { ...state, view: action.view, viewKey: action.key, browsePending: false }
+      return { ...state, view: createLibraryData(action.view), viewKey: action.key, browsePending: false }
     case 'browsePending':
       return { ...state, browsePending: action.pending }
     case 'error':

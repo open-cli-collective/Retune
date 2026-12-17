@@ -1,3 +1,4 @@
+import type { TrackProjection } from './libraryData.ts'
 import type { TrackSelection } from './trackSelection.ts'
 import { memo, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
@@ -6,7 +7,7 @@ import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
 import { useTrackWindow } from './useTrackWindow.ts'
 
 export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onToggle, onPrefix, onNavigate }: {
-  state: { source: Source; view: BrowseView | null; viewKey?: string; browseKey: string; settings: Pick<Settings, 'browserPanes' | 'browserVisible' | 'ignoreLeadingThe'>; sel: Selection }
+  state: { source: Source; view: Pick<BrowseView, 'facets'> | null; viewKey?: string; browseKey: string; settings: Pick<Settings, 'browserPanes' | 'browserVisible' | 'ignoreLeadingThe'>; sel: Selection }
   anchors: { current: Partial<Record<keyof Selection, string>> }
   onActivate: (facet: keyof Selection) => void
   onSelect: (facet: keyof Selection, values: string[], anchor?: string) => void
@@ -185,13 +186,14 @@ const LibraryCells = memo(function LibraryCells({ track, columns, facetTitle, pl
 })
 
 type LibraryTrackListProps = Omit<React.ComponentProps<typeof TrackList>,
-  'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection }
+  'tracks' | 'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection; projection: TrackProjection }
 
-export function LibraryTrackList({ selection, ...props }: LibraryTrackListProps) {
+export function LibraryTrackList({ selection, projection, ...props }: LibraryTrackListProps) {
+  const tracks = useSyncExternalStore(projection.subscribe, projection.getSnapshot)
   const { ids, anchor } = useSyncExternalStore(selection.subscribe, selection.getSnapshot)
-  return <TrackList {...props} selectedIds={ids} selectionAnchor={anchor}
+  return <TrackList {...props} tracks={tracks} selectedIds={ids} selectionAnchor={anchor}
     onClearSelection={() => selection.reset()}
-    onSelect={(id, event) => selection.select(props.tracks, id, event.shiftKey, event.metaKey || event.ctrlKey)} />
+    onSelect={(id, event) => selection.select(tracks, id, event.shiftKey, event.metaKey || event.ctrlKey)} />
 }
 
 export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {

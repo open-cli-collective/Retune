@@ -49,7 +49,7 @@ export const browseViewForRequest = <T>(view: T | null, resolvedKey: string | un
     && sameValues(resolved[3], requested[3]) ? view : null
 }
 
-export function browseFacetValues(view: BrowseView | null, resolvedKey: string | undefined, requestKey: string, facet: keyof Selection, ignoreLeadingThe = false): string[] {
+export function browseFacetValues(view: Pick<BrowseView, 'facets'> | null, resolvedKey: string | undefined, requestKey: string, facet: keyof Selection, ignoreLeadingThe = false): string[] {
   if (!view) return []
   const resolved = browseKeyParts(resolvedKey)
   const requested = browseKeyParts(requestKey)

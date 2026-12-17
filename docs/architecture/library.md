@@ -442,6 +442,18 @@ compares equal to its previous row. A single changed key moves by binary
 search, breaking ties by original position. Multiple changed keys or a new
 result size require a fresh sort. Every projection returns the latest rows.
 
+## Library data subscriptions
+
+After a rating or inclusion edit completes, a settled library view requests
+confirmed data through the same serialized browse queue used for navigation.
+Only the latest request can publish. When the facets, album header, source
+counts, duration and result size agree, the list can update independently.
+Changes to that summary replace the whole view. The edit count is read from
+the full snapshot. Pending navigations and playlists retain their regular
+refresh path. Commands such as Play and Get Info read the current ordered
+snapshot at invocation. The data session and projection have no UI or IPC
+dependencies.
+
 ## Library selection
 
 Each library navigation has an independent selection of track IDs and a range

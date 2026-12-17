@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createAppGateway } from '../src/appGateway.ts'
+import { createLibraryData, projectTracks } from '../src/libraryData.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
 import { createLastFmGateway, type ImportPageOptions } from '../src/lastfmGateway.ts'
 import { createPlaybackGateway } from '../src/playbackGateway.ts'
@@ -372,6 +373,30 @@ function browseReply(revision: number, tracks = [browseRow], total = tracks.leng
     counts: { tracks: tracks.length, totalSecs: 231 * tracks.length, perSource: { music: total, podcasts: 0, audiobooks: 0 } },
     albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false }
 }
+
+test('library edits publish current rows to commands without replacing the shell snapshot', async () => {
+  const replies = [browseReply(1), { revision: 1, matchingIds: null, statsRevision: 1, playUpdates: [],
+    overlay: { tracks: [[42, true, null]], overlayEdits: 5 } }]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const initial = await library.browse('music', {})
+  const data = createLibraryData(initial)
+  const projection = projectTracks(data)
+  let changes = 0
+  const unsubscribe = projection.subscribe(() => changes++)
+  const updated = await library.browse('music', {})
+  assert.equal(data.update(updated), true)
+  assert.equal(data.getSnapshot().counts.overlayEdits, 5)
+  assert.equal(projection.getSnapshot()[0].enabled, true)
+  assert.equal(initial.tracks[0].enabled, false)
+  assert.equal(projection.getSnapshot(), projection.getSnapshot())
+  assert.equal(data.update({ ...updated, albumRating: 4 }), false)
+  assert.equal(data.update({ ...updated, facets: { ...updated.facets, cats: ['Pop'] } }), false)
+  assert.equal(data.update({ ...updated, counts: { ...updated.counts, totalSecs: 0 } }), false)
+  assert.equal(data.getSnapshot(), updated)
+  unsubscribe()
+  data.update(initial)
+  assert.equal(changes, 1)
+})
 
 test('only a complete source can supply cached tracks and edits retire its revision', async () => {
   const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
