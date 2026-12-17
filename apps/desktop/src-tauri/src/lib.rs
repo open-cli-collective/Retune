@@ -2101,7 +2101,7 @@ mod tests {
             "Album",
         ));
         library.merge_history_absolute("spotify:track:track", Some(3), None, None);
-        let library = Mutex::new(library);
+        let library = Mutex::new(Arc::new(library));
         let store = RecordingOverlayStore::default();
         let write_gate = Mutex::new(());
         let transaction = LibraryTransactionState::default();
@@ -2134,7 +2134,7 @@ mod tests {
         assert_eq!(track.last_played_at, Some(123));
         let saves = store.0.lock().unwrap();
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0], *current);
+        assert_eq!(saves[0], **current);
     }
 
     #[test]

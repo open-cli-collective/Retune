@@ -27,7 +27,7 @@ pub(super) fn project_library<T>(
     library: &crate::library_state::LibraryState,
     project: impl FnOnce(&Library) -> T,
 ) -> T {
-    let snapshot = library.snapshot();
+    let snapshot = library.read_snapshot();
     project(&snapshot)
 }
 
@@ -811,11 +811,14 @@ mod tests {
         ));
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
+        let original = state.read_snapshot();
         let projection_state = Arc::clone(&state);
         let projection = std::thread::spawn(move || {
-            project_library(&projection_state, |_| {
+            project_library(&projection_state, |snapshot| {
+                assert!(std::ptr::eq(snapshot, original.as_ref()));
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
+                assert!(snapshot.tracks().is_empty());
             });
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();

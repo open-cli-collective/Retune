@@ -379,6 +379,14 @@ The search field owns its immediate edit buffer and coalesces updates to the
 applied query. Delayed query echoes never replace newer text or cancel its
 pending update. Only an explicit navigation reset clears the edit buffer.
 
+Read-only browse, playlist and metadata projections take a shared reference
+to one immutable library revision under the mutex, then release the mutex
+before projecting. A writer prepares a separate candidate and publishes a new
+revision at the existing persistence or recovery boundary. Readers already in
+flight retain their original revision. Search filters the source and facet
+intersection before computing stable sort keys. The query never narrows the
+facet columns.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized

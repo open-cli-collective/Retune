@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Clone)]
 pub(crate) struct LibraryState {
-    current: Arc<Mutex<Library>>,
+    current: Arc<Mutex<Arc<Library>>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -18,7 +18,7 @@ pub(crate) struct LibraryState {
 
 #[derive(Clone)]
 pub(crate) struct LibraryOwner {
-    library: Arc<Mutex<Library>>,
+    library: Arc<Mutex<Arc<Library>>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -61,6 +61,21 @@ pub(crate) struct LibraryRestore<'a> {
     _transaction: LibraryTransactionGuard,
 }
 
+/// Legacy callers borrow the current library without being able to replace it.
+pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, Arc<Library>>);
+
+impl std::ops::Deref for LibraryReadGuard<'_> {
+    type Target = Library;
+
+    fn deref(&self) -> &Library {
+        &self.0
+    }
+}
+
+fn published_library(current: &Mutex<Arc<Library>>) -> Arc<Library> {
+    Arc::clone(&current.lock().expect("library mutex poisoned"))
+}
+
 impl LibraryState {
     #[cfg(test)]
     pub(crate) fn new(current: Library, store: FsOverlayStore) -> Self {
@@ -73,7 +88,7 @@ impl LibraryState {
         restore_mutations: Arc<RestoreMutationState>,
     ) -> Self {
         Self {
-            current: Arc::new(Mutex::new(current)),
+            current: Arc::new(Mutex::new(Arc::new(current))),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),
@@ -81,14 +96,20 @@ impl LibraryState {
         }
     }
 
-    // Temporary compatibility for read-only callers while the shell modules move
-    // behind this owner one at a time.
-    pub(crate) fn lock(&self) -> LockResult<MutexGuard<'_, Library>> {
-        self.current.lock()
+    pub(crate) fn lock(&self) -> LockResult<LibraryReadGuard<'_>> {
+        self.current
+            .lock()
+            .map(LibraryReadGuard)
+            .map_err(|error| std::sync::PoisonError::new(LibraryReadGuard(error.into_inner())))
+    }
+
+    // Projections retain the published revision while writers prepare a new one.
+    pub(crate) fn read_snapshot(&self) -> Arc<Library> {
+        published_library(&self.current)
     }
 
     pub(crate) fn snapshot(&self) -> Library {
-        self.current.lock().expect("library mutex poisoned").clone()
+        self.read_snapshot().as_ref().clone()
     }
 
     #[cfg(test)]
@@ -131,7 +152,7 @@ impl LibraryState {
     ) -> Result<T, String> {
         let write_gate = self.write_gate.lock().expect("library write gate poisoned");
         self.restore_mutations.ensure_allowed()?;
-        let mut next = self.current.lock().expect("library mutex poisoned").clone();
+        let mut next = self.snapshot();
         let value = mutation(&mut next)?;
         save_library_candidate(
             self.store.as_ref(),
@@ -172,7 +193,7 @@ impl LibraryState {
         _transaction: &LibraryTransactionGuard,
         next: Library,
     ) {
-        *self.current.lock().expect("library mutex poisoned") = next;
+        *self.current.lock().expect("library mutex poisoned") = Arc::new(next);
     }
 
     pub(crate) fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, String> {
@@ -214,9 +235,10 @@ impl LibraryOwner {
         #[cfg(test)]
         self.restore_mutations.after_wait();
         self.restore_mutations.ensure_allowed()?;
-        let mut next = self.library.lock().expect("library mutex poisoned").clone();
+        let current = published_library(&self.library);
+        let mut next = current.as_ref().clone();
         let value = mutation(&mut next)?;
-        if *self.library.lock().expect("library mutex poisoned") == next {
+        if *current == next {
             return Ok(value);
         }
         save_library_candidate(
@@ -253,9 +275,10 @@ impl LibraryOwner {
                 let _transaction_state = wait_for_transaction(&transaction)?;
                 let _write_gate = write_gate.lock().expect("library write gate poisoned");
                 restore_mutations.ensure_allowed()?;
-                let mut next = library.lock().expect("library mutex poisoned").clone();
+                let current = published_library(&library);
+                let mut next = current.as_ref().clone();
                 let value = mutation(&mut next)?;
-                if *library.lock().expect("library mutex poisoned") == next {
+                if *current == next {
                     return Ok((value, owner));
                 }
                 save_library_candidate(store.as_ref(), &library, next, &restore_mutations)?;
@@ -271,11 +294,7 @@ impl LibraryOwner {
 
 impl LibraryRestore<'_> {
     pub(crate) fn snapshot(&self) -> Library {
-        self.state
-            .current
-            .lock()
-            .expect("library mutex poisoned")
-            .clone()
+        self.state.snapshot()
     }
 
     pub(crate) fn replace(&self, next: Library) -> Result<(), String> {
@@ -288,7 +307,7 @@ impl LibraryRestore<'_> {
     }
 
     pub(crate) fn install_recovered(&self, next: Library) {
-        *self.state.current.lock().expect("library mutex poisoned") = next;
+        *self.state.current.lock().expect("library mutex poisoned") = Arc::new(next);
     }
 }
 
@@ -327,7 +346,7 @@ fn wait_for_transaction(state: &LibraryTransactionState) -> Result<MutexGuard<'_
 
 fn save_library_candidate(
     store: &impl OverlayStore,
-    current: &Mutex<Library>,
+    current: &Mutex<Arc<Library>>,
     next: Library,
     restore_mutations: &RestoreMutationState,
 ) -> Result<(), String> {
@@ -340,7 +359,7 @@ fn save_library_candidate(
     };
     match store.save(&next) {
         Ok(()) => {
-            *current.lock().expect("library mutex poisoned") = next;
+            *current.lock().expect("library mutex poisoned") = Arc::new(next);
             Ok(())
         }
         Err(error) => {
@@ -348,9 +367,9 @@ fn save_library_candidate(
             let before = current.lock().expect("library mutex poisoned").clone();
             match store.load() {
                 Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("library mutex poisoned") = actual;
+                    *current.lock().expect("library mutex poisoned") = Arc::new(actual);
                 }
-                Ok(Some(actual)) if actual == before => {}
+                Ok(Some(actual)) if actual == *before => {}
                 Ok(None) if !existed_before => {}
                 Err(crate::store::StoreError::Io(error))
                     if error.kind() == std::io::ErrorKind::IsADirectory => {}
@@ -363,7 +382,7 @@ fn save_library_candidate(
 
 pub(crate) fn record_play_with(
     store: &impl OverlayStore,
-    library: &Mutex<Library>,
+    library: &Mutex<Arc<Library>>,
     write_gate: &Mutex<()>,
     transaction: &LibraryTransactionState,
     restore_mutations: &RestoreMutationState,
@@ -373,7 +392,7 @@ pub(crate) fn record_play_with(
     let _transaction_state = wait_for_transaction(transaction)?;
     let _write_gate = write_gate.lock().expect("library write gate poisoned");
     restore_mutations.ensure_allowed()?;
-    let mut next = library.lock().expect("library mutex poisoned").clone();
+    let mut next = published_library(library).as_ref().clone();
     if !next.record_play(uri, played_at) {
         return Ok(false);
     }
@@ -606,7 +625,7 @@ mod tests {
             uri: "file:///song.mp3".into(),
             ..NewTrack::default()
         });
-        let library = Arc::new(Mutex::new(current));
+        let library = Arc::new(Mutex::new(Arc::new(current)));
         let store = Arc::new(BlockingStore {
             state: Mutex::new((false, false)),
             changed: Condvar::new(),
