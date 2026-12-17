@@ -3,12 +3,18 @@
 export function createOrderedView<T>(compare: (left: T, right: T) => number) {
   let previous: readonly T[] = []
   let order: number[] = []
+  let sorted: T[] = []
   return (rows: readonly T[]): T[] => {
     let changed: number | undefined
+    let replacement: number | undefined
+    let replacements = 0
     let rebuild = previous.length !== rows.length
     if (!rebuild) {
       for (let i = 0; i < rows.length; i++) {
-        if (rows[i] === previous[i] || compare(rows[i], previous[i]) === 0) continue
+        if (rows[i] === previous[i]) continue
+        replacements++
+        replacement = i
+        if (compare(rows[i], previous[i]) === 0) continue
         if (changed !== undefined) {
           rebuild = true
           break
@@ -34,7 +40,14 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
       next.splice(low, 0, changed)
       order = next
     }
+    if (!rebuild && changed === undefined && replacements === 1 && replacement !== undefined) {
+      // Preserve the old snapshot without gathering every row in sorted order.
+      sorted = sorted.slice()
+      sorted[order.indexOf(replacement)] = rows[replacement]
+    } else {
+      sorted = order.map(i => rows[i])
+    }
     previous = rows
-    return order.map(i => rows[i])
+    return sorted
   }
 }

@@ -1219,6 +1219,19 @@ test('ordered views replace changed rows and keep stable ties without comparing 
   assert.deepEqual(order(rows), original)
 })
 
+test('stable ordered patches preserve older results and refresh every replacement in a batch', () => {
+  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
+  const first = { rank: 2, plays: 0 }
+  const second = { rank: 1, plays: 0 }
+  const before = order([first, second])
+  const played = { ...first, plays: 1 }
+  const single = order([played, second])
+  const batch = order([{ ...played, plays: 2 }, { ...second, plays: 1 }])
+  assert.deepEqual(before, [second, first])
+  assert.deepEqual(single, [second, played])
+  assert.deepEqual(batch.map(row => row.plays), [1, 2])
+})
+
 test('single-key moves match fresh stable sorts across ties, direction changes and batches', () => {
   for (const direction of [1, -1]) {
     let rows = Array.from({ length: 35 }, (_, id) => ({ id, key: id % 4 }))
