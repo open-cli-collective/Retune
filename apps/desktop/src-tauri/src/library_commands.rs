@@ -578,15 +578,12 @@ fn browse_view(
 
     let facet_view = browse::facets(library, source, &selection);
     let query = query.unwrap_or_default().trim().to_lowercase();
-    let selected_tracks = browse::tracks(library, source, &selection)
-        .into_iter()
-        .filter(|track| {
-            query.is_empty()
-                || [&track.name, &track.art, &track.alb, &track.cat]
-                    .iter()
-                    .any(|value| value.to_lowercase().contains(&query))
-        })
-        .collect::<Vec<_>>();
+    let selected_tracks = browse::matching_tracks(library, source, &selection, |track| {
+        query.is_empty()
+            || [&track.name, &track.art, &track.alb, &track.cat]
+                .iter()
+                .any(|value| value.to_lowercase().contains(&query))
+    });
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, &selection, &selected_tracks);
     let counts = counts(library, &selected_tracks);
