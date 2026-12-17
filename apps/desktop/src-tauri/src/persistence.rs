@@ -178,6 +178,11 @@ struct TestHooks<'a> {
 }
 
 #[cfg(test)]
+pub(crate) fn check_append_failure(path: &Path, stage: FailureStage) -> io::Result<()> {
+    fail_at(path, None, stage)
+}
+
+#[cfg(test)]
 fn fail_at(path: &Path, hooks: Option<&TestHooks<'_>>, stage: FailureStage) -> io::Result<()> {
     if hooks.and_then(|hooks| hooks.failure) == Some(stage) {
         Err(io::Error::other("injected atomic-write failure"))

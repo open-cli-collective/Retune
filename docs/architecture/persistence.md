@@ -454,8 +454,20 @@ It waits for the sync before atomically replacing the checkpoint. Cleanup
 of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
-Live plays, track and album ratings, and enabled toggles replace only the
-small state file. Each album edit uses the full album key and a nullable
+Live plays, star clicks, album ratings, and enabled toggles append to the
+selected slot under the write gate. The first line is a compact JSON snapshot.
+Each subsequent line contains an eight-digit CRC32 of the generation, byte
+offset (both little-endian u64), and JSON payload, followed by that payload
+and a newline. Only complete lines replay. A malformed complete record fails
+closed. The writer calls `sync_all` before publication. The already durable
+directory entry stays in place. If writing or syncing fails, the owner reloads
+and reconciles the actual state just as for a failed replacement.
+
+The next edit atomically rewrites the compacted state when the last line
+is incomplete, a legacy snapshot lacks a final newline, or appending would
+exceed the 32 KiB journal or 512 KiB slot limit. Compaction preserves the
+previous file until replacement and never truncates a live slot in place.
+Each album edit uses the full album key and a nullable
 rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make

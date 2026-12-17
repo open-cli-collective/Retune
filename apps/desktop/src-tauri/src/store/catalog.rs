@@ -1,8 +1,8 @@
 //! A checkpoint selects one of two user-state slots. Only the selected slot
 //! is live. The write gate serializes both kinds of commit.
 use std::{
-    fs::File,
-    io::{self, Read},
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
     path::PathBuf,
 };
 
@@ -87,6 +87,96 @@ struct State {
     albums: Vec<(AlbumKey, Option<Rating>)>,
 }
 
+// Bound the replay work independently of the size of the compacted state.
+const MAX_JOURNAL: usize = 32 * 1024;
+
+#[derive(Serialize, Deserialize)]
+enum Entry {
+    Track(Row),
+    Album(AlbumKey, Option<Rating>),
+}
+
+impl Entry {
+    fn merge(self, state: &mut State) {
+        match self {
+            Self::Album(key, rating) => {
+                if let Some((_, value)) = state.albums.iter_mut().find(|(k, _)| *k == key) {
+                    *value = rating;
+                } else {
+                    state.albums.push((key, rating));
+                }
+            }
+            Self::Track(row) => match state.tracks.binary_search_by_key(&row.0, |r| r.0) {
+                Ok(index) => state.tracks[index] = row,
+                Err(index) => state.tracks.insert(index, row),
+            },
+        }
+    }
+}
+
+// Bind each record to its checkpoint and byte offset. A newline commits the
+// frame. JSON escapes embedded newlines, including those in album names.
+fn checksum(generation: u64, offset: usize, data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(&generation.to_le_bytes());
+    crc.update(&(offset as u64).to_le_bytes());
+    crc.update(data);
+    crc.sum()
+}
+
+struct Journal {
+    state: State,
+    size: usize,
+    journal_size: usize,
+    incomplete: bool,
+}
+
+impl Journal {
+    fn decode(bytes: &[u8], generation: u64) -> StoreResult<Self> {
+        let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+        let base = lines.next().unwrap_or_default();
+        let mut state: State = serde_json::from_slice(base)?;
+        if state.generation != generation {
+            return Err(invalid("User state belongs to a different catalog").into());
+        }
+        if state.tracks.windows(2).any(|rows| rows[0].0 >= rows[1].0) {
+            return Err(invalid("Duplicate or unordered track state").into());
+        }
+        let journal_size = bytes.len() - base.len();
+        if journal_size > MAX_JOURNAL {
+            return Err(invalid("User-state journal exceeds its limit").into());
+        }
+        let mut offset = base.len();
+        for line in lines {
+            let Some(frame) = line.strip_suffix(b"\n") else {
+                // A short final write never replaces the prior committed value.
+                break;
+            };
+            let Some((tag, payload)) = frame.split_at_checked(8) else {
+                return Err(invalid("Truncated user-state record").into());
+            };
+            let expected = format!("{:08x}", checksum(generation, offset, payload));
+            if tag != expected.as_bytes() {
+                return Err(invalid("Invalid user-state record checksum").into());
+            }
+            serde_json::from_slice::<Entry>(payload)?.merge(&mut state);
+            offset += line.len();
+        }
+        Ok(Self {
+            state,
+            size: bytes.len(),
+            journal_size,
+            incomplete: offset != bytes.len() || !base.ends_with(b"\n"),
+        })
+    }
+}
+
+fn encode_base(state: &State) -> StoreResult<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(state)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 // The generation is always the first field, so writes only read a fixed
 // prefix. Full loads also validate it against the decoded JSON envelope.
 fn header(bytes: &[u8]) -> io::Result<Option<u64>> {
@@ -119,16 +209,13 @@ impl FsOverlayStore {
         header(&bytes)
     }
 
-    fn state(&self, generation: u64) -> StoreResult<State> {
+    fn journal(&self, generation: u64) -> StoreResult<Journal> {
         let bytes = read_limited(&self.slot(generation), MAX_STATE_BYTES)?;
-        let state: State = serde_json::from_slice(&bytes)?;
-        if state.generation != generation {
-            return Err(invalid("User state belongs to a different catalog").into());
-        }
-        if state.tracks.windows(2).any(|rows| rows[0].0 >= rows[1].0) {
-            return Err(invalid("Duplicate or unordered track state").into());
-        }
-        Ok(state)
+        Journal::decode(&bytes, generation)
+    }
+
+    fn state(&self, generation: u64) -> StoreResult<State> {
+        Ok(self.journal(generation)?.state)
     }
 
     pub(super) fn load_catalog(&self, bytes: &[u8]) -> StoreResult<Library> {
@@ -177,7 +264,7 @@ impl FsOverlayStore {
         }
         let previous = self.generation()?;
         let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
-        let empty = serde_json::to_vec(&State {
+        let empty = encode_base(&State {
             generation,
             tracks: Vec::new(),
             albums: Vec::new(),
@@ -212,28 +299,41 @@ impl FsOverlayStore {
         let Some(generation) = self.generation()? else {
             return self.checkpoint(&edit.candidate(before));
         };
-        let mut state = self.state(generation)?;
-        match edit {
-            UserEdit::Album(key, rating) => {
-                if let Some((_, value)) = state.albums.iter_mut().find(|(k, _)| k == key) {
-                    *value = *rating;
-                } else {
-                    state.albums.push((key.clone(), *rating));
-                }
+        let mut journal = self.journal(generation)?;
+        let entry = match edit {
+            UserEdit::Track(position, track) => Entry::Track(Row::new(*position, *track)),
+            UserEdit::Album(key, rating) => Entry::Album(key.clone(), *rating),
+        };
+        let payload = serde_json::to_vec(&entry)?;
+        let size = payload.len() + 9;
+        let path = self.slot(generation);
+        // Legacy bases lack a newline. Repair torn tails and compact full
+        // journals by switching atomically, never truncating the live file.
+        if journal.incomplete
+            || journal.journal_size + size > MAX_JOURNAL
+            || (journal.size + size) as u64 > MAX_STATE_BYTES
+        {
+            entry.merge(&mut journal.state);
+            let bytes = encode_base(&journal.state)?;
+            if bytes.len() as u64 > MAX_STATE_BYTES {
+                return self.checkpoint(&edit.candidate(before));
             }
-            UserEdit::Track(position, track) => {
-                let row = Row::new(*position, *track);
-                match state.tracks.binary_search_by_key(position, |row| row.0) {
-                    Ok(index) => state.tracks[index] = row,
-                    Err(index) => state.tracks.insert(index, row),
-                }
-            }
+            atomic_write(&path, &bytes, None)?;
+            return Ok(());
         }
-        let bytes = serde_json::to_vec(&state)?;
-        if bytes.len() as u64 > MAX_STATE_BYTES {
-            return self.checkpoint(&edit.candidate(before));
-        }
-        atomic_write(&self.slot(generation), &bytes, None)?;
+        let mut frame =
+            format!("{:08x}", checksum(generation, journal.size, &payload)).into_bytes();
+        frame.extend_from_slice(&payload);
+        frame.push(b'\n');
+        // The checkpoint synced the directory entry before selecting this
+        // slot. Never create a missing slot or rename it on the append path.
+        let mut file = OpenOptions::new().append(true).open(&path)?;
+        #[cfg(test)]
+        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Write)?;
+        file.write_all(&frame)?;
+        #[cfg(test)]
+        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Sync)?;
+        file.sync_all()?;
         Ok(())
     }
 }
@@ -249,6 +349,70 @@ mod tests {
     };
     use retune_core::io::export_json;
     use std::fs;
+
+    #[test]
+    fn every_torn_tail_recovers_the_committed_prefix_and_allows_another_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        let id = library.tracks()[0].id;
+        store.save(&library).unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        owner.record_play(&uri, 7).unwrap();
+        let committed = fs::read(&slot).unwrap();
+        let before = owner.snapshot();
+        owner.record_play(&uri, 9).unwrap();
+        let mut full = fs::read(&slot).unwrap();
+        assert!(full.starts_with(&committed));
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        for cut in committed.len()..full.len() {
+            let recovered = Journal::decode(&full[..cut], generation).unwrap();
+            assert_eq!(recovered.state.tracks[0].3, before.tracks()[0].rating);
+            assert_eq!(recovered.state.tracks[0].4, before.tracks()[0].play_count);
+        }
+        fs::write(&slot, &full[..full.len() - 3]).unwrap();
+        let reopened = store.load().unwrap().unwrap();
+        assert_eq!(reopened, before);
+        let owner = LibraryState::new(reopened, store.clone());
+        owner.click_track_star(id, Rating::new(4).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        full[committed.len()] ^= 1;
+        fs::write(&slot, full).unwrap();
+        assert!(store.load().is_err());
+        assert!(owner.record_play(&uri, 12).is_err());
+    }
+
+    #[test]
+    fn legacy_state_and_journal_rollover_use_atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let mut key = AlbumKey::of(&library.tracks()[0]);
+        key.alb = "é\n".repeat(MAX_JOURNAL / 6);
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        let mut legacy = store.state(generation).unwrap();
+        legacy.albums.push((key.clone(), Rating::new(1)));
+        fs::write(&slot, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let owner = LibraryState::new(store.load().unwrap().unwrap(), store.clone());
+        assert_eq!(owner.read_snapshot().album_rating(&key), Rating::new(1));
+        owner.set_album_rating(key.clone(), Rating::new(2)).unwrap();
+        owner.set_album_rating(key.clone(), Rating::new(3)).unwrap();
+        assert!(store.journal(generation).unwrap().journal_size > 0);
+        fail_next_atomic_write(&slot, FailureStage::Rename);
+        assert!(owner.set_album_rating(key.clone(), None).is_err());
+        assert_eq!(
+            store.load().unwrap().unwrap().album_rating(&key),
+            Rating::new(3)
+        );
+        owner.set_album_rating(key, None).unwrap();
+        assert_eq!(store.journal(generation).unwrap().journal_size, 0);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
 
     #[test]
     fn out_of_order_edits_are_sorted_and_duplicates_fail_closed() {
@@ -345,10 +509,10 @@ mod tests {
         let owner = LibraryState::new(library.clone(), store.clone());
         let generation = store.generation().unwrap().unwrap();
         let slot = store.slot(generation);
-        fail_next_atomic_write(&slot, FailureStage::Rename);
+        fail_next_atomic_write(&slot, FailureStage::Write);
         assert!(owner.record_play(&uri, 5).is_err());
         assert_eq!(owner.snapshot(), library);
-        fail_next_atomic_write(&slot, FailureStage::ParentSync);
+        fail_next_atomic_write(&slot, FailureStage::Sync);
         assert!(owner.record_play(&uri, 6).is_err());
         library.record_play(&uri, 6);
         assert_eq!(owner.snapshot(), library);
