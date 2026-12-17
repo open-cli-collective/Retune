@@ -177,20 +177,30 @@ impl FsOverlayStore {
         }
         let previous = self.generation()?;
         let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
-        let bytes = serde_json::to_vec(&Catalog {
-            retune_state: generation,
-            version: SCHEMA_VERSION,
-            library,
+        let empty = serde_json::to_vec(&State {
+            generation,
+            tracks: Vec::new(),
+            albums: Vec::new(),
+        })?;
+        let slot = self.slot(generation);
+        // Sync the inactive slot while serializing the checkpoint. Joining
+        // before the catalog write preserves the durable commit order.
+        let bytes = std::thread::scope(|scope| -> StoreResult<_> {
+            let write = std::thread::Builder::new()
+                .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
+            let result = serde_json::to_vec(&Catalog {
+                retune_state: generation,
+                version: SCHEMA_VERSION,
+                library,
+            });
+            write
+                .join()
+                .map_err(|_| io::Error::other("User state writer panicked"))??;
+            Ok(result?)
         })?;
         if bytes.len() as u64 > MAX_LIBRARY_BYTES {
             return Err(invalid("Library exceeds checkpoint size limit").into());
         }
-        let state = State {
-            generation,
-            tracks: Vec::new(),
-            albums: Vec::new(),
-        };
-        atomic_write(&self.slot(generation), &serde_json::to_vec(&state)?, None)?;
         atomic_write(&self.path, &bytes, None)?;
         if let Some(old) = previous {
             let _ = std::fs::remove_file(self.slot(old));
@@ -314,6 +324,10 @@ mod tests {
         }
         let checkpoint = fs::read(&store.path).unwrap();
         assert_ne!(import(&checkpoint).unwrap(), library);
+        let inactive = store.slot(store.generation().unwrap().unwrap() ^ 1);
+        fail_next_atomic_write(&inactive, FailureStage::ParentSync);
+        assert!(store.save(&Library::new()).is_err());
+        assert_eq!(store.load().unwrap().unwrap(), library);
         fail_next_atomic_write(&store.path, FailureStage::Rename);
         assert!(store.save(&Library::new()).is_err());
         assert_eq!(store.load().unwrap().unwrap(), library);

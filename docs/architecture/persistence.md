@@ -449,8 +449,9 @@ in-memory state.
 The desktop store reads standalone v1/v2 libraries and migrates on the first
 write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
 Its low bit selects a state file. Under the library write gate, a structural
-save syncs an empty state in the inactive slot, then atomically switches the
-checkpoint and removes the obsolete slot best effort. Only the referenced
+save syncs an empty state in the inactive slot while serializing the catalog.
+It waits for the sync before atomically replacing the checkpoint. Cleanup
+of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
 Live plays, track and album ratings, and enabled toggles replace only the
@@ -458,9 +459,9 @@ small state file. Each album edit uses the full album key and a nullable
 rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
-replay idempotent. Above 512 KiB
-the store folds those values into a new checkpoint. Archive edits, restore,
-and sync continue to operate on complete logical libraries. Missing, invalid,
+replay idempotent. Above 512 KiB the store folds those values into a new
+checkpoint. Archive edits, Get Info, restore, and sync continue to operate
+on complete logical libraries. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the
 timestamped quarantine and recovery notice.
 
