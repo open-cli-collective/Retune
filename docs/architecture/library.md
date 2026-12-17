@@ -41,7 +41,11 @@ reference and applies the state with
 `Arc::make_mut`. Readers holding the old snapshot keep their original values.
 The core exposes live tracks as an indexed, iterable `Tracks` collection.
 Snapshots share 64-record pages. Updating a shared row copies its page and
-keeps untouched pages shared. Structural edits may repack the collection.
+keeps untouched pages shared. Each record stores its ID and listening state
+inline and holds a shared `TrackMetadata` reference. Rating, enabled, and play
+updates leave the original metadata allocation intact. Text and technical
+metadata edits detach the affected record on demand. Structural edits may
+repack the collection.
 Album ratings and archived decisions have separate copy-on-write owners.
 A live play shares both, even in libraries with substantial merge history.
 The portable format remains one ordered array of records.

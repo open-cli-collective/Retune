@@ -62,9 +62,22 @@ impl From<Rating> for u8 {
 /// ("category / artist-field / album-field"); what they're *called* is a
 /// per-source UI concern (Music: Genre/Artist/Album, Podcasts:
 /// Category/Podcaster/Show, ...).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRecord {
     pub id: TrackId,
+    /// Whether this track participates in ordinary sequential playback.
+    /// Missing serialized values default on; only exclusions occupy the overlay.
+    pub enabled: bool,
+    pub play_count: u32,
+    pub last_played_at: Option<u64>,
+    /// Per-track rating override. `None` means "inherit from album".
+    pub rating: Option<Rating>,
+    metadata: Arc<TrackMetadata>,
+}
+
+/// Shared across snapshots even when playback state or ratings change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackMetadata {
     /// Provider URI (e.g. `spotify:track:…`). Carries the media kind and is
     /// the dedupe key for merge and all provider-facing operations.
     pub uri: String,
@@ -75,32 +88,111 @@ pub struct TrackRecord {
     pub alb: String,
     pub name: String,
     pub duration: Duration,
-    /// Whether this track participates in ordinary sequential playback.
-    /// Missing serialized values default on; only exclusions occupy the overlay.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_no: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_no: Option<u32>,
-    #[serde(default)]
-    pub play_count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_played_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate_kbps: Option<u32>,
-    /// Per-track rating override. `None` means "inherit from album".
-    pub rating: Option<Rating>,
     /// The provider's original category, recorded the first time `cat`
     /// diverges from it. The "●" override marker shows iff
     /// `orig_cat.is_some() && cat != orig_cat`.
     pub orig_cat: Option<String>,
+}
+
+impl std::ops::Deref for TrackRecord {
+    type Target = TrackMetadata;
+    fn deref(&self) -> &Self::Target {
+        &self.metadata
+    }
+}
+
+impl std::ops::DerefMut for TrackRecord {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.metadata)
+    }
+}
+
+// Keep the original flat field order, defaults, and single-pass decoding.
+// A getter tells Serde's remote derive to construct via From<TrackWire>,
+// since the metadata fields are reached through Deref.
+impl TrackRecord {
+    fn wire_id(&self) -> TrackId {
+        self.id
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TrackRecord")]
+struct TrackWire {
+    #[serde(getter = "TrackRecord::wire_id")]
+    id: TrackId,
+    uri: String,
+    source: SourceId,
+    cat: String,
+    art: String,
+    alb: String,
+    name: String,
+    duration: Duration,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    track_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disc_no: Option<u32>,
+    #[serde(default)]
+    play_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_played_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bitrate_kbps: Option<u32>,
+    rating: Option<Rating>,
+    orig_cat: Option<String>,
+}
+
+impl From<TrackWire> for TrackRecord {
+    fn from(row: TrackWire) -> Self {
+        Self {
+            id: row.id,
+            enabled: row.enabled,
+            play_count: row.play_count,
+            last_played_at: row.last_played_at,
+            rating: row.rating,
+            metadata: Arc::new(TrackMetadata {
+                uri: row.uri,
+                source: row.source,
+                cat: row.cat,
+                art: row.art,
+                alb: row.alb,
+                name: row.name,
+                duration: row.duration,
+                track_no: row.track_no,
+                disc_no: row.disc_no,
+                added_at: row.added_at,
+                release_date: row.release_date,
+                kind: row.kind,
+                bitrate_kbps: row.bitrate_kbps,
+                orig_cat: row.orig_cat,
+            }),
+        }
+    }
+}
+
+impl Serialize for TrackRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TrackWire::serialize(self, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for TrackRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        TrackWire::deserialize(deserializer)
+    }
 }
 
 /// Album identity is deliberately the (source, artist-text, album-text)
@@ -394,27 +486,30 @@ impl Library {
 
     fn push(&mut self, incoming: NewTrack) -> TrackId {
         let id = self.fresh_id();
-        self.tracks.push(TrackRecord {
-            id,
-            uri: incoming.uri,
-            source: incoming.source,
-            cat: incoming.cat,
-            art: incoming.art,
-            alb: incoming.alb,
-            name: incoming.name,
-            duration: incoming.duration,
-            enabled: true,
-            track_no: incoming.track_no,
-            disc_no: incoming.disc_no,
-            play_count: 0,
-            last_played_at: None,
-            added_at: incoming.added_at,
-            release_date: incoming.release_date,
-            kind: incoming.kind,
-            bitrate_kbps: incoming.bitrate_kbps,
-            rating: None,
-            orig_cat: None,
-        });
+        self.tracks.push(
+            TrackWire {
+                id,
+                uri: incoming.uri,
+                source: incoming.source,
+                cat: incoming.cat,
+                art: incoming.art,
+                alb: incoming.alb,
+                name: incoming.name,
+                duration: incoming.duration,
+                enabled: true,
+                track_no: incoming.track_no,
+                disc_no: incoming.disc_no,
+                play_count: 0,
+                last_played_at: None,
+                added_at: incoming.added_at,
+                release_date: incoming.release_date,
+                kind: incoming.kind,
+                bitrate_kbps: incoming.bitrate_kbps,
+                rating: None,
+                orig_cat: None,
+            }
+            .into(),
+        );
         id
     }
 
@@ -881,6 +976,42 @@ mod tests {
 
     fn rating(stars: u8) -> Rating {
         Rating::new(stars).unwrap()
+    }
+
+    #[test]
+    fn only_a_metadata_edit_detaches_the_catalog_record() {
+        let mut library = Library::new();
+        let id = library.add(track("one", "Rock", "Band", "Album"));
+        let old = library.clone();
+        let original = old.get(id).unwrap();
+        library.click_track_star(id, rating(5)).unwrap();
+        library.set_track_enabled(id, false).unwrap();
+        assert!(library.record_play("one", 10));
+        let changed = library.get(id).unwrap();
+        assert!(Arc::ptr_eq(&original.metadata, &changed.metadata));
+        assert_eq!(original.play_count, 0);
+        assert_eq!(original.rating, None);
+        assert!(original.enabled);
+        library
+            .edit(
+                id,
+                TrackEdit {
+                    name: Some("Renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(original.name, "one");
+        assert_eq!(library.get(id).unwrap().name, "Renamed");
+        assert!(!Arc::ptr_eq(
+            &original.metadata,
+            &library.get(id).unwrap().metadata
+        ));
+        let value = serde_json::to_value(library.get(id).unwrap()).unwrap();
+        assert_eq!(value["name"], "Renamed");
+        assert_eq!(value["rating"], 5);
+        assert_eq!(value["enabled"], false);
+        assert!(value.get("metadata").is_none());
     }
 
     #[test]
