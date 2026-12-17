@@ -413,6 +413,35 @@ test('overlapping browse responses use their own snapshot and reject unknown IDs
   await assert.rejects(library.browse('music', {}), /Unexpected library revision/)
 })
 
+test('query matches preserve canonical order and counts without replacing the complete source', async () => {
+  const replies = [
+    browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]),
+    { revision: 1, matchingIds: [44, 42], totalSecs: 462 },
+    { revision: 1, matchingIds: [], totalSecs: 0 },
+    { revision: 1, matchingIds: null, totalSecs: 693 },
+    { revision: 1, matchingIds: [999], totalSecs: 10 },
+  ]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const all = await library.browse('music', {})
+  const hits = await library.browse('music', {}, 'a')
+  assert.deepEqual(hits.tracks.map(t => t.id), [42, 44])
+  assert.equal(hits.facets, all.facets)
+  assert.deepEqual(hits.counts, { ...all.counts, tracks: 2, totalSecs: 462 })
+  assert.deepEqual((await library.browse('music', {}, 'missing')).tracks, [])
+  assert.equal(await library.browse('music', {}), all)
+  await assert.rejects(library.browse('music', {}, 'broken'), /Missing library track/)
+})
+
+test('a filtered view covering every track cannot seed the source order', async () => {
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    assert.equal(args?.knownRevision, undefined)
+    return browseReply(1) as T
+  })
+  await library.browse('music', { art: ['Björk'] })
+  await library.browse('music', {}, 'a')
+  await library.browse('music', {})
+})
+
 test('library gateway restores every field from the native browse row', async () => {
   const library = createLibraryGateway(async <T>() => browseReply(1) as T)
   const view = await library.browse('music', {})

@@ -597,6 +597,46 @@ fn format_import_failures(summary: &localfiles::ImportSummary) -> Option<String>
     ))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueryMatches {
+    revision: u64,
+    // None means the complete cached source still matches.
+    matching_ids: Option<Vec<u64>>,
+    total_secs: u64,
+}
+
+fn matches_query(track: &TrackRecord, query: &str) -> bool {
+    query.is_empty()
+        || [&track.name, &track.art, &track.alb, &track.cat]
+            .iter()
+            .any(|value| value.to_lowercase().contains(query))
+}
+
+fn query_matches(library: &Library, source: SourceId, query: &str, revision: u64) -> QueryMatches {
+    let query = query.trim().to_lowercase();
+    let mut total_secs = 0;
+    let mut ids = Vec::new();
+    let mut all = true;
+    for track in library
+        .tracks()
+        .iter()
+        .filter(|track| track.source == source)
+    {
+        if matches_query(track, &query) {
+            ids.push(track.id.0);
+            total_secs += track.duration.as_secs();
+        } else {
+            all = false;
+        }
+    }
+    QueryMatches {
+        revision,
+        matching_ids: (!all).then_some(ids),
+        total_secs,
+    }
+}
+
 #[tauri::command]
 pub(super) async fn browse(
     app: tauri::AppHandle,
@@ -614,10 +654,30 @@ pub(super) async fn browse(
             .lock()
             .expect("browse revision mutex poisoned")
             .version_for(&snapshot, source);
-        let view = browse_view(&snapshot, source, sel, query, revision, known_revision);
+        // Search alone preserves source order, facet lists and global counts.
         // Serialize while the immutable snapshot is alive, off the async runtime.
-        serde_json::to_string(&view)
-            .map(tauri::ipc::Response::new)
+        let json = if known_revision == Some(revision)
+            && sel.cat.is_empty()
+            && sel.art.is_empty()
+            && sel.alb.is_empty()
+        {
+            serde_json::to_string(&query_matches(
+                &snapshot,
+                source,
+                query.as_deref().unwrap_or_default(),
+                revision,
+            ))
+        } else {
+            serde_json::to_string(&browse_view(
+                &snapshot,
+                source,
+                sel,
+                query,
+                revision,
+                known_revision,
+            ))
+        };
+        json.map(tauri::ipc::Response::new)
             .map_err(|error| error.to_string())
     })
     .await
@@ -640,10 +700,7 @@ fn browse_view(
     let facet_view = browse::facets(library, source, &selection);
     let query = query.unwrap_or_default().trim().to_lowercase();
     let selected_tracks = browse::matching_tracks(library, source, &selection, |track| {
-        query.is_empty()
-            || [&track.name, &track.art, &track.alb, &track.cat]
-                .iter()
-                .any(|value| value.to_lowercase().contains(&query))
+        matches_query(track, &query)
     });
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, &selection, &selected_tracks);
@@ -997,6 +1054,41 @@ mod tests {
             .collect();
         assert!(!expected.is_empty());
         assert_eq!(ids["trackIds"], serde_json::json!(expected));
+    }
+
+    #[test]
+    fn query_matches_agree_with_full_browse_including_zero_and_all() {
+        let library = fixture::library();
+        for source in [SourceId::Music, SourceId::Podcasts, SourceId::Audiobooks] {
+            for query in ["", "  ROCK ", "bohemian", "no such recording"] {
+                let selection = SelectionDto {
+                    cat: vec![],
+                    art: vec![],
+                    alb: vec![],
+                };
+                let full = browse_view(&library, source, selection, Some(query.into()), 1, None);
+                let hits = query_matches(&library, source, query, 1);
+                assert_eq!(hits.total_secs, full.counts.total_secs);
+                let BrowseTracks::Tracks(rows) = full.tracks else {
+                    panic!("expected full rows")
+                };
+                if query.is_empty() {
+                    assert!(hits.matching_ids.is_none());
+                }
+                let mut actual = hits.matching_ids.unwrap_or_else(|| {
+                    library
+                        .tracks()
+                        .iter()
+                        .filter(|track| track.source == source)
+                        .map(|track| track.id.0)
+                        .collect()
+                });
+                let mut expected: Vec<_> = rows.iter().map(|row| row.id).collect();
+                actual.sort_unstable();
+                expected.sort_unstable();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]

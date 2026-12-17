@@ -96,6 +96,12 @@ The gateway resolves them against the index offered by that request, even
 if another request finishes first. Unknown IDs or mismatched revisions fail
 the browse. No new commands or permissions are needed.
 
+Only an unfiltered, complete source can seed that index. When the revision
+matches and no facets are selected, Rust sends the matching IDs in storage
+order and the visible duration. The gateway filters the cached source in its
+original browse order, preserving its facets and global counts. A null ID
+list means every track matches. An empty list means none match.
+
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,

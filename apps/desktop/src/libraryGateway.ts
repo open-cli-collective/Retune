@@ -11,7 +11,8 @@ type BrowseRow = [
 type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
   { tracks: BrowseRow[] } | { trackIds: number[] }
 )
-type SourceCache = { source: Source; revision: number; tracks: Map<number, Track> }
+type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
+type SourceCache = { view: BrowseView; source: Source; revision: number; tracks: Map<number, Track> }
 
 function unpackTrack(row: BrowseRow): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
@@ -39,13 +40,22 @@ export function createLibraryGateway(invoke: Invoker) {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
-      const view = await invoke<BrowseResponse | BrowseView>('browse', {
+      const view = await invoke<BrowseResponse | QueryMatches | BrowseView>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
         ...(offered && { knownRevision: offered.revision }),
       })
       if (!('revision' in view)) return view
+      if ('matchingIds' in view) {
+        if (offered?.revision !== view.revision) throw new Error('Unexpected library revision')
+        if (view.matchingIds === null) return offered.view
+        // Rust scans in insertion order. Keep the source's stable browse order.
+        const ids = new Set(view.matchingIds)
+        const tracks = offered.view.tracks.filter(track => ids.has(track.id))
+        if (tracks.length !== view.matchingIds.length) throw new Error('Missing library track')
+        return { ...offered.view, tracks, counts: { ...offered.view.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
+      }
       if ('trackIds' in view) {
         const { trackIds, revision, ...rest } = view
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
@@ -58,15 +68,17 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       const { tracks: rows, revision, ...rest } = view
       const tracks = rows.map(unpackTrack)
+      const result = { ...rest, tracks }
       if (request === latest) {
         cache = undefined
-        if (tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
+        if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
+          && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
           const byId = new Map<number, Track>()
           for (const track of tracks) byId.set(track.id, track)
-          if (byId.size === tracks.length) cache = { source, revision, tracks: byId }
+          if (byId.size === tracks.length) cache = { view: result, source, revision, tracks: byId }
         }
       }
-      return { ...rest, tracks }
+      return result
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),
