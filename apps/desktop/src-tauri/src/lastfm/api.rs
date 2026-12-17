@@ -60,19 +60,41 @@ pub(super) trait RequestExecutor: Send + Sync {
 }
 
 pub(super) struct HttpRequestExecutor {
-    client: Client,
+    client: tokio::sync::OnceCell<Client>,
 }
 
 impl HttpRequestExecutor {
     pub(super) fn new() -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(20))
-                .user_agent(USER_AGENT)
-                .build()
-                .expect("Last.fm HTTP client configuration is valid"),
+            client: tokio::sync::OnceCell::new(),
         }
     }
+
+    async fn client(&self) -> Result<&Client, Failure> {
+        // Loading platform TLS and proxy settings can block the calling thread.
+        self.client
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(|| {
+                    Client::builder()
+                        .timeout(Duration::from_secs(20))
+                        .user_agent(USER_AGENT)
+                        .build()
+                })
+                .await
+                .map_err(|_| Failure::Network)?
+                .map_err(|_| Failure::Network)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn lastfm_http_client_is_lazy_and_shared_across_concurrent_requests() {
+    let executor = HttpRequestExecutor::new();
+    assert!(!executor.client.initialized());
+    let (a, b) = tokio::join!(executor.client(), executor.client());
+    assert!(std::ptr::eq(a.unwrap(), b.unwrap()));
 }
 
 impl RequestExecutor for HttpRequestExecutor {
@@ -82,7 +104,8 @@ impl RequestExecutor for HttpRequestExecutor {
     ) -> Pin<Box<dyn Future<Output = Result<RequestResponse, Failure>> + Send + '_>> {
         Box::pin(async move {
             let response = self
-                .client
+                .client()
+                .await?
                 .post(API_URL)
                 .form(&params)
                 .send()
