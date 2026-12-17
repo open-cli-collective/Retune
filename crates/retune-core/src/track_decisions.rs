@@ -1,6 +1,7 @@
 use super::{Library, NewTrack, Rating, TrackEdit, TrackId, TrackRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 /// User decisions are library data, not provider membership. Archived records
 /// preserve overlays and identity while staying outside every normal projection.
@@ -111,31 +112,34 @@ impl Library {
                 self.tracks.push(track);
             }
         }
-        for mut track in other.decisions.removed {
+        let incoming = Arc::unwrap_or_clone(other.decisions);
+        let decisions = Arc::make_mut(&mut self.decisions);
+        for mut track in incoming.removed {
             if accepted.contains(&track.uri) {
                 remap(&mut track);
-                self.decisions.removed.push(track);
+                decisions.removed.push(track);
             }
         }
-        for mut merge in other.decisions.merges {
+        for mut merge in incoming.merges {
             if accepted.contains(&merge.after.uri) {
                 merge.before.iter_mut().for_each(&remap);
                 remap(&mut merge.after);
-                self.decisions.merges.push(merge);
+                decisions.merges.push(merge);
             }
         }
-        self.decisions.retained.extend(
-            other
-                .decisions
+        decisions.retained.extend(
+            incoming
                 .retained
                 .into_iter()
                 .filter(|uri| accepted.contains(uri)),
         );
-        self.decisions
+        decisions
             .rebuild_aliases()
             .expect("imported merge groups have disjoint identities");
-        for (key, rating) in other.album_ratings {
-            self.album_ratings.entry(key).or_insert(rating);
+        for (key, rating) in Arc::unwrap_or_clone(other.album_ratings) {
+            Arc::make_mut(&mut self.album_ratings)
+                .entry(key)
+                .or_insert(rating);
         }
     }
 
@@ -222,7 +226,7 @@ impl Library {
         let mut retained = super::Tracks::default();
         for track in std::mem::take(&mut self.tracks).into_records() {
             if ids.contains(&track.id) {
-                self.decisions.removed.push(track);
+                Arc::make_mut(&mut self.decisions).removed.push(track);
             } else {
                 retained.push(track);
             }
@@ -238,9 +242,10 @@ impl Library {
             .removed
             .iter()
             .position(|track| track.uri == uri)?;
-        let track = self.decisions.removed.remove(index);
+        let decisions = Arc::make_mut(&mut self.decisions);
+        let track = decisions.removed.remove(index);
         let id = track.id;
-        self.decisions.retained.insert(track.uri.clone());
+        decisions.retained.insert(track.uri.clone());
         self.tracks.push(track);
         Some(id)
     }
@@ -252,7 +257,7 @@ impl Library {
             return id;
         }
         let id = self.add(track);
-        self.decisions.retained.insert(uri);
+        Arc::make_mut(&mut self.decisions).retained.insert(uri);
         id
     }
 
@@ -355,16 +360,17 @@ impl Library {
         target.added_at = before.iter().filter_map(|track| track.added_at).min();
         target.last_played_at = before.iter().filter_map(|track| track.last_played_at).max();
         let after = target.clone();
-        let target_was_retained = !self.decisions.retained.insert(after.uri.clone());
+        let decisions = Arc::make_mut(&mut self.decisions);
+        let target_was_retained = !decisions.retained.insert(after.uri.clone());
         self.tracks
             .retain(|track| track.id == target_id || !unique.contains(&track.id));
-        self.decisions.merges.push(TrackMerge {
+        decisions.merges.push(TrackMerge {
             before,
             after,
             target_was_retained,
             merged_at: options.merged_at,
         });
-        self.decisions
+        decisions
             .rebuild_aliases()
             .expect("merging live identities cannot create cycles");
         Ok(target_id)
@@ -385,7 +391,8 @@ impl Library {
             .iter()
             .rposition(|merge| merge.after.id == id)
             .ok_or("This track has no merge to undo.")?;
-        let merge = self.decisions.merges.remove(index);
+        let decisions = Arc::make_mut(&mut self.decisions);
+        let merge = decisions.merges.remove(index);
         let previous = merge.before.iter().find(|track| track.id == id);
         let mut restored = merge.before.clone();
         let added_plays = current.play_count.saturating_sub(merge.after.play_count);
@@ -416,15 +423,15 @@ impl Library {
             restored.push(target);
         }
         if !merge.target_was_retained && previous.is_some() {
-            self.decisions.retained.remove(&merge.after.uri);
+            decisions.retained.remove(&merge.after.uri);
         }
         self.tracks.retain(|track| track.id != id);
         let ids = restored.iter().map(|track| track.id).collect();
         self.tracks.extend(restored);
         if !self.tracks.iter().any(|track| track.uri == merge.after.uri) {
-            self.decisions.retained.remove(&merge.after.uri);
+            decisions.retained.remove(&merge.after.uri);
         }
-        self.decisions
+        decisions
             .rebuild_aliases()
             .expect("undoing a live target preserves the merge graph");
         Ok(ids)

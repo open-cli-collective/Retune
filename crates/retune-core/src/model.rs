@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
@@ -128,10 +129,13 @@ impl AlbumKey {
 pub struct Library {
     tracks: Tracks,
     #[serde(serialize_with = "album_rating_serde::serialize")]
-    album_ratings: BTreeMap<AlbumKey, Rating>,
+    album_ratings: Arc<BTreeMap<AlbumKey, Rating>>,
     next_id: u64,
-    #[serde(skip_serializing_if = "TrackDecisions::is_empty")]
-    decisions: TrackDecisions,
+    #[serde(
+        skip_serializing_if = "TrackDecisions::is_empty",
+        serialize_with = "TrackDecisions::serialize"
+    )]
+    decisions: Arc<TrackDecisions>,
 }
 
 #[derive(Deserialize)]
@@ -240,9 +244,9 @@ impl<'de> Deserialize<'de> for Library {
         }
         Ok(Self {
             tracks: tracks.into_iter().collect(),
-            album_ratings: ratings,
+            album_ratings: Arc::new(ratings),
             next_id,
-            decisions,
+            decisions: Arc::new(decisions),
         })
     }
 }
@@ -561,10 +565,12 @@ impl Library {
         if let Some(i) = self.tracks.iter().position(|track| track.uri == uri) {
             return self.tracks.get_mut(i);
         }
-        self.decisions
+        let i = self
+            .decisions
             .removed
-            .iter_mut()
-            .find(|track| track.uri == uri)
+            .iter()
+            .position(|track| track.uri == uri)?;
+        Arc::make_mut(&mut self.decisions).removed.get_mut(i)
     }
 
     pub fn record_play(&mut self, uri: &str, played_at: u64) -> bool {
@@ -690,10 +696,10 @@ impl Library {
     pub fn set_album_rating(&mut self, key: AlbumKey, rating: Option<Rating>) {
         match rating {
             Some(rating) => {
-                self.album_ratings.insert(key, rating);
+                Arc::make_mut(&mut self.album_ratings).insert(key, rating);
             }
             None => {
-                self.album_ratings.remove(&key);
+                Arc::make_mut(&mut self.album_ratings).remove(&key);
             }
         }
     }
@@ -764,7 +770,7 @@ impl Library {
             .chain(self.decisions.merges.iter().flat_map(|merge| &merge.before))
             .map(AlbumKey::of)
             .collect::<BTreeSet<_>>();
-        self.album_ratings
+        Arc::make_mut(&mut self.album_ratings)
             .retain(|album, _| !albums.contains(album) || retained_albums.contains(album));
         before - self.tracks.len()
     }
@@ -875,6 +881,25 @@ mod tests {
 
     fn rating(stars: u8) -> Rating {
         Rating::new(stars).unwrap()
+    }
+
+    #[test]
+    fn live_plays_share_unrelated_decisions_and_album_state() {
+        let mut library = Library::new();
+        let id = library.add(track("one", "Rock", "Band", "Album"));
+        let removed = library.add(track("two", "Rock", "Band", "Album"));
+        let album = AlbumKey::of(library.get(id).unwrap());
+        library.set_album_rating(album.clone(), Some(rating(3)));
+        library.remove_tracks(&[removed]).unwrap();
+        let old = library.clone();
+        assert!(library.record_play("one", 1));
+        assert!(Arc::ptr_eq(&library.decisions, &old.decisions));
+        assert!(Arc::ptr_eq(&library.album_ratings, &old.album_ratings));
+        library.set_album_rating(album.clone(), None);
+        assert_eq!(old.album_rating(&album), Some(rating(3)));
+        assert!(library.record_play("two", 2));
+        assert_eq!(old.removed_tracks()[0].play_count, 0);
+        assert_eq!(library.removed_tracks()[0].play_count, 1);
     }
 
     #[test]

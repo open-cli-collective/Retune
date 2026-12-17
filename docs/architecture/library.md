@@ -42,6 +42,8 @@ reference and applies the state with
 The core exposes live tracks as an indexed, iterable `Tracks` collection.
 Snapshots share 64-record pages. Updating a shared row copies its page and
 keeps untouched pages shared. Structural edits may repack the collection.
+Album ratings and archived decisions have separate copy-on-write owners.
+A live play shares both, even in libraries with substantial merge history.
 The portable format remains one ordered array of records.
 
 Album edits persist one keyed value and notify only inheriting rows.
