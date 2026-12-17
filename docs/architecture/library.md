@@ -438,8 +438,9 @@ album/disc/track order is preserved.
 
 The desktop ordered view caches source positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
-compares equal to its previous row. Changed sort keys or result sizes require
-a fresh sort. Every projection returns the latest rows.
+compares equal to its previous row. A single changed key moves by binary
+search, breaking ties by original position. Multiple changed keys or a new
+result size require a fresh sort. Every projection returns the latest rows.
 
 ## Library selection
 

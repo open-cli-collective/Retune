@@ -1219,6 +1219,25 @@ test('ordered views replace changed rows and keep stable ties without comparing 
   assert.deepEqual(order(rows), original)
 })
 
+test('single-key moves match fresh stable sorts across ties, direction changes and batches', () => {
+  for (const direction of [1, -1]) {
+    let rows = Array.from({ length: 35 }, (_, id) => ({ id, key: id % 4 }))
+    const compare = (a: typeof rows[number], b: typeof rows[number]) => direction * (a.key - b.key)
+    const order = createOrderedView(compare)
+    const original = order(rows)
+    for (let i = 0; i < 100; i++) {
+      const index = (i * 17) % rows.length
+      rows = rows.map((row, j) => j === index ? { ...row, key: i % 6 - 1 } : row)
+      assert.deepEqual(order(rows), [...rows].sort(compare))
+    }
+    rows = [...rows].reverse()
+    assert.deepEqual(order(rows), [...rows].sort(compare))
+    assert.deepEqual(order(original), original)
+    assert.deepEqual(order([rows[0]]), [rows[0]])
+    assert.deepEqual(order([rows[1]]), [rows[1]])
+  }
+})
+
 test('equal primary keys break ties by disc, track, artist, album and genre', () => {
   const base = { name: 'Song', discNo: 1, trackNo: 1, art: 'A', alb: 'A', cat: 'A' }
   const tracks = [base, { ...base, cat: 'B' }, { ...base, alb: 'B' }, { ...base, art: 'B' },

@@ -4,11 +4,35 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
   let previous: readonly T[] = []
   let order: number[] = []
   return (rows: readonly T[]): T[] => {
-    // Only changed rows need comparison. If each still compares equal to its
-    // predecessor at the same position, the old permutation is still valid.
-    if (previous.length !== rows.length || rows.some((row, i) =>
-      row !== previous[i] && compare(row, previous[i]) !== 0)) {
+    let changed: number | undefined
+    let rebuild = previous.length !== rows.length
+    if (!rebuild) {
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i] === previous[i] || compare(rows[i], previous[i]) === 0) continue
+        if (changed !== undefined) {
+          rebuild = true
+          break
+        }
+        changed = i
+      }
+    }
+    if (rebuild) {
       order = rows.map((_, i) => i).sort((a, b) => compare(rows[a], rows[b]))
+    } else if (changed !== undefined) {
+      // A single changed key leaves every other pair in sorted order.
+      // Break equal keys by source position, just like a fresh stable sort.
+      const next = order.slice()
+      next.splice(next.indexOf(changed), 1)
+      let low = 0
+      let high = next.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        const other = next[mid]
+        if ((compare(rows[other], rows[changed]) || other - changed) < 0) low = mid + 1
+        else high = mid
+      }
+      next.splice(low, 0, changed)
+      order = next
     }
     previous = rows
     return order.map(i => rows[i])
