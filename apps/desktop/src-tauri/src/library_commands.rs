@@ -981,11 +981,9 @@ pub(super) async fn click_track_star(
 ) -> Result<(), String> {
     let rating = Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().library.edit_tracks(|library| {
-            library
-                .click_track_star(TrackId(id), rating)
-                .map_err(|error| error.to_string())
-        })
+        app.state::<AppState>()
+            .library
+            .click_track_star(TrackId(id), rating)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1002,11 +1000,7 @@ pub(super) async fn set_track_enabled(
         mutation_app
             .state::<AppState>()
             .library
-            .edit_tracks(|library| {
-                library
-                    .set_track_enabled(TrackId(id), enabled)
-                    .map_err(|error| error.to_string())
-            })
+            .set_track_enabled(TrackId(id), enabled)
     })
     .await
     .map_err(|error| error.to_string())??;

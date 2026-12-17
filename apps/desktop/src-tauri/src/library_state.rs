@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
 };
 
-use retune_core::model::{AlbumKey, Library, Rating, TrackState};
+use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
 
 use crate::{
     restore_latch::RestoreMutationState,
@@ -232,6 +232,38 @@ impl LibraryState {
         mutation: impl FnOnce(&mut Library) -> Result<T, String>,
     ) -> Result<T, String> {
         self.owner().mutate(mutation)
+    }
+
+    pub(crate) fn click_track_star(&self, id: TrackId, rating: Rating) -> Result<(), String> {
+        self.edit_track(id, |track| track.click_star(rating))
+    }
+
+    pub(crate) fn set_track_enabled(&self, id: TrackId, enabled: bool) -> Result<(), String> {
+        self.edit_track(id, |track| track.enabled = enabled)
+    }
+
+    fn edit_track(&self, id: TrackId, update: impl FnOnce(&mut TrackState)) -> Result<(), String> {
+        let _transaction = wait_for_transaction(&self.transaction)?;
+        let _gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        let before = self.read_snapshot();
+        let position = before
+            .track_position(id)
+            .ok_or_else(|| UnknownTrack(id).to_string())?;
+        let original = TrackState::from(&before.tracks()[position]);
+        let mut track = original;
+        update(&mut track);
+        if original == track {
+            return Ok(());
+        }
+        save_edit(
+            self.store.as_ref(),
+            &self.current,
+            &self.restore_mutations,
+            before,
+            UserEdit::Track(position, track),
+            RowChange::Overlay(Arc::from([position])),
+        )
     }
 
     // Get Info can submit unchanged text alongside a new rating. Inspect
@@ -663,6 +695,34 @@ mod tests {
     use retune_core::model::NewTrack;
 
     use super::*;
+
+    #[test]
+    fn single_track_edits_coalesce_without_rewriting_the_catalog() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        let mut library = crate::fixture::library();
+        let id = library.tracks()[0].id;
+        let uri = library.tracks()[0].uri.clone();
+        let rating = Rating::new(4).unwrap();
+        store.save(&library).unwrap();
+        let path = directory.path().join("library.json");
+        let checkpoint = std::fs::read(&path).unwrap();
+        let owner = LibraryState::new(library.clone(), store.clone());
+        owner.set_track_enabled(id, false).unwrap();
+        owner.click_track_star(id, rating).unwrap();
+        owner.record_play(&uri, 5).unwrap();
+        owner.click_track_star(id, rating).unwrap();
+        library.set_track_enabled(id, false).unwrap();
+        library.click_track_star(id, rating).unwrap();
+        library.record_play(&uri, 5);
+        library.click_track_star(id, rating).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        assert_eq!(owner.snapshot(), library);
+        assert_eq!(std::fs::read(path).unwrap(), checkpoint);
+        owner.set_track_enabled(id, false).unwrap();
+        assert!(owner.set_track_enabled(TrackId(u64::MAX), true).is_err());
+        assert_eq!(owner.browse_snapshot(Some(0)).stats, 4);
+    }
 
     #[test]
     fn playback_window_rolls_without_expiring_current_readers() {

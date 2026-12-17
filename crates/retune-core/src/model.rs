@@ -274,6 +274,10 @@ pub struct TrackState {
 }
 
 impl TrackState {
+    pub fn click_star(&mut self, stars: Rating) {
+        self.rating = (self.rating != Some(stars)).then_some(stars);
+    }
+
     pub fn record_play(&mut self, played_at: u64) {
         self.play_count = self.play_count.saturating_add(1);
         self.last_played_at = Some(
@@ -323,18 +327,31 @@ impl Library {
     }
 
     pub fn get(&self, id: TrackId) -> Option<&TrackRecord> {
-        self.tracks.iter().find(|track| track.id == id).or_else(|| {
-            let original = self.known_tracks().find(|track| track.id == id)?;
-            self.get_by_uri(&original.uri)
-        })
+        self.track_position(id)
+            .map(|position| &self.tracks[position])
+    }
+
+    /// Freshly allocated IDs often coincide with storage positions. Verify
+    /// the hint before falling back to sparse IDs and merged identities.
+    pub fn track_position(&self, id: TrackId) -> Option<usize> {
+        if let Ok(i) = usize::try_from(id.0)
+            && self.tracks.get(i).is_some_and(|track| track.id == id)
+        {
+            return Some(i);
+        }
+        self.tracks
+            .iter()
+            .position(|track| track.id == id)
+            .or_else(|| {
+                let original = self.known_tracks().find(|track| track.id == id)?;
+                let uri = self.canonical_uri(&original.uri);
+                self.tracks.iter().position(|track| track.uri == uri)
+            })
     }
 
     fn track_mut(&mut self, id: TrackId) -> Result<&mut TrackRecord, UnknownTrack> {
-        let id = self.get(id).map(|track| track.id).unwrap_or(id);
-        self.tracks
-            .iter_mut()
-            .find(|track| track.id == id)
-            .ok_or(UnknownTrack(id))
+        let position = self.track_position(id).ok_or(UnknownTrack(id))?;
+        Ok(&mut self.tracks[position])
     }
 
     /// Adds a record for `uri` if absent, assigning a fresh [`TrackId`].
@@ -513,7 +530,9 @@ impl Library {
     /// clears it (reverts to inherited).
     pub fn click_track_star(&mut self, id: TrackId, stars: Rating) -> Result<(), UnknownTrack> {
         let track = self.track_mut(id)?;
-        track.rating = (track.rating != Some(stars)).then_some(stars);
+        let mut state = TrackState::from(&*track);
+        state.click_star(stars);
+        track.rating = state.rating;
         Ok(())
     }
 
