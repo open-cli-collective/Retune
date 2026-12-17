@@ -105,7 +105,7 @@ impl Library {
             .map(|uri| (uri.clone(), self.fresh_id()))
             .collect::<HashMap<_, _>>();
         let remap = |track: &mut TrackRecord| track.id = ids[&track.uri];
-        for mut track in other.tracks {
+        for mut track in other.tracks.into_records() {
             if accepted.contains(&track.uri) {
                 remap(&mut track);
                 self.tracks.push(track);
@@ -219,8 +219,8 @@ impl Library {
         if ids.is_empty() || !ids.is_subset(&active) {
             return Err("Choose tracks that are still in the Retune library.".into());
         }
-        let mut retained = Vec::with_capacity(self.tracks.len());
-        for track in self.tracks.drain(..) {
+        let mut retained = super::Tracks::default();
+        for track in std::mem::take(&mut self.tracks).into_records() {
             if ids.contains(&track.id) {
                 self.decisions.removed.push(track);
             } else {
@@ -338,11 +338,7 @@ impl Library {
                 self.push(*track)
             }
         };
-        let target = self
-            .tracks
-            .iter_mut()
-            .find(|track| track.id == target_id)
-            .expect("validated target");
+        let target = self.track_mut(target_id).expect("validated target");
         Self::apply_edit(target, &options.edit);
         target.rating = options.rating;
         target.play_count = match options.play_count {

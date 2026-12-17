@@ -586,7 +586,7 @@ fn save_and_publish(
 }
 
 // Caller owns the write gate. The old snapshot remains readable during I/O.
-// Only a concurrent reader retaining that snapshot forces a deep copy.
+// With an outstanding reader the core detaches only the affected track page.
 fn save_edit(
     store: &impl OverlayStore,
     current: &Mutex<PublishedLibrary>,

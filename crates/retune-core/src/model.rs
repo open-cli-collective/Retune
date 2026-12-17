@@ -5,8 +5,11 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 #[path = "track_decisions.rs"]
 mod decisions;
+#[path = "tracks.rs"]
+mod tracks;
 use decisions::TrackDecisions;
 pub use decisions::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+pub use tracks::Tracks;
 
 /// Sentinel genre for tracks whose provider metadata carries no genre.
 pub const UNCATEGORIZED: &str = "Uncategorized";
@@ -123,7 +126,7 @@ impl AlbumKey {
 /// The user's overlay library: all track records plus album-level ratings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Library {
-    tracks: Vec<TrackRecord>,
+    tracks: Tracks,
     #[serde(serialize_with = "album_rating_serde::serialize")]
     album_ratings: BTreeMap<AlbumKey, Rating>,
     next_id: u64,
@@ -236,7 +239,7 @@ impl<'de> Deserialize<'de> for Library {
             }
         }
         Ok(Self {
-            tracks,
+            tracks: tracks.into_iter().collect(),
             album_ratings: ratings,
             next_id,
             decisions,
@@ -321,7 +324,7 @@ impl Library {
         Self::default()
     }
 
-    pub fn tracks(&self) -> &[TrackRecord] {
+    pub fn tracks(&self) -> &Tracks {
         &self.tracks
     }
 
@@ -553,14 +556,19 @@ impl Library {
         Ok(())
     }
 
-    pub fn record_play(&mut self, uri: &str, played_at: u64) -> bool {
+    fn history_track_mut(&mut self, uri: &str) -> Option<&mut TrackRecord> {
         let uri = self.canonical_uri(uri).to_owned();
-        let Some(track) = self
-            .tracks
+        if let Some(i) = self.tracks.iter().position(|track| track.uri == uri) {
+            return self.tracks.get_mut(i);
+        }
+        self.decisions
+            .removed
             .iter_mut()
-            .chain(&mut self.decisions.removed)
             .find(|track| track.uri == uri)
-        else {
+    }
+
+    pub fn record_play(&mut self, uri: &str, played_at: u64) -> bool {
+        let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
         let mut state = TrackState::from(&*track);
@@ -577,13 +585,7 @@ impl Library {
         earliest: Option<u64>,
         latest: Option<u64>,
     ) -> bool {
-        let uri = self.canonical_uri(uri).to_owned();
-        let Some(track) = self
-            .tracks
-            .iter_mut()
-            .chain(&mut self.decisions.removed)
-            .find(|track| track.uri == uri)
-        else {
+        let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
         track.play_count = track
@@ -600,13 +602,7 @@ impl Library {
         earliest: Option<u64>,
         latest: Option<u64>,
     ) -> bool {
-        let uri = self.canonical_uri(uri).to_owned();
-        let Some(track) = self
-            .tracks
-            .iter_mut()
-            .chain(&mut self.decisions.removed)
-            .find(|track| track.uri == uri)
-        else {
+        let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
         if let Some(play_count) = play_count {

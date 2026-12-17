@@ -39,6 +39,11 @@ absolute `TrackState` against an immutable snapshot. The write gate spans
 persistence and publication. After commit, the owner drops its read
 reference and applies the state with
 `Arc::make_mut`. Readers holding the old snapshot keep their original values.
+The core exposes live tracks as an indexed, iterable `Tracks` collection.
+Snapshots share 64-record pages. Updating a shared row copies its page and
+keeps untouched pages shared. Structural edits may repack the collection.
+The portable format remains one ordered array of records.
+
 Album edits persist one keyed value and notify only inheriting rows.
 Archived tracks use full replacement. See [persistence](persistence.md) for
 checkpoint and recovery rules.
