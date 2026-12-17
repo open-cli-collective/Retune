@@ -12,12 +12,29 @@ type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
   { tracks: BrowseRow[] } | { trackIds: number[] }
 )
 type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
-type SourceCache = { view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+type PlaybackStats = {
+  statsRevision?: number
+  playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
+}
+type SourceCache = { statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
 
 function positionOf(cache: SourceCache, id: number): number {
   const index = cache.positions.get(id)
   if (index === undefined) throw new Error('Missing library track')
   return index
+}
+
+function applyPlayback(cache: SourceCache, { statsRevision = 0, playUpdates }: PlaybackStats): SourceCache {
+  if (statsRevision === cache.statsRevision && !playUpdates) return cache
+  if (statsRevision <= cache.statsRevision || !playUpdates) throw new Error('Unexpected playback revision')
+  // Keep previous renders and any other in-flight browse on their original snapshot.
+  if (!playUpdates.length) return { ...cache, statsRevision }
+  const tracks = cache.view.tracks.slice()
+  for (const [id, playCount, lastPlayedAt] of playUpdates) {
+    const index = positionOf(cache, id)
+    tracks[index] = { ...tracks[index], playCount, lastPlayedAt }
+  }
+  return { ...cache, statsRevision, view: { ...cache.view, tracks } }
 }
 
 function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
@@ -63,27 +80,33 @@ export function createLibraryGateway(invoke: Invoker) {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
-      const view = await invoke<BrowseResponse | QueryMatches | BrowseView>('browse', {
+      const response = await invoke<((BrowseResponse | QueryMatches) & PlaybackStats) | BrowseView>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
-        ...(offered && { knownRevision: offered.revision }),
+        ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
-      if (!('revision' in view)) return view
-      if ('matchingIds' in view) {
-        if (offered?.revision !== view.revision) throw new Error('Unexpected library revision')
-        if (view.matchingIds === null) return offered.view
-        // Rust scans in insertion order. Keep the source's stable browse order.
-        const tracks = orderedMatches(offered, view.matchingIds)
-        return { ...offered.view, tracks, counts: { ...offered.view.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
-      }
-      if ('trackIds' in view) {
-        const { trackIds, revision, ...rest } = view
+      if (!('revision' in response)) return response
+      const { revision, statsRevision = 0, playUpdates, ...view } = response
+      if (!('tracks' in view)) {
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
-        const tracks = trackIds.map(id => offered.view.tracks[positionOf(offered, id)])
-        return { ...rest, tracks }
+        const updated = applyPlayback(offered, { statsRevision, playUpdates })
+        let result: BrowseView
+        if ('matchingIds' in view) {
+          result = updated.view
+          if (view.matchingIds !== null) {
+            const tracks = orderedMatches(updated, view.matchingIds)
+            result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
+          }
+        } else {
+          const { trackIds, ...rest } = view
+          const tracks = trackIds.map(id => updated.view.tracks[positionOf(updated, id)])
+          result = { ...rest, tracks }
+        }
+        if (request === latest) cache = updated
+        return result
       }
-      const { tracks: rows, revision, ...rest } = view
+      const { tracks: rows, ...rest } = view
       const tracks = rows.map(unpackTrack)
       const result = { ...rest, tracks }
       if (request === latest) {
@@ -92,7 +115,7 @@ export function createLibraryGateway(invoke: Invoker) {
           && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
           const positions = new Map<number, number>()
           tracks.forEach((track, index) => positions.set(track.id, index))
-          if (positions.size === tracks.length) cache = { view: result, source, revision, positions }
+          if (positions.size === tracks.length) cache = { view: result, source, revision, statsRevision, positions }
         }
       }
       return result

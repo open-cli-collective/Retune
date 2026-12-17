@@ -96,6 +96,13 @@ The gateway resolves them against the index offered by that request, even
 if another request finishes first. Unknown IDs or mismatched revisions fail
 the browse. No new commands or permissions are needed.
 
+The gateway also offers the cached playback cursor as `knownStats`.
+A response may advance `statsRevision` with `playUpdates`, an array of
+`[id, playCount, lastPlayedAt]` tuples for the whole cached source, including
+rows hidden by filters. The gateway copies the array and replaces changed
+tracks before applying search or facet IDs. Older renders retain their
+original objects. Only the latest request can advance the cache.
+
 Only an unfiltered, complete source can seed that index. When the revision
 matches and no facets are selected, Rust sends the matching IDs in storage
 order and the visible duration. The gateway sorts sparse hits by cached browse

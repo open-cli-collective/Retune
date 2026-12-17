@@ -413,6 +413,42 @@ test('overlapping browse responses use their own snapshot and reject unknown IDs
   await assert.rejects(library.browse('music', {}), /Unexpected library revision/)
 })
 
+test('playback patches update even hidden tracks without mutating older browse snapshots', async () => {
+  const requests: unknown[] = []
+  const rows = [browseRow, [43, ...browseRow.slice(1)]]
+  let finish!: (value: unknown) => void
+  const pending = new Promise(resolve => { finish = resolve })
+  const replies = [
+    { ...browseReply(1, rows), statsRevision: 5 },
+    pending,
+    { revision: 1, statsRevision: 7, matchingIds: [43], totalSecs: 231, playUpdates: [[42, 31, 701]] },
+    { revision: 1, statsRevision: 7, matchingIds: null },
+    { revision: 1, statsRevision: 8, trackIds: [42], playUpdates: [[42, 32, 702]] },
+    { revision: 1, statsRevision: 9, matchingIds: null, playUpdates: [[99, 1, 703]] },
+    { revision: 1, statsRevision: 9, matchingIds: null },
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    requests.push(args?.knownStats)
+    return await replies.shift() as T
+  })
+  const initial = await library.browse('music', {})
+  const old = library.browse('music', {})
+  const filtered = await library.browse('music', {}, 'hidden')
+  finish({ revision: 1, statsRevision: 6, matchingIds: null, playUpdates: [[42, 30, 700]] })
+  assert.equal((await old).tracks[0].playCount, 30)
+  assert.equal(filtered.tracks[0], initial.tracks[1])
+  const all = await library.browse('music', {})
+  assert.equal(all.tracks[0].playCount, 31)
+  assert.equal(all.tracks[0].lastPlayedAt, 701)
+  assert.equal(initial.tracks[0].playCount, browseRow[10])
+  const selected = await library.browse('music', { cat: ['Rock'] })
+  assert.equal(selected.tracks[0].playCount, 32)
+  assert.equal(all.tracks[0].playCount, 31)
+  await assert.rejects(library.browse('music', {}), /Missing library track/)
+  await assert.rejects(library.browse('music', {}), /Unexpected playback revision/)
+  assert.deepEqual(requests, [undefined, 5, 5, 7, 7, 8, 8])
+})
+
 test('sparse matches resolve by source position and reject invalid IDs', async () => {
   const rows = Array.from({ length: 100 }, (_, i) => [100 - i, ...browseRow.slice(1)])
   const replies = [
