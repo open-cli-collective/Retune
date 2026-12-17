@@ -449,6 +449,33 @@ test('playback patches update even hidden tracks without mutating older browse s
   assert.deepEqual(requests, [undefined, 5, 5, 7, 7, 8, 8])
 })
 
+test('hidden row edits and plays patch the same cached track before filtering', async () => {
+  const rows = [browseRow, [43, ...browseRow.slice(1)]]
+  const rating = { stars: 5, explicit: true }
+  const replies = [
+    browseReply(1, rows),
+    { revision: 1, statsRevision: 2, matchingIds: [43], totalSecs: 231, playUpdates: [[42, 20, 123]],
+      overlay: { tracks: [[42, true, rating]], overlayEdits: 3 } },
+    { revision: 1, statsRevision: 2, matchingIds: null },
+    { revision: 1, statsRevision: 3, matchingIds: null, playUpdates: [],
+      overlay: { tracks: [[42, false, null]], overlayEdits: 2 } },
+  ]
+  const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
+  const before = await gateway.browse('music', {})
+  const filtered = await gateway.browse('music', {}, 'hidden')
+  assert.equal(filtered.tracks[0], before.tracks[1])
+  assert.equal(filtered.counts.overlayEdits, 3)
+  const all = await gateway.browse('music', {})
+  assert.deepEqual(all.tracks[0], { ...before.tracks[0], enabled: true, rating, playCount: 20, lastPlayedAt: 123 })
+  const cleared = await gateway.browse('music', {})
+  assert.equal(cleared.tracks[0].rating, null)
+  assert.equal(cleared.tracks[0].enabled, false)
+  assert.equal(cleared.counts.overlayEdits, 2)
+  assert.equal(all.tracks[0].rating, rating)
+  assert.equal(before.tracks[0].enabled, false)
+  assert.deepEqual(before.tracks[0].rating, browseRow[18])
+})
+
 test('sparse matches resolve by source position and reject invalid IDs', async () => {
   const rows = Array.from({ length: 100 }, (_, i) => [100 - i, ...browseRow.slice(1)])
   const replies = [

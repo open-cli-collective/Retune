@@ -95,24 +95,27 @@ failure falls back to the ordinary browse path. No rows are persisted.
 
 The gateway indexes at most one complete source by track ID. Each request
 may offer the revision that supplied its index. Rust binds that revision to
-the source and the current metadata generation. Every publication except a
-successfully saved playback increment starts a new generation, including
-edits, imports, restores and save recovery. A mismatch returns full rows. On a match Rust can
+the source and the current metadata generation. Saved plays and track ratings
+keep the generation, including rating-only Get Info saves. Changes to track
+text, imports, restores and save recovery start a new generation. A mismatch
+returns full rows. On a match Rust can
 return just the ordered IDs alongside fresh facets, counts and album data.
 The gateway resolves them against the index offered by that request, even
 if another request finishes first. Unknown IDs or mismatched revisions fail
 the browse. No new commands or permissions are needed.
 
-The gateway also offers the cached playback cursor as `knownStats`.
+The gateway also offers the cached update cursor as `knownStats`.
 A response may advance `statsRevision` with `playUpdates`, an array of
 `[id, playCount, lastPlayedAt]` tuples for the whole cached source, including
-rows hidden by filters. The gateway copies the array and replaces changed
+rows hidden by filters. For track edits, the response also includes an
+`overlay` with the global `overlayEdits` count and `tracks` tuples of
+`[id, enabled, effectiveRating]`. The gateway copies the array and replaces changed
 tracks before applying search or facet IDs. Older renders retain their
 original objects. Only the latest request can advance the cache.
 
 The library owner publishes the immutable snapshot, metadata generation
-and playback cursor under one lock. It retains positions for the last 128
-recorded plays in memory. A client within that window receives the latest
+and update cursor under one lock. The in-memory history covers at most 128
+updates and 10,000 track positions combined. A client within that window receives the latest
 absolute values once per changed track in its source. A play in another
 source or on a removed recording can advance the cursor with an empty
 update list. Missing, future or expired cursors require fresh rows. Active

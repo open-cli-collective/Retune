@@ -10,15 +10,30 @@ use crate::{
     store::{FsOverlayStore, OverlayStore},
 };
 
-// Positions remain stable only across record_play. All other publications
-// start a new metadata generation, including restores and save recovery.
-const PLAY_WINDOW: usize = 128;
+// These updates never change search inputs, source membership or storage order.
+const UPDATE_WINDOW: usize = 128;
+const MAX_CHANGED_ROWS: usize = 10_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RowChange {
+    Play(Option<usize>),
+    Overlay(Arc<[usize]>),
+}
+
+impl RowChange {
+    fn len(&self) -> usize {
+        match self {
+            Self::Play(_) => 1,
+            Self::Overlay(positions) => positions.len(),
+        }
+    }
+}
 
 pub(crate) struct PublishedLibrary {
     pub(crate) snapshot: Arc<Library>,
     metadata: u64,
     stats: u64,
-    plays: VecDeque<Option<usize>>,
+    changes: VecDeque<RowChange>,
 }
 
 pub(crate) struct BrowseSnapshot {
@@ -26,7 +41,7 @@ pub(crate) struct BrowseSnapshot {
     pub(crate) metadata: u64,
     pub(crate) stats: u64,
     // None requires a full refresh. Removed recordings have no visible position.
-    pub(crate) changed: Option<Vec<usize>>,
+    pub(crate) changed: Option<Vec<RowChange>>,
 }
 
 impl PublishedLibrary {
@@ -35,7 +50,7 @@ impl PublishedLibrary {
             snapshot: Arc::new(library),
             metadata: 0,
             stats: 0,
-            plays: VecDeque::new(),
+            changes: VecDeque::new(),
         }
     }
 
@@ -43,23 +58,30 @@ impl PublishedLibrary {
         self.snapshot = Arc::new(library);
         self.metadata += 1;
         self.stats = 0;
-        self.plays.clear();
+        self.changes.clear();
     }
 
-    fn publish_play(&mut self, library: Library, position: Option<usize>) {
+    fn publish_change(&mut self, library: Library, change: RowChange) {
         self.snapshot = Arc::new(library);
         self.stats += 1;
-        if self.plays.len() == PLAY_WINDOW {
-            self.plays.pop_front();
+        self.changes.push_back(change);
+        // An oversized edit drops even its own entry. Only readers that
+        // missed it need full rows, and search candidates remain usable.
+        let mut rows: usize = self.changes.iter().map(RowChange::len).sum();
+        while self.changes.len() > UPDATE_WINDOW || rows > MAX_CHANGED_ROWS {
+            rows -= self
+                .changes
+                .pop_front()
+                .expect("nonempty update window")
+                .len();
         }
-        self.plays.push_back(position);
     }
 
     fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
         let changed = known_stats.and_then(|known| {
             let gap = usize::try_from(self.stats.checked_sub(known)?).ok()?;
-            let start = self.plays.len().checked_sub(gap)?;
-            Some(self.plays.range(start..).flatten().copied().collect())
+            let start = self.changes.len().checked_sub(gap)?;
+            Some(self.changes.range(start..).cloned().collect())
         });
         BrowseSnapshot {
             library: Arc::clone(&self.snapshot),
@@ -208,6 +230,33 @@ impl LibraryState {
         self.owner().mutate(mutation)
     }
 
+    // Get Info can submit unchanged text alongside a new rating. Inspect
+    // the actual saved differences before deciding whether positions are safe.
+    pub(crate) fn edit_tracks(
+        &self,
+        edit: impl FnOnce(&mut Library) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.owner().mutate_with_change(edit, |before, after| {
+            let mut positions = Vec::new();
+            if before.tracks().len() != after.tracks().len() {
+                return None;
+            }
+            for (i, (old, new)) in before.tracks().iter().zip(after.tracks()).enumerate() {
+                if old == new {
+                    continue;
+                }
+                let mut expected = old.clone();
+                expected.rating = new.rating;
+                expected.enabled = new.enabled;
+                if &expected != new {
+                    return None;
+                }
+                positions.push(i);
+            }
+            Some(RowChange::Overlay(positions.into()))
+        })
+    }
+
     pub(crate) async fn mutate_async<T: Send + 'static>(
         &self,
         mutation: impl FnOnce(&mut Library) -> Result<T, String> + Send + 'static,
@@ -303,6 +352,14 @@ impl LibraryOwner {
         &self,
         mutation: impl FnOnce(&mut Library) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.mutate_with_change(mutation, |_, _| None)
+    }
+
+    fn mutate_with_change<T>(
+        &self,
+        mutation: impl FnOnce(&mut Library) -> Result<T, String>,
+        classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
+    ) -> Result<T, String> {
         let _transaction_state = wait_for_transaction(self.transaction.as_ref())?;
         let write_gate = self.write_gate.lock().expect("library write gate poisoned");
         #[cfg(test)]
@@ -314,11 +371,16 @@ impl LibraryOwner {
         if *current == next {
             return Ok(value);
         }
-        save_library_candidate(
+        let change = classify(&current, &next);
+        save_and_publish(
             self.store.as_ref(),
             &self.library,
             next,
             &self.restore_mutations,
+            |published, saved| match change {
+                Some(change) => published.publish_change(saved, change),
+                None => published.replace(saved),
+            },
         )?;
         drop(write_gate);
         Ok(value)
@@ -498,7 +560,7 @@ pub(crate) fn record_play_with(
         .iter()
         .position(|track| track.uri == canonical);
     save_and_publish(store, library, next, restore_mutations, |current, saved| {
-        current.publish_play(saved, position);
+        current.publish_change(saved, RowChange::Play(position));
     })?;
     Ok(true)
 }
@@ -517,22 +579,36 @@ mod tests {
     #[test]
     fn playback_window_rolls_without_expiring_current_readers() {
         let mut current = PublishedLibrary::new(Library::new());
-        for i in 0..PLAY_WINDOW * 3 {
-            current.publish_play(Library::new(), Some(i));
+        for i in 0..UPDATE_WINDOW * 3 {
+            current.publish_change(Library::new(), RowChange::Play(Some(i)));
             let fresh = current.browse_snapshot(Some(i as u64));
-            assert_eq!(fresh.changed, Some(vec![i]));
+            assert_eq!(fresh.changed, Some(vec![RowChange::Play(Some(i))]));
             assert_eq!(fresh.metadata, 0);
         }
         assert!(current.browse_snapshot(Some(0)).changed.is_none());
-        let oldest = current.stats - PLAY_WINDOW as u64;
+        let oldest = current.stats - UPDATE_WINDOW as u64;
         assert_eq!(
             current.browse_snapshot(Some(oldest)).changed.unwrap().len(),
-            PLAY_WINDOW
+            UPDATE_WINDOW
         );
         assert!(current.browse_snapshot(Some(oldest - 1)).changed.is_none());
         current.replace(Library::new());
         assert_eq!(current.metadata, 1);
-        assert!(current.plays.is_empty());
+        assert!(current.changes.is_empty());
+    }
+
+    #[test]
+    fn bulky_edits_expire_old_cursors_without_changing_search_metadata() {
+        let mut current = PublishedLibrary::new(Library::new());
+        current.publish_change(
+            Library::new(),
+            RowChange::Overlay(vec![0; MAX_CHANGED_ROWS + 1].into()),
+        );
+        assert!(current.browse_snapshot(Some(0)).changed.is_none());
+        assert!(current.changes.is_empty());
+        current.publish_change(Library::new(), RowChange::Play(Some(0)));
+        assert!(current.browse_snapshot(Some(1)).changed.is_some());
+        assert_eq!(current.metadata, 0);
     }
 
     #[tokio::test]

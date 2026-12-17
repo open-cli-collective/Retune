@@ -12,7 +12,8 @@ type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
   { tracks: BrowseRow[] } | { trackIds: number[] }
 )
 type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
-type PlaybackStats = {
+type RowUpdates = {
+  overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
@@ -24,17 +25,22 @@ function positionOf(cache: SourceCache, id: number): number {
   return index
 }
 
-function applyPlayback(cache: SourceCache, { statsRevision = 0, playUpdates }: PlaybackStats): SourceCache {
-  if (statsRevision === cache.statsRevision && !playUpdates) return cache
+function applyUpdates(cache: SourceCache, { statsRevision = 0, playUpdates, overlay }: RowUpdates): SourceCache {
+  if (statsRevision === cache.statsRevision && !playUpdates && !overlay) return cache
   if (statsRevision <= cache.statsRevision || !playUpdates) throw new Error('Unexpected playback revision')
   // Keep previous renders and any other in-flight browse on their original snapshot.
-  if (!playUpdates.length) return { ...cache, statsRevision }
+  if (!playUpdates.length && !overlay) return { ...cache, statsRevision }
   const tracks = cache.view.tracks.slice()
   for (const [id, playCount, lastPlayedAt] of playUpdates) {
     const index = positionOf(cache, id)
     tracks[index] = { ...tracks[index], playCount, lastPlayedAt }
   }
-  return { ...cache, statsRevision, view: { ...cache.view, tracks } }
+  for (const [id, enabled, rating] of overlay?.tracks ?? []) {
+    const index = positionOf(cache, id)
+    tracks[index] = { ...tracks[index], enabled, rating }
+  }
+  const counts = overlay ? { ...cache.view.counts, overlayEdits: overlay.overlayEdits } : cache.view.counts
+  return { ...cache, statsRevision, view: { ...cache.view, tracks, counts } }
 }
 
 function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
@@ -80,17 +86,17 @@ export function createLibraryGateway(invoke: Invoker) {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
-      const response = await invoke<((BrowseResponse | QueryMatches) & PlaybackStats) | BrowseView>('browse', {
+      const response = await invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
       if (!('revision' in response)) return response
-      const { revision, statsRevision = 0, playUpdates, ...view } = response
+      const { revision, statsRevision = 0, playUpdates, overlay, ...view } = response
       if (!('tracks' in view)) {
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
-        const updated = applyPlayback(offered, { statsRevision, playUpdates })
+        const updated = applyUpdates(offered, { statsRevision, playUpdates, overlay })
         let result: BrowseView
         if ('matchingIds' in view) {
           result = updated.view

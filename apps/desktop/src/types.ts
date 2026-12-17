@@ -218,6 +218,7 @@ export type BrowseView = {
   counts: {
     tracks: number
     totalSecs: number
+    overlayEdits?: number
     perSource: Record<Source, number>
   }
 }
