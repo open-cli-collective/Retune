@@ -1,7 +1,7 @@
 # Persistence
 
 The Tauri shell stores Retune state in the platform application-data directory.
-All JSON state writes use one shared primitive that creates a unique,
+Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
 after the replacement. Windows serializes the final replacement and requests
@@ -13,6 +13,10 @@ value after that error and latch when the result is ambiguous. Secret
 temporaries are created with mode 0600 on Unix before any bytes are written;
 legacy secret permissions are repaired through the open descriptor before
 their contents are read.
+
+The [listening journal](#recovery-and-portability) commits one checksummed
+record at a time in an existing state slot. Recovery ignores a short final
+write and rejects a corrupt complete record.
 
 ## Files
 
