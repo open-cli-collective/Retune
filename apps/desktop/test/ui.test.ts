@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
+import { createOrderedView } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Selection, Settings, SpotifyResults } from '../src/types.ts'
@@ -1164,6 +1166,116 @@ test('only the latest play intent can populate playback authorization and retry 
   assert.deepEqual(pending, { id: SYNTHETIC_BASE, tracks: tracksB, origin: 'B' })
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Stale native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:a' }, tracksB), null)
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Current native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' }, tracksB), SYNTHETIC_BASE)
+})
+
+test('library selection notifies only its session and survives a refresh but resets on navigation', () => {
+  const state = reducer(initialState, { type: 'query', query: 'song' })
+  const selection = state.trackSelection
+  const rows = [{ id: 4 }, { id: 8 }, { id: 2 }]
+  let changes = 0
+  const unsubscribe = selection.subscribe(() => { changes++ })
+  selection.single(2)
+  const first = selection.getSnapshot()
+  selection.single(2)
+  assert.equal(changes, 1)
+  assert.equal(selection.getSnapshot(), first)
+  selection.select(rows, 4, true, false)
+  assert.deepEqual([...selection.getSnapshot().ids], [4, 8, 2])
+  assert.equal(selection.getSnapshot().anchor, 2)
+  selection.select(rows, 8, false, true)
+  assert.deepEqual([...selection.getSnapshot().ids], [4, 2])
+  assert.deepEqual([...first.ids], [2])
+  selection.all(rows)
+  assert.equal(selection.getSnapshot().anchor, 8)
+  selection.all([rows[0]])
+  assert.equal(selection.getSnapshot().anchor, 4)
+  assert.equal(reducer(state, { type: 'refresh' }).trackSelection, selection)
+  const next = reducer(state, { type: 'query', query: 'songs' })
+  unsubscribe()
+  selection.reset()
+  assert.equal(changes, 5)
+  assert.notEqual(next.trackSelection, selection)
+  assert.equal(next.trackSelection.getSnapshot().ids.size, 0)
+})
+
+test('ordered views replace changed rows and keep stable ties without comparing unchanged rows', () => {
+  const rows = [{ id: 1, rank: 2 }, { id: 2, rank: 1 }, { id: 3, rank: 1 }]
+  let comparisons = 0
+  const order = createOrderedView<typeof rows[number]>((a, b) => {
+    comparisons++
+    return a.rank - b.rank
+  })
+  const original = order(rows)
+  const edited = { ...rows[1], enabled: false }
+  comparisons = 0
+  const next = order([rows[0], edited, rows[2]])
+  assert.equal(comparisons, 1)
+  assert.equal(original[0], rows[1])
+  assert.equal(next[0], edited)
+  assert.deepEqual(next.map(row => row.id), [2, 3, 1])
+  const changed = { ...edited, rank: 3 }
+  assert.deepEqual(order([rows[0], changed, rows[2]]), [rows[2], rows[0], changed])
+  assert.deepEqual(order([rows[2], rows[1], rows[0]]), [rows[2], rows[1], rows[0]])
+  assert.deepEqual(order([]), [])
+  assert.deepEqual(order(rows), original)
+})
+
+test('row patches only skip scans for the exact snapshots, including sorted positions', () => {
+  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
+  const rows = [{ rank: 2, plays: 0 }, { rank: 1, plays: 0 }]
+  const before = order(rows)
+  const edit = replaceRow(rows, 0, { rank: 2, plays: 1 })
+  const after = order(edit)
+  assert.equal(replacementIndex(before, after), 1)
+  assert.equal(after[1], edit[0])
+  const skipped = replaceRow(edit, 1, { rank: 3, plays: 1 })
+  const latest = replaceRow(skipped, 0, { rank: 2, plays: 2 })
+  assert.equal(replacementIndex(edit, latest), undefined)
+  assert.deepEqual(order(latest), latest)
+  const moved = replaceRow(latest, 1, { rank: 1, plays: 2 })
+  assert.deepEqual(order(moved), [moved[1], moved[0]])
+  assert.throws(() => replaceRow(rows, 2, rows[0]), RangeError)
+})
+
+test('stable ordered patches preserve older results and refresh every replacement in a batch', () => {
+  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
+  const first = { rank: 2, plays: 0 }
+  const second = { rank: 1, plays: 0 }
+  const before = order([first, second])
+  const played = { ...first, plays: 1 }
+  const single = order([played, second])
+  const batch = order([{ ...played, plays: 2 }, { ...second, plays: 1 }])
+  assert.deepEqual(before, [second, first])
+  assert.deepEqual(single, [second, played])
+  assert.deepEqual(batch.map(row => row.plays), [1, 2])
+})
+
+test('single-key moves match fresh stable sorts across ties, direction changes and batches', () => {
+  for (const direction of [1, -1]) {
+    let rows = Array.from({ length: 35 }, (_, id) => ({ id, key: id % 4 }))
+    const compare = (a: typeof rows[number], b: typeof rows[number]) => direction * (a.key - b.key)
+    const order = createOrderedView(compare)
+    const original = order(rows)
+    for (let i = 0; i < 100; i++) {
+      const index = (i * 17) % rows.length
+      rows = rows.map((row, j) => j === index ? { ...row, key: i % 6 - 1 } : row)
+      assert.deepEqual(order(rows), [...rows].sort(compare))
+    }
+    rows = [...rows].reverse()
+    assert.deepEqual(order(rows), [...rows].sort(compare))
+    assert.deepEqual(order(original), original)
+    assert.deepEqual(order([rows[0]]), [rows[0]])
+    assert.deepEqual(order([rows[1]]), [rows[1]])
+  }
+})
+
+test('equal primary keys break ties by disc, track, artist, album and genre', () => {
+  const base = { name: 'Song', discNo: 1, trackNo: 1, art: 'A', alb: 'A', cat: 'A' }
+  const tracks = [base, { ...base, cat: 'B' }, { ...base, alb: 'B' }, { ...base, art: 'B' },
+    { ...base, trackNo: 2 }, { ...base, discNo: 2 }]
+  const reversed = [...tracks].reverse()
+  assert.deepEqual([...reversed].sort((a, b) => compareTracks(a as never, b as never, 'name', false)), tracks)
+  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a as never, b as never, 'name', true)), reversed)
 })
 
 test('track and disc sorts keep multi-disc albums in playback order', () => {

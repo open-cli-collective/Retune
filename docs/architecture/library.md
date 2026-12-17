@@ -436,6 +436,42 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
+The desktop ordered view caches source positions for one comparison rule.
+Immutable row replacements reuse that order when each changed position
+compares equal to its previous row. A single changed key moves by binary
+search, breaking ties by original position. Multiple changed keys or a new
+result size require a fresh sort. Every projection returns the latest rows.
+For one replaced row, the gateway records its position against the exact
+old and new arrays using weak keys. Ordering and layout can check that
+position alone. A missed update, different filter or unrelated snapshot
+falls back to comparing the arrays.
+
+## Library data subscriptions
+
+After a rating, inclusion edit or library change event, a settled view requests
+confirmed data through the same serialized browse queue used for navigation.
+Only the latest request can publish. When the facets, album header, source
+counts, duration and result size agree, the list can update independently.
+Changes to that summary replace the whole view. The edit count is read from
+the full snapshot. Pending navigations and playlists retain their regular
+refresh path. Commands such as Play and Get Info read the current ordered
+snapshot at invocation. The list subscribes to ordering, accessible labels
+and drag/menu identity. Each mounted row reads its current content separately
+so offscreen content changes do not require a list render. The projection
+routes a confirmed replacement to its mounted position. After reorders or
+batch edits it checks mounted positions for changed objects. The final
+unsubscribe disconnects the projection from its source. The data session and projection have no UI or IPC
+dependencies.
+
+## Library selection
+
+Each library navigation has an independent selection of track IDs and a range
+anchor. The track list subscribes to this snapshot. Keyboard shortcuts and
+commands read the current selection on demand. Refreshes preserve the session,
+while changing source, playlist, facet, query or playback origin replaces it.
+Ordering and selection have no React or Tauri dependencies. Focus, scrolling
+and modifier key handling belong to the UI.
+
 ## Serialization
 
 Core exports use version 2 JSON envelopes and optionally gzip at the application

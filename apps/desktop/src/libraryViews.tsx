@@ -1,11 +1,13 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import type { TrackProjection } from './libraryData.ts'
+import type { TrackSelection } from './trackSelection.ts'
+import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
 import { useTrackWindow } from './useTrackWindow.ts'
 
 export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onToggle, onPrefix, onNavigate }: {
-  state: { source: Source; view: BrowseView | null; viewKey?: string; browseKey: string; settings: Pick<Settings, 'browserPanes' | 'browserVisible' | 'ignoreLeadingThe'>; sel: Selection }
+  state: { source: Source; view: Pick<BrowseView, 'facets'> | null; viewKey?: string; browseKey: string; settings: Pick<Settings, 'browserPanes' | 'browserVisible' | 'ignoreLeadingThe'>; sel: Selection }
   anchors: { current: Partial<Record<keyof Selection, string>> }
   onActivate: (facet: keyof Selection) => void
   onSelect: (facet: keyof Selection, values: string[], anchor?: string) => void
@@ -167,8 +169,46 @@ export function TrackContextMenu({ x, y, onClose, onPlaylist, onGoToAlbum, onGoT
   </ContextMenu>
 }
 
-export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
-  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: Set<number>; selectionAnchor?: number; playing: Playing | null
+// Keep row geometry and input handlers on the live list. Cell content only
+// depends on this track, its presentation and the commands available to it.
+const LibraryCells = memo(function LibraryCells({ track: initial, projection, index, onEnabled, columns, facetTitle, playing, selected, onInfo, onRate }: {
+  track: Track
+  projection?: TrackProjection
+  index: number
+  onEnabled: (id: number, enabled: boolean) => void
+  columns: ColumnKey[]
+  facetTitle: string
+  playing: false | 'playing' | 'paused'
+  selected: boolean
+  onInfo?: (id: number) => void
+  onRate: (id: number, stars: number) => void
+}) {
+  const subscribe = useCallback((notify: () => void) =>
+    projection?.subscribeRow(index, notify) ?? (() => {}), [projection, index])
+  const track = useSyncExternalStore(subscribe,
+    () => projection?.getSnapshot()[index] ?? initial)
+  return <>
+    <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={`${track.enabled ? 'Exclude' : 'Include'} ${track.name} from sequential playback`} title={track.enabled ? 'Uncheck to skip during sequential playback' : 'Check to include in sequential playback'} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
+    {columns.map(column => <TrackCell key={column} track={track} column={column} facetTitle={facetTitle}
+      playing={playing} selected={selected} onInfo={onInfo && (() => onInfo(track.id))}
+      onRate={stars => onRate(track.id, stars)} />)}
+  </>
+})
+
+type LibraryTrackListProps = Omit<React.ComponentProps<typeof TrackList>,
+  'tracks' | 'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection; projection: TrackProjection }
+
+export function LibraryTrackList({ selection, projection, ...props }: LibraryTrackListProps) {
+  const tracks = useSyncExternalStore(projection.subscribeLayout, projection.getLayout)
+  const { ids, anchor } = useSyncExternalStore(selection.subscribe, selection.getSnapshot)
+  return <TrackList {...props} projection={projection} tracks={tracks} selectedIds={ids} selectionAnchor={anchor}
+    onClearSelection={() => selection.reset()}
+    onSelect={(id, event) => selection.select(tracks, id, event.shiftKey, event.metaKey || event.ctrlKey)} />
+}
+
+export function TrackList({ tracks, projection, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
+  projection?: TrackProjection
+  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: ReadonlySet<number>; selectionAnchor?: number; playing: Playing | null
   columnOrder: ColumnKey[]; columnWidths: Partial<Record<ColumnKey, number>>; hiddenColumns: ColumnKey[]; sortColumn: ColumnKey | null; sortDesc: boolean; empty: boolean; onSelect: (id: number, event: Pick<React.MouseEvent | React.KeyboardEvent, 'shiftKey' | 'metaKey' | 'ctrlKey'>) => void; onPlay: (id: number) => void; onEnabled: (id: number, enabled: boolean) => void
   onRate: (id: number, stars: number) => void; onInfo: (id: number) => void; onReorder: (order: ColumnKey[]) => void
   onColumnWidths: (widths: Partial<Record<ColumnKey, number>>) => void
@@ -199,7 +239,7 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
   const resize = useRef<{ column: ColumnKey; pointerId: number; startX: number; startWidth: number; scale: number } | undefined>(undefined)
   useEffect(() => setLiveWidths(columnWidths), [columnWidths])
   const headings = trackColumnHeadings(label)
-  const visibleColumns = visibleColumnOrder(columnOrder, hiddenColumns)
+  const visibleColumns = useMemo(() => visibleColumnOrder(columnOrder, hiddenColumns), [columnOrder, hiddenColumns])
   const columns = trackGridColumns(visibleColumns, liveWidths)
   const moveColumn = (event: React.PointerEvent<HTMLSpanElement>) => {
     const active = columnDrag.current
@@ -247,7 +287,9 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
     resize.current = undefined
     setLiveWidths(columnWidths)
   }
-  const menuTrack = menu?.trackId === undefined ? undefined : tracks.find((track) => track.id === menu.trackId)
+  const currentTracks = () => projection?.getSnapshot() ?? tracks
+  const menuIndex = menu?.trackId === undefined ? -1 : tracks.findIndex(track => track.id === menu.trackId)
+  const menuTrack = tracks[menuIndex]
   return <div className="track-list" style={{ '--track-row-height': `${rowHeight}px` } as React.CSSProperties} onMouseDown={onActivate}>
     <div ref={scroll} onScroll={readViewport} className={`track-scroll ${empty ? 'empty-library' : ''}`} aria-label="Library tracks" onClick={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('track-window')) onClearSelection() }}><div className="track-table"><div className="track-row track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => {
       event.preventDefault()
@@ -308,8 +350,9 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
           if (!selectedIds.has(track.id)) onSelect(track.id, event)
           setMenu({ x: event.clientX, y: event.clientY, trackId: track.id })
         }}>
-          <span className="track-enabled-cell"><input type="checkbox" checked={track.enabled} aria-label={`${track.enabled ? 'Exclude' : 'Include'} ${track.name} from sequential playback`} title={track.enabled ? 'Uncheck to skip during sequential playback' : 'Check to include in sequential playback'} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onChange={(event) => onEnabled(track.id, event.target.checked)} /></span>
-          {visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isPlaying ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selectedIds.has(track.id)} onInfo={() => onInfo(track.id)} onRate={(stars) => onRate(track.id, stars)} />)}
+          <LibraryCells track={track} projection={projection} index={index} onEnabled={onEnabled} columns={visibleColumns} facetTitle={headings.genre} selected={selectedIds.has(track.id)}
+            playing={isPlaying ? playing?.isPlaying ? 'playing' : 'paused' : false}
+            onInfo={selectedIds.has(track.id) ? onInfo : undefined} onRate={onRate} />
         </div>
       })}</div>}
     </div></div>
@@ -328,12 +371,12 @@ export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing
           const selected = selectedIds.has(target.id) ? tracks.filter((track) => selectedIds.has(track.id)) : [target]
           onPlaylist({ kind: 'tracks', label: selected.length === 1 ? `Track · ${selected[0].name}` : `${selected.length} tracks`, uris: selected.map((track) => track.uri) })
         }}
-        onGoToAlbum={menuTrack && !menuTrack.isLocal ? () => onGoToAlbum(menuTrack) : undefined}
-        onGoToArtist={menuTrack && !menuTrack.isLocal ? () => onGoToArtist(menuTrack) : undefined}
+        onGoToAlbum={menuTrack && !menuTrack.isLocal ? () => onGoToAlbum(currentTracks()[menuIndex]) : undefined}
+        onGoToArtist={menuTrack && !menuTrack.isLocal ? () => onGoToArtist(currentTracks()[menuIndex]) : undefined}
         onInfo={menuTrack ? () => onInfo(menuTrack.id) : undefined}
-        onMerge={onMerge && selectedIds.size > 1 ? () => onMerge(tracks.filter((track) => selectedIds.has(track.id))) : undefined}
-        onRemoveRetune={onRemoveRetune && menuTrack ? () => onRemoveRetune(selectedIds.has(menuTrack.id) ? tracks.filter((track) => selectedIds.has(track.id)) : [menuTrack]) : undefined}
-        onRemoveSpotify={onRemoveSpotify && menuTrack?.uri.startsWith('spotify:track:') && selectedIds.size <= 1 ? () => onRemoveSpotify(menuTrack) : undefined}
+        onMerge={onMerge && selectedIds.size > 1 ? () => onMerge(currentTracks().filter((track) => selectedIds.has(track.id))) : undefined}
+        onRemoveRetune={onRemoveRetune && menuTrack ? () => onRemoveRetune(selectedIds.has(menuTrack.id) ? currentTracks().filter((track) => selectedIds.has(track.id)) : [currentTracks()[menuIndex]]) : undefined}
+        onRemoveSpotify={onRemoveSpotify && menuTrack?.uri.startsWith('spotify:track:') && selectedIds.size <= 1 ? () => onRemoveSpotify(currentTracks()[menuIndex]) : undefined}
       />)}
   </div>
 }

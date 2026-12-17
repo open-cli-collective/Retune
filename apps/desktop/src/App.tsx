@@ -1,3 +1,6 @@
+import { projectTracks, type LibraryData } from './libraryData.ts'
+import { createTrackSelection } from './trackSelection.ts'
+import { createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { ShadowDiscovery } from './ShadowDiscovery'
@@ -8,7 +11,7 @@ import './App.css'
 import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
-import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, TrackList } from './libraryViews.tsx'
+import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
 import { SpotifyPageBack, SpotifySearch } from './spotifyViews.tsx'
 import type { ActivePane, BrowseView, BrowserPanes, ColumnKey, LastFmImportState, PlaybackOrigin, PlaybackTrack, Playing, PlaylistListView, PlaylistSubject, PlaylistTrack, RepeatMode, Selection, SettingsPatch, Source, SpotifySyncStatus, Theme, Track } from './types.ts'
 import { ArtworkLightbox, CheckboxMenu, ContextMenu, ErrorNotice, ModalDialog } from './viewShared.tsx'
@@ -195,7 +198,8 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
 }
 
 function App() {
-  const [state, dispatch] = useReducer(reducer, initialState)
+  const [state, dispatch] = useReducer(reducer, initialState, initial => ({ ...initial, trackSelection: createTrackSelection() }))
+  const { trackSelection } = state
   const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
   const reportMainOperationError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
   const reportSpotifySyncError = useCallback(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }), [])
@@ -214,18 +218,22 @@ function App() {
   const search = useRef<HTMLInputElement>(null)
   const facetAnchors = useRef<Partial<Record<keyof Selection, string>>>({})
   const typeahead = useRef<{ buffer: string; timer: number; context: string; candidates: { value: string; id?: number }[] }>({ buffer: '', timer: 0, context: '', candidates: [] })
-  const browseDesiredToken = useRef('')
+  const browseDesiredToken = useRef(0)
+  const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
+  const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: string; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; target?: LibraryData; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
-  const tracks = view?.tracks ?? emptyTracks
-  const displayedTracks = useMemo(() => state.settings.sortColumn
-    ? [...tracks].sort((left, right) => compareTracks(left, right, state.settings.sortColumn!, state.settings.sortDesc, state.settings.ignoreLeadingThe))
-    : state.settings.ignoreLeadingThe ? [...tracks].sort((left, right) => compareBrowseTracks(left, right, state.sel)) : tracks, [state.settings.sortColumn, state.settings.sortDesc, state.settings.ignoreLeadingThe, state.sel, tracks])
+  const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
+  const orderTracks = useMemo(() => {
+    if (sortColumn) return createOrderedView<Track>((a, b) => compareTracks(a, b, sortColumn, sortDesc, ignoreLeadingThe))
+    if (ignoreLeadingThe) return createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
+  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel])
+  const projection = useMemo(() => projectTracks(view, orderTracks), [view, orderTracks])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
@@ -274,9 +282,10 @@ function App() {
     }
     if (state.viewKey !== browserPlayKey) return
     setBrowserPlayKey(undefined)
+    const displayedTracks = projection.getSnapshot()
     const first = displayedTracks.find((track) => track.enabled)
     if (first && tracklistVisible) player.start(first.id, displayedTracks, { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' }, true)
-  }, [browserPlayKey, browseKey, displayedTracks, player, state.source, state.sel, state.query, state.scope, state.viewKey, tracklistVisible])
+  }, [browserPlayKey, browseKey, projection, player, state.source, state.sel, state.query, state.scope, state.viewKey, tracklistVisible])
   const setBrowserPanes = useCallback((browserPanes: BrowserPanes) => {
     for (const facet of ['cat', 'art', 'alb'] as const) {
       if (!browserPanes[facet]) delete facetAnchors.current[facet]
@@ -302,7 +311,8 @@ function App() {
   }
   const openInfo = (id?: number) => {
     cancelTrackInfoLoad(infoGeneration)
-    const selectedTracks = displayedTracks.filter((track) => state.selectedTrackIds.has(track.id))
+    const { ids } = trackSelection.getSnapshot()
+    const selectedTracks = projection.getSnapshot().filter((track) => ids.has(track.id))
     if (selectedTracks.length > 1) {
       dispatch({ type: 'info', info: { kind: 'multiple', tracks: selectedTracks } })
       return
@@ -316,7 +326,7 @@ function App() {
     dispatch({ type: 'info' })
   }
 
-  const drainBrowse = useEffectEvent(() => {
+  const drainBrowse = useCallback(function drain() {
     if (browseInFlight.current || !browsePendingRequest.current || !browseMounted.current) return
     const request = browsePendingRequest.current
     browsePendingRequest.current = undefined
@@ -325,33 +335,41 @@ function App() {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       const fallback = staleSelectionFacet(request.sel, next.facets)
       if (fallback) selectFacet(fallback, [])
-      else dispatch({ type: 'view', view: next, key: request.key })
+      else if (!request.target?.update(next)) dispatch({ type: 'view', view: next, key: request.key })
     }).catch(() => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       dispatch({ type: 'browsePending', pending: false })
       dispatch({ type: 'error', error: 'Couldn’t load your library. Existing rows are unchanged. Try again.' })
     }).finally(() => {
       browseInFlight.current = false
-      drainBrowse()
+      drain()
     })
-  })
-  useEffect(() => {
-    const key = browseRequestKey(state.source, state.sel, state.query, state.scope)
-    const token = JSON.stringify([key, state.revision])
-    if (browseDesiredToken.current === token) return
-    browseDesiredToken.current = token
-    dispatch({ type: 'browsePending', pending: true })
+  }, [selectFacet])
+  const enqueueBrowse = useCallback((target?: LibraryData) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token, key, source: state.source, sel: state.sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, target, key: browseKey, source: state.source, sel: state.sel, query }
     drainBrowse()
-  }, [state.source, state.sel, state.query, state.scope, state.revision])
+  }, [browseKey, state.source, state.sel, state.scope, state.query, drainBrowse])
+  useEffect(() => {
+    if (lastBrowse.current?.key === browseKey && lastBrowse.current.revision === state.revision) return
+    lastBrowse.current = { key: browseKey, revision: state.revision }
+    dispatch({ type: 'browsePending', pending: true })
+    enqueueBrowse()
+  }, [browseKey, enqueueBrowse, state.revision])
+  // An edit may finish after navigation. Refresh the currently committed view,
+  // and keep playlist invalidation and pending navigations on the full path.
+  useLayoutEffect(() => {
+    refreshRows.current = tracklistVisible && view && state.viewKey === browseKey && !state.browsePending
+      ? () => enqueueBrowse(view)
+      : () => dispatch({ type: 'refresh' })
+  }, [tracklistVisible, view, state.viewKey, browseKey, state.browsePending, enqueueBrowse])
   useEffect(() => {
     browseMounted.current = true
     drainBrowse()
     return () => {
       browseMounted.current = false
     }
-  }, [])
+  }, [drainBrowse])
 
   useEffect(() => {
     let active = true
@@ -395,7 +413,7 @@ function App() {
   ), [reportInfrastructureError])
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
-  useTauriEvent(libraryEvents.changed, () => dispatch({ type: 'refresh' }), reportInfrastructureError)
+  useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)
   useTauriEvent<string>(spotifyEvents.syncProgress, (phase) => dispatch({ type: 'syncPhase', phase: phase || undefined }), reportInfrastructureError)
   useTauriEvent<{ tracks: number; fraction: number }>(spotifyEvents.syncProgressCount, (progress) => dispatch({ type: 'syncProgress', progress }), reportInfrastructureError)
   useTauriEvent(spotifyEvents.playlistsChanged, () => dispatch({ type: 'playlistsRefresh' }), reportInfrastructureError)
@@ -457,14 +475,16 @@ function App() {
     getCurrentWindow().setTitle(title).catch(reportInfrastructureError)
   }, [reportInfrastructureError, state.source])
 
-  const mutate = (mutation: () => Promise<unknown>) => {
-    mutation()
-      .then(() => dispatch({ type: 'refresh' }))
+  const setTrackEnabled = useCallback((id: number, enabled: boolean) => {
+    libraryGateway.setTrackEnabled(id, enabled)
+      .then(() => refreshRows.current())
       .catch(() => dispatch({ type: 'error', error: 'Couldn’t update track playback inclusion. Your library is unchanged. Try again.' }))
-  }
-  const rate = (key: string, mutation: () => Promise<unknown>) => {
-    void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => dispatch({ type: 'refresh' }), () => dispatch({ type: 'error', error: 'Couldn’t update the rating. Your library is unchanged. Try again.' }))
-  }
+  }, [])
+  const rate = useCallback((key: string, mutation: () => Promise<unknown>) => {
+    void loadCurrentGeneration(entityRequestGeneration(ratingGenerations.current, key), mutation, () => refreshRows.current(), () => dispatch({ type: 'error', error: 'Couldn’t update the rating. Your library is unchanged. Try again.' }))
+  }, [])
+  const rateTrack = useCallback((id: number, stars: number) =>
+    rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars)), [rate])
   const navigateSpotify = (track: Pick<Track, 'uri'>, destination: 'album' | 'artist') => spotifyGateway.resolveTrackDestination(track.uri, destination)
     .then((entry) => dispatch({ type: 'spotifyNavigate', entry }))
     .catch(() => dispatch({ type: 'error', error: `Couldn’t open this Spotify ${destination}. Your library is unchanged. Try again.` }))
@@ -522,7 +542,7 @@ function App() {
         buffer: '',
         context,
         candidates: pane === 'track'
-          ? displayedTracks.map((track) => ({ value: track.name, id: track.id }))
+          ? projection.getSnapshot().map((track) => ({ value: track.name, id: track.id }))
           : values.map((value) => ({ value })),
       }
     }
@@ -539,7 +559,7 @@ function App() {
     if (!candidate) return true
     if (pane === 'track') {
       if (candidate.id === undefined) return true
-      dispatch({ type: 'selectTrack', id: candidate.id })
+      trackSelection.single(candidate.id)
       window.requestAnimationFrame(() => {
         const row = document.querySelector<HTMLElement>(`[data-track-id="${candidate.id}"]`)
         row?.focus()
@@ -590,10 +610,7 @@ function App() {
       setZoom(event.key === '0' ? 1 : state.settings.zoom + (event.key === '-' ? -0.1 : 0.1))
     } else if (command && event.key.toLowerCase() === 'a' && activePane === 'track' && tracklistVisible && !(event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) {
       event.preventDefault()
-      const anchor = displayedTracks.some((track) => track.id === state.selectionAnchor)
-        ? state.selectionAnchor
-        : displayedTracks[0]?.id
-      dispatch({ type: 'selection', ids: new Set(displayedTracks.map((track) => track.id)), anchor })
+      trackSelection.all(projection.getSnapshot())
     } else if (command && event.key.toLowerCase() === 'i') {
       event.preventDefault()
       openInfo()
@@ -621,10 +638,12 @@ function App() {
       event.preventDefault()
       const direction = event.key === 'ArrowUp' ? -1 : 1
       if (activePane === 'track') {
+        const displayedTracks = projection.getSnapshot()
         if (!displayedTracks.length) return
-        const current = displayedTracks.findIndex((track) => track.id === state.selectionAnchor)
+        const { anchor } = trackSelection.getSnapshot()
+        const current = displayedTracks.findIndex((track) => track.id === anchor)
         const index = current < 0 ? 0 : Math.max(0, Math.min(displayedTracks.length - 1, current + direction))
-        dispatch({ type: 'selectTrack', id: displayedTracks[index].id })
+        trackSelection.single(displayedTracks[index].id)
         window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${displayedTracks[index].id}"]`)?.scrollIntoView({ block: 'nearest' }))
       } else {
         const facetValues = browseFacetValues(state.view, state.viewKey, browseKey, activePane, state.settings.ignoreLeadingThe)
@@ -657,9 +676,9 @@ function App() {
   useEffect(() => {
     if (!originReveal || originReveal.origin.kind !== 'library' || libraryRevealHandled.current === originReveal || !view || !tracklistVisible) return
     libraryRevealHandled.current = originReveal
-    const track = displayedTracks.find(track => track.uri === originReveal.uri)
-    if (track) dispatch({ type: 'selectTrack', id: track.id })
-  }, [originReveal, view, tracklistVisible, displayedTracks])
+    const track = projection.getSnapshot().find(track => track.uri === originReveal.uri)
+    if (track) trackSelection.single(track.id)
+  }, [originReveal, view, tracklistVisible, projection, trackSelection])
 
   const selectedPlaylist = playlists?.find((playlist) => playlist.id === state.selectedPlaylist)
   const playlistLayout = playlistLayoutFor(selectedPlaylist?.id, state.settings)
@@ -768,7 +787,7 @@ function App() {
             hiddenColumns={playlistLayout.hiddenColumns}
             onBack={() => dispatch({ type: 'playlist' })}
             onPlay={(id, tracks, sortColumn, sortDesc) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc })}
-            onRate={(id, stars) => rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars))}
+            onRate={rateTrack}
             onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: 'Couldn’t open this playlist in Spotify. Try again.' }))}
             onPlaylist={setPlaylistSubject}
             onInfo={(tracks) => {
@@ -800,11 +819,10 @@ function App() {
                 />
               )}
               {state.notice && <div className="startup-notice"><span>{state.notice}</span><button aria-label="Dismiss notice" onClick={() => dispatch({ type: 'notice' })}>×</button></div>}
-              <TrackList
-                tracks={displayedTracks}
+              <LibraryTrackList
+                projection={projection}
                 label={labels[state.source]}
-                selectedIds={state.selectedTrackIds}
-                selectionAnchor={state.selectionAnchor}
+                selection={trackSelection}
                 playing={state.playing}
                 columnOrder={state.settings.columnOrder}
                 columnWidths={state.settings.columnWidths}
@@ -814,31 +832,9 @@ function App() {
                 empty={libraryEmpty}
                 onActivate={() => setActivePane('track')}
                 onSetup={() => dispatch({ type: 'setup', open: true })}
-                onClearSelection={() => dispatch({ type: 'selection', ids: new Set() })}
-                onSelect={(id, event) => {
-                  if (event.shiftKey && state.selectionAnchor !== undefined) {
-                    const anchor = displayedTracks.findIndex((track) => track.id === state.selectionAnchor)
-                    const row = displayedTracks.findIndex((track) => track.id === id)
-                    if (anchor >= 0 && row >= 0) {
-                      dispatch({
-                        type: 'selection',
-                        ids: new Set(displayedTracks.slice(Math.min(anchor, row), Math.max(anchor, row) + 1).map((track) => track.id)),
-                        anchor: state.selectionAnchor,
-                      })
-                      return
-                    }
-                  }
-                  if (event.metaKey || event.ctrlKey) {
-                    const ids = new Set(state.selectedTrackIds)
-                    if (!ids.delete(id)) ids.add(id)
-                    dispatch({ type: 'selection', ids, anchor: id })
-                  } else {
-                    dispatch({ type: 'selectTrack', id })
-                  }
-                }}
-                onPlay={(id) => player.start(id, displayedTracks, { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
-                onEnabled={(id, enabled) => mutate(() => libraryGateway.setTrackEnabled(id, enabled))}
-                onRate={(id, stars) => rate(`track:${id}`, () => libraryGateway.clickTrackStar(id, stars))}
+                onPlay={(id) => player.start(id, projection.getSnapshot(), { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
+                onEnabled={setTrackEnabled}
+                onRate={rateTrack}
                 onInfo={openInfo}
                 onMerge={(tracks) => setTrackDecision({ kind: 'merge', ids: tracks.map((track) => track.id) })}
                 onRemoveRetune={(tracks) => setTrackDecision({ kind: 'remove', tracks, spotify: false })}
@@ -865,9 +861,9 @@ function App() {
       {state.info?.kind === 'multiple' && <MultipleItemInformation tracks={state.info.tracks} onCancel={closeInfo} onSaved={closeInfo} onError={(error) => dispatch({ type: 'error', error })} />}
       {trackDecision?.kind === 'merge' && <TrackMergeDialog ids={trackDecision.ids} onClose={() => setTrackDecision(undefined)} onChanged={(id) => {
         dispatch({ type: 'refresh' })
-        dispatch({ type: 'selection', ids: new Set(id === undefined ? [] : [id]) })
+        trackSelection.reset(id)
       }} />}
-      {trackDecision?.kind === 'remove' && <RemoveTrackDialog tracks={trackDecision.tracks} spotify={trackDecision.spotify} onClose={() => setTrackDecision(undefined)} onChanged={() => { dispatch({ type: 'refresh' }); dispatch({ type: 'selection', ids: new Set() }) }} />}
+      {trackDecision?.kind === 'remove' && <RemoveTrackDialog tracks={trackDecision.tracks} spotify={trackDecision.spotify} onClose={() => setTrackDecision(undefined)} onChanged={() => { dispatch({ type: 'refresh' }); trackSelection.reset() }} />}
       {state.setup && <SetupLibrary settings={state.settings} connected={state.connection.connected} connectionHydrated={state.connectionHydrated} onCancel={() => dispatch({ type: 'setup', open: false })} onConnect={(clientId) => saveSetupClientId(clientId)
         .then(spotifyGateway.connect)
         .catch(() => dispatch({ type: 'error', error: 'Couldn’t connect to Spotify. Try again.' }))} onSync={(clientId) => saveSetupClientId(clientId)
@@ -1750,7 +1746,7 @@ function statusDuration(totalSeconds: number) {
   return parts.slice(0, 3).join(' ') || '<1m'
 }
 
-export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: BrowseView | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: string; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: string; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
+export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: Pick<BrowseView, 'counts'> | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: string; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: string; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
   const total = counts?.totalSecs ?? 0
   const hours = Math.floor(total / 3600)
   const minutes = Math.floor((total % 3600) / 60)
