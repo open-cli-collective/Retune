@@ -87,6 +87,12 @@ use fixed field order to avoid repeating property names. Only the library
 gateway unpacks them. Rust and TypeScript share the contract fixture in
 `apps/desktop/test/fixtures/browse-row.json`.
 
+At startup a worker prepares the initial unfiltered Music response while
+the main window loads. Only the first browse can consume it, and only for
+the original metadata generation and playback state. Another source, query,
+facet selection or intervening write discards the prepared response. Worker
+failure falls back to the ordinary browse path. No rows are persisted.
+
 The gateway indexes at most one complete source by track ID. Each request
 may offer the revision that supplied its index. Rust binds that revision to
 the source and the current metadata generation. Every publication except a

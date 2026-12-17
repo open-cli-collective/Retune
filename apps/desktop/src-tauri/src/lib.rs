@@ -1153,13 +1153,13 @@ fn finish_startup(
     let lastfm_enabled = settings.lastfm_scrobbling;
     let lastfm_import_startup = Arc::clone(&lastfm_import);
     let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
-    app.manage(Mutex::new(library_commands::BrowseRevision::default()));
+    let library =
+        LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
+    app.manage(Mutex::new(library_commands::BrowseRevision::startup(
+        &library,
+    )));
     app.manage(AppState {
-        library: LibraryState::new_with_restore_state(
-            library,
-            store,
-            Arc::clone(&restore_mutations),
-        ),
+        library,
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
             spotify_library_store,

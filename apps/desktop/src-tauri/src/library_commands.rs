@@ -31,7 +31,7 @@ pub(super) fn project_library<T>(
     project(&snapshot)
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct SelectionDto {
     #[serde(default)]
     cat: Vec<String>,
@@ -47,6 +47,7 @@ pub(super) struct BrowseRevision {
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
+    initial: Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>,
 }
 
 struct SearchCandidates {
@@ -55,6 +56,48 @@ struct SearchCandidates {
 }
 
 impl BrowseRevision {
+    // Reserve the initial music revision before exposing the state to commands.
+    // The first browse consumes the worker, even if it needs a different view.
+    pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
+        let mut revisions = Self::default();
+        let snapshot = library.browse_snapshot(None);
+        let revision = revisions.version_for(snapshot.metadata, SourceId::Music);
+        revisions.initial = Some(tauri::async_runtime::spawn_blocking(move || {
+            let view = browse_view(
+                &snapshot.library,
+                SourceId::Music,
+                SelectionDto::default(),
+                None,
+                revision,
+                None,
+            );
+            serde_json::to_string(&BrowseReply {
+                view,
+                stats_revision: snapshot.stats,
+                play_updates: None,
+            })
+        }));
+        revisions
+    }
+
+    fn take_initial(
+        &mut self,
+        snapshot: &crate::library_state::BrowseSnapshot,
+        source: SourceId,
+        sel: &SelectionDto,
+        query: Option<&str>,
+    ) -> Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>> {
+        let initial = self.initial.take()?;
+        (source == SourceId::Music
+            && snapshot.metadata == self.metadata
+            && snapshot.stats == 0
+            && sel.cat.is_empty()
+            && sel.art.is_empty()
+            && sel.alb.is_empty()
+            && query.unwrap_or_default().is_empty())
+        .then_some(initial)
+    }
+
     fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
         if self.source != Some(source) || self.metadata != metadata {
             self.searches.clear();
@@ -788,9 +831,18 @@ pub(super) async fn browse(
     known_stats: Option<u64>,
 ) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
+    let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
+    let initial = app
+        .state::<Mutex<BrowseRevision>>()
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .take_initial(&snapshot, source, &sel, query.as_deref());
+    if let Some(worker) = initial {
+        if let Ok(Ok(json)) = worker.await {
+            return Ok(tauri::ipc::Response::new(json));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let snapshot = state.library.browse_snapshot(known_stats);
         let revisions = app.state::<Mutex<BrowseRevision>>();
         let json = browse_json(
             snapshot,
@@ -1128,6 +1180,56 @@ mod tests {
 
         assert!(TrackView::from_track(library.get(local).unwrap(), None).is_local);
         assert!(!TrackView::from_track(library.get(spotify).unwrap(), None).is_local);
+    }
+
+    #[tokio::test]
+    async fn startup_reply_matches_live_browse_once_and_rejects_intervening_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = LibraryState::new(fixture::library(), FsOverlayStore::new(directory.path()));
+        let source = SourceId::Music;
+        let empty = SelectionDto::default();
+        let mut revisions = BrowseRevision::startup(&state);
+        let snapshot = state.browse_snapshot(None);
+        let task = revisions
+            .take_initial(&snapshot, source, &empty, None)
+            .unwrap();
+        assert!(revisions
+            .take_initial(&snapshot, source, &empty, None)
+            .is_none());
+        let live = browse_json(
+            snapshot,
+            &Mutex::new(revisions),
+            source,
+            SelectionDto::default(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), live);
+
+        let mut filtered = BrowseRevision::startup(&state);
+        assert!(filtered
+            .take_initial(&state.browse_snapshot(None), source, &empty, Some("q"))
+            .is_none());
+        assert!(filtered.initial.is_none());
+        let mut played = BrowseRevision::startup(&state);
+        let mut edited = BrowseRevision::startup(&state);
+        let library = state.read_snapshot();
+        let track = &library.tracks()[0];
+        state.record_play(&track.uri, 123).unwrap();
+        assert!(played
+            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .is_none());
+        state
+            .mutate(|lib| {
+                lib.set_track_enabled(track.id, !track.enabled).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert!(edited
+            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .is_none());
     }
 
     #[test]
