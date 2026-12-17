@@ -1396,6 +1396,10 @@ fn finish_startup(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // Retune installs its own menu as soon as settings are available. Avoid
+    // making AppKit initialize a temporary Edit menu during window creation.
+    #[cfg(target_os = "macos")]
+    let builder = builder.enable_macos_default_menu(false);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(window) = app.get_webview_window("main") {
@@ -1589,6 +1593,31 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
+    #[cfg(target_os = "macos")]
+    {
+        // Keep Quit available if recovery is slow or startup fails before
+        // install_file_menu. Check on the main thread to avoid replacing it.
+        let handle = app.handle().clone();
+        let ready = startup_ready.clone();
+        tauri::async_runtime::spawn(async move {
+            if matches!(
+                tokio::time::timeout(Duration::from_secs(1), await_startup(ready)).await,
+                Ok(Ok(()))
+            ) {
+                return;
+            }
+            let main = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if main.menu().is_none() {
+                    if let Err(error) =
+                        tauri::menu::Menu::default(&main).and_then(|menu| main.set_menu(menu))
+                    {
+                        log::warn!("Could not install fallback menu: {error}");
+                    }
+                }
+            });
+        });
+    }
     let mut ready = false;
     app.run(move |app, event| match event {
         tauri::RunEvent::Ready => ready = true,

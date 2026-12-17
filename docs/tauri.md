@@ -167,7 +167,10 @@ Startup performs crash recovery and reads the overlay, membership, playlists,
 settings, and cooldown on an owned blocking task before publishing authoritative
 in-memory state. Setup returns while that task runs; the application command
 dispatcher waits for its success or rejects calls with the startup failure.
-Native menu/media composition remains on the main thread. Early native actions
+Native menu/media composition remains on the main thread. On macOS the
+settings-backed Retune menu is normally the first menu. If startup fails
+or takes more than a second without installing it, the default menu provides
+Quit until the Retune menu is ready. Early native actions
 are ignored until state exists, and exit waits for startup recovery to complete
 before the normal drain. Long hydration and follow-up connection work is
 owned by spawned tasks; startup notices are published through the main
