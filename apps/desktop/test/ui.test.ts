@@ -271,6 +271,12 @@ test('Last.fm queue filter matches all scalar batch data across search terms', (
   assert.equal(filterImportQueue([{ ...queue[0], artist: 'Ashley Tisdale', album: 'Still into You' }], 'alesti').length, 0)
   assert.equal(filterImportQueue(queue, 'missing').length, 0)
   assert.equal(filterImportQueue(queue, '   '), queue)
+  const cache = new WeakMap<ImportQueueItem, string>()
+  assert.deepEqual(filterImportQueue(queue, 'night opera', cache), [queue[0]])
+  const renamed = { ...queue[0], name: 'New title' }
+  assert.deepEqual(filterImportQueue([renamed, queue[1]], 'opera', cache), [])
+  assert.deepEqual(filterImportQueue([renamed, queue[1]], 'new quota', cache), [renamed])
+  assert.deepEqual(filterImportQueue(queue, 'parkhybrid', cache), [])
 })
 
 test('Last.fm collection ambiguities rank exact selected-album choices by existing coverage', () => {

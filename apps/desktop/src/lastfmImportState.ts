@@ -156,12 +156,23 @@ export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[]
   return items.filter((item) => item.archived)
 }
 
-export function filterImportQueue(items: ImportQueueItem[], query: string): ImportQueueItem[] {
+export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {
   const terms = query.split(/\s+/u).map(normalizeImportMatch).filter(Boolean)
   if (!terms.length) return items
   return items.filter((item) => {
-    const searchable = Object.values(item).filter((value) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean').map((value) => normalizeImportMatch(String(value)))
-    return terms.every((term) => searchable.some((value) => value.includes(term)))
+    let searchable = cache?.get(item)
+    if (searchable === undefined) {
+      // Spaces keep a term from matching across two independently normalized fields.
+      const fields: string[] = []
+      for (const value of Object.values(item)) {
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          fields.push(normalizeImportMatch(String(value)))
+        }
+      }
+      searchable = fields.join(' ')
+      cache?.set(item, searchable)
+    }
+    return terms.every((term) => searchable.includes(term))
   })
 }
 
