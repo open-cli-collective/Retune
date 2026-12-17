@@ -987,25 +987,30 @@ mod tests {
                     &format!("Album {}", index % 5000),
                 )
             }));
-            for query in ["", "track", "missing-match"] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+            for (query, expected) in [
+                ("", size),
+                ("track", size),
+                ("track 9876", 1),
+                ("missing-match", 0),
+            ] {
                 let mut samples = Vec::new();
                 for iteration in 0..6 {
                     let start = Instant::now();
-                    let snapshot = library.clone();
-                    let result = browse_view(
-                        &snapshot,
-                        SourceId::Music,
-                        SelectionDto {
-                            cat: vec![],
-                            art: vec![],
-                            alb: vec![],
-                        },
-                        Some(query.into()),
-                    );
-                    assert_eq!(
-                        result.tracks.len(),
-                        if query == "missing-match" { 0 } else { size }
-                    );
+                    let result = project_library(&state, |snapshot| {
+                        browse_view(
+                            snapshot,
+                            SourceId::Music,
+                            SelectionDto {
+                                cat: vec![],
+                                art: vec![],
+                                alb: vec![],
+                            },
+                            Some(query.into()),
+                        )
+                    });
+                    assert_eq!(result.tracks.len(), expected);
                     black_box(result);
                     if iteration > 0 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
