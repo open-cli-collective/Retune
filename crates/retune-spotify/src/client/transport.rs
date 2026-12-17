@@ -90,10 +90,10 @@ impl HttpTransport {
                         .build()
                 })
                 .await
-                .map_err(|source| Error::TransportSource {
+                .map_err(|source| Error::ClientInitialization {
                     source: Box::new(source),
                 })?
-                .map_err(|source| Error::TransportSource {
+                .map_err(|source| Error::ClientInitialization {
                     source: Box::new(source),
                 })
             })

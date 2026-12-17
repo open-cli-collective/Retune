@@ -971,6 +971,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_initialization_failure_is_a_definite_mutation_failure() {
+        struct UnavailableClient;
+
+        impl Transport for UnavailableClient {
+            fn send(&self, request: Request) -> SendFuture<'_> {
+                assert_eq!(request.method, Method::Post);
+                Box::pin(async {
+                    Err(Error::ClientInitialization {
+                        source: Box::new(std::io::Error::other("client unavailable")),
+                    })
+                })
+            }
+        }
+
+        let client = SpotifyClient::new("client", UnavailableClient, tokens());
+        assert!(matches!(
+            client.create_playlist("Road Trip").await,
+            Err(Error::ClientInitialization { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn mutation_server_and_transport_failures_are_ambiguous_and_not_retried() {
         let server = SpotifyClient::new(
             "client",

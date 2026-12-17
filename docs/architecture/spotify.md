@@ -67,6 +67,8 @@ Rate-limit behavior distinguishes two conditions:
   never invent one.
 
 Only GET requests retry transient 5xx responses, after one and three seconds.
+Lazy HTTP client initialization failures occur before dispatch, so a failed
+initialization leaves the remote playlist unchanged. Once dispatched,
 PUT, POST, and DELETE transport failures or 5xx responses are typed as
 `AmbiguousMutation`: the remote write may have succeeded, so callers reconcile
 authoritative membership or playlist state before deciding whether to retry.
