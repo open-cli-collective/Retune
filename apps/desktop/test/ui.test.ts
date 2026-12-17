@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { createOrderedView } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Selection, Settings, SpotifyResults } from '../src/types.ts'
@@ -1164,6 +1165,28 @@ test('only the latest play intent can populate playback authorization and retry 
   assert.deepEqual(pending, { id: SYNTHETIC_BASE, tracks: tracksB, origin: 'B' })
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Stale native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:a' }, tracksB), null)
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Current native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' }, tracksB), SYNTHETIC_BASE)
+})
+
+test('ordered views replace changed rows and keep stable ties without comparing unchanged rows', () => {
+  const rows = [{ id: 1, rank: 2 }, { id: 2, rank: 1 }, { id: 3, rank: 1 }]
+  let comparisons = 0
+  const order = createOrderedView<typeof rows[number]>((a, b) => {
+    comparisons++
+    return a.rank - b.rank
+  })
+  const original = order(rows)
+  const edited = { ...rows[1], enabled: false }
+  comparisons = 0
+  const next = order([rows[0], edited, rows[2]])
+  assert.equal(comparisons, 1)
+  assert.equal(original[0], rows[1])
+  assert.equal(next[0], edited)
+  assert.deepEqual(next.map(row => row.id), [2, 3, 1])
+  const changed = { ...edited, rank: 3 }
+  assert.deepEqual(order([rows[0], changed, rows[2]]), [rows[2], rows[0], changed])
+  assert.deepEqual(order([rows[2], rows[1], rows[0]]), [rows[2], rows[1], rows[0]])
+  assert.deepEqual(order([]), [])
+  assert.deepEqual(order(rows), original)
 })
 
 test('equal primary keys break ties by disc, track, artist, album and genre', () => {

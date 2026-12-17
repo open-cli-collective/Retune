@@ -1,3 +1,4 @@
+import { createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { ShadowDiscovery } from './ShadowDiscovery'
@@ -223,9 +224,12 @@ function App() {
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
   const tracks = view?.tracks ?? emptyTracks
-  const displayedTracks = useMemo(() => state.settings.sortColumn
-    ? [...tracks].sort((left, right) => compareTracks(left, right, state.settings.sortColumn!, state.settings.sortDesc, state.settings.ignoreLeadingThe))
-    : state.settings.ignoreLeadingThe ? [...tracks].sort((left, right) => compareBrowseTracks(left, right, state.sel)) : tracks, [state.settings.sortColumn, state.settings.sortDesc, state.settings.ignoreLeadingThe, state.sel, tracks])
+  const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
+  const orderTracks = useMemo(() => {
+    if (sortColumn) return createOrderedView<Track>((a, b) => compareTracks(a, b, sortColumn, sortDesc, ignoreLeadingThe))
+    if (ignoreLeadingThe) return createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
+  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel])
+  const displayedTracks = useMemo(() => orderTracks ? orderTracks(tracks) : tracks, [orderTracks, tracks])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
