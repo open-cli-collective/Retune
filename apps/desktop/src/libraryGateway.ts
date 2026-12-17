@@ -1,5 +1,21 @@
 import { tauriInvoker, type Invoker } from './ipc.ts'
-import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
+import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
+
+type BrowseRow = [
+  id: number, uri: string, name: string, art: string, alb: string, cat: string,
+  discNo: number | null, trackNo: number | null, durationSecs: number, enabled: boolean,
+  playCount: number, lastPlayedAt: number | null, addedAt: number | null,
+  releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
+  overridden: boolean, isLocal: boolean, rating: Track['rating'],
+]
+type BrowseResponse = Omit<BrowseView, 'tracks'> & { tracks: BrowseRow[] | Track[] }
+
+function unpackTrack(row: BrowseRow): Track {
+  const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+    lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating] = row
+  return { id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+    lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating }
+}
 
 type TrackEdit = Partial<Pick<TrackInfo, 'name' | 'art' | 'alb' | 'cat'>> & {
   ratingChange?: { stars: number | null }
@@ -14,12 +30,14 @@ export const libraryEvents = {
 
 export function createLibraryGateway(invoke: Invoker) {
   return {
-    browse(source: Source, sel: Selection, query?: string | null) {
-      return invoke<BrowseView>('browse', {
+    async browse(source: Source, sel: Selection, query?: string | null) {
+      const view = await invoke<BrowseResponse>('browse', {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
       })
+      if (!Array.isArray(view.tracks[0])) return view as BrowseView
+      return { ...view, tracks: (view.tracks as BrowseRow[]).map(unpackTrack) }
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

@@ -1,0 +1,5 @@
+[
+  42, "file:///M%C3%BAsica/song.flac", "Song \"A\" 🎵", "Björk", "Debut", "Rock",
+  2, 7, 231, false, 19, 1700000123, 1600000000, "1993-07-05", "FLAC", 940,
+  true, true, { "stars": 4, "explicit": false }
+]

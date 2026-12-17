@@ -365,11 +365,24 @@ test('app gateway preserves shell command names and argument shapes', async () =
   ])
 })
 
+const browseRow = JSON.parse(readFileSync(new URL('./fixtures/browse-row.json', import.meta.url), 'utf8'))
+
+test('library gateway restores every field from the native browse row', async () => {
+  const library = createLibraryGateway(async <T>() => ({ tracks: [browseRow] }) as T)
+  const view = await library.browse('music', {})
+  assert.deepEqual(view.tracks, [{
+    id: 42, uri: 'file:///M%C3%BAsica/song.flac', name: 'Song "A" 🎵', art: 'Björk', alb: 'Debut',
+    cat: 'Rock', discNo: 2, trackNo: 7, durationSecs: 231, enabled: false, playCount: 19,
+    lastPlayedAt: 1700000123, addedAt: 1600000000, releaseDate: '1993-07-05', kind: 'FLAC',
+    bitrateKbps: 940, overridden: true, isLocal: true, rating: { stars: 4, explicit: false },
+  }])
+})
+
 test('library gateway preserves command names and argument shapes', async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
-    return undefined as T
+    return (command === 'browse' ? { tracks: [] } : undefined) as T
   }
   const library = createLibraryGateway(invoke)
 

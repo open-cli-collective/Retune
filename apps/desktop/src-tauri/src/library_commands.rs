@@ -67,8 +67,6 @@ pub(super) struct MetadataValues {
     cats: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct TrackView<'a> {
     id: u64,
     uri: &'a str,
@@ -117,6 +115,34 @@ impl<'a> TrackView<'a> {
             is_local: track.uri.starts_with("file:"),
             rating: rating.map(rating_view),
         }
+    }
+}
+
+// The gateway restores named fields. Keep this order in sync with BrowseRow.
+impl Serialize for TrackView<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut row = serializer.serialize_tuple(19)?;
+        row.serialize_element(&self.id)?;
+        row.serialize_element(&self.uri)?;
+        row.serialize_element(&self.name)?;
+        row.serialize_element(&self.art)?;
+        row.serialize_element(&self.alb)?;
+        row.serialize_element(&self.cat)?;
+        row.serialize_element(&self.disc_no)?;
+        row.serialize_element(&self.track_no)?;
+        row.serialize_element(&self.duration_secs)?;
+        row.serialize_element(&self.enabled)?;
+        row.serialize_element(&self.play_count)?;
+        row.serialize_element(&self.last_played_at)?;
+        row.serialize_element(&self.added_at)?;
+        row.serialize_element(&self.release_date)?;
+        row.serialize_element(&self.kind)?;
+        row.serialize_element(&self.bitrate_kbps)?;
+        row.serialize_element(&self.overridden)?;
+        row.serialize_element(&self.is_local)?;
+        row.serialize_element(&self.rating)?;
+        row.end()
     }
 }
 
@@ -877,6 +903,37 @@ mod tests {
 
         assert!(TrackView::from_track(library.get(local).unwrap(), None).is_local);
         assert!(!TrackView::from_track(library.get(spotify).unwrap(), None).is_local);
+    }
+
+    #[test]
+    fn browse_row_matches_the_gateway_fixture() {
+        let row = TrackView {
+            id: 42,
+            uri: "file:///M%C3%BAsica/song.flac",
+            name: r#"Song "A" 🎵"#,
+            art: "Björk",
+            alb: "Debut",
+            cat: "Rock",
+            disc_no: Some(2),
+            track_no: Some(7),
+            duration_secs: 231,
+            enabled: false,
+            play_count: 19,
+            last_played_at: Some(1700000123),
+            added_at: Some(1600000000),
+            release_date: Some("1993-07-05"),
+            kind: Some("FLAC"),
+            bitrate_kbps: Some(940),
+            overridden: true,
+            is_local: true,
+            rating: Some(RatingView {
+                stars: 4,
+                explicit: false,
+            }),
+        };
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/browse-row.json")).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), expected);
     }
 
     #[test]
