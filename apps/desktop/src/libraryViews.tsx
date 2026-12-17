@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import type { TrackSelection } from './trackSelection.ts'
+import { useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
@@ -167,8 +168,18 @@ export function TrackContextMenu({ x, y, onClose, onPlaylist, onGoToAlbum, onGoT
   </ContextMenu>
 }
 
+type LibraryTrackListProps = Omit<React.ComponentProps<typeof TrackList>,
+  'selectedIds' | 'selectionAnchor' | 'onSelect' | 'onClearSelection'> & { selection: TrackSelection }
+
+export function LibraryTrackList({ selection, ...props }: LibraryTrackListProps) {
+  const { ids, anchor } = useSyncExternalStore(selection.subscribe, selection.getSnapshot)
+  return <TrackList {...props} selectedIds={ids} selectionAnchor={anchor}
+    onClearSelection={() => selection.reset()}
+    onSelect={(id, event) => selection.select(props.tracks, id, event.shiftKey, event.metaKey || event.ctrlKey)} />
+}
+
 export function TrackList({ tracks, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
-  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: Set<number>; selectionAnchor?: number; playing: Playing | null
+  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: ReadonlySet<number>; selectionAnchor?: number; playing: Playing | null
   columnOrder: ColumnKey[]; columnWidths: Partial<Record<ColumnKey, number>>; hiddenColumns: ColumnKey[]; sortColumn: ColumnKey | null; sortDesc: boolean; empty: boolean; onSelect: (id: number, event: Pick<React.MouseEvent | React.KeyboardEvent, 'shiftKey' | 'metaKey' | 'ctrlKey'>) => void; onPlay: (id: number) => void; onEnabled: (id: number, enabled: boolean) => void
   onRate: (id: number, stars: number) => void; onInfo: (id: number) => void; onReorder: (order: ColumnKey[]) => void
   onColumnWidths: (widths: Partial<Record<ColumnKey, number>>) => void

@@ -1,3 +1,4 @@
+import { createTrackSelection, type TrackSelection } from './trackSelection.ts'
 import { LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, rememberSelection, restoreSelection, selectionAfterFacet } from './ui.ts'
 import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
@@ -10,8 +11,7 @@ export type State = {
   query: string
   queryReset: number
   scope: 'library' | 'spotify'
-  selectedTrackIds: Set<number>
-  selectionAnchor?: number
+  trackSelection: TrackSelection
   playing: Playing | null
   settings: Settings
   settingsHydrated: boolean
@@ -52,8 +52,6 @@ export type Action =
   | { type: 'select'; facet: keyof Selection; values: string[] }
   | { type: 'query'; query: string }
   | { type: 'scope'; scope: State['scope'] }
-  | { type: 'selectTrack'; id: number }
-  | { type: 'selection'; ids: Set<number>; anchor?: number }
   | { type: 'playerState'; player: PlayerState; queue: readonly PlaybackTrack[]; origin?: PlaybackOrigin }
   | { type: 'hydrateSettings'; settings: Settings }
   | { type: 'settings'; settings: Partial<Settings> }
@@ -118,7 +116,7 @@ export const initialState: State = {
   query: '',
   queryReset: 0,
   scope: 'library',
-  selectedTrackIds: new Set(),
+  trackSelection: createTrackSelection(),
   playing: null,
   settings: defaultSettings,
   settingsHydrated: false,
@@ -143,7 +141,7 @@ export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'playingOrigin': {
       const origin = action.origin
-      const base = { ...state, query: '', queryReset: state.queryReset + 1, scope: 'library' as const, spotifyNavigation: undefined, selectedPlaylist: undefined, selectedTrackIds: new Set<number>(), selectionAnchor: undefined }
+      const base = { ...state, query: '', queryReset: state.queryReset + 1, scope: 'library' as const, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
       if (origin.kind === 'playlist') return { ...base, selectedPlaylist: origin.id }
       if (origin.kind === 'spotify') return { ...base, scope: 'spotify', query: origin.query, spotifyNavigation: origin.query.trim() ? undefined : origin.navigation[0] }
       const sel = origin.selection ?? {}
@@ -158,21 +156,17 @@ export function reducer(state: State, action: Action): State {
     case 'clear-error':
       return { ...state, error: undefined }
     case 'source':
-      return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyNavigation: undefined, selectedPlaylist: undefined, selectedTrackIds: new Set(), selectionAnchor: undefined }
+      return { ...state, source: action.source, sel: restoreSelection(state.savedSelections, action.source), query: '', queryReset: state.queryReset + 1, spotifyNavigation: undefined, selectedPlaylist: undefined, trackSelection: createTrackSelection() }
     case 'playlist':
-      return { ...state, selectedPlaylist: action.id, spotifyNavigation: undefined, selectedTrackIds: new Set(), selectionAnchor: undefined }
+      return { ...state, selectedPlaylist: action.id, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
     case 'select': {
       const sel = selectionAfterFacet(state.sel, action.facet, action.values)
-      return { ...state, sel, savedSelections: rememberSelection(state.savedSelections, state.source, sel), selectedTrackIds: new Set(), selectionAnchor: undefined }
+      return { ...state, sel, savedSelections: rememberSelection(state.savedSelections, state.source, sel), trackSelection: createTrackSelection() }
     }
     case 'query':
-      return { ...state, query: action.query, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined, spotifyNavigation: undefined, selectedTrackIds: new Set(), selectionAnchor: undefined }
+      return { ...state, query: action.query, spotifyResults: null, spotifySearching: false, spotifySearchError: undefined, spotifyNavigation: undefined, trackSelection: createTrackSelection() }
     case 'scope':
       return { ...state, scope: action.scope, spotifyNavigation: undefined }
-    case 'selectTrack':
-      return { ...state, selectedTrackIds: new Set([action.id]), selectionAnchor: action.id }
-    case 'selection':
-      return { ...state, selectedTrackIds: action.ids, selectionAnchor: action.anchor }
     case 'playerState':
       return action.player.trackId === null && !action.player.name
         ? { ...state, playing: null }

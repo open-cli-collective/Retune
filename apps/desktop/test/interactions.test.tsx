@@ -1366,6 +1366,8 @@ describe('mounted native interaction boundaries', () => {
     for (const character of 'man of') {
       await act(async () => { key(document.activeElement!, character) })
     }
+    // Prefix navigation schedules focus after mounting the offscreen row.
+    await act(async () => { await new Promise(requestAnimationFrame) })
     const target = view.querySelector<HTMLElement>(targetSelector)!
     expect(target.classList.contains('selected')).toBe(true)
     expect(document.activeElement === target).toBe(true)

@@ -436,6 +436,20 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
+The desktop ordered view caches source positions for one comparison rule.
+Immutable row replacements reuse that order when each changed position
+compares equal to its previous row. Changed sort keys or result sizes require
+a fresh sort. Every projection returns the latest rows.
+
+## Library selection
+
+Each library navigation has an independent selection of track IDs and a range
+anchor. The track list subscribes to this snapshot. Keyboard shortcuts and
+commands read the current selection on demand. Refreshes preserve the session,
+while changing source, playlist, facet, query or playback origin replaces it.
+Ordering and selection have no React or Tauri dependencies. Focus, scrolling
+and modifier key handling belong to the UI.
+
 ## Serialization
 
 Core exports use version 2 JSON envelopes and optionally gzip at the application

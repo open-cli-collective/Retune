@@ -1167,6 +1167,36 @@ test('only the latest play intent can populate playback authorization and retry 
   assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Current native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' }, tracksB), SYNTHETIC_BASE)
 })
 
+test('library selection notifies only its session and survives a refresh but resets on navigation', () => {
+  const state = reducer(initialState, { type: 'query', query: 'song' })
+  const selection = state.trackSelection
+  const rows = [{ id: 4 }, { id: 8 }, { id: 2 }]
+  let changes = 0
+  const unsubscribe = selection.subscribe(() => { changes++ })
+  selection.single(2)
+  const first = selection.getSnapshot()
+  selection.single(2)
+  assert.equal(changes, 1)
+  assert.equal(selection.getSnapshot(), first)
+  selection.select(rows, 4, true, false)
+  assert.deepEqual([...selection.getSnapshot().ids], [4, 8, 2])
+  assert.equal(selection.getSnapshot().anchor, 2)
+  selection.select(rows, 8, false, true)
+  assert.deepEqual([...selection.getSnapshot().ids], [4, 2])
+  assert.deepEqual([...first.ids], [2])
+  selection.all(rows)
+  assert.equal(selection.getSnapshot().anchor, 8)
+  selection.all([rows[0]])
+  assert.equal(selection.getSnapshot().anchor, 4)
+  assert.equal(reducer(state, { type: 'refresh' }).trackSelection, selection)
+  const next = reducer(state, { type: 'query', query: 'songs' })
+  unsubscribe()
+  selection.reset()
+  assert.equal(changes, 5)
+  assert.notEqual(next.trackSelection, selection)
+  assert.equal(next.trackSelection.getSnapshot().ids.size, 0)
+})
+
 test('ordered views replace changed rows and keep stable ties without comparing unchanged rows', () => {
   const rows = [{ id: 1, rank: 2 }, { id: 2, rank: 1 }, { id: 3, rank: 1 }]
   let comparisons = 0
