@@ -196,6 +196,15 @@ decryption and decoding. Library and search results share cache entries whenever
 they resolve to the same `FileId`; the Retune view that supplied the URI is not
 part of cache identity.
 
+The built-in player can reuse up to 32 successful Spotify track metadata
+responses in memory per session. Each response must match the requested track,
+fit within 64 KiB, and have positive online lifetimes on both the batch and the
+item. The shorter lifetime applies, capped at 15 minutes from request start.
+Replays do not extend it. A new session starts empty even when the encrypted
+audio file is already on disk. Librespot still evaluates availability and
+explicit-content settings on each load and requests a fresh audio key.
+Episodes and the Web API catalog use separate paths.
+
 During playback Retune requests about 30 seconds of compressed audio ahead of the
 decoder, calculated from the nominal bitrate. This is an asynchronous request
 window, not a guaranteed startup buffer. The decoded rodio queue remains about

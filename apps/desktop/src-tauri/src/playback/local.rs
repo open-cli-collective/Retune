@@ -80,7 +80,13 @@ impl LocalBackend {
             ..AudioFetchParams::default()
         });
         let cache = cache_dir.and_then(audio_cache);
-        let session = Session::new(SessionConfig::default(), cache);
+        // Reuse only server-cacheable track metadata within this playback
+        // session. Reconnects inherit the policy, never the cached responses.
+        let config = SessionConfig {
+            track_metadata_ttl: Duration::from_secs(15 * 60),
+            ..SessionConfig::default()
+        };
+        let session = Session::new(config, cache);
         if let Err(error) = session.connect(credentials, false).await {
             return Err(session_error(client, error).await);
         }
