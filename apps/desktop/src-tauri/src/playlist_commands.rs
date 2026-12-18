@@ -249,6 +249,7 @@ pub(super) async fn playlist_tracks(
         },
     );
     let queue = crate::playback_resources::PlaylistQueue {
+        positions: None,
         id: id.clone(),
         generation,
         metadata: view.metadata,

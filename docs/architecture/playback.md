@@ -44,12 +44,16 @@ fail before replacing the queue. The resolver enforces the same size and URI
 limits and rechecks enabled state. Unmatched rows and unindexed libraries
 still send explicit ID and URI pairs.
 
-Canonical playlist opens return a queue handle with the playlist ID, playlist
+Playlist opens return a queue handle with the playlist ID, playlist
 generation and library metadata revision. The gateway associates it only with
 the complete row array. Sidebar starts and unsorted row starts send this
-handle and a null or upstream start index. The shell checks playlist authority
+handle and a null or upstream start index. Sorted starts add the original
+position of each displayed occurrence and use a display-relative start
+index. The view owns locale-specific ordering. The pure `retune-core`
+playlist module checks for a complete permutation before resolving any
+occurrences. Synthetic IDs use the original position even after sorting. The shell checks playlist authority
 and shadow ownership again. A stale generation or catalog fails before queue
-replacement. Sorted views and explicit retries retain their ordered resources.
+replacement. Explicit retries retain their ordered resources.
 
 The Rust resolver walks the immutable playlist in order, using the current
 library overlay and URI position index. Each non-library occurrence uses the

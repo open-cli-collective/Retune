@@ -27,7 +27,7 @@ function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, rele
 }
 
 type PlaylistWireRow = PlaylistTrack | ExternalTrack | number
-export type PlaylistQueue = { id: string; generation: number; metadata: number }
+export type PlaylistQueue = { id: string; generation: number; metadata: number; positions?: number[] }
 type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
 const maxPlaylists = 8
 const maxRows = 25_000

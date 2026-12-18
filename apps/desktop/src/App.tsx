@@ -1424,7 +1424,10 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     : rows.find((row) => selected.has(row.upstreamIndex))?.upstreamIndex ?? rows[0]?.upstreamIndex
   const playRow = (index: number) => {
     if (previewing) return
-    const queue = sortColumn === null ? spotifyGateway.playlistQueue(tracks) : undefined
+    const handle = spotifyGateway.playlistQueue(tracks)
+    const queue = handle && sortColumn !== null
+      ? { ...handle, positions: rows.map(row => row.upstreamIndex) }
+      : handle
     const playback = rows.map(({ track, upstreamIndex }) => playlistPlaybackTrack(track, upstreamIndex))
     onPlay(playback[index].id, playback, sortColumn, sortDesc, queue && { queue, index })
   }

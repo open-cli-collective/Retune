@@ -36,6 +36,8 @@ pub(crate) struct LibraryQueue {
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlaylistQueue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Vec<usize>>,
     pub metadata: u64,
     pub id: String,
     pub generation: u64,
@@ -71,7 +73,8 @@ pub(crate) fn resolve_playlist(
     for uri in &playlist.tracks {
         validate_uri(uri)?;
     }
-    let rows = playlist.tracks.iter().enumerate().map(|(i, uri)| {
+    let order = retune_core::playlist::occurrences(&playlist.tracks, request.positions.as_deref())?;
+    let rows = order.map(|(i, uri)| {
         let canonical = view.library.canonical_uri(uri);
         let track = view.track_at_uri(canonical);
         let id = if canonical == uri {
@@ -561,6 +564,7 @@ mod tests {
             }],
         };
         let mut request = PlaylistQueue {
+            positions: None,
             id: "list".into(),
             generation: 7,
             metadata: view.metadata,
@@ -582,6 +586,11 @@ mod tests {
         assert_eq!(rows.missing[1].1.id, (1 << 40) + 2);
         assert!(resolve(&request, 7, 4).is_err());
         assert!(resolve(&request, 8, 3).is_err());
+        request.positions = Some(vec![2, 0, 3, 1]);
+        let sorted = resolve(&request, 7, 1).unwrap();
+        assert_eq!(sorted.missing[0].1.id, (1 << 40) + 2);
+        assert_eq!(sorted.missing[1].1.id, 1 << 40);
+        assert_eq!(sorted.tracks[2].as_ref().unwrap().id, id.0);
         request.metadata += 1;
         assert!(resolve(&request, 7, 3).is_err());
     }

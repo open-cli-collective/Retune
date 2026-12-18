@@ -8,6 +8,7 @@
 pub mod browse;
 pub mod io;
 pub mod model;
+pub mod playlist;
 pub mod search;
 
 pub use model::{AlbumKey, Library, Rating, SourceId, TrackId, TrackRecord, UNCATEGORIZED};

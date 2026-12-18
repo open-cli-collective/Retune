@@ -1913,7 +1913,7 @@ describe('mounted native interaction boundaries', () => {
     expect(list.querySelector('.playlist-track-row')?.getAttribute('aria-label')).toContain('First')
   })
 
-  it('uses native playlist positions for duplicate occurrences and explicit rows after sorting', async () => {
+  it('uses native positions for duplicate playlist occurrences before and after sorting', async () => {
     const queue = { id: 'list', generation: 3, metadata: 5 }
     const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
     invokeMock.mockImplementation(async (command) => {
@@ -1938,7 +1938,10 @@ describe('mounted native interaction boundaries', () => {
     expect(await play(sidebar)).toEqual({ playlistQueue: queue, startIndex: null })
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
     expect(await play(view.querySelector('[data-upstream-index="1"]')!)).toEqual({
-      resources: [rows[1], rows[0], rows[2]].map(({ id, uri }) => ({ id, uri })), startIndex: 0,
+      playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 0,
+    })
+    expect(await play(view.querySelector('[data-upstream-index="2"]')!)).toEqual({
+      playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 2,
     })
   })
 
