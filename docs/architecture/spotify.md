@@ -357,7 +357,10 @@ owner and its batched writes, atomic persistence, and overlay preservation.
 Each playlist snapshot shares an immutable, exact-length slice of Spotify
 metadata with edit candidates. Refreshing one playlist replaces its slice
 without copying the metadata for every other playlist. The on-disk format
-remains an array of records.
+remains an array of records. When the ordered URI list exactly matches
+metadata, including duplicate occurrences, both views share the same slice.
+Legacy, incomplete or differently ordered lists retain their explicit URIs.
+The cache always serializes both arrays, regardless of in-memory storage.
 
 Spotify is canonical for owned-playlist content. Reordering uses snapshot IDs to
 detect concurrent changes, then reloads stale state. Ordinary Web API sync only

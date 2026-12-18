@@ -75,10 +75,12 @@ pub(crate) fn resolve_playlist(
         .ok_or("Unknown playlist.")?;
     validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
     const SYNTHETIC_BASE: u64 = 1 << 40;
-    for uri in &playlist.tracks {
+    for uri in playlist.tracks.iter() {
         validate_uri(uri)?;
     }
-    let order = retune_core::playlist::occurrences(&playlist.tracks, request.positions.as_deref())?;
+    let order =
+        retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?
+            .map(|i| (i, &playlist.tracks[i]));
     // Only exact catalog matches can use the library identity. Aliases and
     // playlist-only entries retain their own per-occurrence IDs below.
     let positions = order
@@ -572,7 +574,7 @@ mod tests {
                 owner: None,
                 track_count: 4,
                 shadow: None,
-                tracks: vec![outside.clone(), uri.clone(), outside, uri],
+                tracks: vec![outside.clone(), uri.clone(), outside, uri].into(),
                 track_metadata_version: TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
             }],
@@ -637,7 +639,7 @@ mod tests {
                 owner: None,
                 track_count: 4,
                 shadow: None,
-                tracks: vec![a.clone(), a, b.clone(), b],
+                tracks: vec![a.clone(), a, b.clone(), b].into(),
                 track_metadata_version: TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
             }],
@@ -674,7 +676,7 @@ mod tests {
             owned: true,
             owner: None,
             track_count: 1,
-            tracks: vec!["spotify:track:same".into()],
+            tracks: vec!["spotify:track:same".into()].into(),
             shadow: None,
             track_metadata_version: TRACK_METADATA_VERSION,
             spotify_tracks: vec![CachedTrack {
@@ -767,7 +769,8 @@ mod tests {
                 tracks: playlist_tracks
                     .iter()
                     .map(|track| track.uri.clone())
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
                 shadow: None,
                 track_metadata_version: TRACK_METADATA_VERSION,
                 spotify_tracks: playlist_tracks.into(),

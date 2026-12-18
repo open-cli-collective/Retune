@@ -1192,7 +1192,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: uris.len(),
-                tracks: uris.clone(),
+                tracks: uris.clone().into(),
                 track_metadata_version: 1,
                 shadow: None,
                 spotify_tracks: cached_tracks.into(),

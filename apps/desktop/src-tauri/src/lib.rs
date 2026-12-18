@@ -2259,7 +2259,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 2,
-                tracks: vec!["one".into(), "two".into()],
+                tracks: vec!["one".into(), "two".into()].into(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
@@ -2785,7 +2785,7 @@ mod tests {
             .unwrap();
         let mut cache = playlist_cache();
         cache.playlists[0].track_count = 0;
-        cache.playlists[0].tracks.clear();
+        cache.playlists[0].tracks = Default::default();
 
         playlists::add(
             &client,
@@ -2798,7 +2798,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            cache.playlists[0].tracks,
+            cache.playlists[0].tracks.iter().collect::<Vec<_>>(),
             [
                 "spotify:track:external",
                 "spotify:track:one",
@@ -3279,7 +3279,7 @@ mod tests {
                     owned: true,
                     owner: None,
                     track_count: 0,
-                    tracks: vec![],
+                    tracks: Default::default(),
                     shadow: None,
                     track_metadata_version: playlists::TRACK_METADATA_VERSION,
                     spotify_tracks: Default::default(),
@@ -3512,7 +3512,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 1,
-                tracks: vec!["spotify:track:restored".into()],
+                tracks: vec!["spotify:track:restored".into()].into(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
@@ -3623,7 +3623,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 0,
-                tracks: vec![],
+                tracks: Default::default(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
@@ -3725,7 +3725,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 0,
-                tracks: vec![],
+                tracks: Default::default(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),

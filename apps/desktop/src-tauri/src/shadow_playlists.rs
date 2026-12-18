@@ -312,7 +312,8 @@ impl Reader {
             metadata.extend(decode_batch(response, batch)?);
             report(&metadata);
         }
-        let spotify_tracks = tracks.iter().map(|uri| metadata[uri].clone()).collect();
+        let spotify_tracks: std::sync::Arc<[CachedTrack]> =
+            tracks.iter().map(|uri| metadata[uri].clone()).collect();
         let now = crate::unix_now();
         Ok(CachedPlaylist {
             id: id.to_owned(),
@@ -325,7 +326,7 @@ impl Reader {
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             track_count: tracks.len(),
-            tracks,
+            tracks: crate::playlists::PlaylistOrder::Metadata(spotify_tracks.clone()),
             spotify_tracks,
             track_metadata_version: TRACK_METADATA_VERSION,
             shadow: Some(Shadow {

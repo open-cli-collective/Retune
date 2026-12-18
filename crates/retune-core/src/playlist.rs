@@ -7,11 +7,19 @@ pub fn occurrences<'a, T>(
     items: &'a [T],
     positions: Option<&'a [usize]>,
 ) -> Result<impl ExactSizeIterator<Item = (usize, &'a T)> + Clone + 'a, &'static str> {
+    Ok(self::positions(items.len(), positions)?.map(move |position| (position, &items[position])))
+}
+
+/// Validate display order independently of how a playlist stores its URIs.
+pub fn positions(
+    len: usize,
+    positions: Option<&[usize]>,
+) -> Result<impl ExactSizeIterator<Item = usize> + Clone + '_, &'static str> {
     if let Some(order) = positions {
-        if order.len() != items.len() {
+        if order.len() != len {
             return Err("Playlist order has the wrong length.");
         }
-        let mut seen = vec![false; items.len()];
+        let mut seen = vec![false; len];
         for &position in order {
             let slot = seen
                 .get_mut(position)
@@ -21,10 +29,7 @@ pub fn occurrences<'a, T>(
             }
         }
     }
-    Ok((0..items.len()).map(move |row| {
-        let position = positions.map_or(row, |order| order[row]);
-        (position, &items[position])
-    }))
+    Ok((0..len).map(move |row| positions.map_or(row, |order| order[row])))
 }
 
 /// Filter in display order. A direct start keeps exactly the selected
