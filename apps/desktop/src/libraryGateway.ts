@@ -4,7 +4,7 @@ import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { BrowseView, DecisionTrack, MetadataValues, PlaybackTrack, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
 
 type BrowseRow = [
-  id: number, uri: string, name: string, art: string, alb: string, cat: string,
+  id: number, uri: string, name: string, art: string | null, alb: string | null, cat: string | null,
   discNo: number | null, trackNo: number | null, durationSecs: number, enabled: boolean,
   playCount: number, lastPlayedAt: number | null, addedAt: number | null,
   releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
@@ -105,10 +105,18 @@ function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
   return tracks
 }
 
-function unpackTrack(row: BrowseRow): Track {
+// A null facet repeats the previous row's exact label within this reply.
+function facet(value: string | null, previous?: string) {
+  if (value !== null) return value
+  if (previous === undefined) throw new Error('Missing initial browse facets')
+  return previous
+}
+
+function unpackTrack(row: BrowseRow, previous?: Track): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating] = row
-  return { id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+  return { id, uri, name, art: facet(art, previous?.art), alb: facet(alb, previous?.alb),
+    cat: facet(cat, previous?.cat), discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating }
 }
 
@@ -189,7 +197,8 @@ export function createLibraryGateway(invoke: Invoker) {
         return result
       }
       const { tracks: rows, ...rest } = view
-      const tracks = rows.map(unpackTrack)
+      const tracks: Track[] = new Array(rows.length)
+      for (let i = 0; i < rows.length; i++) tracks[i] = unpackTrack(rows[i], tracks[i - 1])
       const result = { ...rest, tracks }
       if (request === latest) {
         cache = undefined
