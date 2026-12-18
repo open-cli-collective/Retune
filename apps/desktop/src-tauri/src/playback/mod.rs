@@ -4,6 +4,7 @@ mod local;
 mod queue;
 mod reducer;
 pub(crate) use queue::QueueTracks;
+use retune_core::playback::PlaybackOrder;
 pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
 
 use std::{
@@ -233,7 +234,7 @@ pub(crate) enum ListeningFact {
 #[derive(Clone, Debug)]
 pub(super) struct Snapshot {
     tracks: Arc<QueueTracks>,
-    order: Vec<usize>,
+    order: PlaybackOrder,
     index: usize,
 }
 
@@ -246,13 +247,14 @@ impl Snapshot {
         rows
     }
 
+    #[cfg(test)]
     fn new(tracks: Vec<SnapshotTrack>, index: usize) -> Self {
         Self::from_queue(tracks.into(), index)
     }
 
     fn from_queue(tracks: QueueTracks, index: usize) -> Self {
         Self {
-            order: (0..tracks.len()).collect(),
+            order: PlaybackOrder::canonical(tracks.len()),
             tracks: Arc::new(tracks),
             index,
         }
@@ -266,7 +268,7 @@ impl Snapshot {
     ) -> Self {
         let mut snapshot = Self::from_queue(tracks.into(), index.unwrap_or(0));
         if shuffle && index.is_none() {
-            permute(&mut snapshot.order);
+            snapshot.order.permute_from(0, permute);
         } else if shuffle {
             snapshot.set_shuffle_with(true, permute);
         }
@@ -285,6 +287,18 @@ impl Snapshot {
         self.order.len()
     }
 
+    fn uri_at(&self, index: usize) -> &str {
+        self.tracks.identity(self.order[index]).1
+    }
+
+    fn into_segment(mut self, range: std::ops::Range<usize>) -> Self {
+        debug_assert!(range.contains(&self.index));
+        self.order.restrict(range.clone());
+        self.index -= range.start;
+        self
+    }
+
+    #[cfg(test)]
     fn active_tracks(&self) -> Vec<SnapshotTrack> {
         self.order
             .iter()
@@ -309,11 +323,9 @@ impl Snapshot {
 
     fn set_shuffle_with(&mut self, shuffle: bool, permute: impl FnOnce(&mut [usize])) {
         if shuffle {
-            permute(&mut self.order[self.index + 1..]);
+            self.order.permute_from(self.index + 1, permute);
         } else {
-            let canonical_index = self.order[self.index];
-            self.order = (0..self.tracks.len()).collect();
-            self.index = canonical_index;
+            self.index = self.order.restore(self.index, self.tracks.len());
         }
     }
 
@@ -323,15 +335,18 @@ impl Snapshot {
 
     fn exclude(&mut self, id: u64) -> bool {
         let current = self.order[self.index];
-        let previous_len = self.order.len();
-        self.order
-            .retain(|&index| index == current || self.tracks.identity(index).0 != id);
+        if !self
+            .order
+            .remove_matching(|index| index != current && self.tracks.identity(index).0 == id)
+        {
+            return false;
+        }
         self.index = self
             .order
             .iter()
             .position(|&index| index == current)
             .expect("current track is retained");
-        self.order.len() != previous_len
+        true
     }
 }
 
@@ -2104,12 +2119,12 @@ mod tests {
         );
 
         snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
-        assert_eq!(snapshot.order, [0, 3, 2, 1]);
+        assert_eq!(&*snapshot.order, [0, 3, 2, 1]);
         snapshot.index = 2;
         assert_eq!(snapshot.current().id, 1);
 
         snapshot.set_shuffle_with(false, |_| unreachable!());
-        assert_eq!(snapshot.order, [0, 1, 2, 3]);
+        assert_eq!(&*snapshot.order, [0, 1, 2, 3]);
         assert_eq!(snapshot.index, 2);
         assert_eq!(snapshot.current().id, 1);
     }
@@ -2130,7 +2145,7 @@ mod tests {
 
         snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
 
-        assert_eq!(snapshot.order, [0, 1, 4, 3, 2]);
+        assert_eq!(&*snapshot.order, [0, 1, 4, 3, 2]);
         assert_eq!(snapshot.index, 1);
         assert_eq!(snapshot.current().id, 2);
         let mut ids = snapshot
@@ -2161,6 +2176,25 @@ mod tests {
         assert!(snapshot.exclude(1));
         assert_eq!(snapshot.current().id, 2);
         assert_eq!(snapshot.index, 0);
+    }
+
+    #[test]
+    fn restoring_order_preserves_exclusions_and_the_current_duplicate() {
+        let mut tracks = file_tracks(4);
+        tracks.push(tracks[1].clone());
+        let mut snapshot = Snapshot::new(tracks, 0);
+        snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
+        snapshot.index = 1; // second occurrence of track 2
+        let before = snapshot.clone();
+        assert!(snapshot.exclude(1));
+        assert!(snapshot.exclude(2)); // remove only the other occurrence
+        let shuffled = snapshot.clone();
+        snapshot.set_shuffle_with(false, |_| unreachable!());
+        assert_eq!(&*snapshot.order, [2, 3, 4]);
+        assert_eq!(snapshot.index, 2);
+        assert_eq!(snapshot.current().id, 2);
+        assert_eq!(&*shuffled.order, [4, 3, 2]);
+        assert_eq!(&*before.order, [0, 4, 3, 2, 1]);
     }
 
     #[tokio::test]
@@ -2221,14 +2255,14 @@ mod tests {
     #[test]
     fn collection_start_shuffles_every_track_and_retains_canonical_order() {
         let mut shuffled = Snapshot::new_with(file_tracks(5), None, true, |order| order.reverse());
-        assert_eq!(shuffled.order, [4, 3, 2, 1, 0]);
+        assert_eq!(&*shuffled.order, [4, 3, 2, 1, 0]);
         assert_eq!(shuffled.index, 0);
         assert_eq!(shuffled.current().id, 5);
         shuffled.set_shuffle_with(false, |_| unreachable!());
-        assert_eq!(shuffled.order, [0, 1, 2, 3, 4]);
+        assert_eq!(&*shuffled.order, [0, 1, 2, 3, 4]);
         assert_eq!(shuffled.current().id, 5);
         let ordered = Snapshot::new_with(file_tracks(5), None, false, |_| unreachable!());
-        assert_eq!(ordered.order, [0, 1, 2, 3, 4]);
+        assert_eq!(&*ordered.order, [0, 1, 2, 3, 4]);
         assert_eq!(ordered.current().id, 1);
     }
 
@@ -2245,7 +2279,7 @@ mod tests {
             .unwrap();
         let mut state = playback.state.lock().await;
         let snapshot = state.reducer.snapshot().unwrap();
-        assert_eq!(snapshot.order, [0, 1, 4, 3, 2]);
+        assert_eq!(&*snapshot.order, [0, 1, 4, 3, 2]);
         assert_eq!(snapshot.index, 1);
         assert_eq!(snapshot.current().id, 2);
         let generation = state.generation;
@@ -2318,7 +2352,7 @@ mod tests {
             let state = playback.state.lock().await;
             let snapshot = state.reducer.snapshot().unwrap();
             assert_eq!(snapshot.current().id, 4);
-            assert_eq!(snapshot.order, [0, 1, 3, 2]);
+            assert_eq!(&*snapshot.order, [0, 1, 3, 2]);
         }
 
         playback.set_shuffle_with(false, |_| unreachable!()).await;
@@ -2326,7 +2360,7 @@ mod tests {
         let snapshot = state.reducer.snapshot().unwrap();
         assert_eq!(snapshot.current().id, 4);
         assert_eq!(snapshot.index, 3);
-        assert_eq!(snapshot.order, [0, 1, 2, 3]);
+        assert_eq!(&*snapshot.order, [0, 1, 2, 3]);
     }
 
     #[tokio::test]
@@ -2355,7 +2389,7 @@ mod tests {
         let state = playback.state.lock().await;
         let snapshot = state.reducer.snapshot().unwrap();
         assert!(state.reducer.state().shuffle);
-        assert_eq!(snapshot.order, [0, 1, 3, 2]);
+        assert_eq!(&*snapshot.order, [0, 1, 3, 2]);
         assert_eq!(snapshot.index, 0);
         assert_eq!(snapshot.current().id, 1);
     }
@@ -2654,7 +2688,7 @@ mod tests {
         {
             let state = playback.state.lock().await;
             let snapshot = state.reducer.snapshot().unwrap();
-            assert_eq!(snapshot.order, [0, 1, 2, 3, 4]);
+            assert_eq!(&*snapshot.order, [0, 1, 2, 3, 4]);
             assert_eq!(snapshot.index, 4);
             assert_eq!(snapshot.current().id, 5);
         }
@@ -2662,7 +2696,7 @@ mod tests {
         playback.next(None).await.unwrap();
         let state = playback.state.lock().await;
         let snapshot = state.reducer.snapshot().unwrap();
-        assert_eq!(snapshot.order, [0, 1, 2, 3, 4]);
+        assert_eq!(&*snapshot.order, [0, 1, 2, 3, 4]);
         assert_eq!(snapshot.index, 4);
         assert_eq!(snapshot.current().id, 5);
         assert!(!state.file.is_active());
@@ -2711,7 +2745,7 @@ mod tests {
         drop(backend);
         let state = playback.state.lock().await;
         let snapshot = state.reducer.snapshot().unwrap();
-        assert_eq!(snapshot.order, [0, 1, 3, 2]);
+        assert_eq!(&*snapshot.order, [0, 1, 3, 2]);
         assert_eq!(snapshot.index, 1);
         assert_eq!(snapshot.current().id, 2);
         assert_eq!(state.file.request_id(), before + 1);
@@ -2999,7 +3033,7 @@ mod tests {
     fn manual_step_hint_matches_active_order_and_checks_origin() {
         let mut reducer = EventReducer::default();
         let mut snapshot = Snapshot::new(file_tracks(3), 0);
-        snapshot.order = vec![0, 2, 1];
+        snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
         reducer.set_snapshot(Some(snapshot));
         let target = |r: &EventReducer, current_id, direction| {
             PreloadHint::Step {

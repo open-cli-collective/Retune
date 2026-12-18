@@ -76,8 +76,10 @@ for the explicit fallback.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
-on demand. Identity scans read the snapshot directly. Shuffle and exclusions
-change only the playback order, leaving the pinned catalog untouched.
+on demand. Identity scans read the snapshot directly. The core's playback
+order shares storage across snapshots and represents contiguous runs as
+ranges. Shuffle and exclusions detach on write, leaving earlier snapshots
+and the pinned catalog untouched.
 
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
@@ -102,8 +104,9 @@ queue before selecting its first track. Explicit track starts retain a numeric
 index and keep the selected track first. Late playlist loads cannot replace a
 newer frontend play request.
 
-During playback, shuffle permutes only the future suffix and retains the canonical list so turning
-shuffle off restores normal order without losing the current track. Repeat off,
+During playback, shuffle permutes only the future suffix. Turning shuffle
+off restores the remaining occurrences to canonical order without losing
+the current occurrence or reinstating excluded tracks. Repeat off,
 all, and one are controller policies shared by every backend.
 The persisted and IPC boundaries use closed lowercase `RepeatMode`
 (`off`/`all`/`one`) and `PlaybackBackend` (`connect`/`local`) enums. The
@@ -165,7 +168,11 @@ usable while signed out of Last.fm or Spotify.
   compressed-audio read-ahead, and an app-data audio cache. Its quality tiers
   are Normal (96 kbps), High (160 kbps), and Very High (320 kbps).
 - Spotify Connect controls the active Spotify device through the Web API and
-  polls its state. It distinguishes natural completion, external takeover, and
+  polls its state. Queue requests read at most 200 URIs directly from active
+  playback order. Longer runs start at the requested position with offset zero.
+  Shorter runs retain their original offset. A mixed queue uses the nearest
+  local file on either side of the current track to bound the run, sharing
+  track storage with the controller. It distinguishes natural completion, external takeover, and
   device disappearance. One narrow async operation gate orders command and
   poll-driven Spotify calls. The backend captures revision/context identity
   under its state mutex, awaits outside it, and commits only while that identity

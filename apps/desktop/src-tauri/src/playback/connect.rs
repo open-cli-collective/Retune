@@ -3,7 +3,7 @@ use std::sync::{Arc, Once};
 use retune_spotify::client::{Device, PlayerState, SpotifyClient, Transport};
 use tokio::sync::mpsc;
 
-use super::{LiveClient, NeutralEvent, NeutralState, RepeatMode, Snapshot, SnapshotTrack};
+use super::{LiveClient, NeutralEvent, NeutralState, RepeatMode, Snapshot};
 
 const MAX_QUEUE_URIS: usize = 200;
 static QUEUE_CAP_WARNING: Once = Once::new();
@@ -170,13 +170,7 @@ impl ConnectBackend {
             )
             .await
             .map_err(|error| error.to_string())?;
-        play_snapshot(
-            client,
-            &device_id,
-            &snapshot.active_tracks(),
-            snapshot.index,
-        )
-        .await?;
+        play_snapshot(client, &device_id, &snapshot, snapshot.index).await?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
             return Ok(None);
@@ -343,7 +337,7 @@ impl ConnectBackend {
             state.context = None;
             return Ok(Some(NeutralState::default()));
         }
-        play_snapshot(client, &device_id, &snapshot.active_tracks(), next).await?;
+        play_snapshot(client, &device_id, &snapshot, next).await?;
         let mut state = self.state.lock().await;
         if state.revision != revision {
             return Ok(None);
@@ -447,13 +441,16 @@ impl ConnectBackend {
     }
 
     pub(super) async fn update_snapshot(&self, snapshot: Snapshot, repeat: RepeatMode) {
+        if snapshot.uri_at(snapshot.index).starts_with("file:") {
+            return;
+        }
         let (snapshot, route_at_end, file_after_segment, file_in_queue) =
             connect_snapshot_parts(snapshot, repeat);
         let mut state = self.state.lock().await;
         let Some(context) = state.context.as_mut() else {
             return;
         };
-        if snapshot.current().uri != context.snapshot.current().uri {
+        if snapshot.uri_at(snapshot.index) != context.snapshot.uri_at(context.snapshot.index) {
             return;
         }
         context.snapshot = snapshot;
@@ -635,13 +632,9 @@ impl ConnectBackend {
                         polled_index.unwrap_or(previous_index)
                     };
                     let previous = if polled_index != Some(snapshot.index) {
-                        if let Err(error) = play_snapshot(
-                            client.as_ref(),
-                            &device_id,
-                            &snapshot.active_tracks(),
-                            snapshot.index,
-                        )
-                        .await
+                        if let Err(error) =
+                            play_snapshot(client.as_ref(), &device_id, &snapshot, snapshot.index)
+                                .await
                         {
                             let mut state = self.state.lock().await;
                             if state.revision != revision
@@ -758,53 +751,56 @@ fn connect_snapshot(snapshot: Snapshot, repeat: RepeatMode) -> (Snapshot, bool) 
 }
 
 fn connect_snapshot_parts(snapshot: Snapshot, repeat: RepeatMode) -> (Snapshot, bool, bool, bool) {
-    let tracks = snapshot.active_tracks();
-    let start = tracks[..snapshot.index]
-        .iter()
-        .rposition(|track| track.uri.starts_with("file:"))
-        .map_or(0, |index| index + 1);
-    let end = tracks[start..]
-        .iter()
-        .position(|track| track.uri.starts_with("file:"))
-        .map_or(tracks.len(), |offset| start + offset);
-    let file_after_segment = end < tracks.len();
-    let file_in_queue = tracks.iter().any(|track| track.uri.starts_with("file:"));
+    // The nearest file on either side bounds this Spotify run. Work in
+    // playback order so shuffled and duplicate occurrences keep their offsets.
+    let is_file = |i| snapshot.uri_at(i).starts_with("file:");
+    let start = (0..snapshot.index)
+        .rfind(|&i| is_file(i))
+        .map_or(0, |i| i + 1);
+    let end = (snapshot.index..snapshot.len())
+        .find(|&i| is_file(i))
+        .unwrap_or(snapshot.len());
+    let file_after_segment = end < snapshot.len();
+    let file_in_queue = start != 0 || file_after_segment;
     let route_at_end = file_after_segment || (repeat.wraps() && file_in_queue);
     (
-        Snapshot::new(tracks[start..end].to_vec(), snapshot.index - start),
+        snapshot.into_segment(start..end),
         route_at_end,
         file_after_segment,
         file_in_queue,
     )
 }
 
-fn queue_request(tracks: &[SnapshotTrack], index: usize) -> (Vec<String>, usize) {
-    let start = if tracks.len() > MAX_QUEUE_URIS {
+fn queue_request(snapshot: &Snapshot, index: usize) -> (Vec<String>, usize) {
+    let start = if snapshot.len() > MAX_QUEUE_URIS {
         index
     } else {
         0
     };
-    let uris = tracks[start..]
-        .iter()
-        .take_while(|track| track.uri.starts_with("spotify:"))
-        .take(MAX_QUEUE_URIS)
-        .map(|track| track.uri.clone())
-        .collect();
+    let count = (snapshot.len() - start).min(MAX_QUEUE_URIS);
+    let mut uris = Vec::with_capacity(count);
+    for i in start..start + count {
+        let uri = snapshot.uri_at(i);
+        if !uri.starts_with("spotify:") {
+            break;
+        }
+        uris.push(uri.to_owned());
+    }
     (uris, index - start)
 }
 
 async fn play_snapshot<T: Transport>(
     client: &SpotifyClient<T>,
     device_id: &str,
-    tracks: &[SnapshotTrack],
+    snapshot: &Snapshot,
     index: usize,
 ) -> Result<(), String> {
-    if tracks.len() > MAX_QUEUE_URIS {
+    if snapshot.len() > MAX_QUEUE_URIS {
         QUEUE_CAP_WARNING.call_once(|| {
             log::warn!("Spotify Connect queue capped at {MAX_QUEUE_URIS} tracks");
         });
     }
-    let (uris, offset) = queue_request(tracks, index);
+    let (uris, offset) = queue_request(snapshot, index);
     client
         .play(Some(device_id), &uris, offset)
         .await
@@ -900,6 +896,7 @@ mod tests {
     };
     use tokio::sync::Notify;
 
+    use super::super::SnapshotTrack;
     use super::*;
 
     struct DelayedTransport {
@@ -1416,16 +1413,42 @@ mod tests {
     #[test]
     fn capped_queue_starts_at_selected_track_and_resets_offset() {
         let tracks = (0..250).map(|id| track(id, 100)).collect::<Vec<_>>();
-        let (uris, offset) = queue_request(&tracks, 25);
+        let short = Snapshot::new(tracks[..100].to_vec(), 25);
+        let snapshot = Snapshot::new(tracks, 25);
+        let (uris, offset) = queue_request(&snapshot, 25);
         assert_eq!(uris.len(), 200);
         assert_eq!(uris.first().map(String::as_str), Some("spotify:track:25"));
         assert_eq!(uris.last().map(String::as_str), Some("spotify:track:224"));
         assert_eq!(offset, 0);
 
-        let short = &tracks[..100];
-        let (uris, offset) = queue_request(short, 25);
+        let (uris, offset) = queue_request(&short, 25);
         assert_eq!(uris.len(), 100);
         assert_eq!(offset, 25);
+    }
+
+    #[test]
+    fn capped_request_uses_requested_position_in_active_order_without_loading_metadata() {
+        use super::super::QueueTracks;
+        use retune_core::{model::NewTrack, Library};
+        let mut library = Library::new();
+        for id in 0..205 {
+            library.add(NewTrack {
+                uri: track(id, 100).uri,
+                ..Default::default()
+            });
+        }
+        let mut snapshot = Snapshot::from_queue(
+            QueueTracks::indexed(Arc::new(library), (0..205).collect()),
+            0,
+        );
+        snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
+        let (uris, offset) = queue_request(&snapshot, 203);
+        assert_eq!(offset, 0);
+        assert_eq!(uris, ["spotify:track:2", "spotify:track:1"]);
+        let QueueTracks::Library { loaded, .. } = snapshot.tracks.as_ref() else {
+            unreachable!()
+        };
+        assert!(loaded.iter().all(|slot| slot.get().is_none()));
     }
 
     #[test]
@@ -1438,8 +1461,31 @@ mod tests {
             },
         ];
 
-        let (uris, _) = queue_request(&tracks, 0);
+        let (uris, _) = queue_request(&Snapshot::new(tracks, 0), 0);
         assert_eq!(uris, ["spotify:track:1"]);
+    }
+
+    #[test]
+    fn run_after_a_file_shares_tracks_and_only_routes_back_on_wrap() {
+        let snapshot = Snapshot::new(
+            vec![
+                SnapshotTrack {
+                    uri: "file:///local.mp3".into(),
+                    ..track(1, 100)
+                },
+                track(2, 100),
+                track(2, 100),
+            ],
+            2,
+        );
+        for repeat in [RepeatMode::Off, RepeatMode::One, RepeatMode::All] {
+            let (run, route, file_after, has_file) =
+                connect_snapshot_parts(snapshot.clone(), repeat);
+            assert!(Arc::ptr_eq(&run.tracks, &snapshot.tracks));
+            assert_eq!((run.index, run.len()), (1, 2));
+            assert_eq!(queue_request(&run, run.index).1, 1);
+            assert_eq!((route, file_after, has_file), (repeat.wraps(), false, true));
+        }
     }
 
     #[test]

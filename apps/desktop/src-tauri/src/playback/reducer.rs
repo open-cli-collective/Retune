@@ -814,13 +814,7 @@ mod tests {
     #[test]
     fn connect_advance_selects_future_duplicate_occurrence() {
         let mut reducer = reducer();
-        reducer
-            .snapshot_mut()
-            .unwrap()
-            .explicit_mut()
-            .push(track(1));
-        reducer.snapshot_mut().unwrap().order.push(2);
-        reducer.snapshot_mut().unwrap().index = 1;
+        reducer.set_snapshot(Some(Snapshot::new(vec![track(1), track(2), track(1)], 1)));
 
         reducer.handle(NeutralEvent::ConnectState {
             generation: 7,

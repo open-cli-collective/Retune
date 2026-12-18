@@ -1,6 +1,10 @@
-//! The current playback session projected for subscribers. Queue storage,
-//! transport, backend handles and view navigation stay outside this value.
+//! Playback order and the current session projected for subscribers.
+//! Track storage, transport and view navigation live outside these values.
 use serde::{Deserialize, Serialize};
+use std::{
+    ops::{Deref, Range},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,5 +61,102 @@ impl SessionState {
             volume_supported,
             shuffle,
         }
+    }
+}
+
+/// Playback positions in a pinned queue. Clones and contiguous runs share
+/// the same order. Only an edit needs independent storage.
+#[derive(Clone, Debug)]
+pub struct PlaybackOrder {
+    positions: Arc<Vec<usize>>,
+    range: Range<usize>,
+}
+
+impl Deref for PlaybackOrder {
+    type Target = [usize];
+
+    fn deref(&self) -> &Self::Target {
+        &self.positions[self.range.clone()]
+    }
+}
+
+impl PlaybackOrder {
+    pub fn canonical(len: usize) -> Self {
+        Self {
+            positions: Arc::new((0..len).collect()),
+            range: 0..len,
+        }
+    }
+
+    /// Narrow to a run relative to the current order, without copying it.
+    pub fn restrict(&mut self, range: Range<usize>) {
+        assert!(range.start <= range.end && range.end <= self.len());
+        self.range = self.range.start + range.start..self.range.start + range.end;
+    }
+
+    fn editable(&mut self) -> &mut Vec<usize> {
+        if self.range != (0..self.positions.len()) {
+            self.positions = Arc::new(self.to_vec());
+            self.range = 0..self.positions.len();
+        }
+        Arc::make_mut(&mut self.positions)
+    }
+
+    pub fn permute_from(&mut self, start: usize, permute: impl FnOnce(&mut [usize])) {
+        if self.len().saturating_sub(start) > 1 {
+            permute(&mut self.editable()[start..]);
+        }
+    }
+
+    /// Restore the original order of surviving occurrences. A complete queue
+    /// can be regenerated linearly. A filtered queue must keep its exclusions.
+    pub fn restore(&mut self, current: usize, original_len: usize) -> usize {
+        let occurrence = self[current];
+        if self.len() == original_len {
+            *self = Self::canonical(original_len);
+            return occurrence;
+        }
+        self.editable().sort_unstable();
+        self.binary_search(&occurrence)
+            .expect("current occurrence is retained")
+    }
+
+    /// Keep the order shared if no occurrence is excluded.
+    pub fn remove_matching(&mut self, mut remove: impl FnMut(usize) -> bool) -> bool {
+        let Some(first) = self.iter().position(|&i| remove(i)) else {
+            return false;
+        };
+        let mut index = 0;
+        let positions = self.editable();
+        positions.retain(|&i| {
+            let keep = index < first || (index != first && !remove(i));
+            index += 1;
+            keep
+        });
+        self.range.end = positions.len();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_share_positions_and_edits_leave_older_views_intact() {
+        let original = PlaybackOrder::canonical(8);
+        let mut run = original.clone();
+        run.restrict(1..7);
+        run.restrict(1..5);
+        assert_eq!(&*run, [2, 3, 4, 5]);
+        assert!(!run.remove_matching(|i| i == 6));
+        assert!(Arc::ptr_eq(&original.positions, &run.positions));
+        run.permute_from(1, |suffix| suffix.reverse());
+        assert_eq!(&*run, [2, 5, 4, 3]);
+        let saved = run.clone();
+        assert!(run.remove_matching(|i| i % 2 == 0));
+        assert_eq!(&*run, [5, 3]);
+        assert_eq!(&*saved, [2, 5, 4, 3]);
+        assert_eq!(&*original, [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 }
