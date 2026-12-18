@@ -1023,10 +1023,10 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
         setQueryDraft(next)
         window.clearTimeout(queryTimer.current)
         const now = performance.now()
-        const rapidEdit = now - lastQueryEdit.current < 80
+        const rapidEdit = now - lastQueryEdit.current < 16
         lastQueryEdit.current = now
         // Yield the input event before projecting results, even with a warm index.
-        const delay = scope === 'spotify' || rapidEdit ? 80 : 0
+        const delay = scope === 'spotify' ? 80 : rapidEdit ? 12 : 0
         queryTimer.current = window.setTimeout(() => onQuery(next), delay)
       }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
       <div className="search-scope">

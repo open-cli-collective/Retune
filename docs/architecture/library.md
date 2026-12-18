@@ -70,7 +70,9 @@ locale-aware collator, including the original-label tie-break when ignoring
 a leading "The".
 
 Library search keeps a local draft and submits settled edits on the next task,
-including single letters, replacements and clears. Rapid edits wait 80 ms.
+including single letters, replacements and clears. When edits arrive less
+than 16 ms apart, only the latest pending draft is submitted after 12 ms
+of quiet. Spotify keeps its 80 ms input delay and provider throttling.
 The import queue filter retains its 20 ms delay. Browse allows one active
 request and one replaceable pending request. Spotify search has separate
 timers. The importer reuses normalized text by queue item identity within a
