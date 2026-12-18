@@ -1310,13 +1310,14 @@ impl Playback {
         let snapshot = state
             .reducer
             .snapshot()
-            .cloned()
             .ok_or("Nothing is playing")?;
         let uri = snapshot.current().uri.clone();
         let target_track_id = snapshot.current().id;
         let generation = state.generation;
-        drop(state);
         if is_file_uri(&uri) {
+            // FileEngine only takes the URI. The controller retains the
+            // canonical queue and validates the intent again after stop.
+            drop(state);
             backend.stop(client.as_deref()).await?;
             let mut state = self.state.lock().await;
             if state.generation != generation
@@ -1333,6 +1334,8 @@ impl Playback {
             return Ok(state.file.load(&uri, playing, position_ms)?);
         }
 
+        let snapshot = snapshot.clone();
+        drop(state);
         self.state.lock().await.file.stop_silently();
         let client = client.ok_or_else(missing_spotify)?;
         if self.local_requested() {
