@@ -17,9 +17,9 @@ serde_json = "1"
 thiserror = "2"
 
 [patch.crates-io]
-librespot-core = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
-librespot-playback = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
-librespot-audio = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
-librespot-metadata = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
-librespot-protocol = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
-librespot-oauth = { git = "https://github.com/rianjs/librespot", rev = "d48d82740b3ac85797fbb188643570d407a4c075" }
+librespot-core = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }
+librespot-playback = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }
+librespot-audio = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }
+librespot-metadata = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }
+librespot-protocol = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }
+librespot-oauth = { git = "https://github.com/rianjs/librespot", rev = "2547407e27ecd4ab151a35a4b4e9fd5a7275cc21" }

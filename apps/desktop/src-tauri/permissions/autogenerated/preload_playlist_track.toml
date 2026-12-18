@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preload-playlist-track"
+description = "Enables the preload_playlist_track command without any pre-configured scope."
+commands.allow = ["preload_playlist_track"]
+
+[[permission]]
+identifier = "deny-preload-playlist-track"
+description = "Denies the preload_playlist_track command without any pre-configured scope."
+commands.deny = ["preload_playlist_track"]

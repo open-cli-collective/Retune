@@ -37,6 +37,7 @@ pub(super) struct EventReducer {
     state: PlayerStateEvent,
     next_intent: u64,
     latest_intent: Option<u64>,
+    preload_reserved: bool,
     pending: VecDeque<LoadIntent>,
     current: Option<(u64, LoadIntent)>,
     repeat: RepeatMode,
@@ -60,6 +61,7 @@ impl Default for EventReducer {
             state: empty_event(false, false),
             next_intent: 0,
             latest_intent: None,
+            preload_reserved: false,
             pending: VecDeque::new(),
             current: None,
             repeat: RepeatMode::Off,
@@ -147,7 +149,17 @@ impl EventReducer {
         self.listening_facts.drain(..).collect()
     }
 
+    // Librespot has one preload slot. Once the player asks for the next
+    // track, protect that slot until the next real load, even across seeks.
+    pub(super) fn accepts_hint(&self, uri: &str) -> bool {
+        !self.preload_reserved
+            && self.snapshot().is_none_or(|s| s.current().uri != uri)
+            && self.state.uri.as_deref() != Some(uri)
+            && !self.pending.iter().any(|intent| intent.uri == uri)
+    }
+
     pub(super) fn queue_load(&mut self, uri: &str, playing: bool) {
+        self.preload_reserved = false;
         self.reset_playthrough();
         self.next_intent = self.next_intent.wrapping_add(1);
         let intent = LoadIntent {
@@ -257,6 +269,7 @@ impl EventReducer {
                 request_id, uri, ..
             } => {
                 if self.accepts(request_id, &uri) {
+                    self.preload_reserved = true;
                     vec![ReducerAction::PreloadNext]
                 } else {
                     vec![]
@@ -666,6 +679,10 @@ mod tests {
             }),
             [ReducerAction::PreloadNext]
         );
+        assert!(!reducer.accepts_hint("spotify:track:3"));
+        reducer.queue_load("spotify:track:2", true);
+        assert!(!reducer.accepts_hint("spotify:track:2"));
+        assert!(reducer.accepts_hint("spotify:track:3"));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preload-player-step"
+description = "Enables the preload_player_step command without any pre-configured scope."
+commands.allow = ["preload_player_step"]
+
+[[permission]]
+identifier = "deny-preload-player-step"
+description = "Denies the preload_player_step command without any pre-configured scope."
+commands.deny = ["preload_player_step"]

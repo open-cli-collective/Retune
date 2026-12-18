@@ -99,10 +99,14 @@ action establishes the canonical queue and current position. Repeat off stops
 at that queue's end, repeat all may wrap, and repeat one remains on the current
 track. The playback IPC accepts queues up to 100,000 tracks as a resource-safety
 boundary; backend-specific request windows do not truncate the canonical queue.
+Explicit queues share read-only library and playlist snapshots. Playlist writes
+publish a replacement so in-flight readers can finish on their original data.
 Queue preparation runs on the blocking pool. It builds transient URI indexes
 only for requested resources, preserves the first cached-playlist match and
 duplicate queue entries, and carries an enabled flag beside each prepared row so
-filtering does not rescan the library. Provider misses are hydrated afterward
+filtering does not rescan the library. Only unresolved rows consult the Spotify
+catalog under its lock. The lock is released before any provider request.
+Provider misses are hydrated afterward
 through the shared Spotify client.
 
 Manual library merges resolve queued source URIs to the chosen recording when
@@ -220,6 +224,24 @@ the built-in Spotify player. The player discards queued rodio samples from the
 old track as it processes that command, reusing the output stream. Automatic
 advance, repeat, session retry and backend restoration use ordinary loads so
 the previous track can finish playing through a gapless boundary.
+
+The pinned librespot fork checks Rodio capacity before decoding. At 27 queued
+packets the player can still receive commands while a reusable timer waits
+for space. After an explicit discard, the next append lets Rodio finish
+clearing the stopped queue without waiting for a capacity check. Ordinary
+gapless transitions keep the same queue limit.
+
+The second primary press on an enabled Spotify library or playlist row sends a
+best-effort hint to the existing built-in player before double-click release.
+Playlist hints check the original playlist position and URI against the cached
+playlist, including shadow ownership. They resolve merged tracks through the
+current library and also work for tracks outside it.
+The Next and Previous controls also hint on primary press. The controller
+checks the displayed track ID and resolves the destination from active queue
+order, including shuffle and repeat. Single selection and hover do not fetch media. A canceled double-click can
+still fetch audio, but only the normal play command can start it. Busy
+controllers drop hints. The player has one preload slot, so a current
+automatic preload suggestion reserves it until the next actual load.
 
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the

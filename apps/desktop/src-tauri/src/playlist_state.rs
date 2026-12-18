@@ -22,7 +22,7 @@ fn save_playlist_candidate(
     match store.save(&next) {
         Ok(()) => {
             *current.lock().expect("playlist mutex poisoned") = CurrentPlaylistCache {
-                cache: next,
+                cache: Arc::new(next),
                 authoritative: true,
             };
             Ok(())
@@ -40,8 +40,8 @@ fn save_playlist_candidate(
             state.authoritative = false;
             match disk {
                 Ok(None) => {}
-                Ok(Some(actual)) if actual == next => state.cache = next,
-                Ok(Some(actual)) if actual == before => {}
+                Ok(Some(actual)) if actual == next => state.cache = Arc::new(next),
+                Ok(Some(actual)) if actual == *before => {}
                 _ => restore_mutations.mark_recovery_required(),
             }
             Err(message)
@@ -84,7 +84,7 @@ impl Drop for PlaylistOperation {
 }
 
 struct CurrentPlaylistCache {
-    cache: PlaylistCache,
+    cache: Arc<PlaylistCache>,
     authoritative: bool,
 }
 
@@ -106,7 +106,7 @@ impl PlaylistState {
     ) -> Self {
         Self {
             current: Arc::new(Mutex::new(CurrentPlaylistCache {
-                cache: current,
+                cache: Arc::new(current),
                 authoritative: true,
             })),
             mutation_gate: Arc::new(AsyncMutex::new(())),
@@ -116,10 +116,14 @@ impl PlaylistState {
     }
 
     pub(crate) fn snapshot(&self) -> Result<PlaylistCache, String> {
+        self.read_snapshot().map(|cache| cache.as_ref().clone())
+    }
+
+    pub(crate) fn read_snapshot(&self) -> Result<Arc<PlaylistCache>, String> {
         let current = self.current.lock().expect("playlist mutex poisoned");
         current
             .authoritative
-            .then(|| current.cache.clone())
+            .then(|| Arc::clone(&current.cache))
             .ok_or_else(|| {
                 "Playlist data must be refreshed from Spotify before it can be used again.".into()
             })
@@ -155,7 +159,7 @@ impl PlaylistState {
                 current: Arc::clone(&self.current),
                 remote_outcome_uncertain: false,
             },
-            current.cache.clone(),
+            current.cache.as_ref().clone(),
         ))
     }
 
@@ -170,7 +174,7 @@ impl PlaylistState {
                 remote_outcome_uncertain: false,
             },
             if current.authoritative {
-                current.cache.clone()
+                current.cache.as_ref().clone()
             } else {
                 PlaylistCache::default()
             },
@@ -225,6 +229,7 @@ impl PlaylistRestore<'_> {
             .lock()
             .expect("playlist mutex poisoned")
             .cache
+            .as_ref()
             .clone()
     }
 
@@ -239,7 +244,7 @@ impl PlaylistRestore<'_> {
 
     pub(crate) fn install_recovered(&self, next: PlaylistCache) {
         *self.state.current.lock().expect("playlist mutex poisoned") = CurrentPlaylistCache {
-            cache: next,
+            cache: Arc::new(next),
             authoritative: true,
         };
     }
@@ -266,6 +271,32 @@ mod tests {
             track_metadata_version: crate::playlists::TRACK_METADATA_VERSION,
             spotify_tracks: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn readers_share_a_generation_and_respect_cache_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = PlaylistState::new(
+            PlaylistCache::default(),
+            FsPlaylistStore::new(directory.path()),
+        );
+        let old = state.read_snapshot().unwrap();
+        assert!(Arc::ptr_eq(&old, &state.read_snapshot().unwrap()));
+        state
+            .begin_restore()
+            .await
+            .unwrap()
+            .install_recovered(PlaylistCache {
+                playlists: vec![playlist("new")],
+            });
+        assert!(old.playlists.is_empty());
+        assert_eq!(state.read_snapshot().unwrap().playlists[0].id, "new");
+
+        let (mut operation, _) = state.begin_mutation().await.unwrap();
+        operation.remote_started();
+        drop(operation);
+        assert!(state.read_snapshot().is_err());
+        assert!(state.snapshot().is_err());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use retune_core::{
     browse::BrowseIndex,
@@ -73,27 +74,53 @@ pub(crate) fn resolve_library(
     Ok((tracks, resolved))
 }
 
+// A single URI only needs a string comparison per candidate. For larger
+// queues scan once and keep the first occurrence of each requested URI.
+fn first_matches<'a, T>(
+    requested: &HashSet<&str>,
+    mut candidates: impl Iterator<Item = (&'a str, &'a T)>,
+) -> HashMap<&'a str, &'a T> {
+    let mut matches = HashMap::new();
+    if requested.is_empty() {
+        return matches;
+    }
+    if requested.len() == 1 {
+        let target = *requested.iter().next().unwrap();
+        if let Some((uri, track)) = candidates.find(|(uri, _)| *uri == target) {
+            matches.insert(uri, track);
+        }
+        return matches;
+    }
+    for (uri, track) in candidates {
+        if requested.contains(uri) {
+            matches.entry(uri).or_insert(track);
+            if matches.len() == requested.len() {
+                break;
+            }
+        }
+    }
+    matches
+}
+
 pub(crate) fn resolve_cached(
     resources: &[PlaybackResource],
     start_index: usize,
     library: &Library,
     playlists: &PlaylistCache,
-    catalog: &SpotifyCatalog,
+    catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<(Vec<Option<SnapshotTrack>>, Vec<bool>), String> {
     validate_request(resources, start_index)?;
     let requested = resources
         .iter()
         .map(|resource| library.canonical_uri(&resource.uri))
         .collect::<HashSet<_>>();
-    let mut library_by_uri = HashMap::with_capacity(requested.len());
-    for track in library.tracks() {
-        if requested.contains(track.uri.as_str()) {
-            library_by_uri.entry(track.uri.as_str()).or_insert(track);
-            if library_by_uri.len() == requested.len() {
-                break;
-            }
-        }
-    }
+    let library_by_uri = first_matches(
+        &requested,
+        library
+            .tracks()
+            .iter()
+            .map(|track| (track.uri.as_str(), track)),
+    );
     let mut unresolved = HashSet::new();
     let mut tracks = Vec::with_capacity(resources.len());
     let mut enabled = Vec::with_capacity(resources.len());
@@ -112,20 +139,14 @@ pub(crate) fn resolve_cached(
             enabled.push(true);
         }
     }
-    let mut playlist_by_uri = HashMap::new();
-    if !unresolved.is_empty() {
-        for track in playlists
+    let playlist_by_uri = first_matches(
+        &unresolved,
+        playlists
             .playlists
             .iter()
             .flat_map(|playlist| &playlist.spotify_tracks)
-            .filter(|track| unresolved.contains(track.uri.as_str()))
-        {
-            playlist_by_uri.entry(track.uri.as_str()).or_insert(track);
-            if playlist_by_uri.len() == unresolved.len() {
-                break;
-            }
-        }
-    }
+            .map(|track| (track.uri.as_str(), track)),
+    );
     for (resource, resolved) in resources.iter().zip(&mut tracks) {
         if resolved.is_some() {
             continue;
@@ -139,12 +160,18 @@ pub(crate) fn resolve_cached(
                 art: track.art.clone(),
                 alb: track.alb.clone(),
                 duration_secs: track.duration / 1_000,
-            })
-            .or_else(|| {
-                catalog
-                    .complete_track(&resource.uri)
-                    .map(|track| from_spotify(resource, &track))
             });
+    }
+    // Finish the potentially large playlist scan before taking the catalog lock.
+    if tracks.iter().any(Option::is_none) {
+        let catalog = catalog.lock().expect("Spotify catalog mutex poisoned");
+        for (resource, slot) in resources.iter().zip(&mut tracks) {
+            if slot.is_none() {
+                *slot = catalog
+                    .complete_track(&resource.uri)
+                    .map(|track| from_spotify(resource, &track));
+            }
+        }
     }
     Ok((tracks, enabled))
 }
@@ -276,6 +303,16 @@ mod tests {
     }
 
     #[test]
+    fn single_and_multi_uri_lookups_keep_the_first_match() {
+        let candidates = [("other", &0), ("a", &1), ("a", &2), ("b", &3)];
+        for requested in [HashSet::from(["a"]), HashSet::from(["a", "b"])] {
+            let found = first_matches(&requested, candidates.into_iter());
+            assert_eq!(found.len(), requested.len());
+            assert_eq!(*found["a"], 1);
+        }
+    }
+
+    #[test]
     fn indexed_playback_keeps_display_order_and_explicit_disabled_target() {
         let mut library = Library::new();
         let last = add(&mut library, "file:///last", "last");
@@ -337,7 +374,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap()
         .0
@@ -353,7 +390,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
     }
@@ -372,7 +409,7 @@ mod tests {
                 1,
                 &library,
                 &PlaylistCache::default(),
-                &SpotifyCatalog::default(),
+                &Mutex::default(),
             )
             .unwrap()
             .0
@@ -384,7 +421,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap_err()
         .contains("Audiobook"));
@@ -393,7 +430,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
         assert_eq!(
@@ -402,7 +439,7 @@ mod tests {
                 0,
                 &library,
                 &PlaylistCache::default(),
-                &SpotifyCatalog::default(),
+                &Mutex::default(),
             )
             .unwrap()
             .0
@@ -414,7 +451,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
         assert!(resolve_cached(
@@ -422,7 +459,7 @@ mod tests {
             resources.len(),
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
     }
@@ -459,7 +496,7 @@ mod tests {
             0,
             &Library::new(),
             &playlists,
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap()
         .0;
@@ -534,7 +571,7 @@ mod tests {
                 spotify_tracks: playlist_tracks,
             }],
         };
-        let catalog = SpotifyCatalog::default();
+        let catalog = Mutex::default();
         let cases = [
             (
                 "one-library-large-caches",

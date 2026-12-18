@@ -3,6 +3,7 @@ use retune_spotify::{
     catalog::SpotifyCatalog,
     client::{SpotifyClient, Transport},
 };
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 use crate::{
@@ -86,6 +87,36 @@ pub(crate) async fn handle_media_control(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub(super) async fn preload_player_step(app: tauri::AppHandle, current_id: u64, direction: i8) {
+    if matches!(direction, -1 | 1) {
+        app.state::<AppState>()
+            .playback
+            .hint(crate::playback::PreloadHint::Step {
+                current_id,
+                direction,
+            });
+    }
+}
+
+// Hints never authorize, activate a backend, or change the queue.
+#[tauri::command]
+pub(super) async fn preload_library_track(app: tauri::AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    if !state.playback.is_local_active().await {
+        return;
+    }
+    let library = state.library.read_snapshot();
+    let Some(track) = library.get(retune_core::model::TrackId(id)) else {
+        return;
+    };
+    if track.id.0 == id && track.enabled && track.uri.starts_with("spotify:track:") {
+        state
+            .playback
+            .hint(crate::playback::PreloadHint::Track(&track.uri));
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub(super) async fn play_tracks(
     app: tauri::AppHandle,
     resources: Option<Vec<PlaybackResource>>,
@@ -123,19 +154,14 @@ pub(super) async fn play_tracks(
             .map_err(|error| error.to_string())??
         }
         (None, Some(resources)) => {
-            let library = state.library.snapshot();
-            let playlists = state.playlists.snapshot()?;
-            let catalog = state
-                .spotify_catalog
-                .lock()
-                .expect("Spotify catalog mutex poisoned")
-                .clone();
+            let library = state.library.read_snapshot();
+            let playlists = state.playlists.read_snapshot()?;
             let (tracks, start) = resolve_resources(
                 resources,
                 start_index,
                 library,
                 playlists,
-                catalog,
+                Arc::clone(&state.spotify_catalog),
                 client.as_deref(),
             )
             .await?;
@@ -168,9 +194,9 @@ pub(super) async fn play_tracks(
 async fn resolve_resources<T: Transport>(
     resources: Vec<PlaybackResource>,
     start_index: Option<usize>,
-    library: Library,
-    playlists: crate::playlists::PlaylistCache,
-    catalog: SpotifyCatalog,
+    library: Arc<Library>,
+    playlists: Arc<crate::playlists::PlaylistCache>,
+    catalog: Arc<Mutex<SpotifyCatalog>>,
     client: Option<&SpotifyClient<T>>,
 ) -> Result<(Vec<crate::playback::SnapshotTrack>, usize), String> {
     let (resources, mut resolved, enabled) = tauri::async_runtime::spawn_blocking(move || {
@@ -361,6 +387,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_fills_only_playlist_misses_and_preserves_duplicate_entries() {
+        let mut catalog = SpotifyCatalog::default();
+        for uri in ["spotify:track:a", "spotify:track:b"] {
+            catalog.observe_track(&retune_spotify::client::Track {
+                uri: uri.into(),
+                name: "Catalog".into(),
+                duration_ms: Some(10000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                album: None,
+                artists: vec![],
+            });
+        }
+        let client = fake_client(Vec::<Response>::new(), "");
+        let (tracks, _) = resolve_resources(
+            vec![
+                resource(1, "spotify:track:b"),
+                resource(2, "spotify:track:a"),
+                resource(3, "spotify:track:b"),
+            ],
+            Some(0),
+            Library::new().into(),
+            playlist_track("spotify:track:a", "Playlist").into(),
+            Arc::new(Mutex::new(catalog)),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| (t.id, t.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "Catalog"), (2, "Playlist"), (3, "Catalog")]
+        );
+        assert!(client.transport().requests().is_empty());
+    }
+
+    #[tokio::test]
     async fn resolver_hydrates_episode_and_track_from_playlist_metadata() {
         let client = fake_client(Vec::<Response>::new(), "");
         for (uri, name) in [
@@ -370,9 +435,9 @@ mod tests {
             let (tracks, index) = resolve_resources(
                 vec![resource(7, uri)],
                 Some(0),
-                Library::new(),
-                playlist_track(uri, name),
-                SpotifyCatalog::default(),
+                Library::new().into(),
+                playlist_track(uri, name).into(),
+                Default::default(),
                 Some(&client),
             )
             .await
@@ -400,9 +465,9 @@ mod tests {
         let (tracks, _) = resolve_resources(
             vec![resource(8, "spotify:track:track2")],
             Some(0),
-            Library::new(),
-            PlaylistCache::default(),
-            SpotifyCatalog::default(),
+            Library::new().into(),
+            PlaylistCache::default().into(),
+            Default::default(),
             Some(&client),
         )
         .await
@@ -429,9 +494,9 @@ mod tests {
         let (tracks, index) = resolve_resources(
             resources.to_vec(),
             Some(1),
-            library,
-            playlist_track("spotify:track:track3", "Spotify"),
-            SpotifyCatalog::default(),
+            library.into(),
+            playlist_track("spotify:track:track3", "Spotify").into(),
+            Default::default(),
             Some(&client),
         )
         .await
