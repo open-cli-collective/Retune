@@ -4,6 +4,7 @@ mod local;
 mod queue;
 mod reducer;
 pub(crate) use queue::QueueTracks;
+pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
 
 use std::{
     path::PathBuf,
@@ -208,17 +209,6 @@ pub struct AudioSettings {
     pub gapless: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SnapshotTrack {
-    pub id: u64,
-    pub uri: String,
-    pub name: String,
-    pub art: String,
-    pub alb: String,
-    pub duration_secs: u64,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum ListeningFact {
     Started {
@@ -345,22 +335,6 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayerStateEvent {
-    pub track_id: Option<u64>,
-    pub uri: Option<String>,
-    pub elapsed: u64,
-    pub is_playing: bool,
-    pub external: bool,
-    pub name: Option<String>,
-    pub art: Option<String>,
-    pub alb: Option<String>,
-    pub duration_secs: Option<u64>,
-    pub volume_supported: bool,
-    pub shuffle: bool,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct NeutralState {
     uri: Option<String>,
@@ -376,6 +350,9 @@ pub(super) struct NeutralState {
 
 #[derive(Clone, Debug)]
 pub(super) enum NeutralEvent {
+    QueueChanged {
+        generation: u64,
+    },
     ConnectState {
         generation: u64,
         state: NeutralState,
@@ -456,7 +433,8 @@ pub(super) enum NeutralEvent {
 impl NeutralEvent {
     fn generation(&self) -> u64 {
         match self {
-            Self::ConnectState { generation, .. }
+            Self::QueueChanged { generation }
+            | Self::ConnectState { generation, .. }
             | Self::RequestIdChanged { generation, .. }
             | Self::Loading { generation, .. }
             | Self::Playing { generation, .. }
@@ -744,6 +722,12 @@ impl Playback {
         {
             return;
         }
+        state.reducer.refresh_queue_position();
+        // Serialize publication with pending transport events. Read the latest
+        // session when the event is handled so a queued tick cannot rewind it.
+        let _ = self.events.send(NeutralEvent::QueueChanged {
+            generation: state.generation,
+        });
         let snapshot = state.reducer.snapshot().cloned();
         let repeat = state.reducer.repeat();
         drop(state);
@@ -1817,41 +1801,11 @@ fn missing_spotify() -> String {
     "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
 }
 
-fn local_event(
-    track: &SnapshotTrack,
-    elapsed: u64,
-    is_playing: bool,
-    volume_supported: bool,
-    shuffle: bool,
-) -> PlayerStateEvent {
-    PlayerStateEvent {
-        track_id: Some(track.id),
-        uri: Some(track.uri.clone()),
-        elapsed,
-        is_playing,
-        external: false,
-        name: Some(track.name.clone()),
-        art: Some(track.art.clone()),
-        alb: Some(track.alb.clone()),
-        duration_secs: Some(track.duration_secs),
-        volume_supported,
-        shuffle,
-    }
-}
-
 pub fn empty_event(external: bool, shuffle: bool) -> PlayerStateEvent {
     PlayerStateEvent {
-        track_id: None,
-        uri: None,
-        elapsed: 0,
-        is_playing: false,
         external,
-        name: None,
-        art: None,
-        alb: None,
-        duration_secs: None,
-        volume_supported: false,
         shuffle,
+        ..Default::default()
     }
 }
 
@@ -2207,6 +2161,44 @@ mod tests {
         assert!(snapshot.exclude(1));
         assert_eq!(snapshot.current().id, 2);
         assert_eq!(snapshot.index, 0);
+    }
+
+    #[tokio::test]
+    async fn exclusion_publishes_the_paused_position_without_a_transport_tick() {
+        let playback = Arc::new(Playback::default());
+        let tracks = file_tracks(3);
+        let uri = tracks[1].uri.clone();
+        {
+            let mut state = playback.state.lock().await;
+            let generation = state.generation;
+            state.reducer.set_snapshot(Some(Snapshot::new(tracks, 1)));
+            state.reducer.handle(NeutralEvent::ConnectState {
+                generation,
+                state: NeutralState {
+                    uri: Some(uri),
+                    position_ms: 17000,
+                    ..Default::default()
+                },
+            });
+            assert_eq!(state.reducer.state().queue_index, Some(1));
+        }
+        let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
+        let resolver: Arc<ProviderResolver> = Arc::new(|| Err("offline".into()));
+        let (send, mut updates) = mpsc::unbounded_channel();
+        let effects: Arc<EffectSink> = Arc::new(move |effect| send.send(effect).unwrap());
+        playback.exclude_track(1).await;
+        playback
+            .handle_event(receiver.try_recv().unwrap(), &resolver, &effects)
+            .await;
+        let PlaybackEffect::PlayerState(player) = updates.try_recv().unwrap() else {
+            panic!("expected a session update");
+        };
+        assert_eq!((player.queue_index, player.queue_length), (Some(0), 2));
+        assert_eq!(
+            (player.track_id, player.elapsed, player.is_playing),
+            (Some(2), 17, false)
+        );
+        assert!(updates.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -11,9 +11,15 @@ reading its initial playback snapshot and receives only the controlled Spotify
 track URI and playing flag; elapsed-time updates do not refresh the review.
 
 The main window sends native elapsed-only changes to a per-player presentation
-store subscribed by the transport. Queue, origin, metadata, playback flags, and
-track changes still pass through the app reducer; the controller remains
-authoritative. The frontend does not synthesize playback state: start requests
+store subscribed by the transport. The controller publishes the current
+track metadata, active queue index and length, and playback flags through
+the main event subscription. A replacement subscriber receives the latest
+session even while paused. A newer pending update takes precedence over the
+last successful delivery. Exclusions publish updated queue positions through
+the controller event loop even when playback is paused. The snapshot type and active projection live
+in `retune_core::playback`. The transport, artwork and context menu read
+this session directly. React keeps navigation origin separately and does
+not search or store a track array in the playing state. The frontend does not synthesize playback state: start requests
 accept only `spotify:` and `file:` URIs, and fixture or unknown URIs report an
 error before they can replace the active queue or origin.
 When the document is hidden, the presentation store retains native positions
@@ -41,8 +47,32 @@ playable source can reuse both the array and the clicked row position.
 Rust checks the revision against both the current
 source and catalog metadata before interpreting any positions. Stale handles
 fail before replacing the queue. The resolver enforces the same size and URI
-limits and rechecks enabled state. Playlists, unmatched rows and unindexed
-libraries still send explicit ID and URI pairs.
+limits and rechecks enabled state. Unmatched rows and unindexed libraries
+still send explicit ID and URI pairs.
+
+Playlist opens return a queue handle with the playlist ID, playlist
+generation and library metadata revision. The gateway associates it only with
+the complete row array. Sidebar starts and unsorted row starts send this
+handle and a null or upstream start index. Sorted starts add the original
+position of each displayed occurrence and use a display-relative start
+index. The view owns locale-specific ordering. The pure `retune-core`
+playlist module checks for a complete permutation before resolving any
+occurrences. The shell checks playlist authority and shadow ownership
+again. A stale generation or catalog fails before queue replacement.
+Playlist retries retain their handle and display order.
+
+The Rust resolver walks the immutable playlist in display order, using the
+current library overlay and URI position index. When every occurrence maps
+directly to a library record, the playlist uses the same lazy indexed queue
+as library playback. Aliases and playlist-only rows use the mixed resolver
+to preserve the original identities. Each non-library occurrence uses the
+same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
+and playlist starts share cached metadata lookup, hydration and enabled
+filtering. The core applies the same start policy to every queue. A direct
+start keeps the clicked occurrence even if disabled. A collection start
+skips all disabled tracks. For a native playlist React retains only the selected row
+and queue handle for authorization. It creates a full resource list only
+for the explicit fallback.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
@@ -165,7 +195,9 @@ authorization; Cancel leaves playback stopped. File URIs continue through the
 local-file engine without Spotify playback authorization.
 Authorization prompts carry both the target track ID and URI. React correlates
 the URI with its latest play-intent queue before offering authorization; the ID
-then identifies the matching row to retry. This avoids positional synthetic IDs
+then identifies the matching row to retry. For a native playlist, a
+different authorization target after shuffle or advancement triggers a
+revision-checked lookup. Newer requests invalidate that lookup. This avoids positional synthetic IDs
 from correlating a stale album or search request with a newer one.
 
 ## Built-in Spotify data path

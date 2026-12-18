@@ -548,19 +548,7 @@ pub(crate) fn emit_main<R: tauri::Runtime, S: serde::Serialize + Clone>(
 }
 
 fn empty_player_state(shuffle: bool) -> PlayerStateEvent {
-    PlayerStateEvent {
-        track_id: None,
-        uri: None,
-        elapsed: 0,
-        is_playing: false,
-        external: false,
-        name: None,
-        art: None,
-        alb: None,
-        duration_secs: None,
-        volume_supported: false,
-        shuffle,
-    }
+    playback::empty_event(false, shuffle)
 }
 
 fn provider_from(state: &AppState) -> Result<Arc<SpotifyProvider>, String> {

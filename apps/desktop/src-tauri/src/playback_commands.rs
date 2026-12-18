@@ -121,13 +121,14 @@ pub(super) async fn play_tracks(
     app: tauri::AppHandle,
     resources: Option<Vec<PlaybackResource>>,
     library_queue: Option<playback_resources::LibraryQueue>,
+    playlist_queue: Option<playback_resources::PlaylistQueue>,
     start_index: Option<usize>,
 ) -> Result<PlayOutcome, String> {
     let state = app.state::<AppState>();
     let intent = state.playback.begin_play_intent();
     let client = provider_from(&state).ok();
-    let (snapshot, resolved_index) = match (library_queue, resources) {
-        (Some(queue), None) => {
+    let (snapshot, resolved_index) = match (library_queue, playlist_queue, resources) {
+        (Some(queue), None, None) => {
             let view = state.library.browse_snapshot(None);
             let slot = app
                 .state::<std::sync::Mutex<crate::library_commands::BrowseRevision>>()
@@ -153,7 +154,33 @@ pub(super) async fn play_tracks(
             .await
             .map_err(|error| error.to_string())??
         }
-        (None, Some(resources)) => {
+        (None, Some(queue), None) => {
+            let (cache, generation) =
+                crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
+            let view = state.library.browse_snapshot(None);
+            let catalog = Arc::clone(&state.spotify_catalog);
+            let prepared = tauri::async_runtime::spawn_blocking(move || {
+                playback_resources::resolve_playlist(
+                    &queue,
+                    generation,
+                    &cache,
+                    &view,
+                    start_index,
+                    &catalog,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+            match prepared {
+                playback_resources::PlaylistResolution::Indexed(queue, start) => (queue, start),
+                playback_resources::PlaylistResolution::Mixed(rows) => {
+                    let (tracks, start) =
+                        finish_resources(rows, start_index, client.as_deref()).await?;
+                    (tracks.into(), start)
+                }
+            }
+        }
+        (None, None, Some(resources)) => {
             let library = state.library.read_snapshot();
             let playlists = state.playlists.read_snapshot()?;
             let (tracks, start) = resolve_resources(
@@ -199,22 +226,31 @@ async fn resolve_resources<T: Transport>(
     catalog: Arc<Mutex<SpotifyCatalog>>,
     client: Option<&SpotifyClient<T>>,
 ) -> Result<(Vec<crate::playback::SnapshotTrack>, usize), String> {
-    let (resources, mut resolved, enabled) = tauri::async_runtime::spawn_blocking(move || {
-        let (resolved, enabled) = playback_resources::resolve_cached(
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        playback_resources::resolve_cached(
             &resources,
             start_index.unwrap_or(0),
             &library,
             &playlists,
             &catalog,
-        )?;
-        Ok::<_, String>((resources, resolved, enabled))
+        )
     })
     .await
     .map_err(|error| error.to_string())??;
-    for (resource, track) in resources.iter().zip(&mut resolved) {
-        if track.is_some() {
-            continue;
-        }
+    finish_resources(prepared, start_index, client).await
+}
+
+async fn finish_resources<T: Transport>(
+    prepared: playback_resources::PreparedRows,
+    start_index: Option<usize>,
+    client: Option<&SpotifyClient<T>>,
+) -> Result<(Vec<crate::playback::SnapshotTrack>, usize), String> {
+    let playback_resources::PreparedRows {
+        tracks: mut resolved,
+        enabled,
+        missing,
+    } = prepared;
+    for (i, resource) in missing {
         let id = crate::provider::spotify_id(&resource.uri, "track")
             .map_err(|_| "Spotify episode metadata is unavailable.".to_string())?;
         let fetched = client
@@ -225,7 +261,7 @@ async fn resolve_resources<T: Transport>(
         if fetched.uri != resource.uri {
             return Err("Spotify returned a different playback resource.".into());
         }
-        *track = Some(playback_resources::from_spotify(resource, &fetched));
+        resolved[i] = Some(playback_resources::from_spotify(&resource, &fetched));
     }
     let tracks = resolved
         .into_iter()

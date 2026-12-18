@@ -195,6 +195,8 @@ export type PlaylistSubject =
   | { kind: 'album'; label: string; albumUri: string }
 
 export type PlayerState = {
+  queueIndex?: number | null
+  queueLength?: number
   trackId: number | null
   uri: string | null
   elapsed: number
@@ -207,7 +209,7 @@ export type PlayerState = {
   shuffle: boolean
 }
 
-export type Playing = PlayerState & { queue: readonly PlaybackTrack[]; origin?: PlaybackOrigin }
+export type Playing = PlayerState & { origin?: PlaybackOrigin }
 
 export type BrowseView = {
   facets: { cats: string[]; arts: string[]; albs: string[] }

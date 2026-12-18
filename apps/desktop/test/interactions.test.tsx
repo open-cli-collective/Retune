@@ -273,7 +273,8 @@ describe('mounted native interaction boundaries', () => {
       }
       if (command === 'play_tracks') {
         const resource = (args!.resources as Array<{ id: number; uri: string }>)[0]
-        playback = { ...playback, trackId: resource.id, uri: resource.uri, elapsed: 0, isPlaying: true }
+        const name = resource.uri === mainTrack.uri ? mainTrack.name : resource.uri === 'spotify:track:matched' ? 'Matched Recording' : 'Other Recording'
+        playback = { ...playback, trackId: resource.id, uri: resource.uri, name, art: 'Artist', alb: 'Selected Release', elapsed: 0, isPlaying: true }
         publishPlayback()
         return 'started'
       }
@@ -738,8 +739,7 @@ describe('mounted native interaction boundaries', () => {
     const onPrev = vi.fn()
     const onSeek = vi.fn()
     const view = await render(<TransportBar
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: null, shuffle: false, queue: [{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }] }}
-      track={{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -981,7 +981,7 @@ describe('mounted native interaction boundaries', () => {
     let channel: { onmessage: (event: MainEvent) => void }
     const playerState = (index: number, overrides: Partial<PlayerState> = {}): PlayerState => ({
       trackId: tracks[index].id, uri: tracks[index].uri, elapsed: 10, isPlaying: true, external: false,
-      name: null, art: null, alb: null, durationSecs: null, shuffle: false, ...overrides,
+      name: tracks[index].name, art: tracks[index].art, alb: tracks[index].alb, durationSecs: tracks[index].durationSecs, shuffle: false, ...overrides,
     })
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return browse
@@ -1012,6 +1012,11 @@ describe('mounted native interaction boundaries', () => {
     expect(menuItems()).toHaveLength(0)
     await act(async () => view.querySelector('[data-track-id="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     await waitFor(() => expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Playing'))
+    // The Rust session can advance or refresh independently of the launch rows.
+    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { name: 'Native title', art: 'Native artist' }) }))
+    expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Native title')
+    expect(view.querySelector('.lcd-artist')?.textContent).toBe('Native artist')
+    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0) }))
     readTracks.mockClear()
     await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { elapsed: 11 }) }))
     expect(view.querySelector<HTMLInputElement>('[aria-label="Playback position"]')?.value).toBe('11')
@@ -1911,6 +1916,88 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.playlist-end-drop')).not.toBeNull()
     await act(async () => preview.onmessage([track(2, 'Late')]))
     expect(list.querySelector('.playlist-track-row')?.getAttribute('aria-label')).toContain('First')
+  })
+
+  it('uses native positions for duplicate playlist occurrences before and after sorting', async () => {
+    const queue = { id: 'list', generation: 3, metadata: 5 }
+    const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
+      if (command === 'playlist_tracks') return { revision: 'r', rows, queue }
+      if (command === 'play_tracks') return 'started'
+      return null
+    })
+    const view = await render(<App />)
+    const sidebar = view.querySelector<HTMLButtonElement>('.playlist-row')!
+    const play = async (element: Element) => {
+      await act(async () => element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+      return invokeMock.mock.calls.filter(([command]) => command === 'play_tracks').at(-1)?.[1]
+    }
+    await act(async () => sidebar.click())
+    expect(await play(view.querySelector('[data-upstream-index="2"]')!)).toEqual({ playlistQueue: queue, startIndex: 2 })
+    expect(await play(sidebar)).toEqual({ playlistQueue: queue, startIndex: null })
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
+    expect(await play(view.querySelector('[data-upstream-index="1"]')!)).toEqual({
+      playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 0,
+    })
+    expect(await play(view.querySelector('[data-upstream-index="2"]')!)).toEqual({
+      playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 2,
+    })
+  })
+
+  it.each(['direct', 'advanced', 'superseded', 'replaced'])('guards sorted playlist authorization retries (%s)', async scenario => {
+    const advanced = scenario !== 'direct'
+    const delayed = scenario === 'superseded' || scenario === 'replaced'
+    const lookup = deferred<{ revision: string; rows: Track[]; queue: { id: string; generation: number; metadata: number } }>()
+    let reads = 0
+    const queue = { id: 'list', generation: 3, metadata: 5 }
+    const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
+    let authorized = false
+    let channel: { onmessage: (event: MainEvent) => void }
+    const target = rows[advanced ? 1 : 2]
+    const prompt = { reason: 'missing' as const, message: 'Authorize playback', targetTrackId: target.id, targetTrackUri: target.uri }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: authorized }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
+      if (command === 'playlist_tracks') return ++reads > 1 && delayed ? lookup.promise : { revision: 'r', rows, queue }
+      if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
+    await act(async () => view.querySelector('[data-upstream-index="2"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    if (advanced) await act(async () => channel.onmessage({ type: 'playbackAuthorizationRequired', payload: prompt }))
+    if (delayed) {
+      expect(reads).toBe(2)
+      if (scenario === 'superseded') {
+        await act(async () => view.querySelector('[data-upstream-index="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+      }
+      await act(async () => lookup.resolve(scenario === 'replaced'
+        ? { revision: 'changed', rows, queue: { ...queue, generation: queue.generation + 1 } }
+        : { revision: 'r', rows, queue }))
+      expect(view.querySelector('.playback-authorization')).toBeNull()
+      authorized = true
+      await emitNativeEvent('connection-changed', null)
+      expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(scenario === 'superseded' ? 2 : 1)
+      return
+    }
+    await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
+    authorized = true
+    await emitNativeEvent('connection-changed', null)
+    const calls = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')
+    expect(calls).toHaveLength(2)
+    expect(calls[1][1]).toEqual({ playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: advanced ? 0 : 2 })
   })
 
   it('ignores a late playlist start after a newer double-click', async () => {

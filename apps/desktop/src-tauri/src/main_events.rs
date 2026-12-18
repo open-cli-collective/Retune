@@ -91,6 +91,7 @@ struct Subscription {
     generation: u64,
     channel: Option<(u64, Channel<MainEvent>)>,
     pending: VecDeque<MainEvent>,
+    last_player: Option<PlayerStateEvent>,
     importer_playback: ImporterPlayback,
 }
 
@@ -146,6 +147,16 @@ impl MainEventSink {
         let generation = subscription.generation;
         subscription.channel = Some((generation, channel));
         let mut pending = std::mem::take(&mut subscription.pending);
+        // Reattach even to a paused session. A queued update supersedes the
+        // last successful delivery and keeps its original event ordering.
+        if !pending
+            .iter()
+            .any(|event| matches!(event, MainEvent::PlayerState(_)))
+        {
+            if let Some(player) = subscription.last_player.take() {
+                pending.push_front(MainEvent::PlayerState(player));
+            }
+        }
         while let Some(event) = pending.pop_front() {
             if let Err(error) = Self::send_locked(&mut subscription, event.clone()) {
                 Self::retain_locked(&mut subscription, event);
@@ -183,6 +194,9 @@ impl MainEventSink {
             subscription.channel = None;
             Self::retain_locked(subscription, event);
             return Err(error);
+        }
+        if let MainEvent::PlayerState(player) = event {
+            subscription.last_player = Some(player);
         }
         Ok(())
     }
@@ -229,6 +243,31 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })
+    }
+
+    #[test]
+    fn subscription_replays_paused_session_once_unless_superseded() {
+        let sink = MainEventSink::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        sink.subscribe(counting_channel(count.clone())).unwrap();
+        let mut paused = crate::empty_player_state(false);
+        paused.name = Some("Paused".into());
+        paused.track_id = Some(42);
+        paused.queue_index = Some(1);
+        paused.queue_length = 3;
+        sink.send(MainEvent::PlayerState(paused.clone())).unwrap();
+        paused.queue_index = Some(0);
+        paused.queue_length = 2;
+        sink.send(MainEvent::PlayerState(paused.clone())).unwrap();
+        let generation = sink.subscribe(counting_channel(count.clone())).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+        assert_eq!(sink.0.lock().unwrap().last_player, Some(paused));
+        sink.unsubscribe(generation);
+        let stopped = crate::empty_player_state(false);
+        sink.send(MainEvent::PlayerState(stopped.clone())).unwrap();
+        sink.subscribe(counting_channel(count.clone())).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 4);
+        assert_eq!(sink.0.lock().unwrap().last_player, Some(stopped));
     }
 
     #[test]

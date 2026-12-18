@@ -133,7 +133,7 @@ export const playbackOriginAction = (origin: PlaybackOrigin) => ({ type: 'playin
 
 export const isCurrentTrack = (
   playing: { trackId: number | null; uri: string | null } | null,
-  track: { id: number; uri: string },
+  track: { id: number | null; uri: string },
 ) => playing?.uri === track.uri
 
 export const facetLabel = (title: string, value: string) =>

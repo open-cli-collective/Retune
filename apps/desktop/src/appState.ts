@@ -1,9 +1,7 @@
 import { createLibraryData, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, type TrackSelection } from './trackSelection.ts'
 import { LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, rememberSelection, restoreSelection, selectionAfterFacet } from './ui.ts'
-import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
-
-const emptyTracks: PlaybackTrack[] = []
+import type { BrowseView, BrowserPanes, ConnectionState, ImportSummary, InfoDialog, LastFmImportState, LastFmState, PlaybackAuthorizationPrompt, PlaybackOrigin, PlayerState, Playing, Selection, Settings, Source, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
 export type State = {
   source: Source
@@ -53,7 +51,7 @@ export type Action =
   | { type: 'select'; facet: keyof Selection; values: string[] }
   | { type: 'query'; query: string }
   | { type: 'scope'; scope: State['scope'] }
-  | { type: 'playerState'; player: PlayerState; queue: readonly PlaybackTrack[]; origin?: PlaybackOrigin }
+  | { type: 'playerState'; player: PlayerState; origin?: PlaybackOrigin }
   | { type: 'hydrateSettings'; settings: Settings }
   | { type: 'settings'; settings: Partial<Settings> }
   | { type: 'browserPanes'; browserPanes: BrowserPanes }
@@ -173,7 +171,7 @@ export function reducer(state: State, action: Action): State {
         ? { ...state, playing: null }
         : {
             ...state,
-            playing: { ...action.player, queue: action.player.external ? emptyTracks : action.queue, origin: action.origin },
+            playing: { ...action.player, origin: action.origin },
           }
     case 'hydrateSettings': {
       const next = reducer(state, { type: 'browserPanes', browserPanes: action.settings.browserPanes })
