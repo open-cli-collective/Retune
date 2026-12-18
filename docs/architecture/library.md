@@ -417,6 +417,13 @@ flight retain their original revision. Search filters the source and facet
 intersection before computing stable sort keys. The query never narrows the
 facet columns.
 
+The optional core `BrowseIndex` groups storage positions by exact genre,
+artist and album. A stable sort on normalized label ranks, disc and track
+number establishes order within every group. The narrowest selection supplies
+group order. The caller owns the source and metadata revision and reads
+current records at those positions. The scan projection remains available
+when the estimated storage exceeds the caller's budget.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized

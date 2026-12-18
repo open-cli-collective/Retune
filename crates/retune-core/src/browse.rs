@@ -2,6 +2,9 @@
 //! track list). One *possible* view of a [`Library`]; alternate layouts are
 //! sibling modules consuming the same records.
 
+mod index;
+pub use index::BrowseIndex;
+
 use crate::model::{Library, SourceId, TrackRecord};
 
 #[cfg(test)]
@@ -198,6 +201,55 @@ mod tests {
             "Show",
         );
         library
+    }
+
+    #[test]
+    fn indexed_intersections_preserve_columns_and_exact_stable_order() {
+        let mut library = library();
+        add(
+            &mut library,
+            SourceId::Music,
+            "6",
+            crate::UNCATEGORIZED,
+            "Alpha",
+            "second",
+        );
+        add(&mut library, SourceId::Music, "7", "Jazz", "alpha", "Able");
+        add(&mut library, SourceId::Music, "8", "Jazz", "Été", "Able");
+        assert!(BrowseIndex::build(&library, SourceId::Music, 1).is_none());
+        for source in [SourceId::Music, SourceId::Podcasts, SourceId::Audiobooks] {
+            let index = BrowseIndex::build(&library, source, usize::MAX).unwrap();
+            let options = |a: &str, b: &str| {
+                [
+                    vec![],
+                    vec![a.to_owned()],
+                    vec!["stale".into()],
+                    vec![b.into(), a.into(), b.into()],
+                ]
+            };
+            for cats in options("Rock", "Jazz") {
+                for arts in options("beta", "alpha") {
+                    for albs in options("Able", "Second") {
+                        let mut sel = Selection::default();
+                        sel.select_cat(cats.clone());
+                        sel.select_art(arts.clone());
+                        sel.select_alb(albs);
+                        for query in ["", "4", "absent"] {
+                            let (columns, positions) =
+                                index.project(&sel, |i| library.tracks()[i].name.contains(query));
+                            assert_eq!(columns, facets(&library, source, &sel));
+                            let actual: Vec<_> =
+                                positions.iter().map(|&i| &library.tracks()[i]).collect();
+                            assert_eq!(
+                                actual,
+                                matching_tracks(&library, source, &sel, |t| t.name.contains(query)),
+                                "{sel:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
