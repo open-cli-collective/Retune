@@ -1,0 +1,592 @@
+//! A checkpoint selects one of two user-state slots. Only the selected slot
+//! is live. The write gate serializes both kinds of commit.
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    path::PathBuf,
+    sync::atomic::Ordering,
+};
+
+use retune_core::{
+    io::{import, SCHEMA_VERSION},
+    model::{AlbumKey, Library, Rating, TrackId, TrackState},
+};
+use serde::{Deserialize, Serialize};
+
+use super::{atomic_write, read_limited, FsOverlayStore, StoreResult, MAX_LIBRARY_BYTES};
+
+const MAX_STATE_BYTES: u64 = 512 * 1024;
+const PREFIX: &[u8] = br#"{"retune_state":"#;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+pub(crate) enum UserEdit {
+    Track(usize, TrackState),
+    Album(AlbumKey, Option<Rating>),
+}
+
+impl UserEdit {
+    pub(crate) fn apply(&self, library: &mut Library) {
+        match self {
+            Self::Album(key, rating) => library.set_album_rating(key.clone(), *rating),
+            Self::Track(position, state) => library
+                .apply_track_state(*position, *state)
+                .expect("edit prepared against the same catalog under the write gate"),
+        }
+    }
+
+    pub(crate) fn candidate(&self, before: &Library) -> Library {
+        let mut next = before.clone();
+        self.apply(&mut next);
+        next
+    }
+}
+
+// Store a sorted array of fixed-length tuples. Every value (including nulls)
+// is required. This compact encoding is private to the desktop state file.
+#[derive(Serialize, Deserialize)]
+struct Row(usize, TrackId, bool, Option<Rating>, u32, Option<u64>);
+
+impl Row {
+    fn new(position: usize, t: TrackState) -> Self {
+        Self(
+            position,
+            t.id,
+            t.enabled,
+            t.rating,
+            t.play_count,
+            t.last_played_at,
+        )
+    }
+
+    fn apply(self, library: &mut Library) -> io::Result<()> {
+        let Self(position, id, enabled, rating, play_count, last_played_at) = self;
+        library
+            .apply_track_state(
+                position,
+                TrackState {
+                    id,
+                    enabled,
+                    rating,
+                    play_count,
+                    last_played_at,
+                },
+            )
+            .map_err(|e| invalid(e.to_string()))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    generation: u64,
+    tracks: Vec<Row>,
+    // A null rating clears an override in the checkpoint.
+    #[serde(default)]
+    albums: Vec<(AlbumKey, Option<Rating>)>,
+}
+
+// Bound the replay work independently of the size of the compacted state.
+const MAX_JOURNAL: usize = 32 * 1024;
+
+#[derive(Serialize, Deserialize)]
+enum Entry {
+    Track(Row),
+    Album(AlbumKey, Option<Rating>),
+}
+
+impl Entry {
+    fn merge(self, state: &mut State) {
+        match self {
+            Self::Album(key, rating) => {
+                if let Some((_, value)) = state.albums.iter_mut().find(|(k, _)| *k == key) {
+                    *value = rating;
+                } else {
+                    state.albums.push((key, rating));
+                }
+            }
+            Self::Track(row) => match state.tracks.binary_search_by_key(&row.0, |r| r.0) {
+                Ok(index) => state.tracks[index] = row,
+                Err(index) => state.tracks.insert(index, row),
+            },
+        }
+    }
+}
+
+// Bind each record to its checkpoint and byte offset. A newline commits the
+// frame. JSON escapes embedded newlines, including those in album names.
+fn checksum(generation: u64, offset: usize, data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(&generation.to_le_bytes());
+    crc.update(&(offset as u64).to_le_bytes());
+    crc.update(data);
+    crc.sum()
+}
+
+struct Journal {
+    state: State,
+    size: usize,
+    journal_size: usize,
+    incomplete: bool,
+}
+
+impl Journal {
+    fn decode(bytes: &[u8], generation: u64) -> StoreResult<Self> {
+        let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+        let base = lines.next().unwrap_or_default();
+        let mut state: State = serde_json::from_slice(base)?;
+        if state.generation != generation {
+            return Err(invalid("User state belongs to a different catalog").into());
+        }
+        if state.tracks.windows(2).any(|rows| rows[0].0 >= rows[1].0) {
+            return Err(invalid("Duplicate or unordered track state").into());
+        }
+        let mut albums = std::collections::BTreeSet::new();
+        if state.albums.iter().any(|(key, _)| !albums.insert(key)) {
+            return Err(invalid("Duplicate album state").into());
+        }
+        let journal_size = bytes.len() - base.len();
+        if journal_size > MAX_JOURNAL {
+            return Err(invalid("User-state journal exceeds its limit").into());
+        }
+        let mut offset = base.len();
+        for line in lines {
+            let Some(frame) = line.strip_suffix(b"\n") else {
+                // A short final write never replaces the prior committed value.
+                break;
+            };
+            let Some((tag, payload)) = frame.split_at_checked(8) else {
+                return Err(invalid("Truncated user-state record").into());
+            };
+            let expected = format!("{:08x}", checksum(generation, offset, payload));
+            if tag != expected.as_bytes() {
+                return Err(invalid("Invalid user-state record checksum").into());
+            }
+            serde_json::from_slice::<Entry>(payload)?.merge(&mut state);
+            offset += line.len();
+        }
+        Ok(Self {
+            state,
+            size: bytes.len(),
+            journal_size,
+            incomplete: offset != bytes.len() || !base.ends_with(b"\n"),
+        })
+    }
+}
+
+fn encode_base(state: &State) -> StoreResult<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(state)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+// The generation is always the first field, so writes only read a fixed
+// prefix. Full loads also validate it against the decoded JSON envelope.
+fn header(bytes: &[u8]) -> io::Result<Option<u64>> {
+    let Some(rest) = bytes.strip_prefix(PREFIX) else {
+        return Ok(None);
+    };
+    let end = rest
+        .iter()
+        .position(|b| *b == b',')
+        .ok_or_else(|| invalid("Incomplete catalog header"))?;
+    Ok(Some(
+        serde_json::from_slice(&rest[..end]).map_err(|_| invalid("Invalid catalog generation"))?,
+    ))
+}
+
+impl FsOverlayStore {
+    // A failed rename barrier can leave a visible replacement. Reconciliation
+    // may publish it, but the next append must first make its name durable.
+    // The write gate serializes replacements and appends across store clones.
+    fn replace_active(&self, path: &std::path::Path, bytes: &[u8]) -> StoreResult<()> {
+        self.directory_synced.store(false, Ordering::Relaxed);
+        atomic_write(path, bytes, None)?;
+        self.directory_synced.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn slot(&self, generation: u64) -> PathBuf {
+        self.path
+            .with_file_name(format!("library-state-{}.json", generation % 2))
+    }
+
+    fn generation(&self) -> io::Result<Option<u64>> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::with_capacity(64);
+        file.take(64).read_to_end(&mut bytes)?;
+        header(&bytes)
+    }
+
+    fn journal(&self, generation: u64) -> StoreResult<Journal> {
+        let bytes = read_limited(&self.slot(generation), MAX_STATE_BYTES)?;
+        Journal::decode(&bytes, generation)
+    }
+
+    fn state(&self, generation: u64) -> StoreResult<State> {
+        Ok(self.journal(generation)?.state)
+    }
+
+    pub(super) fn load_catalog(&self, bytes: &[u8]) -> StoreResult<Library> {
+        #[derive(Deserialize)]
+        struct Catalog {
+            retune_state: Option<u64>,
+            version: u32,
+            library: Library,
+        }
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Ok(import(bytes)?);
+        }
+        let generation = header(bytes)?;
+        let Ok(Catalog {
+            retune_state,
+            version: 1..=SCHEMA_VERSION,
+            mut library,
+        }) = serde_json::from_slice(bytes)
+        else {
+            if generation.is_some() {
+                return Err(invalid("Invalid or unsupported library checkpoint").into());
+            }
+            return Ok(import(bytes)?);
+        };
+        if generation != retune_state {
+            return Err(invalid("Unexpected catalog header").into());
+        }
+        if let Some(generation) = generation {
+            let edits = self.state(generation)?;
+            for (key, rating) in edits.albums {
+                library.set_album_rating(key, rating);
+            }
+            for row in edits.tracks {
+                row.apply(&mut library)?;
+            }
+        }
+        Ok(library)
+    }
+
+    pub(super) fn checkpoint(&self, library: &Library) -> StoreResult<()> {
+        #[derive(Serialize)]
+        struct Catalog<'a> {
+            retune_state: u64,
+            version: u32,
+            library: &'a Library,
+        }
+        let previous = self.generation()?;
+        let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
+        let empty = encode_base(&State {
+            generation,
+            tracks: Vec::new(),
+            albums: Vec::new(),
+        })?;
+        let slot = self.slot(generation);
+        // Sync the inactive slot while serializing the checkpoint. Joining
+        // before the catalog write preserves the durable commit order.
+        let bytes = std::thread::scope(|scope| -> StoreResult<_> {
+            let write = std::thread::Builder::new()
+                .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
+            let result = serde_json::to_vec(&Catalog {
+                retune_state: generation,
+                version: SCHEMA_VERSION,
+                library,
+            });
+            write
+                .join()
+                .map_err(|_| io::Error::other("User state writer panicked"))??;
+            Ok(result?)
+        })?;
+        if bytes.len() as u64 > MAX_LIBRARY_BYTES {
+            return Err(invalid("Library exceeds checkpoint size limit").into());
+        }
+        self.replace_active(&self.path, &bytes)?;
+        if let Some(old) = previous {
+            let _ = std::fs::remove_file(self.slot(old));
+        }
+        Ok(())
+    }
+
+    pub(super) fn persist_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
+        let Some(generation) = self.generation()? else {
+            return self.checkpoint(&edit.candidate(before));
+        };
+        let mut journal = self.journal(generation)?;
+        let entry = match edit {
+            UserEdit::Track(position, track) => Entry::Track(Row::new(*position, *track)),
+            UserEdit::Album(key, rating) => Entry::Album(key.clone(), *rating),
+        };
+        let payload = serde_json::to_vec(&entry)?;
+        let size = payload.len() + 9;
+        let path = self.slot(generation);
+        // Legacy bases lack a newline. Repair torn tails and compact full
+        // journals by switching atomically, never truncating the live file.
+        if journal.incomplete
+            || journal.journal_size + size > MAX_JOURNAL
+            || (journal.size + size) as u64 > MAX_STATE_BYTES
+        {
+            entry.merge(&mut journal.state);
+            let bytes = encode_base(&journal.state)?;
+            if bytes.len() as u64 > MAX_STATE_BYTES {
+                return self.checkpoint(&edit.candidate(before));
+            }
+            return self.replace_active(&path, &bytes);
+        }
+        let mut frame =
+            format!("{:08x}", checksum(generation, journal.size, &payload)).into_bytes();
+        frame.extend_from_slice(&payload);
+        frame.push(b'\n');
+        // Also guard the first append after restart in case the previous
+        // process exited between a rename and the directory barrier.
+        if !self.directory_synced.load(Ordering::Relaxed) {
+            #[cfg(test)]
+            crate::persistence::check_append_failure(
+                &path,
+                crate::persistence::FailureStage::ParentSync,
+            )?;
+            crate::persistence::sync_parent(&path)?;
+            self.directory_synced.store(true, Ordering::Relaxed);
+        }
+        let mut file = OpenOptions::new().append(true).open(&path)?;
+        #[cfg(test)]
+        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Write)?;
+        file.write_all(&frame)?;
+        #[cfg(test)]
+        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Sync)?;
+        file.sync_all()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        fixture,
+        library_state::LibraryState,
+        persistence::{fail_next_atomic_write, FailureStage},
+        store::OverlayStore,
+    };
+    use retune_core::io::export_json;
+    use std::fs;
+
+    #[test]
+    fn every_torn_tail_recovers_the_committed_prefix_and_allows_another_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        let id = library.tracks()[0].id;
+        store.save(&library).unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        owner.record_play(&uri, 7).unwrap();
+        let committed = fs::read(&slot).unwrap();
+        let before = owner.snapshot();
+        owner.record_play(&uri, 9).unwrap();
+        let mut full = fs::read(&slot).unwrap();
+        assert!(full.starts_with(&committed));
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        for cut in committed.len()..full.len() {
+            let recovered = Journal::decode(&full[..cut], generation).unwrap();
+            assert_eq!(recovered.state.tracks[0].3, before.tracks()[0].rating);
+            assert_eq!(recovered.state.tracks[0].4, before.tracks()[0].play_count);
+        }
+        fs::write(&slot, &full[..full.len() - 3]).unwrap();
+        let reopened = store.load().unwrap().unwrap();
+        assert_eq!(reopened, before);
+        let owner = LibraryState::new(reopened, store.clone());
+        owner.click_track_star(id, Rating::new(4).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        full[committed.len()] ^= 1;
+        fs::write(&slot, full).unwrap();
+        assert!(store.load().is_err());
+        assert!(owner.record_play(&uri, 12).is_err());
+    }
+
+    #[test]
+    fn legacy_state_and_journal_rollover_use_atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let mut key = AlbumKey::of(&library.tracks()[0]);
+        key.alb = "é\n".repeat(MAX_JOURNAL / 6);
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        let mut legacy = store.state(generation).unwrap();
+        legacy.albums.push((key.clone(), Rating::new(1)));
+        fs::write(&slot, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let owner = LibraryState::new(store.load().unwrap().unwrap(), store.clone());
+        assert_eq!(owner.read_snapshot().album_rating(&key), Rating::new(1));
+        owner.set_album_rating(key.clone(), Rating::new(2)).unwrap();
+        owner.set_album_rating(key.clone(), Rating::new(3)).unwrap();
+        assert!(store.journal(generation).unwrap().journal_size > 0);
+        fail_next_atomic_write(&slot, FailureStage::Rename);
+        assert!(owner.set_album_rating(key.clone(), None).is_err());
+        assert_eq!(
+            store.load().unwrap().unwrap().album_rating(&key),
+            Rating::new(3)
+        );
+        owner.set_album_rating(key, None).unwrap();
+        assert_eq!(store.journal(generation).unwrap().journal_size, 0);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn out_of_order_edits_are_sorted_and_duplicates_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        for i in [2, 0, 1, 2] {
+            let uri = owner.read_snapshot().tracks()[i].uri.clone();
+            owner.record_play(&uri, 5).unwrap();
+        }
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        let mut state = store.state(generation).unwrap();
+        assert_eq!(state.tracks.len(), 3);
+        state.tracks[1].0 = 0;
+        fs::write(store.slot(generation), serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(store.load().is_err());
+    }
+
+    #[test]
+    fn edits_larger_than_the_limit_roll_into_a_complete_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let mut key = AlbumKey::of(&library.tracks()[0]);
+        key.alb = "a".repeat(MAX_STATE_BYTES as usize);
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        owner.set_album_rating(key, Rating::new(4)).unwrap();
+        assert_ne!(store.generation().unwrap(), generation);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn reject_conflicting_album_overrides_before_replay() {
+        let key = AlbumKey::of(&fixture::library().tracks()[0]);
+        let bytes = encode_base(&State {
+            generation: 42,
+            tracks: vec![],
+            albums: vec![(key.clone(), Rating::new(4)), (key, None)],
+        })
+        .unwrap();
+        assert!(Journal::decode(&bytes, 42).is_err());
+    }
+
+    #[test]
+    fn album_clear_masks_checkpoint_and_survives_portable_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = fixture::library();
+        let key = AlbumKey::of(&library.tracks()[0]);
+        library.set_album_rating(key.clone(), Rating::new(3));
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        owner.set_album_rating(key.clone(), Rating::new(5)).unwrap();
+        owner.set_album_rating(key.clone(), None).unwrap();
+        assert_eq!(
+            store.state(generation).unwrap().albums,
+            vec![(key.clone(), None)]
+        );
+        let reloaded = store.load().unwrap().unwrap();
+        assert_eq!(reloaded.album_rating(&key), None);
+        assert_eq!(import(&export_json(&reloaded)).unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn legacy_migration_and_interrupted_checkpoint_preserve_live_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        fs::write(&store.path, export_json(&library)).unwrap();
+        let owner = LibraryState::new(store.load().unwrap().unwrap(), store.clone());
+        assert_eq!(store.generation().unwrap(), None);
+        for at in [7, 3] {
+            let old = owner.read_snapshot();
+            assert!(owner.record_play(&uri, at).unwrap());
+            assert_eq!(*old, library);
+            library.record_play(&uri, at);
+            assert_eq!(store.load().unwrap().unwrap(), library);
+        }
+        let checkpoint = fs::read(&store.path).unwrap();
+        assert_ne!(import(&checkpoint).unwrap(), library);
+        let inactive = store.slot(store.generation().unwrap().unwrap() ^ 1);
+        fail_next_atomic_write(&inactive, FailureStage::ParentSync);
+        assert!(store.save(&Library::new()).is_err());
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        fail_next_atomic_write(&store.path, FailureStage::Rename);
+        assert!(store.save(&Library::new()).is_err());
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        store.save(&Library::new()).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), Library::new());
+    }
+
+    #[test]
+    fn failed_compaction_barrier_blocks_appends_until_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        store.save(&library).unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let slot = store.slot(store.generation().unwrap().unwrap());
+        // Force compaction by leaving an incomplete tail.
+        OpenOptions::new()
+            .append(true)
+            .open(&slot)
+            .unwrap()
+            .write_all(b"short")
+            .unwrap();
+        crate::persistence::fail_atomic_writes(&slot, FailureStage::ParentSync, 2);
+        assert!(owner.record_play(&uri, 5).is_err());
+        let visible = fs::read(&slot).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        assert!(owner.record_play(&uri, 6).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), visible);
+        owner.record_play(&uri, 7).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn reconcile_sidecar_failures_and_reject_wrong_or_missing_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        store.save(&library).unwrap();
+        let owner = LibraryState::new(library.clone(), store.clone());
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        fail_next_atomic_write(&slot, FailureStage::Write);
+        assert!(owner.record_play(&uri, 5).is_err());
+        assert_eq!(owner.snapshot(), library);
+        fail_next_atomic_write(&slot, FailureStage::Sync);
+        assert!(owner.record_play(&uri, 6).is_err());
+        library.record_play(&uri, 6);
+        assert_eq!(owner.snapshot(), library);
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        let mut state = store.state(generation).unwrap();
+        state.tracks[0].1 = library.tracks()[1].id;
+        fs::write(&slot, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        state.tracks.clear();
+        state.generation ^= 2;
+        fs::write(&slot, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        fs::remove_file(slot).unwrap();
+        assert!(store.load().is_err());
+    }
+}

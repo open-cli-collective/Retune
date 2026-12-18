@@ -2835,16 +2835,13 @@ describe('type-ahead behavior', () => {
     }
     const view = await render(<StrictMode><SearchHarness /></StrictMode>)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
-    if (surface === 'main') {
-      await typeInput(input, prefix[0])
-      await act(async () => { vi.advanceTimersByTime(50) })
-      await typeInput(input, prefix.slice(0, -1))
-      await act(async () => { vi.advanceTimersByTime(50) })
-    }
     await typeInput(input, prefix)
-    await act(async () => { vi.advanceTimersByTime(10) })
-    expect(commits).toEqual([])
-    await act(async () => { vi.advanceTimersByTime(surface === 'main' ? 70 : 10) })
+    if (surface === 'main') await act(async () => { vi.advanceTimersByTime(0) })
+    if (surface === 'importer') {
+      await act(async () => { vi.advanceTimersByTime(10) })
+      expect(commits).toEqual([])
+      await act(async () => { vi.advanceTimersByTime(10) })
+    }
     expect(commits).toEqual([prefix])
     const newer = `${prefix}x`
     await typeInput(input, newer)
@@ -2852,11 +2849,11 @@ describe('type-ahead behavior', () => {
     await act(async () => acknowledge(prefix))
     expect(input.value).toBe(newer)
     expect(input.selectionStart).toBe(2)
-    await act(async () => { vi.advanceTimersByTime(20) })
+    await act(async () => { vi.advanceTimersByTime(surface === 'main' ? 12 : 20) })
     expect(commits).toEqual([prefix, newer])
   })
 
-  it.each(['library', 'spotify'] as const)('only expedites settled library refinements in %s', async scope => {
+  it.each(['library', 'spotify'] as const)('expedites settled library edits and preserves remote timing in %s', async scope => {
     vi.useFakeTimers()
     const commits: string[] = []
     const view = await render(<TransportBar
@@ -2864,15 +2861,29 @@ describe('type-ahead behavior', () => {
       onQuery={value => commits.push(value)} onScope={() => {}} onPlay={() => {}} onPrev={() => {}} onNext={() => {}} onVolume={() => {}} onSeek={() => {}} onOrigin={() => {}} onArtwork={() => {}}
     />)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
-    await typeInput(input, 'eagl')
-    await act(async () => { vi.advanceTimersByTime(1) })
-    const immediate = scope === 'library' ? ['eagl'] : []
+    await typeInput(input, 'z')
+    expect(commits).toEqual([])
+    await act(async () => { vi.advanceTimersByTime(0) })
+    const immediate = scope === 'library' ? ['z'] : []
     expect(commits).toEqual(immediate)
+    await typeInput(input, 'eag')
+    await act(async () => { vi.advanceTimersByTime(5) })
     await typeInput(input, 'eagle')
-    await act(async () => { vi.advanceTimersByTime(79) })
+    await act(async () => { vi.advanceTimersByTime(scope === 'library' ? 11 : 79) })
     expect(commits).toEqual(immediate)
     await act(async () => { vi.advanceTimersByTime(1) })
     expect(commits).toEqual([...immediate, 'eagle'])
+    if (scope === 'library') {
+      // At 16 ms between edits the previous burst must no longer delay typing.
+      await act(async () => { vi.advanceTimersByTime(4) })
+      await typeInput(input, 'eagles')
+      await act(async () => { vi.advanceTimersByTime(0) })
+      expect(commits).toEqual(['z', 'eagle', 'eagles'])
+      await act(async () => { vi.advanceTimersByTime(32) })
+      await typeInput(input, '')
+      await act(async () => { vi.advanceTimersByTime(0) })
+      expect(commits).toEqual(['z', 'eagle', 'eagles', ''])
+    }
   })
 
   it('keeps offscreen artist prefix matches, Tab neighbours and range selection in the full order', async () => {

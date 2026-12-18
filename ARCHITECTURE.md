@@ -101,7 +101,9 @@ policy live in [Last.fm import matching](docs/architecture/lastfm-import-matchin
 - Spotify Web API traffic uses one shared client/request gate and typed
   cooldowns. OAuth token requests use the same low-level transport outside that
   gate.
-- Files containing application state use atomic replacement.
+- Application snapshots use atomic replacement. The [listening journal](docs/architecture/persistence.md#recovery-and-portability)
+  commits individual edits as checksummed records in an existing slot and
+  uses atomic replacement for compaction.
 - Incremental Last.fm application is journaled before the atomic library write;
   local play changes cannot interleave with that authoritative boundary.
 - Local playback must not require Spotify authentication.

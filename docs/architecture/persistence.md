@@ -1,7 +1,7 @@
 # Persistence
 
 The Tauri shell stores Retune state in the platform application-data directory.
-All JSON state writes use one shared primitive that creates a unique,
+Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
 after the replacement. Windows serializes the final replacement and requests
@@ -14,11 +14,16 @@ temporaries are created with mode 0600 on Unix before any bytes are written;
 legacy secret permissions are repaired through the open descriptor before
 their contents are read.
 
+The [listening journal](#recovery-and-portability) commits one checksummed
+record at a time in an existing state slot. Recovery ignores a short final
+write and rejects a corrupt complete record.
+
 ## Files
 
 | File | Contents |
 | --- | --- |
-| `library.json` | Version 2 core library, overlay, removed records, and merge history |
+| `library.json` | Version 2 checkpoint including removed records and merge history |
+| `library-state-{0,1}.json` | Active generation's absolute user edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |
@@ -445,9 +450,39 @@ in-memory state.
 
 ## Recovery and portability
 
-A corrupt library file is quarantined with a timestamped `.corrupt-*` suffix;
-Retune starts with an empty library and reports the problem rather than
-overwriting the evidence.
+The desktop store reads standalone v1/v2 libraries and migrates on the first
+write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
+Its low bit selects a state file. Under the library write gate, a structural
+save syncs an empty state in the inactive slot while serializing the catalog.
+It waits for the sync before atomically replacing the checkpoint. Cleanup
+of the obsolete slot is best effort. Only the referenced
+generation is live, even after an interrupted replacement.
+
+Live plays, star clicks, album ratings, and enabled toggles append to the
+selected slot under the write gate. The first line is a compact JSON snapshot.
+Each subsequent line contains an eight-digit CRC32 of the generation, byte
+offset (both little-endian u64), and JSON payload, followed by that payload
+and a newline. Only complete lines replay. A malformed complete record fails
+closed. The writer calls `sync_all` before publication. The already durable
+directory entry stays in place. If writing or syncing fails, the owner reloads
+and reconciles the actual state just as for a failed replacement.
+
+The next edit atomically rewrites the compacted state when the last line
+is incomplete, a legacy snapshot lacks a final newline, or appending would
+exceed the 32 KiB journal or 512 KiB slot limit. Compaction preserves the
+previous file until replacement and never truncates a live slot in place.
+Each album edit uses the full album key and a nullable
+rating so clearing a checkpoint rating survives restart. Track rows are
+strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
+and last-played timestamp. All six fields are required. Absolute values make
+replay idempotent. Above 512 KiB the store folds those values into a new
+checkpoint. Archive edits, Get Info, restore, and sync continue to operate
+on complete logical libraries. Missing, invalid,
+or mismatched active state stops loading. Invalid legacy libraries retain the
+timestamped quarantine and recovery notice.
+
+Use Backup/Export before downgrading or transferring a library. Older releases
+read only the checkpoint and cannot see subsequent state-file edits.
 
 Backup/export produces JSON or gzip containing the core library plus portable
 settings, playlist cache, and optional `lastfmMappings`. Restore validates and

@@ -1022,13 +1022,11 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
         const next = event.target.value
         setQueryDraft(next)
         window.clearTimeout(queryTimer.current)
-        // Coalesce rapid edits and broad first-letter searches before crossing IPC.
         const now = performance.now()
-        const rapidEdit = now - lastQueryEdit.current < 80
+        const rapidEdit = now - lastQueryEdit.current < 16
         lastQueryEdit.current = now
-        const coalesce = scope === 'spotify' || next.trim().length === 1 || rapidEdit
-        const refining = query.trim().length > 0 && next.startsWith(query) && next.length > query.length
-        const delay = coalesce ? 80 : refining ? 0 : 20
+        // Yield the input event before projecting results, even with a warm index.
+        const delay = scope === 'spotify' ? 80 : rapidEdit ? 12 : 0
         queryTimer.current = window.setTimeout(() => onQuery(next), delay)
       }} onBlur={() => commitQuery(queryDraft)} placeholder={`⌕ Search ${scope === 'library' ? 'Library' : 'Spotify'}`} />
       <div className="search-scope">

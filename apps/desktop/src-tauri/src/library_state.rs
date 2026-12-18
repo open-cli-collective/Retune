@@ -3,11 +3,11 @@ use std::{
     sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
 };
 
-use retune_core::model::{AlbumKey, Library, Rating};
+use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
 
 use crate::{
     restore_latch::RestoreMutationState,
-    store::{FsOverlayStore, OverlayStore},
+    store::{FsOverlayStore, OverlayStore, UserEdit},
 };
 
 // These updates never change search inputs, source membership or storage order.
@@ -63,6 +63,10 @@ impl PublishedLibrary {
 
     fn publish_change(&mut self, library: Library, change: RowChange) {
         self.snapshot = Arc::new(library);
+        self.note_change(change);
+    }
+
+    fn note_change(&mut self, change: RowChange) {
         self.stats += 1;
         self.changes.push_back(change);
         // An oversized edit drops even its own entry. Only readers that
@@ -230,6 +234,38 @@ impl LibraryState {
         self.owner().mutate(mutation)
     }
 
+    pub(crate) fn click_track_star(&self, id: TrackId, rating: Rating) -> Result<(), String> {
+        self.edit_track(id, |track| track.click_star(rating))
+    }
+
+    pub(crate) fn set_track_enabled(&self, id: TrackId, enabled: bool) -> Result<(), String> {
+        self.edit_track(id, |track| track.enabled = enabled)
+    }
+
+    fn edit_track(&self, id: TrackId, update: impl FnOnce(&mut TrackState)) -> Result<(), String> {
+        let _transaction = wait_for_transaction(&self.transaction)?;
+        let _gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        let before = self.read_snapshot();
+        let position = before
+            .track_position(id)
+            .ok_or_else(|| UnknownTrack(id).to_string())?;
+        let original = TrackState::from(&before.tracks()[position]);
+        let mut track = original;
+        update(&mut track);
+        if original == track {
+            return Ok(());
+        }
+        save_edit(
+            self.store.as_ref(),
+            &self.current,
+            &self.restore_mutations,
+            before,
+            UserEdit::Track(position, track),
+            RowChange::Overlay(Arc::from([position])),
+        )
+    }
+
     // Get Info can submit unchanged text alongside a new rating. Inspect
     // the actual saved differences before deciding whether positions are safe.
     pub(crate) fn edit_tracks(
@@ -262,28 +298,31 @@ impl LibraryState {
         key: AlbumKey,
         rating: Option<Rating>,
     ) -> Result<(), String> {
-        self.owner().mutate_with_change(
-            |library| {
-                library.set_album_rating(key.clone(), rating);
-                Ok(())
-            },
-            |_, saved| {
-                // Explicit overrides mask the album. Even if every row has
-                // one, the global edit count and selected album can change.
-                let positions = saved
-                    .tracks()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        t.source == key.source
-                            && t.art == key.art
-                            && t.alb == key.alb
-                            && t.rating.is_none()
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                Some(RowChange::Overlay(positions))
-            },
+        let _transaction = wait_for_transaction(&self.transaction)?;
+        let _gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        let before = self.read_snapshot();
+        if before.album_rating(&key) == rating {
+            return Ok(());
+        }
+        // Only inherited rows need redraws. The selected album and global
+        // edit count still change when every row has an explicit override.
+        let positions = before
+            .tracks()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.source == key.source && t.art == key.art && t.alb == key.alb && t.rating.is_none()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        save_edit(
+            self.store.as_ref(),
+            &self.current,
+            &self.restore_mutations,
+            before,
+            UserEdit::Album(key, rating),
+            RowChange::Overlay(positions),
         )
     }
 
@@ -535,6 +574,48 @@ fn save_and_publish(
     restore_mutations: &RestoreMutationState,
     publish: impl FnOnce(&mut PublishedLibrary, Library),
 ) -> Result<(), String> {
+    commit(
+        store,
+        current,
+        restore_mutations,
+        || store.save(&next),
+        || next.clone(),
+    )?;
+    publish(&mut current.lock().expect("library mutex poisoned"), next);
+    Ok(())
+}
+
+// Caller owns the write gate. The old snapshot remains readable during I/O.
+// With an outstanding reader the core detaches only the affected track page.
+fn save_edit(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    restore_mutations: &RestoreMutationState,
+    before: Arc<Library>,
+    edit: UserEdit,
+    change: RowChange,
+) -> Result<(), String> {
+    commit(
+        store,
+        current,
+        restore_mutations,
+        || store.save_edit(&before, &edit),
+        || edit.candidate(&before),
+    )?;
+    drop(before);
+    let mut published = current.lock().expect("library mutex poisoned");
+    edit.apply(Arc::make_mut(&mut published.snapshot));
+    published.note_change(change);
+    Ok(())
+}
+
+fn commit(
+    store: &impl OverlayStore,
+    current: &Mutex<PublishedLibrary>,
+    restore_mutations: &RestoreMutationState,
+    save: impl FnOnce() -> crate::store::StoreResult<()>,
+    candidate: impl FnOnce() -> Library,
+) -> Result<(), String> {
     let existed_before = match store.exists() {
         Ok(existed) => existed,
         Err(error) => {
@@ -542,16 +623,13 @@ fn save_and_publish(
             return Err(error.to_string());
         }
     };
-    match store.save(&next) {
-        Ok(()) => {
-            publish(&mut current.lock().expect("library mutex poisoned"), next);
-            Ok(())
-        }
+    match save() {
+        Ok(()) => Ok(()),
         Err(error) => {
             let message = error.to_string();
             let before = published_library(current);
             match store.load() {
-                Ok(Some(actual)) if actual == next => {
+                Ok(Some(actual)) if actual == candidate() => {
                     current
                         .lock()
                         .expect("library mutex poisoned")
@@ -580,18 +658,33 @@ pub(crate) fn record_play_with(
     let _transaction_state = wait_for_transaction(transaction)?;
     let _write_gate = write_gate.lock().expect("library write gate poisoned");
     restore_mutations.ensure_allowed()?;
-    let mut next = published_library(library).as_ref().clone();
-    if !next.record_play(uri, played_at) {
-        return Ok(false);
-    }
-    let canonical = next.canonical_uri(uri);
-    let position = next
+    let before = published_library(library);
+    let canonical = before.canonical_uri(uri);
+    if let Some(position) = before
         .tracks()
         .iter()
-        .position(|track| track.uri == canonical);
-    save_and_publish(store, library, next, restore_mutations, |current, saved| {
-        current.publish_change(saved, RowChange::Play(position));
-    })?;
+        .position(|track| track.uri == canonical)
+    {
+        let mut track = TrackState::from(&before.tracks()[position]);
+        track.record_play(played_at);
+        save_edit(
+            store,
+            library,
+            restore_mutations,
+            before,
+            UserEdit::Track(position, track),
+            RowChange::Play(Some(position)),
+        )?;
+    } else {
+        // Removed recordings are archived in the checkpoint.
+        let mut next = before.as_ref().clone();
+        if !next.record_play(uri, played_at) {
+            return Ok(false);
+        }
+        save_and_publish(store, library, next, restore_mutations, |current, saved| {
+            current.publish_change(saved, RowChange::Play(None));
+        })?;
+    }
     Ok(true)
 }
 
@@ -605,6 +698,34 @@ mod tests {
     use retune_core::model::NewTrack;
 
     use super::*;
+
+    #[test]
+    fn single_track_edits_coalesce_without_rewriting_the_catalog() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        let mut library = crate::fixture::library();
+        let id = library.tracks()[0].id;
+        let uri = library.tracks()[0].uri.clone();
+        let rating = Rating::new(4).unwrap();
+        store.save(&library).unwrap();
+        let path = directory.path().join("library.json");
+        let checkpoint = std::fs::read(&path).unwrap();
+        let owner = LibraryState::new(library.clone(), store.clone());
+        owner.set_track_enabled(id, false).unwrap();
+        owner.click_track_star(id, rating).unwrap();
+        owner.record_play(&uri, 5).unwrap();
+        owner.click_track_star(id, rating).unwrap();
+        library.set_track_enabled(id, false).unwrap();
+        library.click_track_star(id, rating).unwrap();
+        library.record_play(&uri, 5);
+        library.click_track_star(id, rating).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        assert_eq!(owner.snapshot(), library);
+        assert_eq!(std::fs::read(path).unwrap(), checkpoint);
+        owner.set_track_enabled(id, false).unwrap();
+        assert!(owner.set_track_enabled(TrackId(u64::MAX), true).is_err());
+        assert_eq!(owner.browse_snapshot(Some(0)).stats, 4);
+    }
 
     #[test]
     fn playback_window_rolls_without_expiring_current_readers() {

@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 #[path = "track_decisions.rs"]
 mod decisions;
+#[path = "tracks.rs"]
+mod tracks;
 use decisions::TrackDecisions;
 pub use decisions::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+pub use tracks::Tracks;
 
 /// Sentinel genre for tracks whose provider metadata carries no genre.
 pub const UNCATEGORIZED: &str = "Uncategorized";
@@ -58,9 +62,22 @@ impl From<Rating> for u8 {
 /// ("category / artist-field / album-field"); what they're *called* is a
 /// per-source UI concern (Music: Genre/Artist/Album, Podcasts:
 /// Category/Podcaster/Show, ...).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRecord {
     pub id: TrackId,
+    /// Whether this track participates in ordinary sequential playback.
+    /// Missing serialized values default on; only exclusions occupy the overlay.
+    pub enabled: bool,
+    pub play_count: u32,
+    pub last_played_at: Option<u64>,
+    /// Per-track rating override. `None` means "inherit from album".
+    pub rating: Option<Rating>,
+    metadata: Arc<TrackMetadata>,
+}
+
+/// Shared across snapshots even when playback state or ratings change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackMetadata {
     /// Provider URI (e.g. `spotify:track:…`). Carries the media kind and is
     /// the dedupe key for merge and all provider-facing operations.
     pub uri: String,
@@ -71,32 +88,111 @@ pub struct TrackRecord {
     pub alb: String,
     pub name: String,
     pub duration: Duration,
-    /// Whether this track participates in ordinary sequential playback.
-    /// Missing serialized values default on; only exclusions occupy the overlay.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_no: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_no: Option<u32>,
-    #[serde(default)]
-    pub play_count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_played_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate_kbps: Option<u32>,
-    /// Per-track rating override. `None` means "inherit from album".
-    pub rating: Option<Rating>,
     /// The provider's original category, recorded the first time `cat`
     /// diverges from it. The "●" override marker shows iff
     /// `orig_cat.is_some() && cat != orig_cat`.
     pub orig_cat: Option<String>,
+}
+
+impl std::ops::Deref for TrackRecord {
+    type Target = TrackMetadata;
+    fn deref(&self) -> &Self::Target {
+        &self.metadata
+    }
+}
+
+impl std::ops::DerefMut for TrackRecord {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.metadata)
+    }
+}
+
+// Keep the original flat field order, defaults, and single-pass decoding.
+// A getter tells Serde's remote derive to construct via From<TrackWire>,
+// since the metadata fields are reached through Deref.
+impl TrackRecord {
+    fn wire_id(&self) -> TrackId {
+        self.id
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TrackRecord")]
+struct TrackWire {
+    #[serde(getter = "TrackRecord::wire_id")]
+    id: TrackId,
+    uri: String,
+    source: SourceId,
+    cat: String,
+    art: String,
+    alb: String,
+    name: String,
+    duration: Duration,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    track_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disc_no: Option<u32>,
+    #[serde(default)]
+    play_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_played_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bitrate_kbps: Option<u32>,
+    rating: Option<Rating>,
+    orig_cat: Option<String>,
+}
+
+impl From<TrackWire> for TrackRecord {
+    fn from(row: TrackWire) -> Self {
+        Self {
+            id: row.id,
+            enabled: row.enabled,
+            play_count: row.play_count,
+            last_played_at: row.last_played_at,
+            rating: row.rating,
+            metadata: Arc::new(TrackMetadata {
+                uri: row.uri,
+                source: row.source,
+                cat: row.cat,
+                art: row.art,
+                alb: row.alb,
+                name: row.name,
+                duration: row.duration,
+                track_no: row.track_no,
+                disc_no: row.disc_no,
+                added_at: row.added_at,
+                release_date: row.release_date,
+                kind: row.kind,
+                bitrate_kbps: row.bitrate_kbps,
+                orig_cat: row.orig_cat,
+            }),
+        }
+    }
+}
+
+impl Serialize for TrackRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TrackWire::serialize(self, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for TrackRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        TrackWire::deserialize(deserializer)
+    }
 }
 
 /// Album identity is deliberately the (source, artist-text, album-text)
@@ -123,12 +219,15 @@ impl AlbumKey {
 /// The user's overlay library: all track records plus album-level ratings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Library {
-    tracks: Vec<TrackRecord>,
+    tracks: Tracks,
     #[serde(serialize_with = "album_rating_serde::serialize")]
-    album_ratings: BTreeMap<AlbumKey, Rating>,
+    album_ratings: Arc<BTreeMap<AlbumKey, Rating>>,
     next_id: u64,
-    #[serde(skip_serializing_if = "TrackDecisions::is_empty")]
-    decisions: TrackDecisions,
+    #[serde(
+        skip_serializing_if = "TrackDecisions::is_empty",
+        serialize_with = "TrackDecisions::serialize"
+    )]
+    decisions: Arc<TrackDecisions>,
 }
 
 #[derive(Deserialize)]
@@ -236,10 +335,10 @@ impl<'de> Deserialize<'de> for Library {
             }
         }
         Ok(Self {
-            tracks,
-            album_ratings: ratings,
+            tracks: tracks.into_iter().collect(),
+            album_ratings: Arc::new(ratings),
             next_id,
-            decisions,
+            decisions: Arc::new(decisions),
         })
     }
 }
@@ -262,28 +361,95 @@ mod album_rating_serde {
     }
 }
 
+/// Absolute, replay-safe values for fields changed by ordinary listening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackState {
+    pub id: TrackId,
+    pub enabled: bool,
+    pub rating: Option<Rating>,
+    pub play_count: u32,
+    pub last_played_at: Option<u64>,
+}
+
+impl TrackState {
+    pub fn click_star(&mut self, stars: Rating) {
+        self.rating = (self.rating != Some(stars)).then_some(stars);
+    }
+
+    pub fn record_play(&mut self, played_at: u64) {
+        self.play_count = self.play_count.saturating_add(1);
+        self.last_played_at = Some(
+            self.last_played_at
+                .map_or(played_at, |last| last.max(played_at)),
+        );
+    }
+}
+
+impl From<&TrackRecord> for TrackState {
+    fn from(t: &TrackRecord) -> Self {
+        Self {
+            id: t.id,
+            enabled: t.enabled,
+            rating: t.rating,
+            play_count: t.play_count,
+            last_played_at: t.last_played_at,
+        }
+    }
+}
+
 impl Library {
+    /// Positions are scoped to a catalog snapshot. Never patch a different ID.
+    pub fn apply_track_state(
+        &mut self,
+        position: usize,
+        state: TrackState,
+    ) -> Result<(), UnknownTrack> {
+        let track = self
+            .tracks
+            .get_mut(position)
+            .filter(|t| t.id == state.id)
+            .ok_or(UnknownTrack(state.id))?;
+        track.enabled = state.enabled;
+        track.rating = state.rating;
+        track.play_count = state.play_count;
+        track.last_played_at = state.last_played_at;
+        Ok(())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn tracks(&self) -> &[TrackRecord] {
+    pub fn tracks(&self) -> &Tracks {
         &self.tracks
     }
 
     pub fn get(&self, id: TrackId) -> Option<&TrackRecord> {
-        self.tracks.iter().find(|track| track.id == id).or_else(|| {
-            let original = self.known_tracks().find(|track| track.id == id)?;
-            self.get_by_uri(&original.uri)
-        })
+        self.track_position(id)
+            .map(|position| &self.tracks[position])
+    }
+
+    /// Freshly allocated IDs often coincide with storage positions. Verify
+    /// the hint before falling back to sparse IDs and merged identities.
+    pub fn track_position(&self, id: TrackId) -> Option<usize> {
+        if let Ok(i) = usize::try_from(id.0)
+            && self.tracks.get(i).is_some_and(|track| track.id == id)
+        {
+            return Some(i);
+        }
+        self.tracks
+            .iter()
+            .position(|track| track.id == id)
+            .or_else(|| {
+                let original = self.known_tracks().find(|track| track.id == id)?;
+                let uri = self.canonical_uri(&original.uri);
+                self.tracks.iter().position(|track| track.uri == uri)
+            })
     }
 
     fn track_mut(&mut self, id: TrackId) -> Result<&mut TrackRecord, UnknownTrack> {
-        let id = self.get(id).map(|track| track.id).unwrap_or(id);
-        self.tracks
-            .iter_mut()
-            .find(|track| track.id == id)
-            .ok_or(UnknownTrack(id))
+        let position = self.track_position(id).ok_or(UnknownTrack(id))?;
+        Ok(&mut self.tracks[position])
     }
 
     /// Adds a record for `uri` if absent, assigning a fresh [`TrackId`].
@@ -320,27 +486,30 @@ impl Library {
 
     fn push(&mut self, incoming: NewTrack) -> TrackId {
         let id = self.fresh_id();
-        self.tracks.push(TrackRecord {
-            id,
-            uri: incoming.uri,
-            source: incoming.source,
-            cat: incoming.cat,
-            art: incoming.art,
-            alb: incoming.alb,
-            name: incoming.name,
-            duration: incoming.duration,
-            enabled: true,
-            track_no: incoming.track_no,
-            disc_no: incoming.disc_no,
-            play_count: 0,
-            last_played_at: None,
-            added_at: incoming.added_at,
-            release_date: incoming.release_date,
-            kind: incoming.kind,
-            bitrate_kbps: incoming.bitrate_kbps,
-            rating: None,
-            orig_cat: None,
-        });
+        self.tracks.push(
+            TrackWire {
+                id,
+                uri: incoming.uri,
+                source: incoming.source,
+                cat: incoming.cat,
+                art: incoming.art,
+                alb: incoming.alb,
+                name: incoming.name,
+                duration: incoming.duration,
+                enabled: true,
+                track_no: incoming.track_no,
+                disc_no: incoming.disc_no,
+                play_count: 0,
+                last_played_at: None,
+                added_at: incoming.added_at,
+                release_date: incoming.release_date,
+                kind: incoming.kind,
+                bitrate_kbps: incoming.bitrate_kbps,
+                rating: None,
+                orig_cat: None,
+            }
+            .into(),
+        );
         id
     }
 
@@ -462,7 +631,9 @@ impl Library {
     /// clears it (reverts to inherited).
     pub fn click_track_star(&mut self, id: TrackId, stars: Rating) -> Result<(), UnknownTrack> {
         let track = self.track_mut(id)?;
-        track.rating = (track.rating != Some(stars)).then_some(stars);
+        let mut state = TrackState::from(&*track);
+        state.click_star(stars);
+        track.rating = state.rating;
         Ok(())
     }
 
@@ -484,8 +655,28 @@ impl Library {
         Ok(())
     }
 
+    fn history_track_mut(&mut self, uri: &str) -> Option<&mut TrackRecord> {
+        let uri = self.canonical_uri(uri).to_owned();
+        if let Some(i) = self.tracks.iter().position(|track| track.uri == uri) {
+            return self.tracks.get_mut(i);
+        }
+        let i = self
+            .decisions
+            .removed
+            .iter()
+            .position(|track| track.uri == uri)?;
+        Arc::make_mut(&mut self.decisions).removed.get_mut(i)
+    }
+
     pub fn record_play(&mut self, uri: &str, played_at: u64) -> bool {
-        self.merge_history_additive(uri, 1, None, Some(played_at))
+        let Some(track) = self.history_track_mut(uri) else {
+            return false;
+        };
+        let mut state = TrackState::from(&*track);
+        state.record_play(played_at);
+        track.play_count = state.play_count;
+        track.last_played_at = state.last_played_at;
+        true
     }
 
     pub fn merge_history_additive(
@@ -495,13 +686,7 @@ impl Library {
         earliest: Option<u64>,
         latest: Option<u64>,
     ) -> bool {
-        let uri = self.canonical_uri(uri).to_owned();
-        let Some(track) = self
-            .tracks
-            .iter_mut()
-            .chain(&mut self.decisions.removed)
-            .find(|track| track.uri == uri)
-        else {
+        let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
         track.play_count = track
@@ -518,13 +703,7 @@ impl Library {
         earliest: Option<u64>,
         latest: Option<u64>,
     ) -> bool {
-        let uri = self.canonical_uri(uri).to_owned();
-        let Some(track) = self
-            .tracks
-            .iter_mut()
-            .chain(&mut self.decisions.removed)
-            .find(|track| track.uri == uri)
-        else {
+        let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
         if let Some(play_count) = play_count {
@@ -612,10 +791,10 @@ impl Library {
     pub fn set_album_rating(&mut self, key: AlbumKey, rating: Option<Rating>) {
         match rating {
             Some(rating) => {
-                self.album_ratings.insert(key, rating);
+                Arc::make_mut(&mut self.album_ratings).insert(key, rating);
             }
             None => {
-                self.album_ratings.remove(&key);
+                Arc::make_mut(&mut self.album_ratings).remove(&key);
             }
         }
     }
@@ -686,7 +865,7 @@ impl Library {
             .chain(self.decisions.merges.iter().flat_map(|merge| &merge.before))
             .map(AlbumKey::of)
             .collect::<BTreeSet<_>>();
-        self.album_ratings
+        Arc::make_mut(&mut self.album_ratings)
             .retain(|album, _| !albums.contains(album) || retained_albums.contains(album));
         before - self.tracks.len()
     }
@@ -797,6 +976,61 @@ mod tests {
 
     fn rating(stars: u8) -> Rating {
         Rating::new(stars).unwrap()
+    }
+
+    #[test]
+    fn only_a_metadata_edit_detaches_the_catalog_record() {
+        let mut library = Library::new();
+        let id = library.add(track("one", "Rock", "Band", "Album"));
+        let old = library.clone();
+        let original = old.get(id).unwrap();
+        library.click_track_star(id, rating(5)).unwrap();
+        library.set_track_enabled(id, false).unwrap();
+        assert!(library.record_play("one", 10));
+        let changed = library.get(id).unwrap();
+        assert!(Arc::ptr_eq(&original.metadata, &changed.metadata));
+        assert_eq!(original.play_count, 0);
+        assert_eq!(original.rating, None);
+        assert!(original.enabled);
+        library
+            .edit(
+                id,
+                TrackEdit {
+                    name: Some("Renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(original.name, "one");
+        assert_eq!(library.get(id).unwrap().name, "Renamed");
+        assert!(!Arc::ptr_eq(
+            &original.metadata,
+            &library.get(id).unwrap().metadata
+        ));
+        let value = serde_json::to_value(library.get(id).unwrap()).unwrap();
+        assert_eq!(value["name"], "Renamed");
+        assert_eq!(value["rating"], 5);
+        assert_eq!(value["enabled"], false);
+        assert!(value.get("metadata").is_none());
+    }
+
+    #[test]
+    fn live_plays_share_unrelated_decisions_and_album_state() {
+        let mut library = Library::new();
+        let id = library.add(track("one", "Rock", "Band", "Album"));
+        let removed = library.add(track("two", "Rock", "Band", "Album"));
+        let album = AlbumKey::of(library.get(id).unwrap());
+        library.set_album_rating(album.clone(), Some(rating(3)));
+        library.remove_tracks(&[removed]).unwrap();
+        let old = library.clone();
+        assert!(library.record_play("one", 1));
+        assert!(Arc::ptr_eq(&library.decisions, &old.decisions));
+        assert!(Arc::ptr_eq(&library.album_ratings, &old.album_ratings));
+        library.set_album_rating(album.clone(), None);
+        assert_eq!(old.album_rating(&album), Some(rating(3)));
+        assert!(library.record_play("two", 2));
+        assert_eq!(old.removed_tracks()[0].play_count, 0);
+        assert_eq!(library.removed_tracks()[0].play_count, 1);
     }
 
     #[test]

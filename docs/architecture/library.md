@@ -34,6 +34,26 @@ same text merges their Retune album group.
   before mutating, then use one transient ID index for the batch.
 - Restoring replaces the library after validating the imported envelope.
 
+For live plays, star clicks, and enabled toggles the owner prepares a small
+absolute `TrackState` against an immutable snapshot. The write gate spans
+persistence and publication. After commit, the owner drops its read
+reference and applies the state with
+`Arc::make_mut`. Readers holding the old snapshot keep their original values.
+The core exposes live tracks as an indexed, iterable `Tracks` collection.
+Snapshots share 128-record pages. Updating a shared row copies its page and
+keeps untouched pages shared. Each record stores its ID and listening state
+inline and holds a shared `TrackMetadata` reference. Rating, enabled, and play
+updates leave the original metadata allocation intact. Text and technical
+metadata edits detach the affected record on demand. Structural edits may
+repack the collection.
+Album ratings and archived decisions have separate copy-on-write owners.
+A live play shares both, even in libraries with substantial merge history.
+The portable format remains one ordered array of records.
+
+Album edits persist one keyed value and notify only inheriting rows.
+Archived tracks use full replacement. See [persistence](persistence.md) for
+checkpoint and recovery rules.
+
 Overlay edits never mutate source-file tags or Spotify metadata.
 
 Library and playlist views share fixed-height row windowing. The complete
@@ -49,12 +69,22 @@ playback still use the complete ordered values. Text sorting shares a
 locale-aware collator, including the original-label tie-break when ignoring
 a leading "The".
 
-The library search and import queue filter keep their drafts local and apply
-the latest edit after 20 ms of quiet. Library searches wait 80 ms for a single
-character or edits less than 80 ms apart. Browse allows one active
+Library search keeps a local draft and submits settled edits on the next task,
+including single letters, replacements and clears. When edits arrive less
+than 16 ms apart, only the latest pending draft is submitted after 12 ms
+of quiet. Spotify keeps its 80 ms input delay and provider throttling.
+The import queue filter retains its 20 ms delay. Browse allows one active
 request and one replaceable pending request. Spotify search has separate
 timers. The importer reuses normalized text by queue item identity within a
 window. Edits must replace changed items so the search text stays current.
+
+For unfiltered browse queries with reusable rows, the first nonempty search
+builds a lowercase text index in the core. Field separators prevent matches
+across title, artist, album, and category. The desktop keeps one index per
+metadata revision, built outside the revision lock. Plays, star clicks, and
+enabled changes reuse it. A metadata replacement gives new requests a fresh
+slot so late workers cannot install stale text. Literal NUL queries and indexes
+above the 32 MiB retained buffer budget use the field-by-field scan.
 
 ## Track removal and merge decisions
 
