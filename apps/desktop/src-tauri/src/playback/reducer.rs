@@ -365,8 +365,8 @@ impl EventReducer {
                 snapshot
                     .order
                     .iter()
-                    .map(|&index| &snapshot.tracks[index])
-                    .find(|track| track.uri == uri)
+                    .find(|&&index| snapshot.tracks.identity(index).1 == uri)
+                    .map(|&index| snapshot.tracks.at(index))
             })
     }
 
@@ -768,7 +768,11 @@ mod tests {
     #[test]
     fn connect_advance_selects_future_duplicate_occurrence() {
         let mut reducer = reducer();
-        reducer.snapshot_mut().unwrap().tracks.push(track(1));
+        reducer
+            .snapshot_mut()
+            .unwrap()
+            .explicit_mut()
+            .push(track(1));
         reducer.snapshot_mut().unwrap().order.push(2);
         reducer.snapshot_mut().unwrap().index = 1;
 
@@ -995,7 +999,7 @@ mod tests {
     #[test]
     fn file_events_bind_load_play_and_advance() {
         let mut reducer = reducer();
-        reducer.snapshot_mut().unwrap().tracks[0].uri = "file:///tmp/song.mp3".into();
+        reducer.snapshot_mut().unwrap().explicit_mut()[0].uri = "file:///tmp/song.mp3".into();
         bind(&mut reducer, "file:///tmp/song.mp3", true, 41);
 
         assert_eq!(
@@ -1033,7 +1037,7 @@ mod tests {
     #[test]
     fn file_end_reloads_under_repeat_one_and_second_request_is_accepted() {
         let mut reducer = reducer();
-        reducer.snapshot_mut().unwrap().tracks[0].uri = "file:///tmp/song.mp3".into();
+        reducer.snapshot_mut().unwrap().explicit_mut()[0].uri = "file:///tmp/song.mp3".into();
         reducer.set_repeat(RepeatMode::One);
         bind(&mut reducer, "file:///tmp/song.mp3", true, 42);
 

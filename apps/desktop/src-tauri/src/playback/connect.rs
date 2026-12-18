@@ -67,7 +67,7 @@ fn resolve_with_wrap(
         expected
             .order
             .iter()
-            .any(|&index| expected.tracks[index].uri.as_str() == uri)
+            .any(|&index| expected.tracks.identity(index).1 == uri)
     }) {
         return PlaybackDecision::Advance;
     }
@@ -1456,7 +1456,7 @@ mod tests {
         let (snapshot, route_at_end) = connect_snapshot(Snapshot::new(tracks, 0), RepeatMode::All);
         assert_eq!(
             snapshot
-                .tracks
+                .active_tracks()
                 .iter()
                 .map(|track| track.uri.as_str())
                 .collect::<Vec<_>>(),

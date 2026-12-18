@@ -1,7 +1,9 @@
 mod connect;
 mod file;
 mod local;
+mod queue;
 mod reducer;
+pub(crate) use queue::QueueTracks;
 
 use std::{
     path::PathBuf,
@@ -240,27 +242,39 @@ pub(crate) enum ListeningFact {
 
 #[derive(Clone, Debug)]
 pub(super) struct Snapshot {
-    tracks: Vec<SnapshotTrack>,
+    tracks: Arc<QueueTracks>,
     order: Vec<usize>,
     index: usize,
 }
 
 impl Snapshot {
+    #[cfg(test)]
+    fn explicit_mut(&mut self) -> &mut Vec<SnapshotTrack> {
+        let QueueTracks::Explicit(rows) = Arc::get_mut(&mut self.tracks).unwrap() else {
+            unreachable!()
+        };
+        rows
+    }
+
     fn new(tracks: Vec<SnapshotTrack>, index: usize) -> Self {
+        Self::from_queue(tracks.into(), index)
+    }
+
+    fn from_queue(tracks: QueueTracks, index: usize) -> Self {
         Self {
             order: (0..tracks.len()).collect(),
-            tracks,
+            tracks: Arc::new(tracks),
             index,
         }
     }
 
     fn new_with(
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         shuffle: bool,
         permute: impl FnOnce(&mut [usize]),
     ) -> Self {
-        let mut snapshot = Self::new(tracks, index.unwrap_or(0));
+        let mut snapshot = Self::from_queue(tracks.into(), index.unwrap_or(0));
         if shuffle && index.is_none() {
             permute(&mut snapshot.order);
         } else if shuffle {
@@ -274,7 +288,7 @@ impl Snapshot {
     }
 
     fn track_at(&self, index: usize) -> &SnapshotTrack {
-        &self.tracks[self.order[index]]
+        self.tracks.at(self.order[index])
     }
 
     fn len(&self) -> usize {
@@ -284,7 +298,7 @@ impl Snapshot {
     fn active_tracks(&self) -> Vec<SnapshotTrack> {
         self.order
             .iter()
-            .map(|&index| self.tracks[index].clone())
+            .map(|&index| self.tracks.at(index).clone())
             .collect()
     }
 
@@ -294,12 +308,12 @@ impl Snapshot {
         }
         self.order[self.index + 1..]
             .iter()
-            .position(|&index| self.tracks[index].uri == uri)
+            .position(|&index| self.tracks.identity(index).1 == uri)
             .map(|offset| self.index + 1 + offset)
             .or_else(|| {
                 self.order[..self.index]
                     .iter()
-                    .position(|&index| self.tracks[index].uri == uri)
+                    .position(|&index| self.tracks.identity(index).1 == uri)
             })
     }
 
@@ -321,7 +335,7 @@ impl Snapshot {
         let current = self.order[self.index];
         let previous_len = self.order.len();
         self.order
-            .retain(|&index| index == current || self.tracks[index].id != id);
+            .retain(|&index| index == current || self.tracks.identity(index).0 != id);
         self.index = self
             .order
             .iter()
@@ -738,18 +752,18 @@ impl Playback {
     pub(crate) async fn play_for_intent(
         &self,
         client: Option<Arc<LiveClient>>,
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         intent: u64,
     ) -> Result<PlayOutcome, String> {
-        let target_track_id = tracks
-            .get(index.unwrap_or(0))
-            .map(|track| track.id)
-            .unwrap_or(0);
-        let target_track_uri = tracks
-            .get(index.unwrap_or(0))
-            .map(|track| track.uri.clone())
-            .unwrap_or_default();
+        let tracks = tracks.into();
+        let i = index.unwrap_or(0);
+        let (target_track_id, target_track_uri) = if i < tracks.len() {
+            let (id, uri) = tracks.identity(i);
+            (id, uri.to_owned())
+        } else {
+            (0, String::new())
+        };
         match self
             .play_with(client, tracks, index, intent, |suffix| {
                 suffix.shuffle(&mut rand::rng())
@@ -771,12 +785,13 @@ impl Playback {
     async fn play_with(
         &self,
         client: Option<Arc<LiveClient>>,
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         intent: u64,
         permute: impl FnOnce(&mut [usize]),
     ) -> Result<PlayOutcome, PlaybackError> {
-        if tracks.is_empty() || index.unwrap_or(0) >= tracks.len() {
+        let tracks = tracks.into();
+        if index.unwrap_or(0) >= tracks.len() {
             return Err("Choose a track to play".into());
         }
         if !self.is_current_play_intent(intent) {

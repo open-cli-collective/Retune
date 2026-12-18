@@ -39,7 +39,7 @@ pub(crate) fn resolve_library(
     start: Option<usize>,
     library: &Library,
     index: &BrowseIndex,
-) -> Result<(Vec<SnapshotTrack>, usize), String> {
+) -> Result<(Vec<usize>, usize), String> {
     let len = match &order {
         LibraryOrder::Source => index.source_len(),
         LibraryOrder::Positions(rows) => rows.len(),
@@ -52,16 +52,19 @@ pub(crate) fn resolve_library(
             LibraryOrder::Source => i,
             LibraryOrder::Positions(rows) => rows[i],
         };
-        let track = index
+        let position = index
             .storage_position(row)
-            .and_then(|position| library.tracks().get(position))
+            .ok_or("Invalid playback queue position.")?;
+        let track = library
+            .tracks()
+            .get(position)
             .ok_or("Invalid playback queue position.")?;
         validate_uri(&track.uri)?;
         if start == Some(i) {
             resolved = tracks.len();
         }
         if track.enabled || start == Some(i) {
-            tracks.push(from_library(track.id.0, track));
+            tracks.push(position);
         }
     }
     if tracks.is_empty() {
@@ -231,7 +234,7 @@ fn validate_uri(uri: &str) -> Result<(), String> {
     }
 }
 
-fn from_library(id: u64, track: &TrackRecord) -> SnapshotTrack {
+pub(crate) fn from_library(id: u64, track: &TrackRecord) -> SnapshotTrack {
     SnapshotTrack {
         id,
         uri: track.uri.clone(),
@@ -288,7 +291,17 @@ mod tests {
         });
         let index = BrowseIndex::build(&library, SourceId::Music, usize::MAX).unwrap();
         let resolve = |library: &Library, order, start| {
-            resolve_library(order, start, library, &index).unwrap()
+            let (positions, start) = resolve_library(order, start, library, &index).unwrap();
+            (
+                positions
+                    .into_iter()
+                    .map(|i| {
+                        let t = &library.tracks()[i];
+                        from_library(t.id.0, t)
+                    })
+                    .collect::<Vec<_>>(),
+                start,
+            )
         };
         let (tracks, start) = resolve(&library, LibraryOrder::Source, Some(1));
         assert_eq!((tracks[0].id, tracks[1].id, start), (first.0, last, 1));

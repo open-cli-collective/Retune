@@ -108,7 +108,16 @@ pub(super) async fn play_tracks(
                     .get()
                     .and_then(Option::as_ref)
                     .ok_or("Library view unavailable.")?;
-                playback_resources::resolve_library(queue.order, start_index, &view.library, index)
+                let (positions, start) = playback_resources::resolve_library(
+                    queue.order,
+                    start_index,
+                    &view.library,
+                    index,
+                )?;
+                Ok::<_, String>((
+                    crate::playback::QueueTracks::indexed(view.library, positions),
+                    start,
+                ))
             })
             .await
             .map_err(|error| error.to_string())??
@@ -121,7 +130,7 @@ pub(super) async fn play_tracks(
                 .lock()
                 .expect("Spotify catalog mutex poisoned")
                 .clone();
-            resolve_resources(
+            let (tracks, start) = resolve_resources(
                 resources,
                 start_index,
                 library,
@@ -129,7 +138,8 @@ pub(super) async fn play_tracks(
                 catalog,
                 client.as_deref(),
             )
-            .await?
+            .await?;
+            (tracks.into(), start)
         }
         _ => return Err("Expected one playback queue.".into()),
     };

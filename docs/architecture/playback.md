@@ -41,6 +41,11 @@ fail before replacing the queue. The resolver enforces the same size and URI
 limits and rechecks enabled state. Playlists, unmatched rows and unindexed
 libraries still send explicit ID and URI pairs.
 
+Indexed queues pin the immutable library snapshot and store validated storage
+positions. Queue copies share that backing and lazily materialize track metadata
+on demand. Identity scans read the snapshot directly. Shuffle and exclusions
+change only the playback order, leaving the pinned catalog untouched.
+
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
 publish, count, or advance after a newer intent. A built-in runtime prepared
