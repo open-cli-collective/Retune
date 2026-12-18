@@ -537,13 +537,28 @@ test('hidden row edits and plays patch the same cached track before filtering', 
   assert.deepEqual(before.tracks[0].rating, browseRow[18])
 })
 
+test('compact navigation restores broader columns from the source and respects empty results', async () => {
+  const all = browseReply(1)
+  const empty = { revision: 1, trackIds: [], counts: { tracks: 0, totalSecs: 0 }, facets: { arts: [], albs: [] } }
+  const replies = [all, empty, { ...empty, facets: { albs: ['Selected'] } }]
+  const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
+  await gateway.browse('music', {})
+  const stale = await gateway.browse('music', { cat: ['missing'] })
+  assert.deepEqual(stale.facets, { cats: ['Rock'], arts: [], albs: [] })
+  assert.equal(stale.counts.totalSecs, 0)
+  assert.equal(stale.counts.perSource.music, 1)
+  const next = await gateway.browse('music', { art: ['Björk'] }, 'missing')
+  assert.equal(next.facets.arts, all.facets.arts)
+  assert.deepEqual(next.facets.albs, ['Selected'])
+})
+
 test('album updates refresh selected facets and inherited rows when returning to the source', async () => {
   const all = browseReply(1)
   const { tracks, ...facet } = all
   const inherited = { stars: 3, explicit: false }
   const replies = [
     all,
-    { ...facet, trackIds: [42], albumRating: 3, statsRevision: 1, playUpdates: [],
+    { ...facet, facets: {}, counts: { tracks: 1, totalSecs: 231 }, trackIds: [42], albumRating: 3, statsRevision: 1, playUpdates: [],
       overlay: { tracks: [[42, false, inherited]], overlayEdits: 2 } },
     { revision: 1, statsRevision: 1, matchingIds: null },
   ]
@@ -551,6 +566,9 @@ test('album updates refresh selected facets and inherited rows when returning to
   await gateway.browse('music', {})
   const selected = await gateway.browse('music', { alb: ['Debut'] })
   assert.equal(selected.albumRating, 3)
+  assert.equal(selected.counts.overlayEdits, 2)
+  assert.equal(selected.counts.perSource, all.counts.perSource)
+  assert.equal(selected.facets.albs, all.facets.albs)
   assert.deepEqual(selected.tracks[0].rating, inherited)
   const source = await gateway.browse('music', {})
   assert.equal(source.albumRating, null)
@@ -581,7 +599,7 @@ test('query matches preserve canonical order and counts without replacing the co
     browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]),
     { revision: 1, matchingIds: [44, 42], totalSecs: 462 },
     { revision: 1, matchingIds: [], totalSecs: 0 },
-    { revision: 1, matchingIds: null, totalSecs: 693 },
+    { revision: 1, matchingIds: null },
     { revision: 1, matchingIds: [999], totalSecs: 10 },
   ]
   const library = createLibraryGateway(async <T>() => replies.shift() as T)

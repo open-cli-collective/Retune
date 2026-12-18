@@ -4,6 +4,7 @@ import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlbumPageView, ArtistPageView, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
 const invokeMock = vi.hoisted(() => vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => null))
@@ -402,6 +403,90 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => root?.unmount())
     root = undefined
     expect(nativeEventHandlers.has('lastfm-import-playback')).toBe(false)
+  })
+
+  it('clips overscan at both edges and keeps the offscreen keyboard row', async () => {
+    function List() {
+      const { scroll, readViewport, indices } = useTrackWindow(500, 20, 250)
+      return <div ref={scroll} onScroll={readViewport}>{indices.join(',')}</div>
+    }
+    const view = await render(<List />)
+    const element = view.firstElementChild!
+    const rows = () => element.textContent!.split(',').map(Number)
+    const range = (start: number, count: number) => Array.from({ length: count }, (_, i) => start + i)
+    expect(rows()).toEqual([...range(0, 42), 250])
+    element.scrollTop = 4800
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(rows()).toEqual(range(228, 54))
+    element.scrollTop = 9400
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(rows()).toEqual([250, ...range(458, 42)])
+  })
+
+  it('reuses viewport geometry until a shorter list can clamp the scroll position', async () => {
+    function List({ count }: { count: number }) {
+      const { scroll, readViewport, indices } = useTrackWindow(count, 18, -1)
+      return <div ref={scroll} onScroll={readViewport}>{indices[0]}</div>
+    }
+    const view = await render(<List count={500} />)
+    const element = view.firstElementChild!
+    const height = vi.fn(() => 180)
+    Object.defineProperty(element, 'clientHeight', { get: height })
+    await act(async () => root?.render(<List count={400} />))
+    expect(height).not.toHaveBeenCalled()
+    element.scrollTop = 1800
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(Number(element.textContent)).toBeGreaterThan(0)
+    // Emulate the browser clamping the offset before it fires a scroll event.
+    element.scrollTop = 0
+    await act(async () => root?.render(<List count={80} />))
+    expect(element.textContent).toBe('0')
+  })
+
+  it('starts facet navigation in the click and only publishes the latest selection', async () => {
+    const initial: BrowseView = {
+      facets: { cats: ['Jazz', 'Rock'], arts: [], albs: [] }, tracks: [track(1, 'Original')],
+      albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+      counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
+    }
+    const held: ReturnType<typeof deferred<BrowseView>>[] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') {
+        if (!(args?.sel as { cat: string[] } | undefined)?.cat?.length) return initial
+        const reply = deferred<BrowseView>()
+        held.push(reply)
+        return reply.promise
+      }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<StrictMode><App /></StrictMode>)
+    const genre = (index: number) => view.querySelector<HTMLButtonElement>(`[data-facet="cat"] [data-row-index="${index}"]`)!
+    await act(async () => {
+      genre(1).click()
+      expect(held).toHaveLength(1)
+    })
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('true')
+    expect(view.querySelector('[data-track-id]')).toBeNull()
+    await act(async () => genre(2).click())
+    expect(held).toHaveLength(1)
+    await act(async () => held[0].resolve({ ...initial, tracks: [track(2, 'Stale')] }))
+    expect(view.querySelector('[data-track-id]')).toBeNull()
+    expect(held).toHaveLength(2)
+    await act(async () => {
+      held[1].resolve({ ...initial, tracks: [track(3, 'Latest')] })
+      // Check at the frame boundary, before act drains deferred React work.
+      await new Promise(requestAnimationFrame)
+      expect(view.querySelector('[data-track-id="3"]')).not.toBeNull()
+    })
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
+    await act(async () => genre(2).click())
+    expect(held).toHaveLength(2)
   })
 
   it.each(['cat', 'art', 'alb'].flatMap(facet => [false, true].map(shuffle => ({ facet, shuffle }))))('double-clicking $facet starts its scope as a collection with shuffle=$shuffle', async ({ facet, shuffle }) => {

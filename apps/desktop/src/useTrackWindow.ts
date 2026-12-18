@@ -5,9 +5,12 @@ export function useTrackWindow(count: number, rowHeight: number, focusedIndex: n
   const scroll = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const overscan = 12
-  const visibleCount = Math.ceil(viewport.height / rowHeight) + overscan * 2
-  const first = Math.max(0, Math.min(Math.floor(viewport.top / rowHeight) - overscan, count - visibleCount))
-  const last = Math.min(count, first + visibleCount)
+  const visibleCount = Math.ceil(viewport.height / rowHeight)
+  // Clamp the viewport before adding overscan. At either edge, unused
+  // overscan needn't mount extra rows on the other side of the list.
+  const topIndex = Math.max(0, Math.min(Math.floor(viewport.top / rowHeight), count - visibleCount))
+  const first = Math.max(0, topIndex - overscan)
+  const last = Math.min(count, topIndex + visibleCount + overscan)
   const readViewport = useCallback(() => {
     const element = scroll.current
     if (element) setViewport(current => {
@@ -20,7 +23,13 @@ export function useTrackWindow(count: number, rowHeight: number, focusedIndex: n
     const observer = new ResizeObserver(readViewport)
     if (scroll.current) observer.observe(scroll.current)
     return () => observer.disconnect()
-  }, [count, readViewport])
+  }, [readViewport])
+  // Row changes resize the spacer, not the viewport. Avoid forcing layout
+  // unless the shorter list could have clamped a nonzero scroll offset.
+  const mayClamp = viewport.top > 0 && viewport.top + viewport.height > count * rowHeight
+  useLayoutEffect(() => {
+    if (mayClamp) readViewport()
+  }, [count, mayClamp, readViewport])
   const reveal = (index: number) => {
     const element = scroll.current
     if (!element || index < 0) return

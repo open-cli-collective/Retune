@@ -9,10 +9,11 @@ type BrowseRow = [
   releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
   overridden: boolean, isLocal: boolean, rating: Track['rating'],
 ]
-type BrowseResponse = Omit<BrowseView, 'tracks'> & { revision: number } & (
-  { tracks: BrowseRow[] } | { trackIds: number[] }
+type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revision: number } & (
+  | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
+  | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
+type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type RowUpdates = {
   overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number
@@ -113,7 +114,11 @@ export function createLibraryGateway(invoke: Invoker) {
         } else {
           const { trackIds, ...rest } = view
           const tracks = trackIds.map(id => updated.view.tracks[positionOf(updated, id)])
-          result = { ...rest, tracks }
+          result = {
+            ...rest, tracks,
+            facets: { ...updated.view.facets, ...rest.facets },
+            counts: { ...updated.view.counts, ...rest.counts },
+          }
         }
         if (request === latest) cache = updated
         return result

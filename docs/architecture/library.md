@@ -82,7 +82,9 @@ For unfiltered browse queries with reusable rows, the first nonempty search
 builds a lowercase text index in the core. Field separators prevent matches
 across title, artist, album, and category. The desktop keeps one index per
 metadata revision, built outside the revision lock. Plays, star clicks, and
-enabled changes reuse it. A metadata replacement gives new requests a fresh
+enabled changes reuse it. Selected views use already indexed text at the
+matching storage positions. A cold or in-progress text index leaves these
+views searching only the selected records. A metadata replacement gives new requests a fresh
 slot so late workers cannot install stale text. Literal NUL queries and indexes
 above the 32 MiB retained buffer budget use the field-by-field scan.
 
@@ -417,6 +419,25 @@ flight retain their original revision. Search filters the source and facet
 intersection before computing stable sort keys. The query never narrows the
 facet columns.
 
+The optional core `BrowseIndex` groups storage positions by exact genre,
+artist and album. A stable sort on normalized label ranks, disc and track
+number establishes order within every group. The narrowest selection supplies
+group order. The caller owns the source and metadata revision and reads
+current records at those positions. The scan projection remains available
+when the estimated storage exceeds the caller's budget. The desktop shares
+one build slot between startup and live navigation, with a 32 MiB estimate
+limit. Changing source or metadata replaces that slot. Listening statistics,
+ratings and enabled state continue to resolve from the current snapshot.
+
+When the desktop gateway offers a complete source at the same revision
+and the row history still covers its cursor, selected views send ordered IDs,
+visible counts and only the columns affected by broader filters. The gateway
+combines these with the updated source snapshot, never with the previous
+selection. Explicit empty columns replace cached values. Overlay updates
+supply the latest global edit count. Clearing all filters and text reuses the
+complete source and its duration without walking the catalog. Full replies
+remain self-contained.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized
@@ -436,8 +457,13 @@ to assistive technology.
 
 The UI keeps the last resolved projection visible while the same source and
 facet selection is refreshed or its Library query changes. Source or facet
-changes hide incompatible track rows until the new projection resolves. A
-single-flight browse boundary admits one request at a time, replaces queued
+changes hide incompatible track rows until the new projection resolves.
+Facet input starts a request during the event, batching the pending indicator
+with the selection. The committed view effect uses the same key and revision
+check so it can handle concurrent navigation without duplicating the request.
+Only a current, directly requested facet reply commits synchronously when
+its promise resolves. Search, startup and refreshes retain normal scheduling.
+A single-flight browse boundary admits one request at a time, replaces queued
 work with the latest query, and ignores late responses. Spotify-scope typing
 does not issue or invalidate a local browse; source, facet, and revision changes
 still refresh the local projection used when Spotify search is closed. Category
