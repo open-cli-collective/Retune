@@ -4,6 +4,7 @@ import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlbumPageView, ArtistPageView, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
 const invokeMock = vi.hoisted(() => vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => null))
@@ -402,6 +403,26 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => root?.unmount())
     root = undefined
     expect(nativeEventHandlers.has('lastfm-import-playback')).toBe(false)
+  })
+
+  it('reuses viewport geometry until a shorter list can clamp the scroll position', async () => {
+    function List({ count }: { count: number }) {
+      const { scroll, readViewport, indices } = useTrackWindow(count, 18, -1)
+      return <div ref={scroll} onScroll={readViewport}>{indices[0]}</div>
+    }
+    const view = await render(<List count={500} />)
+    const element = view.firstElementChild!
+    const height = vi.fn(() => 180)
+    Object.defineProperty(element, 'clientHeight', { get: height })
+    await act(async () => root?.render(<List count={400} />))
+    expect(height).not.toHaveBeenCalled()
+    element.scrollTop = 1800
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(Number(element.textContent)).toBeGreaterThan(0)
+    // Emulate the browser clamping the offset before it fires a scroll event.
+    element.scrollTop = 0
+    await act(async () => root?.render(<List count={80} />))
+    expect(element.textContent).toBe('0')
   })
 
   it.each(['cat', 'art', 'alb'].flatMap(facet => [false, true].map(shuffle => ({ facet, shuffle }))))('double-clicking $facet starts its scope as a collection with shuffle=$shuffle', async ({ facet, shuffle }) => {

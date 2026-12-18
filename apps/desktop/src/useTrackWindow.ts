@@ -20,7 +20,13 @@ export function useTrackWindow(count: number, rowHeight: number, focusedIndex: n
     const observer = new ResizeObserver(readViewport)
     if (scroll.current) observer.observe(scroll.current)
     return () => observer.disconnect()
-  }, [count, readViewport])
+  }, [readViewport])
+  // Row changes resize the spacer, not the viewport. Avoid forcing layout
+  // unless the shorter list could have clamped a nonzero scroll offset.
+  const mayClamp = viewport.top > 0 && viewport.top + viewport.height > count * rowHeight
+  useLayoutEffect(() => {
+    if (mayClamp) readViewport()
+  }, [count, mayClamp, readViewport])
   const reveal = (index: number) => {
     const element = scroll.current
     if (!element || index < 0) return
