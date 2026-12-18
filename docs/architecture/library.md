@@ -461,6 +461,8 @@ changes hide incompatible track rows until the new projection resolves.
 Facet input starts a request during the event, batching the pending indicator
 with the selection. The committed view effect uses the same key and revision
 check so it can handle concurrent navigation without duplicating the request.
+Only a current, directly requested facet reply commits synchronously when
+its promise resolves. Search, startup and refreshes retain normal scheduling.
 A single-flight browse boundary admits one request at a time, replaces queued
 work with the latest query, and ignores late responses. Spotify-scope typing
 does not issue or invalidate a local browse; source, facet, and revision changes

@@ -7,6 +7,7 @@ import { ShadowDiscovery } from './ShadowDiscovery'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import './App.css'
 import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
@@ -222,7 +223,7 @@ function App() {
   const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: number; target?: LibraryData; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
@@ -331,7 +332,13 @@ function App() {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       const fallback = staleSelectionFacet(request.sel, next.facets)
       if (fallback) commitFacet(fallback, [])
-      else if (!request.target?.update(next)) dispatch({ type: 'view', view: next, key: request.key })
+      else if (!request.target?.update(next)) {
+        const publish = () => dispatch({ type: 'view', view: next, key: request.key })
+        // A separate React task can miss the next frame after IPC. Only
+        // direct facet navigation needs the result committed in this turn.
+        if (request.fromFacet) flushSync(publish)
+        else publish()
+      }
     }).catch(() => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       dispatch({ type: 'browsePending', pending: false })
@@ -341,23 +348,23 @@ function App() {
       drain()
     })
   }, [commitFacet])
-  const enqueueBrowse = useCallback((key: string, sel: Selection, target?: LibraryData) => {
+  const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, target, key, source: state.source, sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, key, source: state.source, sel, query }
     drainBrowse()
   }, [state.source, state.scope, state.query, drainBrowse])
-  const requestBrowse = useCallback((key: string, sel: Selection) => {
+  const requestBrowse = useCallback((key: string, sel: Selection, trigger: 'facet' | 'effect') => {
     if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
     lastBrowse.current = { key, revision: state.revision }
     dispatch({ type: 'browsePending', pending: true })
-    enqueueBrowse(key, sel)
+    enqueueBrowse(key, sel, { fromFacet: trigger === 'facet' })
   }, [enqueueBrowse, state.revision])
   const selectFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
     const sel = selectionAfterFacet(state.sel, facet, values)
     const key = browseRequestKey(state.source, sel, state.query, state.scope)
     // Start IPC in the input event and batch the pending state with selection.
     // The effect below covers other navigation and concurrent revision changes.
-    requestBrowse(key, sel)
+    requestBrowse(key, sel, 'facet')
     commitFacet(facet, values, anchor)
     return key
   }, [commitFacet, requestBrowse, state.query, state.scope, state.sel, state.source])
@@ -365,13 +372,13 @@ function App() {
     setBrowserPlayKey(selectFacet(facet, values, anchor))
   }, [selectFacet])
   useEffect(() => {
-    requestBrowse(browseKey, state.sel)
+    requestBrowse(browseKey, state.sel, 'effect')
   }, [browseKey, requestBrowse, state.sel])
   // An edit may finish after navigation. Refresh the currently committed view,
   // and keep playlist invalidation and pending navigations on the full path.
   useLayoutEffect(() => {
     refreshRows.current = tracklistVisible && view && state.viewKey === browseKey && !state.browsePending
-      ? () => enqueueBrowse(browseKey, state.sel, view)
+      ? () => enqueueBrowse(browseKey, state.sel, { target: view })
       : () => dispatch({ type: 'refresh' })
   }, [tracklistVisible, view, state.viewKey, browseKey, state.sel, state.browsePending, enqueueBrowse])
   useEffect(() => {

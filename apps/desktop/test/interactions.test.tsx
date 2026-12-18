@@ -460,8 +460,12 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => held[0].resolve({ ...initial, tracks: [track(2, 'Stale')] }))
     expect(view.querySelector('[data-track-id]')).toBeNull()
     expect(held).toHaveLength(2)
-    await act(async () => held[1].resolve({ ...initial, tracks: [track(3, 'Latest')] }))
-    expect(view.querySelector('[data-track-id="3"]')).not.toBeNull()
+    await act(async () => {
+      held[1].resolve({ ...initial, tracks: [track(3, 'Latest')] })
+      // Check at the frame boundary, before act drains deferred React work.
+      await new Promise(requestAnimationFrame)
+      expect(view.querySelector('[data-track-id="3"]')).not.toBeNull()
+    })
     expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
     await act(async () => genre(2).click())
     expect(held).toHaveLength(2)
