@@ -285,6 +285,10 @@ impl Snapshot {
         self.order.len()
     }
 
+    fn uri_at(&self, index: usize) -> &str {
+        self.tracks.identity(self.order[index]).1
+    }
+
     fn active_tracks(&self) -> Vec<SnapshotTrack> {
         self.order
             .iter()
