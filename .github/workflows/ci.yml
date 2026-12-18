@@ -47,9 +47,17 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  select-macos:
+    permissions: {}
+    uses: open-cli-collective/mac-relay/.github/workflows/select.yml@f8239d6d603d7b87073164709e3ce12ab71215d9
+    with:
+      heartbeat: ${{ vars.MAC_RELAY_READY_AT || '' }}
+
   native-bundles:
+    needs: select-macos
+    if: ${{ !cancelled() }}
     name: Native ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-15' && needs.select-macos.outputs.runner == 'mac-relay-sequoia' && 'mac-relay-sequoia' || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
