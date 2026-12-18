@@ -48,9 +48,14 @@ pub(super) struct BrowseRevision {
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
-    navigation: Arc<OnceLock<Option<BrowseIndex>>>,
-    index: Arc<OnceLock<Option<SearchIndex>>>,
+    indexes: BrowseIndexes,
     initial: Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>,
+}
+
+#[derive(Clone, Default)]
+struct BrowseIndexes {
+    navigation: Arc<OnceLock<Option<BrowseIndex>>>,
+    search: Arc<OnceLock<Option<SearchIndex>>>,
 }
 
 struct SearchCandidates {
@@ -65,7 +70,7 @@ impl BrowseRevision {
         let mut revisions = Self::default();
         let snapshot = library.browse_snapshot(None);
         let revision = revisions.version_for(snapshot.metadata, SourceId::Music);
-        let navigation = Arc::clone(&revisions.navigation);
+        let indexes = revisions.indexes.clone();
         revisions.initial = Some(tauri::async_runtime::spawn_blocking(move || {
             let view = browse_view(
                 &snapshot.library,
@@ -74,7 +79,7 @@ impl BrowseRevision {
                 None,
                 revision,
                 None,
-                Some(&navigation),
+                Some(&indexes),
             );
             serde_json::to_string(&BrowseReply {
                 view,
@@ -107,9 +112,9 @@ impl BrowseRevision {
     fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
         if self.source != Some(source) || self.metadata != metadata {
             if self.metadata != metadata {
-                self.index = Arc::default();
+                self.indexes.search = Arc::default();
             }
-            self.navigation = Arc::default();
+            self.indexes.navigation = Arc::default();
             self.searches.clear();
             self.version += 1;
             self.metadata = metadata;
@@ -733,7 +738,7 @@ fn query_matches(
     let (previous, slot) = {
         let state = revisions.lock().expect("browse revision mutex poisoned");
         let slot = (state.version == revision && !query.is_empty() && !query.contains('\0'))
-            .then(|| Arc::clone(&state.index));
+            .then(|| Arc::clone(&state.indexes.search));
         (state.candidates(revision, &query), slot)
     };
     let index = slot.as_ref().and_then(|slot| {
@@ -831,10 +836,10 @@ fn browse_json(
 ) -> serde_json::Result<String> {
     // Capture the slot under the same lock as its revision. A late build
     // cannot install positions in another source or metadata generation.
-    let (revision, navigation) = {
+    let (revision, indexes) = {
         let mut state = revisions.lock().expect("browse revision mutex poisoned");
         let revision = state.version_for(snapshot.metadata, source);
-        (revision, Arc::clone(&state.navigation))
+        (revision, state.indexes.clone())
     };
     let library = &snapshot.library;
     let stats_revision = snapshot.stats;
@@ -898,7 +903,7 @@ fn browse_json(
             query,
             revision,
             reuse.then_some(revision),
-            Some(&navigation),
+            Some(&indexes),
         );
         serde_json::to_string(&BrowseReply {
             view,
@@ -955,7 +960,7 @@ fn browse_view<'a>(
     query: Option<String>,
     revision: u64,
     known_revision: Option<u64>,
-    navigation: Option<&OnceLock<Option<BrowseIndex>>>,
+    indexes: Option<&BrowseIndexes>,
 ) -> BrowseView<'a> {
     let mut selection = Selection::default();
     selection.select_cat(sel.cat);
@@ -963,13 +968,24 @@ fn browse_view<'a>(
     selection.select_alb(sel.alb);
 
     let query = query.unwrap_or_default().trim().to_lowercase();
-    let index = navigation.and_then(|slot| {
-        slot.get_or_init(|| BrowseIndex::build(library, source, 32 * 1024 * 1024))
+    let index = indexes.and_then(|slots| {
+        slots
+            .navigation
+            .get_or_init(|| BrowseIndex::build(library, source, 32 * 1024 * 1024))
             .as_ref()
     });
     let (facet_view, selected_tracks) = if let Some(index) = index {
-        let (facets, positions) =
-            index.project(&selection, |i| matches_query(&library.tracks()[i], &query));
+        // Never build or wait for a library-wide text index just to search
+        // a small selection. A warm index uses the same storage positions.
+        let search = indexes
+            .and_then(|slots| slots.search.get())
+            .and_then(Option::as_ref);
+        let (facets, positions) = index.project(&selection, |i| {
+            query.is_empty()
+                || search
+                    .and_then(|text| text.matches(i, &query))
+                    .unwrap_or_else(|| matches_query(&library.tracks()[i], &query))
+        });
         (
             facets,
             positions
@@ -1635,17 +1651,17 @@ mod tests {
     fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
         let mut versions = BrowseRevision::default();
         let revision = versions.version_for(1, SourceId::Music);
-        let first = Arc::clone(&versions.navigation);
+        let first = Arc::clone(&versions.indexes.navigation);
         assert_eq!(revision, versions.version_for(1, SourceId::Music));
-        assert!(Arc::ptr_eq(&first, &versions.navigation));
+        assert!(Arc::ptr_eq(&first, &versions.indexes.navigation));
         let podcasts = versions.version_for(1, SourceId::Podcasts);
         assert_ne!(revision, podcasts);
-        assert!(!Arc::ptr_eq(&first, &versions.navigation));
+        assert!(!Arc::ptr_eq(&first, &versions.indexes.navigation));
         let returned = versions.version_for(1, SourceId::Music);
         assert_ne!(returned, revision);
-        let previous = Arc::clone(&versions.navigation);
+        let previous = Arc::clone(&versions.indexes.navigation);
         assert_ne!(returned, versions.version_for(2, SourceId::Music));
-        assert!(!Arc::ptr_eq(&previous, &versions.navigation));
+        assert!(!Arc::ptr_eq(&previous, &versions.indexes.navigation));
     }
 
     #[test]
@@ -1668,12 +1684,21 @@ mod tests {
             ))
             .unwrap()
         };
-        let navigation = OnceLock::new();
+        let indexes = BrowseIndexes::default();
         let full = response(None, None);
-        assert_eq!(full, response(Some(6), Some(&navigation)));
-        assert!(navigation.get().unwrap().is_some());
-        let ids = response(Some(7), Some(&navigation));
-        assert_eq!(ids, response(Some(7), Some(&OnceLock::from(None))));
+        assert_eq!(full, response(Some(6), Some(&indexes)));
+        assert!(indexes.navigation.get().unwrap().is_some());
+        let ids = response(Some(7), Some(&indexes));
+        assert_eq!(
+            ids,
+            response(
+                Some(7),
+                Some(&BrowseIndexes {
+                    navigation: Arc::new(OnceLock::from(None)),
+                    ..Default::default()
+                })
+            )
+        );
         assert!(ids.get("tracks").is_none());
         assert!(ids["facets"].get("cats").is_none());
         for key in ["arts", "albs"] {
@@ -1694,12 +1719,46 @@ mod tests {
     }
 
     #[test]
+    fn filtered_search_reuses_warm_text_without_forcing_a_cold_build() {
+        let mut library = Library::new();
+        library.add(metadata_track("one", "Rock", "Été", "Live"));
+        library.add(metadata_track("two", "Jazz", "Été", "Studio"));
+        let indexes = BrowseIndexes::default();
+        let project = |query: &str, cache| {
+            let sel = SelectionDto {
+                cat: vec!["Rock".into()],
+                ..Default::default()
+            };
+            serde_json::to_value(browse_view(
+                &library,
+                SourceId::Music,
+                sel,
+                Some(query.into()),
+                1,
+                Some(1),
+                cache,
+            ))
+            .unwrap()
+        };
+        let expected = project("ÉTÉ", None);
+        assert_eq!(expected["trackIds"].as_array().unwrap().len(), 1);
+        assert_eq!(project("ÉTÉ", Some(&indexes)), expected);
+        assert!(indexes.search.get().is_none());
+        indexes
+            .search
+            .get_or_init(|| SearchIndex::build(&library, 1024));
+        for query in ["ÉTÉ", "Studio", "é\0live", ""] {
+            assert_eq!(project(query, Some(&indexes)), project(query, None));
+        }
+    }
+
+    #[test]
     fn search_index_is_lazy_and_tracks_only_metadata_revisions() {
         let mut library = fixture::library();
         let revisions = Mutex::new(BrowseRevision::default());
         let source = SourceId::Music;
         let rev = revisions.lock().unwrap().version_for(0, source);
-        let old = Arc::clone(&revisions.lock().unwrap().index);
+        let old = Arc::clone(&revisions.lock().unwrap().indexes.search);
         query_matches(&library, source, "", rev, &revisions);
         assert!(old.get().is_none());
         let search = |lib: &Library, version| {
@@ -1713,9 +1772,9 @@ mod tests {
             .click_track_star(id, Rating::new(3).unwrap())
             .unwrap();
         assert_eq!(search(&library, rev), hits);
-        assert!(Arc::ptr_eq(&old, &revisions.lock().unwrap().index));
+        assert!(Arc::ptr_eq(&old, &revisions.lock().unwrap().indexes.search));
         let next = revisions.lock().unwrap().version_for(1, source);
-        let new = Arc::clone(&revisions.lock().unwrap().index);
+        let new = Arc::clone(&revisions.lock().unwrap().indexes.search);
         assert!(!Arc::ptr_eq(&old, &new));
         search(&library, rev);
         assert!(new.get().is_none());

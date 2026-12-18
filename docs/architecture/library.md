@@ -82,7 +82,9 @@ For unfiltered browse queries with reusable rows, the first nonempty search
 builds a lowercase text index in the core. Field separators prevent matches
 across title, artist, album, and category. The desktop keeps one index per
 metadata revision, built outside the revision lock. Plays, star clicks, and
-enabled changes reuse it. A metadata replacement gives new requests a fresh
+enabled changes reuse it. Selected views use already indexed text at the
+matching storage positions. A cold or in-progress text index leaves these
+views searching only the selected records. A metadata replacement gives new requests a fresh
 slot so late workers cannot install stale text. Literal NUL queries and indexes
 above the 32 MiB retained buffer budget use the field-by-field scan.
 
