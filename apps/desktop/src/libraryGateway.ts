@@ -13,7 +13,7 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number; matchingIds: number[] | null; totalSecs: number }
+type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type RowUpdates = {
   overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number

@@ -599,7 +599,7 @@ test('query matches preserve canonical order and counts without replacing the co
     browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]),
     { revision: 1, matchingIds: [44, 42], totalSecs: 462 },
     { revision: 1, matchingIds: [], totalSecs: 0 },
-    { revision: 1, matchingIds: null, totalSecs: 693 },
+    { revision: 1, matchingIds: null },
     { revision: 1, matchingIds: [999], totalSecs: 10 },
   ]
   const library = createLibraryGateway(async <T>() => replies.shift() as T)

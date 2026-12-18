@@ -434,7 +434,9 @@ and the row history still covers its cursor, selected views send ordered IDs,
 visible counts and only the columns affected by broader filters. The gateway
 combines these with the updated source snapshot, never with the previous
 selection. Explicit empty columns replace cached values. Overlay updates
-supply the latest global edit count. Full replies remain self-contained.
+supply the latest global edit count. Clearing all filters and text reuses the
+complete source and its duration without walking the catalog. Full replies
+remain self-contained.
 
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are

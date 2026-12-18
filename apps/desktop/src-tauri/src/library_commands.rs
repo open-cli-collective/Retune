@@ -715,7 +715,8 @@ struct QueryMatches {
     revision: u64,
     // None means the complete cached source still matches.
     matching_ids: Option<Vec<u64>>,
-    total_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_secs: Option<u64>,
 }
 
 fn matches_query(track: &TrackRecord, query: &str) -> bool {
@@ -733,11 +734,20 @@ fn query_matches(
     revisions: &Mutex<BrowseRevision>,
 ) -> QueryMatches {
     let query = query.trim().to_lowercase();
+    // An unchanged complete source already carries its duration.
+    let complete = QueryMatches {
+        revision,
+        matching_ids: None,
+        total_secs: None,
+    };
+    if query.is_empty() {
+        return complete;
+    }
     // Build only on demand, outside the revision lock. A late query may
     // finish using its own index but cannot populate a newer generation.
     let (previous, slot) = {
         let state = revisions.lock().expect("browse revision mutex poisoned");
-        let slot = (state.version == revision && !query.is_empty() && !query.contains('\0'))
+        let slot = (state.version == revision && !query.contains('\0'))
             .then(|| Arc::clone(&state.indexes.search));
         (state.candidates(revision, &query), slot)
     };
@@ -753,13 +763,12 @@ fn query_matches(
     let tracks = library.tracks();
     let mut positions = Vec::new();
     // Only partial results are cached, so a refinement cannot match all.
-    let all = if let Some(prior) = previous {
+    if let Some(prior) = previous {
         for &index in prior.iter() {
             if matches(index, &tracks[index]) {
                 positions.push(index);
             }
         }
-        false
     } else {
         let mut count = 0;
         for (index, track) in tracks.iter().enumerate() {
@@ -770,26 +779,24 @@ fn query_matches(
                 }
             }
         }
-        positions.len() == count
-    };
-    let mut total_secs = 0;
-    let mut ids = Vec::new();
-    for &index in &positions {
-        total_secs += tracks[index].duration.as_secs();
-        if !all {
-            ids.push(tracks[index].id.0);
+        if positions.len() == count {
+            return complete;
         }
     }
-    if !all {
-        revisions
-            .lock()
-            .expect("browse revision mutex poisoned")
-            .remember(revision, query, positions, tracks.len());
+    let mut total_secs = 0;
+    let mut ids = Vec::with_capacity(positions.len());
+    for &index in &positions {
+        total_secs += tracks[index].duration.as_secs();
+        ids.push(tracks[index].id.0);
     }
+    revisions
+        .lock()
+        .expect("browse revision mutex poisoned")
+        .remember(revision, query, positions, tracks.len());
     QueryMatches {
         revision,
-        matching_ids: (!all).then_some(ids),
-        total_secs,
+        matching_ids: Some(ids),
+        total_secs: Some(total_secs),
     }
 }
 
@@ -1759,7 +1766,11 @@ mod tests {
         let source = SourceId::Music;
         let rev = revisions.lock().unwrap().version_for(0, source);
         let old = Arc::clone(&revisions.lock().unwrap().indexes.search);
-        query_matches(&library, source, "", rev, &revisions);
+        let cleared = query_matches(&library, source, "  ", rev, &revisions);
+        assert_eq!(
+            serde_json::to_value(cleared).unwrap(),
+            serde_json::json!({"revision": rev, "matchingIds": null})
+        );
         assert!(old.get().is_none());
         let search = |lib: &Library, version| {
             query_matches(lib, source, "eag", version, &revisions).matching_ids
@@ -1853,7 +1864,10 @@ mod tests {
                     None,
                 );
                 let hits = query_matches(&library, source, query, 1, &Mutex::default());
-                assert_eq!(hits.total_secs, full.counts.total_secs);
+                assert_eq!(
+                    hits.total_secs,
+                    hits.matching_ids.as_ref().map(|_| full.counts.total_secs)
+                );
                 let BrowseTracks::Tracks(rows) = full.tracks else {
                     panic!("expected full rows")
                 };
