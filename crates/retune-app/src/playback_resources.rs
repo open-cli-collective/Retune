@@ -344,15 +344,20 @@ fn validate_uri(uri: &str) -> Result<(), String> {
     if uri.starts_with("file://") {
         return Ok(());
     }
-    let mut parts = uri.split(':');
+    // Check the common fixed prefixes directly. The alphanumeric check also
+    // rejects any extra fields, including a trailing colon.
     let valid_id = |id: &str| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric());
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some("spotify"), Some("track" | "episode"), Some(id), None) if valid_id(id) => Ok(()),
-        (Some("spotify"), Some("chapter"), Some(id), None) if valid_id(id) => {
-            Err("Audiobook playback isn't supported yet.".into())
-        }
-        _ => Err("Playback resource URI is invalid or unsupported.".into()),
+    if uri
+        .strip_prefix("spotify:track:")
+        .or_else(|| uri.strip_prefix("spotify:episode:"))
+        .is_some_and(valid_id)
+    {
+        return Ok(());
     }
+    if uri.strip_prefix("spotify:chapter:").is_some_and(valid_id) {
+        return Err("Audiobook playback isn't supported yet.".into());
+    }
+    Err("Playback resource URI is invalid or unsupported.".into())
 }
 
 #[cfg(test)]
@@ -476,6 +481,28 @@ mod tests {
             &Mutex::default(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn spotify_uris_require_exact_kinds_and_one_ascii_id() {
+        for kind in ["track", "episode"] {
+            let prefix = format!("spotify:{kind}:");
+            assert!(validate_uri(&format!("{prefix}a09Z")).is_ok());
+            for bad in ["", "a:", "a:b", "é", "a-b", "a ", "a\0"] {
+                assert!(validate_uri(&format!("{prefix}{bad}")).is_err());
+            }
+        }
+        for uri in [
+            "spotify:tracks:a",
+            "Spotify:track:a",
+            "spotify:album:a",
+            "spotify:chapter:a:",
+        ] {
+            assert_eq!(
+                validate_uri(uri).unwrap_err(),
+                "Playback resource URI is invalid or unsupported."
+            );
+        }
     }
 
     #[test]
