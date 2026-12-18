@@ -82,8 +82,7 @@ pub struct TrackMetadata {
     /// the dedupe key for merge and all provider-facing operations.
     pub uri: String,
     pub source: SourceId,
-    /// Overlay-normalized category (genre for music).
-    pub cat: String,
+    classification: Arc<TrackClassification>,
     pub art: String,
     pub alb: String,
     pub name: String,
@@ -92,12 +91,42 @@ pub struct TrackMetadata {
     pub disc_no: Option<u32>,
     pub added_at: Option<u64>,
     pub release_date: Option<String>,
-    pub kind: Option<String>,
     pub bitrate_kbps: Option<u32>,
+}
+
+/// Exact category and media labels shared within a batch of tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackClassification {
+    /// Overlay-normalized category (genre for music).
+    pub cat: String,
+    pub kind: Option<String>,
     /// The provider's original category, recorded the first time `cat`
     /// diverges from it. The "●" override marker shows iff
     /// `orig_cat.is_some() && cat != orig_cat`.
     pub orig_cat: Option<String>,
+}
+
+impl std::ops::Deref for TrackMetadata {
+    type Target = TrackClassification;
+    fn deref(&self) -> &Self::Target {
+        &self.classification
+    }
+}
+
+impl std::ops::DerefMut for TrackMetadata {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.classification)
+    }
+}
+
+impl TrackRecord {
+    fn share_classification(&mut self, pool: &mut HashSet<Arc<TrackClassification>>) {
+        if let Some(shared) = pool.get(&self.classification) {
+            self.classification = Arc::clone(shared);
+        } else {
+            pool.insert(Arc::clone(&self.classification));
+        }
+    }
 }
 
 impl std::ops::Deref for TrackRecord {
@@ -167,7 +196,11 @@ impl From<TrackWire> for TrackRecord {
             metadata: Arc::new(TrackMetadata {
                 uri: row.uri,
                 source: row.source,
-                cat: row.cat,
+                classification: Arc::new(TrackClassification {
+                    cat: row.cat,
+                    kind: row.kind,
+                    orig_cat: row.orig_cat,
+                }),
                 art: row.art,
                 alb: row.alb,
                 name: row.name,
@@ -176,9 +209,7 @@ impl From<TrackWire> for TrackRecord {
                 disc_no: row.disc_no,
                 added_at: row.added_at,
                 release_date: row.release_date,
-                kind: row.kind,
                 bitrate_kbps: row.bitrate_kbps,
-                orig_cat: row.orig_cat,
             }),
         }
     }
@@ -232,7 +263,7 @@ pub struct Library {
 
 #[derive(Deserialize)]
 struct LibraryWire {
-    tracks: Vec<TrackRecord>,
+    tracks: Tracks,
     album_ratings: Vec<(AlbumKey, Rating)>,
     next_id: u64,
     #[serde(default)]
@@ -251,10 +282,14 @@ impl<'de> Deserialize<'de> for Library {
             mut decisions,
         } = LibraryWire::deserialize(deserializer)?;
         decisions.rebuild_aliases().map_err(D::Error::custom)?;
-        let mut ids = std::collections::HashSet::new();
-        let mut uris = std::collections::HashSet::new();
+        let count = tracks.len() + decisions.removed.len();
+        let mut identity_by_id = HashMap::with_capacity(count);
+        let mut identity_by_uri = HashMap::with_capacity(count);
         for track in tracks.iter().chain(&decisions.removed) {
-            if !ids.insert(track.id) {
+            if identity_by_id
+                .insert(track.id, track.uri.as_str())
+                .is_some()
+            {
                 return Err(D::Error::custom(format!(
                     "duplicate track id {}",
                     track.id.0
@@ -263,23 +298,31 @@ impl<'de> Deserialize<'de> for Library {
             if track.uri.is_empty() {
                 return Err(D::Error::custom("track uri must not be empty"));
             }
-            if !uris.insert(track.uri.as_str()) {
+            if identity_by_uri
+                .insert(track.uri.as_str(), track.id)
+                .is_some()
+            {
                 return Err(D::Error::custom(format!(
                     "duplicate track uri {:?}",
                     track.uri
                 )));
             }
         }
-        let mut identity_by_id = tracks
-            .iter()
-            .chain(&decisions.removed)
-            .map(|track| (track.id, track.uri.as_str()))
-            .collect::<HashMap<_, _>>();
-        let mut identity_by_uri = tracks
-            .iter()
-            .chain(&decisions.removed)
-            .map(|track| (track.uri.as_str(), track.id))
-            .collect::<HashMap<_, _>>();
+        // Aliases must end at a live or removed track, before journal-only
+        // identities are added to the same maps for conflict checks.
+        for (source, target) in &decisions.aliases {
+            if identity_by_uri.contains_key(source.as_str())
+                || !identity_by_uri.contains_key(target.as_str())
+            {
+                return Err(D::Error::custom(
+                    "A track merge must resolve to one live or removed target.",
+                ));
+            }
+        }
+        let mut ids = HashSet::new();
+        if !decisions.merges.is_empty() {
+            ids.extend(identity_by_id.keys().copied());
+        }
         for track in decisions
             .merges
             .iter()
@@ -294,13 +337,6 @@ impl<'de> Deserialize<'de> for Library {
                     .is_some_and(|id| id != track.id)
             {
                 return Err(D::Error::custom("Conflicting archived track identities."));
-            }
-        }
-        for (source, target) in &decisions.aliases {
-            if uris.contains(source.as_str()) || !uris.contains(target.as_str()) {
-                return Err(D::Error::custom(
-                    "A track merge must resolve to one live or removed target.",
-                ));
             }
         }
         // Replay undo against identities only: every journal must consume its
@@ -328,6 +364,9 @@ impl<'de> Deserialize<'de> for Library {
                 .checked_add(1)
                 .ok_or_else(|| D::Error::custom(format!("track id {max} exhausts the id space")))?,
         };
+        drop(identity_by_uri);
+        drop(identity_by_id);
+        drop(ids);
         let mut ratings = BTreeMap::new();
         for (key, rating) in album_ratings {
             if ratings.insert(key, rating).is_some() {
@@ -335,7 +374,7 @@ impl<'de> Deserialize<'de> for Library {
             }
         }
         Ok(Self {
-            tracks: tracks.into_iter().collect(),
+            tracks,
             album_ratings: Arc::new(ratings),
             next_id,
             decisions: Arc::new(decisions),
@@ -476,9 +515,12 @@ impl Library {
             .collect::<HashSet<_>>();
         uris.extend(self.inactive_uri_ids().into_keys());
         let before = self.tracks.len();
+        let mut labels = HashSet::new();
         for track in incoming {
             if uris.insert(track.uri.clone()) {
+                let index = self.tracks.len();
                 self.push(track);
+                self.tracks[index].share_classification(&mut labels);
             }
         }
         self.tracks.len() - before
@@ -537,24 +579,30 @@ impl Library {
             .enumerate()
             .map(|(index, track)| (track.uri.clone(), index))
             .collect::<HashMap<_, _>>();
+        let mut labels = HashSet::new();
         for track in incoming {
             if inactive.contains_key(&track.uri) {
                 continue;
             }
-            if let Some(&index) = indexes.get(&track.uri) {
+            let index = if let Some(&index) = indexes.get(&track.uri) {
                 Self::update(&mut self.tracks[index], track);
+                index
             } else {
-                let uri = track.uri.clone();
+                let index = self.tracks.len();
+                indexes.insert(track.uri.clone(), index);
                 self.push(track);
-                indexes.insert(uri, self.tracks.len() - 1);
-            }
+                index
+            };
+            self.tracks[index].share_classification(&mut labels);
         }
     }
 
     fn update(track: &mut TrackRecord, incoming: NewTrack) -> TrackId {
         track.track_no = incoming.track_no;
         track.disc_no = incoming.disc_no;
-        track.kind = incoming.kind;
+        if track.kind != incoming.kind {
+            track.kind = incoming.kind;
+        }
         track.bitrate_kbps = incoming.bitrate_kbps;
         track.release_date = incoming.release_date;
         track.added_at = match (track.added_at, incoming.added_at) {
@@ -562,9 +610,11 @@ impl Library {
             (None, discovered) => discovered,
             (existing, None) => existing,
         };
-        if track.orig_cat.is_some() {
-            track.orig_cat = Some(incoming.cat);
-        } else {
+        if let Some(original) = &track.orig_cat {
+            if original != &incoming.cat {
+                track.orig_cat = Some(incoming.cat);
+            }
+        } else if track.cat != incoming.cat {
             track.cat = incoming.cat;
         }
         track.id
@@ -976,6 +1026,48 @@ mod tests {
 
     fn rating(stars: u8) -> Rating {
         Rating::new(stars).unwrap()
+    }
+
+    #[test]
+    fn repeated_classifications_share_storage_and_detach_on_edit() {
+        let batch = || {
+            [
+                track("one", "Rock", "A", "X"),
+                track("two", "Rock", "B", "Y"),
+            ]
+        };
+        let shared = |library: &Library| {
+            Arc::ptr_eq(
+                &library.tracks()[0].classification,
+                &library.tracks()[1].classification,
+            )
+        };
+        let mut library = Library::new();
+        library.add_all(batch());
+        assert!(shared(&library));
+        let encoded = crate::io::export_json(&library);
+        let mut loaded = crate::io::import(&encoded).unwrap();
+        assert!(shared(&loaded));
+        assert_eq!(crate::io::export_json(&loaded), encoded);
+        let id = loaded.tracks()[0].id;
+        loaded
+            .edit(
+                id,
+                TrackEdit {
+                    cat: Some("Custom".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!shared(&loaded));
+        loaded.upsert_all(batch());
+        assert_eq!(loaded.tracks()[0].cat, "Custom");
+        assert_eq!(loaded.tracks()[0].orig_cat.as_deref(), Some("Rock"));
+        assert_eq!(loaded.tracks()[1].cat, "Rock");
+        assert_eq!(loaded.tracks()[1].orig_cat, None);
+        let mut synced = Library::new();
+        synced.upsert_all(batch());
+        assert!(shared(&synced));
     }
 
     #[test]

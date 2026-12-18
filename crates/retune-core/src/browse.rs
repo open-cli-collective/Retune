@@ -204,6 +204,20 @@ mod tests {
     }
 
     #[test]
+    fn compact_index_fits_a_thousand_rows_in_a_64_kib_budget() {
+        let mut library = Library::new();
+        library.add_all((0..1024).map(|i| NewTrack {
+            uri: format!("track-{i}"),
+            source: SourceId::Music,
+            ..NewTrack::default()
+        }));
+        let index = BrowseIndex::build(&library, SourceId::Music, 64 * 1024).unwrap();
+        assert_eq!(index.source_len(), 1024);
+        assert_eq!(index.storage_position(1023), Some(1023));
+        assert_eq!(index.storage_position(1024), None);
+    }
+
+    #[test]
     fn indexed_intersections_preserve_columns_and_exact_stable_order() {
         let mut library = library();
         add(

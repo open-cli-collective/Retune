@@ -4,7 +4,7 @@ import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { BrowseView, DecisionTrack, MetadataValues, PlaybackTrack, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
 
 type BrowseRow = [
-  id: number, uri: string, name: string, art: string, alb: string, cat: string,
+  id: number, uri: string, name: string, art: string | null, alb: string | null, cat: string | null,
   discNo: number | null, trackNo: number | null, durationSecs: number, enabled: boolean,
   playCount: number, lastPlayedAt: number | null, addedAt: number | null,
   releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
@@ -22,7 +22,40 @@ type RowUpdates = {
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
 export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
-type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: { get(id: number): number | undefined } }
+
+// Local IDs normally occupy a narrow range even when browse order is shuffled.
+// Store one-based positions so zero marks a hole. Sparse imports keep a Map.
+function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded'> | undefined {
+  let excluded = 0
+  let min = Infinity
+  let max = -Infinity
+  for (const track of tracks) {
+    const id = track.id
+    if (!track.enabled || !nativePlaybackUri(track.uri)) excluded++
+    if (!Number.isSafeInteger(id)) return
+    min = Math.min(min, id)
+    max = Math.max(max, id)
+  }
+  if (tracks.length && max - min < Math.min(tracks.length * 2, 0xffff_ffff)) {
+    const slots = new Uint32Array(max - min + 1)
+    for (let i = 0; i < tracks.length; i++) {
+      const key = tracks[i].id - min
+      if (slots[key]) return
+      slots[key] = i + 1
+    }
+    const positions = {
+      get(id: number) {
+        const slot = Number.isSafeInteger(id) && slots[id - min]
+        return slot ? slot - 1 : undefined
+      },
+    }
+    return { positions, excluded }
+  }
+  const positions = new Map<number, number>()
+  tracks.forEach(({ id }, i) => positions.set(id, i))
+  if (positions.size === tracks.length) return { positions, excluded }
+}
 
 function positionOf(cache: SourceCache, id: number): number {
   const index = cache.positions.get(id)
@@ -72,10 +105,18 @@ function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
   return tracks
 }
 
-function unpackTrack(row: BrowseRow): Track {
+// A null facet repeats the previous row's exact label within this reply.
+function facet(value: string | null, previous?: string) {
+  if (value !== null) return value
+  if (previous === undefined) throw new Error('Missing initial browse facets')
+  return previous
+}
+
+function unpackTrack(row: BrowseRow, previous?: Track): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating] = row
-  return { id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
+  return { id, uri, name, art: facet(art, previous?.art), alb: facet(alb, previous?.alb),
+    cat: facet(cat, previous?.cat), discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating }
 }
 
@@ -156,19 +197,15 @@ export function createLibraryGateway(invoke: Invoker) {
         return result
       }
       const { tracks: rows, ...rest } = view
-      const tracks = rows.map(unpackTrack)
+      const tracks: Track[] = new Array(rows.length)
+      for (let i = 0; i < rows.length; i++) tracks[i] = unpackTrack(rows[i], tracks[i - 1])
       const result = { ...rest, tracks }
       if (request === latest) {
         cache = undefined
         if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
-          && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
-          const positions = new Map<number, number>()
-          let excluded = 0
-          tracks.forEach((track, index) => {
-            positions.set(track.id, index)
-            if (!track.enabled || !nativePlaybackUri(track.uri)) excluded++
-          })
-          if (positions.size === tracks.length) cache = { excluded, indexed: queueRevision === revision, view: result, source, revision, statsRevision, positions }
+          && tracks.length === view.counts.perSource[source]) {
+          const index = indexTracks(tracks)
+          if (index) cache = { ...index, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
         }
       }
       return result

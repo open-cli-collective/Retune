@@ -45,10 +45,14 @@ keeps untouched pages shared. Each record stores its ID and listening state
 inline and holds a shared `TrackMetadata` reference. Rating, enabled, and play
 updates leave the original metadata allocation intact. Text and technical
 metadata edits detach the affected record on demand. Structural edits may
-repack the collection.
+repack the collection. Loading, local import and provider upsert share exact
+category, original category and kind combinations within each batch. The
+temporary lookup drops at the batch boundary. Editing a shared combination
+detaches just that track.
 Album ratings and archived decisions have separate copy-on-write owners.
 A live play shares both, even in libraries with substantial merge history.
-The portable format remains one ordered array of records.
+The portable format remains one ordered array of records. Loading streams
+that array directly into pages before validating the library identities.
 
 Album edits persist one keyed value and notify only inheriting rows.
 Archived tracks use full replacement. See [persistence](persistence.md) for
@@ -424,7 +428,9 @@ artist and album. A stable sort on normalized label ranks, disc and track
 number establishes order within every group. The narrowest selection supplies
 group order. The caller owns the source and metadata revision and reads
 current records at those positions. The scan projection remains available
-when the estimated storage exceeds the caller's budget. The desktop shares
+when the estimated storage exceeds the caller's budget or an offset cannot
+fit in 32 bits. Only internal row, group and storage offsets are packed.
+Track IDs and the public position API keep their original widths. The desktop shares
 one build slot between startup and live navigation, with a 32 MiB estimate
 limit. Changing source or metadata replaces that slot. Listening statistics,
 ratings and enabled state continue to resolve from the current snapshot.
@@ -436,7 +442,14 @@ combines these with the updated source snapshot, never with the previous
 selection. Explicit empty columns replace cached values. Overlay updates
 supply the latest global edit count. Clearing all filters and text reuses the
 complete source and its duration without walking the catalog. Full replies
-remain self-contained.
+remain self-contained. In full row tuples, null in an artist, album or category
+slot repeats the preceding row's exact string in that column. The first row
+always carries all three strings, including any empty labels. The gateway
+expands repeats before publishing named track objects.
+
+For a complete source, the gateway indexes a dense
+range of safe integer IDs with one-based 32-bit positions. Zero denotes a
+missing ID. Sparse ranges use a map, and duplicate or unsafe IDs prevent reuse.
 
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are

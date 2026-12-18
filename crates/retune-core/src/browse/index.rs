@@ -7,7 +7,7 @@ struct Column {
     ids: HashMap<Arc<str>, usize>,
     labels: Vec<Arc<str>>,
     display: Vec<usize>,
-    rows: Vec<Vec<usize>>,
+    rows: Vec<Vec<u32>>,
 }
 
 impl Column {
@@ -82,11 +82,14 @@ impl Filter {
     }
 }
 
+// Keep the seven retained offsets per track compact on 64-bit hosts.
+// Build checks every narrowing conversion so oversized sources fall back
+// to the scan projection without truncating storage positions.
 struct Row {
-    position: usize,
-    cat: usize,
-    art: usize,
-    alb: usize,
+    position: u32,
+    cat: u32,
+    art: u32,
+    alb: u32,
 }
 
 /// Reusable sorted groups. The caller must bind the index to a single
@@ -106,12 +109,12 @@ impl BrowseIndex {
         for (position, t) in library.tracks().iter().enumerate() {
             if t.source == source {
                 // A row and three group offsets, allowing for spare vector capacity.
-                budget = budget.checked_sub(2 * (size_of::<Row>() + 3 * size_of::<usize>()))?;
+                budget = budget.checked_sub(2 * (size_of::<Row>() + 3 * size_of::<u32>()))?;
                 index.rows.push(Row {
-                    position,
-                    cat: index.cats.intern(&t.cat, &mut budget)?,
-                    art: index.arts.intern(&t.art, &mut budget)?,
-                    alb: index.albs.intern(&t.alb, &mut budget)?,
+                    position: u32::try_from(position).ok()?,
+                    cat: u32::try_from(index.cats.intern(&t.cat, &mut budget)?).ok()?,
+                    art: u32::try_from(index.arts.intern(&t.art, &mut budget)?).ok()?,
+                    alb: u32::try_from(index.albs.intern(&t.alb, &mut budget)?).ok()?,
                 });
             }
         }
@@ -120,10 +123,10 @@ impl BrowseIndex {
         let albums = index.albs.order(false);
         // Case variants are distinct facet labels but tie in track order.
         let key = |r: &Row| {
-            let t = &library.tracks()[r.position];
+            let t = &library.tracks()[r.position as usize];
             (
-                artists[r.art],
-                albums[r.alb],
+                artists[r.art as usize],
+                albums[r.alb as usize],
                 t.disc_no.unwrap_or(1),
                 t.track_no.is_none(),
                 t.track_no,
@@ -131,16 +134,17 @@ impl BrowseIndex {
         };
         index.rows.sort_by_cached_key(key);
         for (i, r) in index.rows.iter().enumerate() {
-            index.cats.rows[r.cat].push(i);
-            index.arts.rows[r.art].push(i);
-            index.albs.rows[r.alb].push(i);
+            let i = u32::try_from(i).ok()?;
+            index.cats.rows[r.cat as usize].push(i);
+            index.arts.rows[r.art as usize].push(i);
+            index.albs.rows[r.alb as usize].push(i);
         }
         Some(index)
     }
 
     /// Map a row in the complete, unfiltered source to its storage position.
     pub fn storage_position(&self, row: usize) -> Option<usize> {
-        self.rows.get(row).map(|row| row.position)
+        self.rows.get(row).map(|row| row.position as usize)
     }
 
     pub fn source_len(&self) -> usize {
@@ -163,16 +167,16 @@ impl BrowseIndex {
         let all_albums = all_artists && sel.art().is_empty();
         let mut positions = Vec::new();
         let mut emit = |r: &Row| {
-            if matches(r.position) {
-                positions.push(r.position);
+            if matches(r.position as usize) {
+                positions.push(r.position as usize);
             }
         };
         for &cat in &cats.groups {
             for &i in &self.cats.rows[cat] {
-                let r = &self.rows[i];
-                visible_art[r.art] = true;
+                let r = &self.rows[i as usize];
+                visible_art[r.art as usize] = true;
                 if sel.art().is_empty() {
-                    visible_alb[r.alb] = true;
+                    visible_alb[r.alb as usize] = true;
                     if sel.alb().is_empty() {
                         emit(r);
                     }
@@ -181,9 +185,9 @@ impl BrowseIndex {
         }
         for &art in &arts.groups {
             for &i in &self.arts.rows[art] {
-                let r = &self.rows[i];
-                if cats.accepts(r.cat) {
-                    visible_alb[r.alb] = true;
+                let r = &self.rows[i as usize];
+                if cats.accepts(r.cat as usize) {
+                    visible_alb[r.alb as usize] = true;
                     if sel.alb().is_empty() {
                         emit(r);
                     }
@@ -192,8 +196,8 @@ impl BrowseIndex {
         }
         for alb in albs.groups {
             for &i in &self.albs.rows[alb] {
-                let r = &self.rows[i];
-                if cats.accepts(r.cat) && arts.accepts(r.art) {
+                let r = &self.rows[i as usize];
+                if cats.accepts(r.cat as usize) && arts.accepts(r.art as usize) {
                     emit(r);
                 }
             }

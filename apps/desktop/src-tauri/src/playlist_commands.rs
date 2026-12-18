@@ -65,7 +65,10 @@ fn playlist_list_views(cache: &playlists::PlaylistCache, uris: &[String]) -> Vec
             owned: playlist.owned,
             owner: playlist.owner.clone(),
             shadow: playlist.shadow.clone(),
-            contains: !uris.is_empty() && uris.iter().all(|uri| playlist.tracks.contains(uri)),
+            contains: !uris.is_empty()
+                && uris
+                    .iter()
+                    .all(|uri| playlist.tracks.iter().any(|item| item == uri)),
             track_count: playlist.track_count,
             items_available: playlist.owned
                 || playlist.track_count == 0
@@ -437,7 +440,7 @@ mod tests {
             owned: false,
             owner: None,
             track_count: 1,
-            tracks: vec![source.into()],
+            tracks: vec![source.into()].into(),
             shadow: Some(crate::shadow_playlists::Shadow {
                 account: "me".into(),
                 refreshed_at: 0,
@@ -445,7 +448,7 @@ mod tests {
                 error: None,
             }),
             track_metadata_version: playlists::TRACK_METADATA_VERSION,
-            spotify_tracks: vec![],
+            spotify_tracks: Default::default(),
         };
         let mut library = Library::new();
         let me = Some("me");
@@ -551,7 +554,7 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 1,
-                tracks: vec!["spotify:track:one".into()],
+                tracks: vec!["spotify:track:one".into()].into(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: vec![playlists::CachedTrack {
@@ -563,7 +566,8 @@ mod tests {
                     disc_no: Some(2),
                     track_no: Some(7),
                     release_date: Some("1999".into()),
-                }],
+                }]
+                .into(),
             }],
         };
 
@@ -602,9 +606,10 @@ mod tests {
         let list = &mut large.playlists[0];
         let mut duplicate = list.spotify_tracks[0].clone();
         duplicate.name = "Later".into();
-        list.spotify_tracks.push(duplicate);
-        list.tracks.resize(10_000, "spotify:track:one".into());
-        list.tracks[0] = "spotify:track:missing".into();
+        list.spotify_tracks = [list.spotify_tracks[0].clone(), duplicate].into();
+        let mut uris = vec!["spotify:track:one".to_string(); 10_000];
+        uris[0] = "spotify:track:missing".into();
+        list.tracks = uris.into();
         let mut prefix = None;
         let all = playlist_track_views(&large, &empty, "playlist", None, |rows| {
             prefix = Some(serde_json::to_value(rows).unwrap());
@@ -620,7 +625,7 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(&all[9999]).unwrap()[1], "Song");
 
-        playlists.playlists[0].spotify_tracks.clear();
+        playlists.playlists[0].spotify_tracks = Default::default();
         for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {
             let rows = playlist_track_views(&playlists, &view, "playlist", source, |_| {}).unwrap();
             if source == Some(SourceId::Music) {
@@ -644,10 +649,10 @@ mod tests {
                 owned: true,
                 owner: None,
                 track_count: 2,
-                tracks: vec!["one".into(), "two".into()],
+                tracks: vec!["one".into(), "two".into()].into(),
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
 
@@ -657,7 +662,7 @@ mod tests {
         assert!(!playlist_list_views(&cache, &[])[0].contains);
         assert!(playlist_list_views(&cache, &[])[0].items_available);
         cache.playlists[0].owned = false;
-        cache.playlists[0].tracks.clear();
+        cache.playlists[0].tracks = Default::default();
         assert!(!playlist_list_views(&cache, &[])[0].items_available);
     }
 

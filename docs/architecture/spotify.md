@@ -114,7 +114,9 @@ daily deadline: a non-empty active cooldown replaces the saved next-sync
 timestamp, an empty cooldown leaves the daily value in place, and an expired
 timestamp is removed. Disconnect and sign-out do not clear either value. Startup
 and the bottom status bar use the same effective deadline, and automatic resume
-uses that exact deadline without additional jitter.
+uses that exact deadline without additional jitter. The footer refreshes elapsed
+and remaining times at minute transitions while visible and catches up when
+shown again. This display timer has no role in scheduling sync.
 Automatic startup and resume failures publish the payload-free `spotifySyncError`
 main event, while a manual sync command returns its local actionable error copy.
 
@@ -351,6 +353,16 @@ Only tracks absent from these caches require individual Web API track reads.
 The removed Development Mode multi-track endpoint is not used. Metadata reuse
 does not imply saved membership: explicit saves still use the shared membership
 owner and its batched writes, atomic persistence, and overlay preservation.
+
+Each playlist snapshot shares an immutable, exact-length slice of Spotify
+metadata with edit candidates. Refreshing one playlist replaces its slice
+without copying the metadata for every other playlist. The on-disk format
+remains an array of records. When the ordered URI list exactly matches
+metadata, including duplicate occurrences, both views share the same slice.
+Reordering moves only positions, leaving prior snapshots and metadata intact.
+On reload, a differently ordered list of the same length can reuse metadata
+when every URI resolves. Missing or incomplete metadata keeps explicit URIs.
+The cache always serializes both arrays, regardless of in-memory storage.
 
 Spotify is canonical for owned-playlist content. Reordering uses snapshot IDs to
 detect concurrent changes, then reloads stale state. Ordinary Web API sync only

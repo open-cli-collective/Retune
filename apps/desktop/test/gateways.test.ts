@@ -434,6 +434,38 @@ test('row subscriptions skip offscreen changes, handle reorders and reconnect wi
   stop()
 })
 
+test('repeated browse facets resolve within one reply and preserve empty labels', async () => {
+  const repeat = (id: number, cat: string | null) =>
+    [id, browseRow[1], browseRow[2], null, null, cat, ...browseRow.slice(6)]
+  const replies = [browseReply(1, [browseRow, repeat(43, null), repeat(44, ''), repeat(45, null)]),
+    browseReply(2, [repeat(45, null)])]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const { tracks } = await library.browse('music', {})
+  assert.deepEqual(tracks.map(t => t.cat), ['Rock', 'Rock', '', ''])
+  assert.equal(tracks[3].art, 'Björk')
+  assert.equal(tracks[3].alb, 'Debut')
+  await assert.rejects(library.browse('music', {}), /Missing initial browse facets/)
+})
+
+test('source positions handle unsorted IDs, holes, sparse imports and invalid keys', async () => {
+  const row = (id: number) => [id, ...browseRow.slice(1)]
+  const high = Number.MAX_SAFE_INTEGER
+  for (const ids of [[high, high - 2], [high, 1]]) {
+    const library = createLibraryGateway(async <T>() => browseReply(1, ids.map(row)) as T)
+    const { tracks } = await library.browse('music', {})
+    const catalog = library.playlistCatalog()!
+    assert.equal(catalog.track(ids[0]), tracks[0])
+    assert.equal(catalog.track(ids[1]), tracks[1])
+    assert.throws(() => catalog.track(high - 1), /Missing library track/)
+    assert.throws(() => catalog.track(high + 1), /Missing library track/)
+  }
+  for (const ids of [[2, 2], [1, high, 1], [high + 1]]) {
+    const library = createLibraryGateway(async <T>() => browseReply(1, ids.map(row)) as T)
+    await library.browse('music', {})
+    assert.equal(library.playlistCatalog(), undefined)
+  }
+})
+
 test('only a complete source can supply cached tracks and edits retire its revision', async () => {
   const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
   const requests: unknown[] = []

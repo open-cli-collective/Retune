@@ -281,10 +281,10 @@ mod tests {
             owned: true,
             owner: None,
             track_count: 0,
-            tracks: Vec::new(),
+            tracks: Default::default(),
             shadow: None,
             track_metadata_version: crate::playlists::TRACK_METADATA_VERSION,
-            spotify_tracks: Vec::new(),
+            spotify_tracks: Default::default(),
         }
     }
 

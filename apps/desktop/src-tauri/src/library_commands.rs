@@ -218,9 +218,9 @@ struct TrackView<'a> {
     id: u64,
     uri: &'a str,
     name: &'a str,
-    art: &'a str,
-    alb: &'a str,
-    cat: &'a str,
+    art: Option<&'a str>,
+    alb: Option<&'a str>,
+    cat: Option<&'a str>,
     disc_no: Option<u32>,
     track_no: Option<u32>,
     duration_secs: u64,
@@ -242,9 +242,9 @@ impl<'a> TrackView<'a> {
             id: track.id.0,
             uri: &track.uri,
             name: &track.name,
-            art: &track.art,
-            alb: &track.alb,
-            cat: &track.cat,
+            art: Some(&track.art),
+            alb: Some(&track.alb),
+            cat: Some(&track.cat),
             disc_no: track.disc_no,
             track_no: track.track_no,
             duration_secs: track.duration.as_secs(),
@@ -1035,10 +1035,27 @@ fn browse_view<'a>(
     let tracks = if reuse {
         BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
     } else {
+        // Runs are local to this reply. Compare to the original track so
+        // a run of any length needs only one copy of each exact label.
+        let mut previous: Option<&TrackRecord> = None;
         BrowseTracks::Tracks(
             selected_tracks
                 .into_iter()
-                .map(|track| TrackView::from_track(track, library.effective_rating(track)))
+                .map(|track| {
+                    let mut row = TrackView::from_track(track, library.effective_rating(track));
+                    if let Some(last) = previous.replace(track) {
+                        if last.art == track.art {
+                            row.art = None;
+                        }
+                        if last.alb == track.alb {
+                            row.alb = None;
+                        }
+                        if last.cat == track.cat {
+                            row.cat = None;
+                        }
+                    }
+                    row
+                })
                 .collect(),
         )
     };
@@ -1917,14 +1934,48 @@ mod tests {
     }
 
     #[test]
+    fn browse_repeats_only_identical_adjacent_facets() {
+        let mut library = Library::new();
+        for (uri, genre) in [("a", "Rock"), ("b", "Rock"), ("c", "rock")] {
+            library.add(metadata_track(uri, genre, "Artist", "Album"));
+        }
+        let view = browse_view(
+            &library,
+            SourceId::Music,
+            SelectionDto {
+                cat: vec![],
+                art: vec![],
+                alb: vec![],
+            },
+            None,
+            1,
+            None,
+            None,
+        );
+        let value = serde_json::to_value(view).unwrap();
+        let rows = value["tracks"].as_array().unwrap();
+        assert_eq!(
+            &rows[0].as_array().unwrap()[3..6],
+            &["Artist", "Album", "Rock"]
+        );
+        assert_eq!(
+            &rows[1].as_array().unwrap()[3..6],
+            &[const { serde_json::Value::Null }; 3]
+        );
+        assert_eq!(rows[2][3], serde_json::Value::Null);
+        assert_eq!(rows[2][4], serde_json::Value::Null);
+        assert_eq!(rows[2][5], "rock");
+    }
+
+    #[test]
     fn browse_row_matches_the_gateway_fixture() {
         let row = TrackView {
             id: 42,
             uri: "file:///M%C3%BAsica/song.flac",
             name: r#"Song "A" 🎵"#,
-            art: "Björk",
-            alb: "Debut",
-            cat: "Rock",
+            art: Some("Björk"),
+            alb: Some("Debut"),
+            cat: Some("Rock"),
             disc_no: Some(2),
             track_no: Some(7),
             duration_secs: 231,

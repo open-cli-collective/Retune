@@ -149,6 +149,32 @@ const spotifyStatus = (overrides: Partial<SpotifySyncStatus> = {}): SpotifySyncS
 })
 
 describe('Spotify and Last.fm status bar', () => {
+  it('wakes only at elapsed and remaining minute boundaries and catches up after hiding', async () => {
+    vi.useFakeTimers()
+    const start = 1_700_000_000
+    vi.setSystemTime(start * 1000)
+    const view = await render(<StatusBar view={null} unit="song" empty={false}
+      spotifySyncStatus={spotifyStatus({ lastFullSync: start - 110, nextSync: start + 120 })}
+      lastfmImport={idleLastFmImport()} onSpotifySync={vi.fn()} onLastfmImport={vi.fn()} />)
+    expect(view.textContent).toContain('Last sync: 1m · Next sync: 2m')
+    await act(async () => { vi.advanceTimersToNextTimer() })
+    expect(Date.now()).toBe((start + 1) * 1000)
+    expect(view.textContent).toContain('Next sync: 1m')
+    await act(async () => { vi.advanceTimersToNextTimer() })
+    expect(Date.now()).toBe((start + 10) * 1000)
+    expect(view.textContent).toContain('Last sync: 2m')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      visibility.mockReturnValue('hidden')
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(vi.getTimerCount()).toBe(0)
+      await act(async () => { vi.advanceTimersByTime(120_000) })
+      visibility.mockReturnValue('visible')
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(view.textContent).toContain('Last sync: 4m · Next sync: <1m')
+    } finally { visibility.mockRestore() }
+  })
+
   it('shows loading while Last.fm state hydrates', async () => {
     const view = await render(<StatusBar
       view={null}
