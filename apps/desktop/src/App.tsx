@@ -699,6 +699,24 @@ function App() {
     if (track) trackSelection.single(track.id)
   }, [originReveal, view, tracklistVisible, projection, trackSelection])
 
+  // Overlap the IPC round trip with mounting the new playlist. Only its first
+  // layout effect can consume this request. Refreshes always revalidate.
+  const opening = useRef<{ id: string; request: Promise<PlaylistTrack[]> } | undefined>(undefined)
+  const openPlaylist = (playlist: PlaylistListView) => {
+    if (playlist.itemsAvailable && state.selectedPlaylist !== playlist.id) {
+      const request = spotifyGateway.playlistTracks(playlist.id)
+      void request.catch(() => {}) // Navigation can be superseded before mount.
+      opening.current = { id: playlist.id, request }
+    }
+    dispatch({ type: 'playlist', id: playlist.id })
+  }
+  const loadPlaylist = useCallback((id: string) => {
+    const pending = opening.current
+    opening.current = undefined
+    return pending?.id === id ? pending.request : spotifyGateway.playlistTracks(id)
+  }, [])
+  useLayoutEffect(() => { opening.current = undefined })
+
   const selectedPlaylist = playlists?.find((playlist) => playlist.id === state.selectedPlaylist)
   const playlistLayout = playlistLayoutFor(selectedPlaylist?.id, state.settings)
   const showPlayingOrigin = () => {
@@ -753,7 +771,7 @@ function App() {
           state={{ ...state, view }}
           playlists={playlists}
           onSource={(source) => { facetAnchors.current = {}; dispatch({ type: 'source', source }) }}
-          onPlaylist={(id) => dispatch({ type: 'playlist', id })}
+          onPlaylist={openPlaylist}
           onPlayPlaylist={player.startPlaylist}
           onReorder={setPlaylists}
           onCollapse={() => updateSettings({ plCollapsed: !state.settings.plCollapsed })}
@@ -795,6 +813,7 @@ function App() {
           ) : selectedPlaylist ? <PlaylistView
             key={selectedPlaylist.id}
             playlist={selectedPlaylist}
+            loadPlaylist={loadPlaylist}
             ignoreLeadingThe={state.settings.ignoreLeadingThe}
             onTotals={setPlaylistTotals}
             backLabel={labels[state.source].name}
@@ -1071,7 +1090,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   state: State
   playlists?: PlaylistListView[]
   onSource: (source: Source) => void
-  onPlaylist: (id: string) => void
+  onPlaylist: (playlist: PlaylistListView) => void
   onPlayPlaylist: (playlist: PlaylistListView) => void
   onReorder: (playlists: PlaylistListView[]) => void
   onCollapse: () => void
@@ -1193,7 +1212,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
       className={`playlist-row ${state.selectedPlaylist === playlist.id || dropTarget === playlist.id ? 'active' : ''} ${dragging === playlist.id ? 'dragging' : ''} ${insertBefore === index ? 'insert-before' : ''} ${insertBefore === playlists.length && index === playlists.length - 1 ? 'insert-after' : ''}`}
       onClick={(event) => {
         if (suppressPlaylistClick.current) { suppressPlaylistClick.current = false; event.preventDefault(); return }
-        onPlaylist(playlist.id)
+        onPlaylist(playlist)
       }}
       onDoubleClick={() => { if (!suppressPlaylistClick.current) onPlayPlaylist(playlist) }}
       onPointerDown={(event) => {
@@ -1261,8 +1280,9 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   </aside>{discovering && <ShadowDiscovery playlists={playlists ?? []} onClose={() => setDiscovering(false)} />}{confirming && <ModalDialog className="get-info playlist-confirm" labelledBy="playlist-confirm-title" onCancel={busy ? undefined : () => setConfirming(undefined)} onSubmit={busy ? undefined : unfollow} closeOnBackdrop><h2 id="playlist-confirm-title">{confirming.owned ? 'Delete Playlist?' : 'Unfollow Playlist?'}</h2><p>{confirming.owned ? `Delete “${confirming.name}” from Spotify?` : `Stop following “${confirming.name}”?`}</p><div className="modal-actions"><button type="button" autoFocus disabled={busy} onClick={() => setConfirming(undefined)}>Cancel</button><button type="submit" className="danger" disabled={busy}>{busy ? 'Working…' : confirming.owned ? 'Delete' : 'Unfollow'}</button></div></ModalDialog>}</>
 }
 
-function PlaylistView({ playlist, ignoreLeadingThe, onTotals, backLabel, revision, libraryRevision, playing, revealRequest, columnOrder, columnWidths, hiddenColumns, onBack, onPlay, onPreparePlay, onRate, onOpen, onPlaylist, onInfo, onReorder, onColumnWidths, onHiddenColumns, onError }: {
+function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, backLabel, revision, libraryRevision, playing, revealRequest, columnOrder, columnWidths, hiddenColumns, onBack, onPlay, onPreparePlay, onRate, onOpen, onPlaylist, onInfo, onReorder, onColumnWidths, onHiddenColumns, onError }: {
   playlist: PlaylistListView
+  loadPlaylist: (id: string) => Promise<PlaylistTrack[]>
   ignoreLeadingThe: boolean
   onTotals: (totals: { playlistId: string; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null }) => void
   backLabel: string
@@ -1342,12 +1362,12 @@ function PlaylistView({ playlist, ignoreLeadingThe, onTotals, backLabel, revisio
     setFocusedUpstreamIndex(undefined)
     trackPrefix.current = { text: '', at: 0 }
   }, [playlist.id, playlist.itemsAvailable, revision])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!playlist.itemsAvailable) {
       return
     }
     let active = true
-    spotifyGateway.playlistTracks(playlist.id)
+    loadPlaylist(playlist.id)
       .then((rows) => {
         if (!active) return
         // Commit the validated rows before WebKit takes its next rendering opportunity.
@@ -1359,7 +1379,7 @@ function PlaylistView({ playlist, ignoreLeadingThe, onTotals, backLabel, revisio
         onErrorRef.current('Couldn’t load this playlist. Existing tracks are unchanged. Try again.')
       })
     return () => { active = false }
-  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision])
+  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist])
   useEffect(() => {
     setSortColumn(null)
     setSortDesc(false)

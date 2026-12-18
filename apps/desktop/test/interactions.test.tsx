@@ -1855,6 +1855,34 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.some(([command]) => ['playlist_add', 'playlist_remove', 'playlist_reorder'].includes(command))).toBe(false)
   })
 
+  it('starts one read per playlist click and ignores a superseded response', async () => {
+    const first = deferred<Track[]>()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return ['first', 'second'].map(id => ({ id, name: id, owned: true, itemsAvailable: true, trackCount: 1 }))
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: args?.id === 'first' ? await first.promise : [track(2, 'Second')] }
+      if (command === 'play_tracks') return 'started'
+      return null
+    })
+    const view = await render(<App />)
+    const buttons = view.querySelectorAll<HTMLButtonElement>('.playlist-row')
+    const reads = () => invokeMock.mock.calls.filter(([command]) => command === 'playlist_tracks')
+    await act(async () => {
+      buttons[0].click()
+      expect(reads()).toHaveLength(1)
+    })
+    await act(async () => buttons[1].click())
+    expect(reads()).toHaveLength(2)
+    const title = () => view.querySelector('.playlist-track-row')?.getAttribute('aria-label')
+    expect(title()).toContain('Second')
+    await act(async () => first.resolve([track(1, 'First')]))
+    expect(title()).toContain('Second')
+  })
+
   it('ignores a late playlist start after a newer double-click', async () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {
