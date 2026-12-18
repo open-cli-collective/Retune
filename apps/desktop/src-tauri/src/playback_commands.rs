@@ -88,32 +88,51 @@ pub(crate) async fn handle_media_control(
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn play_tracks(
     app: tauri::AppHandle,
-    resources: Vec<PlaybackResource>,
+    resources: Option<Vec<PlaybackResource>>,
+    library_queue: Option<playback_resources::LibraryQueue>,
     start_index: Option<usize>,
 ) -> Result<PlayOutcome, String> {
     let state = app.state::<AppState>();
     let intent = state.playback.begin_play_intent();
-    let library = state
-        .library
-        .lock()
-        .expect("library mutex poisoned")
-        .clone();
-    let playlists = state.playlists.snapshot()?;
-    let catalog = state
-        .spotify_catalog
-        .lock()
-        .expect("Spotify catalog mutex poisoned")
-        .clone();
     let client = provider_from(&state).ok();
-    let (snapshot, resolved_index) = resolve_resources(
-        resources,
-        start_index,
-        library,
-        playlists,
-        catalog,
-        client.as_deref(),
-    )
-    .await?;
+    let (snapshot, resolved_index) = match (library_queue, resources) {
+        (Some(queue), None) => {
+            let view = state.library.browse_snapshot(None);
+            let slot = app
+                .state::<std::sync::Mutex<crate::library_commands::BrowseRevision>>()
+                .lock()
+                .expect("browse revision mutex poisoned")
+                .playback_index(queue.revision, view.metadata)?;
+            tauri::async_runtime::spawn_blocking(move || {
+                let index = slot
+                    .get()
+                    .and_then(Option::as_ref)
+                    .ok_or("Library view unavailable.")?;
+                playback_resources::resolve_library(queue.order, start_index, &view.library, index)
+            })
+            .await
+            .map_err(|error| error.to_string())??
+        }
+        (None, Some(resources)) => {
+            let library = state.library.snapshot();
+            let playlists = state.playlists.snapshot()?;
+            let catalog = state
+                .spotify_catalog
+                .lock()
+                .expect("Spotify catalog mutex poisoned")
+                .clone();
+            resolve_resources(
+                resources,
+                start_index,
+                library,
+                playlists,
+                catalog,
+                client.as_deref(),
+            )
+            .await?
+        }
+        _ => return Err("Expected one playback queue.".into()),
+    };
     let outcome = state
         .playback
         .play_for_intent(

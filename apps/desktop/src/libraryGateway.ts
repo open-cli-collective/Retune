@@ -1,6 +1,6 @@
 import { replaceRow } from './rowPatch.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
-import type { BrowseView, DecisionTrack, MetadataValues, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
+import type { BrowseView, DecisionTrack, MetadataValues, PlaybackTrack, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
 
 type BrowseRow = [
   id: number, uri: string, name: string, art: string, alb: string, cat: string,
@@ -15,11 +15,13 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
 )
 type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type RowUpdates = {
+  queueRevision?: number
   overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
-type SourceCache = { statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
+type SourceCache = { indexed: boolean; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
 
 function positionOf(cache: SourceCache, id: number): number {
   const index = cache.positions.get(id)
@@ -89,6 +91,21 @@ export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
   return {
+    playbackOrder(tracks: readonly PlaybackTrack[]): LibraryQueue | undefined {
+      if (!cache?.indexed || !tracks.length) return
+      const { revision, view, positions } = cache
+      // Only immutable rows from this exact source may use its row numbers.
+      if (tracks.length === view.tracks.length && tracks.every((track, i) => track === view.tracks[i])) {
+        return { revision, order: 'source' }
+      }
+      const order: number[] = []
+      for (const track of tracks) {
+        const position = positions.get(track.id)
+        if (position === undefined || view.tracks[position] !== track) return
+        order.push(position)
+      }
+      return { revision, order: { positions: order } }
+    },
     async browse(source: Source, sel: Selection, query?: string | null): Promise<BrowseView> {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
@@ -100,7 +117,7 @@ export function createLibraryGateway(invoke: Invoker) {
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
       if (!('revision' in response)) return response
-      const { revision, statsRevision = 0, playUpdates, overlay, ...view } = response
+      const { revision, queueRevision, statsRevision = 0, playUpdates, overlay, ...view } = response
       if (!('tracks' in view)) {
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
         const updated = applyUpdates(offered, { statsRevision, playUpdates, overlay })
@@ -132,7 +149,7 @@ export function createLibraryGateway(invoke: Invoker) {
           && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
           const positions = new Map<number, number>()
           tracks.forEach((track, index) => positions.set(track.id, index))
-          if (positions.size === tracks.length) cache = { view: result, source, revision, statsRevision, positions }
+          if (positions.size === tracks.length) cache = { indexed: queueRevision === revision, view: result, source, revision, statsRevision, positions }
         }
       }
       return result

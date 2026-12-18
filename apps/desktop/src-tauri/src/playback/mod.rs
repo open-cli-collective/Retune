@@ -1307,10 +1307,7 @@ impl Playback {
             return Ok(());
         }
         let state = self.state.lock().await;
-        let snapshot = state
-            .reducer
-            .snapshot()
-            .ok_or("Nothing is playing")?;
+        let snapshot = state.reducer.snapshot().ok_or("Nothing is playing")?;
         let uri = snapshot.current().uri.clone();
         let target_track_id = snapshot.current().id;
         let generation = state.generation;

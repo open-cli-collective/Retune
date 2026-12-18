@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use retune_core::model::{Library, TrackRecord};
+use retune_core::{
+    browse::BrowseIndex,
+    model::{Library, TrackRecord},
+};
 use retune_spotify::{catalog::SpotifyCatalog, client::Track as SpotifyTrack};
 use serde::Deserialize;
 
@@ -13,6 +16,58 @@ const MAX_RESOURCE_URI_BYTES: usize = 2_048;
 pub(crate) struct PlaybackResource {
     pub id: u64,
     pub uri: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LibraryOrder {
+    Source,
+    Positions(Vec<usize>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LibraryQueue {
+    pub revision: u64,
+    pub order: LibraryOrder,
+}
+
+// Positions refer to the complete browse projection, never to raw IDs or
+// filesystem paths. Resolve enabled state from the current library snapshot.
+pub(crate) fn resolve_library(
+    order: LibraryOrder,
+    start: Option<usize>,
+    library: &Library,
+    index: &BrowseIndex,
+) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    let len = match &order {
+        LibraryOrder::Source => index.source_len(),
+        LibraryOrder::Positions(rows) => rows.len(),
+    };
+    validate_size(len, start.unwrap_or(0))?;
+    let mut tracks = Vec::with_capacity(len);
+    let mut resolved = 0;
+    for i in 0..len {
+        let row = match &order {
+            LibraryOrder::Source => i,
+            LibraryOrder::Positions(rows) => rows[i],
+        };
+        let track = index
+            .storage_position(row)
+            .and_then(|position| library.tracks().get(position))
+            .ok_or("Invalid playback queue position.")?;
+        validate_uri(&track.uri)?;
+        if start == Some(i) {
+            resolved = tracks.len();
+        }
+        if track.enabled || start == Some(i) {
+            tracks.push(from_library(track.id.0, track));
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Choose an enabled track to play.".into());
+    }
+    Ok((tracks, resolved))
 }
 
 pub(crate) fn resolve_cached(
@@ -44,7 +99,7 @@ pub(crate) fn resolve_cached(
             .get(library.canonical_uri(&resource.uri))
             .copied()
         {
-            tracks.push(Some(from_library(resource, track)));
+            tracks.push(Some(from_library(resource.id, track)));
             enabled.push(track.enabled);
         } else if resource.uri.starts_with("file://") {
             return Err("Local playback resource is not in the library.".into());
@@ -136,27 +191,32 @@ pub(crate) fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) ->
 }
 
 fn validate_request(resources: &[PlaybackResource], start_index: usize) -> Result<(), String> {
-    if resources.is_empty() {
-        return Err("Playback queue is empty.".into());
-    }
-    if resources.len() > MAX_PLAYBACK_QUEUE {
-        return Err(format!(
-            "Playback queue cannot contain more than {MAX_PLAYBACK_QUEUE} tracks."
-        ));
-    }
-    if start_index >= resources.len() {
-        return Err("Playback start index is out of range.".into());
-    }
+    validate_size(resources.len(), start_index)?;
     for resource in resources {
-        if resource.uri.len() > MAX_RESOURCE_URI_BYTES {
-            return Err("Playback resource URI is too long.".into());
-        }
         validate_uri(&resource.uri)?;
     }
     Ok(())
 }
 
+fn validate_size(len: usize, start_index: usize) -> Result<(), String> {
+    if len == 0 {
+        return Err("Playback queue is empty.".into());
+    }
+    if len > MAX_PLAYBACK_QUEUE {
+        return Err(format!(
+            "Playback queue cannot contain more than {MAX_PLAYBACK_QUEUE} tracks."
+        ));
+    }
+    if start_index >= len {
+        return Err("Playback start index is out of range.".into());
+    }
+    Ok(())
+}
+
 fn validate_uri(uri: &str) -> Result<(), String> {
+    if uri.len() > MAX_RESOURCE_URI_BYTES {
+        return Err("Playback resource URI is too long.".into());
+    }
     if uri.starts_with("file://") {
         return Ok(());
     }
@@ -171,9 +231,9 @@ fn validate_uri(uri: &str) -> Result<(), String> {
     }
 }
 
-fn from_library(resource: &PlaybackResource, track: &TrackRecord) -> SnapshotTrack {
+fn from_library(id: u64, track: &TrackRecord) -> SnapshotTrack {
     SnapshotTrack {
-        id: resource.id,
+        id,
         uri: track.uri.clone(),
         name: track.name.clone(),
         art: track.art.clone(),
@@ -210,6 +270,49 @@ mod tests {
             id,
             uri: uri.into(),
         }
+    }
+
+    #[test]
+    fn indexed_playback_keeps_display_order_and_explicit_disabled_target() {
+        let mut library = Library::new();
+        let last = add(&mut library, "file:///last", "last");
+        library.add(NewTrack {
+            source: SourceId::Podcasts,
+            uri: "file:///other".into(),
+            ..Default::default()
+        });
+        let first = library.add(NewTrack {
+            uri: "file:///first".into(),
+            art: "AAA".into(),
+            ..Default::default()
+        });
+        let index = BrowseIndex::build(&library, SourceId::Music, usize::MAX).unwrap();
+        let resolve = |library: &Library, order, start| {
+            resolve_library(order, start, library, &index).unwrap()
+        };
+        let (tracks, start) = resolve(&library, LibraryOrder::Source, Some(1));
+        assert_eq!((tracks[0].id, tracks[1].id, start), (first.0, last, 1));
+        let order = || LibraryOrder::Positions(vec![1, 0, 1, 0]);
+        let (tracks, _) = resolve(&library, order(), None);
+        assert_eq!(
+            tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [last, first.0, last, first.0]
+        );
+        library.set_track_enabled(first, false).unwrap();
+        let (tracks, start) = resolve(&library, order(), Some(3));
+        assert_eq!(
+            tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [last, last, first.0]
+        );
+        assert_eq!(start, 2);
+        let (tracks, _) = resolve(&library, order(), None);
+        assert_eq!(tracks.len(), 2);
+        for rows in [vec![], vec![2], vec![0; MAX_PLAYBACK_QUEUE + 1], vec![0]] {
+            assert!(
+                resolve_library(LibraryOrder::Positions(rows), None, &library, &index).is_err()
+            );
+        }
+        assert!(resolve_library(LibraryOrder::Source, Some(2), &library, &index).is_err());
     }
 
     #[test]

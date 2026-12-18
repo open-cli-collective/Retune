@@ -111,7 +111,7 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
       run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
       return
     }
-    playbackGateway.play(playable, collection ? null : targetIndex)
+    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined)
       .then((outcome) => {
         const authorization = currentPlaybackAuthorization(request, playGeneration, outcome, playable)
         if (!authorization) {

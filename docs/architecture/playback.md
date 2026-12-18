@@ -32,6 +32,15 @@ They emit neutral events carrying generation/request identity; one reducer
 rejects stale events, updates the snapshot, advances the queue, and persists play
 history.
 
+A complete indexed library browse offers a queue revision. The main window
+can send that revision and the source order, or an ordered list of source
+positions for filtered, reordered or partially disabled views. Only identical
+cached row objects qualify. Rust checks the revision against both the current
+source and catalog metadata before interpreting any positions. Stale handles
+fail before replacing the queue. The resolver enforces the same size and URI
+limits and rechecks enabled state. Playlists, unmatched rows and unindexed
+libraries still send explicit ID and URI pairs.
+
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
 publish, count, or advance after a newer intent. A built-in runtime prepared
