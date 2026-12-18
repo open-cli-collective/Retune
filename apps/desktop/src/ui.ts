@@ -106,7 +106,7 @@ export const resizedPaneHeight = (startHeight: number, startY: number, clientY: 
 export const clearedTrackRating = (inherited: number | null) =>
   inherited === null ? null : { stars: inherited, explicit: false }
 
-const nativePlaybackUri = (uri: string) => uri.startsWith('file:') || uri.startsWith('spotify:')
+export const nativePlaybackUri = (uri: string) => uri.startsWith('file:') || uri.startsWith('spotify:')
 
 export const playbackQueue = (tracks: readonly PlaybackTrack[], requestedId?: number) =>
   tracks.filter((track) => (track.enabled || track.id === requestedId) && nativePlaybackUri(track.uri))

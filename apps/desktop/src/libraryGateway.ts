@@ -1,3 +1,4 @@
+import { nativePlaybackUri } from './ui.ts'
 import { replaceRow } from './rowPatch.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { BrowseView, DecisionTrack, MetadataValues, PlaybackTrack, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview } from './types.ts'
@@ -21,7 +22,7 @@ type RowUpdates = {
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
 export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
-type SourceCache = { indexed: boolean; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
 
 function positionOf(cache: SourceCache, id: number): number {
   const index = cache.positions.get(id)
@@ -44,12 +45,14 @@ function applyUpdates(cache: SourceCache, { statsRevision = 0, playUpdates, over
     const index = positionOf(cache, id)
     update(index, { ...tracks[index], playCount, lastPlayedAt })
   }
+  let excluded = cache.excluded
   for (const [id, enabled, rating] of overlay?.tracks ?? []) {
     const index = positionOf(cache, id)
+    if (nativePlaybackUri(tracks[index].uri)) excluded += Number(tracks[index].enabled) - Number(enabled)
     update(index, { ...tracks[index], enabled, rating })
   }
   const counts = overlay ? { ...cache.view.counts, overlayEdits: overlay.overlayEdits } : cache.view.counts
-  return { ...cache, statsRevision, view: { ...cache.view, tracks, counts } }
+  return { ...cache, excluded, statsRevision, view: { ...cache.view, tracks, counts } }
 }
 
 function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
@@ -91,11 +94,15 @@ export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
   return {
+    // Only an unchanged, fully playable source can skip filtering and ID scans.
+    sourcePlaybackIndex(tracks: readonly PlaybackTrack[], id: number) {
+      if (cache?.indexed && !cache.excluded && tracks === cache.view.tracks) return cache.positions.get(id)
+    },
     playbackOrder(tracks: readonly PlaybackTrack[]): LibraryQueue | undefined {
       if (!cache?.indexed || !tracks.length) return
       const { revision, view, positions } = cache
       // Only immutable rows from this exact source may use its row numbers.
-      if (tracks.length === view.tracks.length && tracks.every((track, i) => track === view.tracks[i])) {
+      if (tracks === view.tracks || (tracks.length === view.tracks.length && tracks.every((track, i) => track === view.tracks[i]))) {
         return { revision, order: 'source' }
       }
       const order: number[] = []
@@ -148,8 +155,12 @@ export function createLibraryGateway(invoke: Invoker) {
         if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
           && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
           const positions = new Map<number, number>()
-          tracks.forEach((track, index) => positions.set(track.id, index))
-          if (positions.size === tracks.length) cache = { indexed: queueRevision === revision, view: result, source, revision, statsRevision, positions }
+          let excluded = 0
+          tracks.forEach((track, index) => {
+            positions.set(track.id, index)
+            if (!track.enabled || !nativePlaybackUri(track.uri)) excluded++
+          })
+          if (positions.size === tracks.length) cache = { excluded, indexed: queueRevision === revision, view: result, source, revision, statsRevision, positions }
         }
       }
       return result

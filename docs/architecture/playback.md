@@ -35,7 +35,10 @@ history.
 A complete indexed library browse offers a queue revision. The main window
 can send that revision and the source order, or an ordered list of source
 positions for filtered, reordered or partially disabled views. Only identical
-cached row objects qualify. Rust checks the revision against both the current
+cached row objects qualify. The gateway counts excluded rows while building
+the ID index and updates that count with enabled edits. An exact, fully
+playable source can reuse both the array and the clicked row position.
+Rust checks the revision against both the current
 source and catalog metadata before interpreting any positions. Stale handles
 fail before replacing the queue. The resolver enforces the same size and URI
 limits and rechecks enabled state. Playlists, unmatched rows and unindexed

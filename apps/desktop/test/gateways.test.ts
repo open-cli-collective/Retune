@@ -801,3 +801,19 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
     ['open_spotify_playlist', { id: 'playlist-id', target: 'web' }],
   ])
 })
+
+test('direct playback indexes follow enabled changes and require the complete current source', async () => {
+  const change = (statsRevision: number, enabled: boolean) => ({
+    revision: 7, matchingIds: null, statsRevision, playUpdates: [],
+    overlay: { tracks: [[42, enabled, null]], overlayEdits: 1 },
+  })
+  const replies = [{ ...browseReply(7), queueRevision: 7 }, change(1, true), change(2, false)]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const rows = async () => (await library.browse('music', {})).tracks
+  assert.equal(library.sourcePlaybackIndex(await rows(), 42), undefined)
+  const enabled = await rows()
+  assert.equal(library.sourcePlaybackIndex(enabled, 42), 0)
+  assert.equal(library.sourcePlaybackIndex([...enabled], 42), undefined)
+  assert.equal(library.sourcePlaybackIndex(await rows(), 42), undefined)
+  assert.equal(library.sourcePlaybackIndex(enabled, 42), undefined)
+})
