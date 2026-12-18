@@ -225,6 +225,12 @@ old track as it processes that command, reusing the output stream. Automatic
 advance, repeat, session retry and backend restoration use ordinary loads so
 the previous track can finish playing through a gapless boundary.
 
+The pinned librespot fork checks Rodio capacity before decoding. At 27 queued
+packets the player can still receive commands while a reusable timer waits
+for space. After an explicit discard, the next append lets Rodio finish
+clearing the stopped queue without waiting for a capacity check. Ordinary
+gapless transitions keep the same queue limit.
+
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
 Playlist hints check the original playlist position and URI against the cached
