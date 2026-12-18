@@ -1,7 +1,9 @@
 mod connect;
 mod file;
 mod local;
+mod queue;
 mod reducer;
+pub(crate) use queue::QueueTracks;
 
 use std::{
     path::PathBuf,
@@ -240,27 +242,39 @@ pub(crate) enum ListeningFact {
 
 #[derive(Clone, Debug)]
 pub(super) struct Snapshot {
-    tracks: Vec<SnapshotTrack>,
+    tracks: Arc<QueueTracks>,
     order: Vec<usize>,
     index: usize,
 }
 
 impl Snapshot {
+    #[cfg(test)]
+    fn explicit_mut(&mut self) -> &mut Vec<SnapshotTrack> {
+        let QueueTracks::Explicit(rows) = Arc::get_mut(&mut self.tracks).unwrap() else {
+            unreachable!()
+        };
+        rows
+    }
+
     fn new(tracks: Vec<SnapshotTrack>, index: usize) -> Self {
+        Self::from_queue(tracks.into(), index)
+    }
+
+    fn from_queue(tracks: QueueTracks, index: usize) -> Self {
         Self {
             order: (0..tracks.len()).collect(),
-            tracks,
+            tracks: Arc::new(tracks),
             index,
         }
     }
 
     fn new_with(
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         shuffle: bool,
         permute: impl FnOnce(&mut [usize]),
     ) -> Self {
-        let mut snapshot = Self::new(tracks, index.unwrap_or(0));
+        let mut snapshot = Self::from_queue(tracks.into(), index.unwrap_or(0));
         if shuffle && index.is_none() {
             permute(&mut snapshot.order);
         } else if shuffle {
@@ -274,7 +288,7 @@ impl Snapshot {
     }
 
     fn track_at(&self, index: usize) -> &SnapshotTrack {
-        &self.tracks[self.order[index]]
+        self.tracks.at(self.order[index])
     }
 
     fn len(&self) -> usize {
@@ -284,7 +298,7 @@ impl Snapshot {
     fn active_tracks(&self) -> Vec<SnapshotTrack> {
         self.order
             .iter()
-            .map(|&index| self.tracks[index].clone())
+            .map(|&index| self.tracks.at(index).clone())
             .collect()
     }
 
@@ -294,12 +308,12 @@ impl Snapshot {
         }
         self.order[self.index + 1..]
             .iter()
-            .position(|&index| self.tracks[index].uri == uri)
+            .position(|&index| self.tracks.identity(index).1 == uri)
             .map(|offset| self.index + 1 + offset)
             .or_else(|| {
                 self.order[..self.index]
                     .iter()
-                    .position(|&index| self.tracks[index].uri == uri)
+                    .position(|&index| self.tracks.identity(index).1 == uri)
             })
     }
 
@@ -321,7 +335,7 @@ impl Snapshot {
         let current = self.order[self.index];
         let previous_len = self.order.len();
         self.order
-            .retain(|&index| index == current || self.tracks[index].id != id);
+            .retain(|&index| index == current || self.tracks.identity(index).0 != id);
         self.index = self
             .order
             .iter()
@@ -461,6 +475,12 @@ impl NeutralEvent {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LoadCause {
+    Manual,
+    Automatic,
+}
+
 enum PlayerBackend {
     Connect(ConnectBackend),
     Local(LocalBackend),
@@ -476,10 +496,11 @@ impl PlayerBackend {
         client: Arc<LiveClient>,
         snapshot: Snapshot,
         repeat: RepeatMode,
+        cause: LoadCause,
     ) -> Result<(), String> {
         match self {
             Self::Connect(backend) => backend.play(client, snapshot, repeat).await,
-            Self::Local(backend) => backend.play(snapshot, true, 0),
+            Self::Local(backend) => backend.play(snapshot, true, 0, cause),
         }
     }
 
@@ -738,18 +759,18 @@ impl Playback {
     pub(crate) async fn play_for_intent(
         &self,
         client: Option<Arc<LiveClient>>,
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         intent: u64,
     ) -> Result<PlayOutcome, String> {
-        let target_track_id = tracks
-            .get(index.unwrap_or(0))
-            .map(|track| track.id)
-            .unwrap_or(0);
-        let target_track_uri = tracks
-            .get(index.unwrap_or(0))
-            .map(|track| track.uri.clone())
-            .unwrap_or_default();
+        let tracks = tracks.into();
+        let i = index.unwrap_or(0);
+        let (target_track_id, target_track_uri) = if i < tracks.len() {
+            let (id, uri) = tracks.identity(i);
+            (id, uri.to_owned())
+        } else {
+            (0, String::new())
+        };
         match self
             .play_with(client, tracks, index, intent, |suffix| {
                 suffix.shuffle(&mut rand::rng())
@@ -771,12 +792,13 @@ impl Playback {
     async fn play_with(
         &self,
         client: Option<Arc<LiveClient>>,
-        tracks: Vec<SnapshotTrack>,
+        tracks: impl Into<QueueTracks>,
         index: Option<usize>,
         intent: u64,
         permute: impl FnOnce(&mut [usize]),
     ) -> Result<PlayOutcome, PlaybackError> {
-        if tracks.is_empty() || index.unwrap_or(0) >= tracks.len() {
+        let tracks = tracks.into();
+        if index.unwrap_or(0) >= tracks.len() {
             return Err("Choose a track to play".into());
         }
         if !self.is_current_play_intent(intent) {
@@ -804,7 +826,7 @@ impl Playback {
             return Ok(PlayOutcome::Started);
         }
         self.state.lock().await.reducer.set_snapshot(Some(snapshot));
-        self.load_current_locked(&mut backend, client, true, 0, intent)
+        self.load_current_locked(&mut backend, client, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
     }
@@ -845,7 +867,7 @@ impl Playback {
 
     pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, 1, intent)
+        self.step_for_intent(client, 1, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -853,7 +875,7 @@ impl Playback {
 
     pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, -1, intent)
+        self.step_for_intent(client, -1, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -866,17 +888,19 @@ impl Playback {
         direction: i8,
     ) -> Result<(), PlaybackError> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, direction, intent).await
+        self.step_for_intent(client, direction, LoadCause::Manual, intent)
+            .await
     }
 
-    pub(crate) async fn step_for_intent(
+    async fn step_for_intent(
         &self,
         client: Option<Arc<LiveClient>>,
         direction: i8,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         let mut backend = self.backend.lock().await;
-        self.step_locked(&mut backend, client, direction, intent)
+        self.step_locked(&mut backend, client, direction, cause, intent)
             .await
     }
 
@@ -1173,7 +1197,7 @@ impl Playback {
         state.reducer.activate(generation);
         if let Some((snapshot, playing, position_ms)) = restore {
             state.reducer.queue_load(&snapshot.current().uri, playing);
-            local.play(snapshot, playing, position_ms)?;
+            local.play(snapshot, playing, position_ms, LoadCause::Automatic)?;
         }
         *backend = PlayerBackend::Local(local);
         self.local_active.store(true, Ordering::Release);
@@ -1240,6 +1264,7 @@ impl Playback {
         backend: &mut PlayerBackend,
         client: Option<Arc<LiveClient>>,
         direction: i8,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
@@ -1291,7 +1316,7 @@ impl Playback {
         }
         state.reducer.snapshot_mut().unwrap().index = next;
         drop(state);
-        self.load_current_locked(backend, client, true, 0, intent)
+        self.load_current_locked(backend, client, cause, intent)
             .await
     }
 
@@ -1299,24 +1324,21 @@ impl Playback {
         &self,
         backend: &mut PlayerBackend,
         client: Option<Arc<LiveClient>>,
-        playing: bool,
-        position_ms: u32,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
             return Ok(());
         }
         let state = self.state.lock().await;
-        let snapshot = state
-            .reducer
-            .snapshot()
-            .cloned()
-            .ok_or("Nothing is playing")?;
+        let snapshot = state.reducer.snapshot().ok_or("Nothing is playing")?;
         let uri = snapshot.current().uri.clone();
         let target_track_id = snapshot.current().id;
         let generation = state.generation;
-        drop(state);
         if is_file_uri(&uri) {
+            // FileEngine only takes the URI. The controller retains the
+            // canonical queue and validates the intent again after stop.
+            drop(state);
             backend.stop(client.as_deref()).await?;
             let mut state = self.state.lock().await;
             if state.generation != generation
@@ -1328,11 +1350,13 @@ impl Playback {
             {
                 return Ok(());
             }
-            state.reducer.queue_load(&uri, playing);
+            state.reducer.queue_load(&uri, true);
             state.load_intent = intent;
-            return Ok(state.file.load(&uri, playing, position_ms)?);
+            return Ok(state.file.load(&uri, true, 0)?);
         }
 
+        let snapshot = snapshot.clone();
+        drop(state);
         self.state.lock().await.file.stop_silently();
         let client = client.ok_or_else(missing_spotify)?;
         if self.local_requested() {
@@ -1355,12 +1379,12 @@ impl Playback {
         {
             return Ok(());
         }
-        state.reducer.queue_load(&uri, playing);
+        state.reducer.queue_load(&uri, true);
         state.load_intent = intent;
         let repeat = state.reducer.repeat();
         drop(state);
         backend
-            .play(client, snapshot, repeat)
+            .play(client, snapshot, repeat, cause)
             .await
             .map_err(PlaybackError::from)
             .map_err(|error| error.with_target(target_track_id, &uri))
@@ -1438,7 +1462,7 @@ impl Playback {
             return true;
         };
         log::info!("Retrying interrupted Spotify load after session refresh: uri={uri}");
-        if let Err(error) = local.load(&uri, playing, position_ms) {
+        if let Err(error) = local.load(&uri, playing, position_ms, LoadCause::Automatic) {
             log::warn!("Unable to retry interrupted Spotify load: {error}");
             let _ = self.events.send(NeutralEvent::Error {
                 generation: state.generation,
@@ -1525,7 +1549,10 @@ impl Playback {
                 ReducerAction::Advance => {
                     let client = resolve_provider().ok();
                     let intent = self.current_play_intent();
-                    if let Err(error) = self.step_for_intent(client, 1, intent).await {
+                    if let Err(error) = self
+                        .step_for_intent(client, 1, LoadCause::Automatic, intent)
+                        .await
+                    {
                         match error {
                             error @ PlaybackError::AuthorizationRequired { .. } => {
                                 let prompt = error
@@ -1551,7 +1578,7 @@ impl Playback {
                     let intent = self.current_play_intent();
                     let mut backend = self.backend.lock().await;
                     let result = self
-                        .load_current_locked(&mut backend, client, true, 0, intent)
+                        .load_current_locked(&mut backend, client, LoadCause::Automatic, intent)
                         .await;
                     if let Err(error) = result {
                         match error {
@@ -1939,7 +1966,7 @@ mod tests {
             .collect()
     }
 
-    fn client_without_playback_credentials() -> Arc<LiveClient> {
+    pub(super) fn client_without_playback_credentials() -> Arc<LiveClient> {
         let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::new(None));
         Arc::new(SpotifyClient::new(
             "test",
@@ -2016,7 +2043,7 @@ mod tests {
             state.load_intent = intent;
         }
         local.interrupt_session_for_test();
-        local.play(snapshot, true, 0).unwrap();
+        local.play(snapshot, true, 0, LoadCause::Manual).unwrap();
         *playback.backend.lock().await = PlayerBackend::Local(local);
         let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
         let resolver: Arc<ProviderResolver> = Arc::new(move || Ok(client.clone()));
@@ -2633,7 +2660,7 @@ mod tests {
         drop(state);
         let mut backend = playback.backend.lock().await;
         playback
-            .load_current_locked(&mut backend, None, true, 0, intent)
+            .load_current_locked(&mut backend, None, LoadCause::Automatic, intent)
             .await
             .unwrap();
         drop(backend);
@@ -2702,7 +2729,7 @@ mod tests {
         let intent = playback.current_play_intent();
 
         playback
-            .load_current_locked(&mut backend, None, true, 0, intent)
+            .load_current_locked(&mut backend, None, LoadCause::Automatic, intent)
             .await
             .unwrap();
 

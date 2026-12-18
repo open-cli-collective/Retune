@@ -1,3 +1,4 @@
+import type { LibraryQueue } from './libraryGateway.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { PlaybackTrack, PlayOutcome, RepeatMode } from './types.ts'
 
@@ -5,8 +6,8 @@ export const playbackEvents = { action: 'player-action' } as const
 
 export function createPlaybackGateway(invoke: Invoker) {
   return {
-    play: (snapshot: readonly PlaybackTrack[], startIndex: number | null) => invoke<PlayOutcome>('play_tracks', {
-      resources: snapshot.map(({ id, uri }) => ({ id, uri })),
+    play: (snapshot: readonly PlaybackTrack[], startIndex: number | null, libraryQueue?: LibraryQueue) => invoke<PlayOutcome>('play_tracks', {
+      ...(libraryQueue ? { libraryQueue } : { resources: snapshot.map(({ id, uri }) => ({ id, uri })) }),
       startIndex,
     }),
     toggle: () => invoke<void>('player_toggle'),

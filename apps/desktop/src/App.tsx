@@ -87,13 +87,14 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
   }, [dispatch])
 
   const start = useCallback((id: number, tracks: readonly PlaybackTrack[], launchOrigin?: PlaybackOrigin, collection = false) => {
-    const target = tracks.find((track) => track.id === id)
+    const sourceIndex = launchOrigin?.kind === 'library' ? libraryGateway.sourcePlaybackIndex(tracks, id) : undefined
+    const target = sourceIndex === undefined ? tracks.find((track) => track.id === id) : tracks[sourceIndex]
     if (!target || (!target.uri.startsWith('file:') && !target.uri.startsWith('spotify:'))) {
       dispatch({ type: 'error', error: 'This track can’t be played because its source isn’t supported.' })
       return
     }
-    const playable = playbackQueue(tracks, id)
-    const targetIndex = playable.findIndex((track) => track.id === id)
+    const playable = sourceIndex === undefined ? playbackQueue(tracks, id) : tracks
+    const targetIndex = sourceIndex ?? playable.findIndex((track) => track.id === id)
     if (targetIndex < 0) {
       dispatch({ type: 'error', error: 'This track can’t be played because its source isn’t supported.' })
       return
@@ -111,7 +112,7 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
       run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
       return
     }
-    playbackGateway.play(playable, collection ? null : targetIndex)
+    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined)
       .then((outcome) => {
         const authorization = currentPlaybackAuthorization(request, playGeneration, outcome, playable)
         if (!authorization) {

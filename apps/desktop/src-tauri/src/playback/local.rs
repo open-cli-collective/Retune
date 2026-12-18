@@ -23,6 +23,8 @@ use super::{
 };
 
 struct Runtime {
+    #[cfg(test)]
+    offline: bool,
     session: Session,
     player: Arc<Player>,
     mixer: Arc<dyn Mixer>,
@@ -115,6 +117,8 @@ impl LocalBackend {
         monitor(receiver, events, generation);
         Ok(Self {
             runtime: Some(Runtime {
+                #[cfg(test)]
+                offline: false,
                 session,
                 player,
                 mixer,
@@ -189,6 +193,10 @@ impl LocalBackend {
             .runtime
             .as_ref()
             .ok_or_else(|| PlaybackError::message("Local playback is unavailable"))?;
+        #[cfg(test)]
+        if runtime.offline {
+            return Ok(());
+        }
         match runtime.session.login5().auth_token().await {
             Ok(_) => Ok(()),
             Err(error) => Err(session_error(client, error).await),
@@ -200,10 +208,11 @@ impl LocalBackend {
         snapshot: Snapshot,
         start_playing: bool,
         position_ms: u32,
+        cause: super::LoadCause,
     ) -> Result<(), String> {
         let uri = snapshot.current().uri.clone();
         self.snapshot = Some(snapshot);
-        self.load(&uri, start_playing, position_ms)
+        self.load(&uri, start_playing, position_ms, cause)
     }
 
     pub(super) fn load(
@@ -211,13 +220,21 @@ impl LocalBackend {
         uri: &str,
         start_playing: bool,
         position_ms: u32,
+        cause: super::LoadCause,
     ) -> Result<(), String> {
         let uri = SpotifyUri::from_uri(uri).map_err(|error| error.to_string())?;
         let runtime = self
             .runtime
             .as_ref()
             .ok_or("Local playback is unavailable")?;
-        runtime.player.load(uri, start_playing, position_ms);
+        match cause {
+            super::LoadCause::Manual => {
+                runtime
+                    .player
+                    .load_replacing(uri, start_playing, position_ms)
+            }
+            super::LoadCause::Automatic => runtime.player.load(uri, start_playing, position_ms),
+        }
         self.playing = start_playing;
         Ok(())
     }
@@ -530,6 +547,133 @@ mod tests {
         tokens::{CachedTokenStore, InMemoryTokenStore, PlaybackCredentials, TokenStore, Tokens},
     };
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn manual_loads_discard_output_but_advance_and_repeat_keep_it() {
+        use super::super::{
+            EffectSink, Playback, PlaybackBackend, PlayerBackend, ProviderResolver, RepeatMode,
+            SnapshotTrack,
+        };
+        use librespot_playback::{
+            audio_backend::{Sink, SinkResult},
+            convert::Converter,
+            decoder::AudioPacket,
+            mixer::NoOpVolume,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Recorder(Arc<AtomicUsize>);
+        impl Sink for Recorder {
+            fn discard_pending(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            fn write(&mut self, _: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+                unreachable!("no audio files are opened")
+            }
+        }
+
+        // Drive the real command loop with nonexistent local URIs. Only the
+        // request IDs are forwarded, so we can simulate completion ourselves.
+        let discards = Arc::new(AtomicUsize::new(0));
+        let sink = Recorder(discards.clone());
+        let session = Session::new(SessionConfig::default(), None);
+        let player = Player::new(
+            PlayerConfig::default(),
+            session.clone(),
+            Box::new(NoOpVolume),
+            move || Box::new(sink),
+        );
+        let mut events = player.get_player_event_channel();
+        let mixer = mixer::find(None).unwrap()(MixerConfig::default()).unwrap();
+        let playback = Arc::new(Playback::default());
+        playback.set_requested_backend(PlaybackBackend::Local);
+        *playback.backend.lock().await = PlayerBackend::Local(LocalBackend {
+            runtime: Some(Runtime {
+                player,
+                session,
+                mixer,
+                offline: true,
+            }),
+            generation: 1,
+            snapshot: None,
+            playing: false,
+            volume: 50,
+        });
+        let client = super::super::tests::client_without_playback_credentials();
+        let provider: Arc<ProviderResolver> = Arc::new({
+            let client = client.clone();
+            move || Ok(client.clone())
+        });
+        let effects: Arc<EffectSink> = Arc::new(|_| {});
+        let tracks: Vec<_> = (1..=2)
+            .map(|id| SnapshotTrack {
+                id,
+                uri: format!("spotify:local:::song{id}:60"),
+                duration_secs: 60,
+                name: String::new(),
+                art: String::new(),
+                alb: String::new(),
+            })
+            .collect();
+        playback
+            .play(Some(client.clone()), tracks.clone(), 0)
+            .await
+            .unwrap();
+        for (i, expected) in [1, 2, 3, 3, 3].into_iter().enumerate() {
+            let request_id = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let PlayerEvent::PlayRequestIdChanged { play_request_id } =
+                        events.recv().await.unwrap()
+                    {
+                        break play_request_id;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(discards.load(Ordering::SeqCst), expected, "load {i}");
+            playback
+                .handle_event(
+                    NeutralEvent::RequestIdChanged {
+                        generation: 1,
+                        request_id,
+                    },
+                    &provider,
+                    &effects,
+                )
+                .await;
+            match i {
+                0 => {
+                    playback.next(Some(client.clone())).await.unwrap();
+                }
+                1 => {
+                    playback.prev(Some(client.clone())).await.unwrap();
+                }
+                2 | 3 => {
+                    if i == 3 {
+                        playback
+                            .state
+                            .lock()
+                            .await
+                            .reducer
+                            .set_repeat(RepeatMode::One);
+                    }
+                    playback
+                        .handle_event(
+                            NeutralEvent::EndOfTrack {
+                                generation: 1,
+                                request_id,
+                                uri: tracks[i - 2].uri.clone(),
+                            },
+                            &provider,
+                            &effects,
+                        )
+                        .await;
+                }
+                _ => {}
+            }
+        }
+    }
 
     struct ReplaceDuringLoadStore {
         current: Mutex<Option<Tokens>>,

@@ -138,6 +138,15 @@ impl BrowseIndex {
         Some(index)
     }
 
+    /// Map a row in the complete, unfiltered source to its storage position.
+    pub fn storage_position(&self, row: usize) -> Option<usize> {
+        self.rows.get(row).map(|row| row.position)
+    }
+
+    pub fn source_len(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Each column depends only on broader selections. Visit groups in
     /// selection order and apply text filtering only to the final rows.
     pub fn project(

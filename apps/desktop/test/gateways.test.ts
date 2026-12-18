@@ -679,6 +679,29 @@ test('library gateway preserves command names and argument shapes', async () => 
   ])
 })
 
+test('only rows from the indexed source can reference a Rust playback queue', async () => {
+  const all = browseReply(7, [browseRow, [43, ...browseRow.slice(1)]])
+  const replies = [{ ...all, queueRevision: 7 }, { ...all, revision: 8 }]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const { tracks } = await library.browse('music', {})
+  const calls: unknown[] = []
+  const playback = createPlaybackGateway(async <T>(_command: string, args?: unknown) => {
+    calls.push(args)
+    return 'started' as T
+  })
+  await playback.play(tracks, 1, library.playbackOrder(tracks))
+  const reordered = [tracks[1], tracks[0], tracks[1]]
+  await playback.play(reordered, null, library.playbackOrder(reordered))
+  assert.deepEqual(calls, [
+    { libraryQueue: { revision: 7, order: 'source' }, startIndex: 1 },
+    { libraryQueue: { revision: 7, order: { positions: [1, 0, 1] } }, startIndex: null },
+  ])
+  assert.equal(library.playbackOrder([{ ...tracks[0] }]), undefined)
+  const next = await library.browse('music', {})
+  assert.equal(library.playbackOrder(tracks), undefined)
+  assert.equal(library.playbackOrder(next.tracks), undefined)
+})
+
 test('playback gateway preserves every command name and argument shape', async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
@@ -777,4 +800,20 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
     ['playlist_remove', { id: 'playlist-id', indices: [1, 4] }],
     ['open_spotify_playlist', { id: 'playlist-id', target: 'web' }],
   ])
+})
+
+test('direct playback indexes follow enabled changes and require the complete current source', async () => {
+  const change = (statsRevision: number, enabled: boolean) => ({
+    revision: 7, matchingIds: null, statsRevision, playUpdates: [],
+    overlay: { tracks: [[42, enabled, null]], overlayEdits: 1 },
+  })
+  const replies = [{ ...browseReply(7), queueRevision: 7 }, change(1, true), change(2, false)]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const rows = async () => (await library.browse('music', {})).tracks
+  assert.equal(library.sourcePlaybackIndex(await rows(), 42), undefined)
+  const enabled = await rows()
+  assert.equal(library.sourcePlaybackIndex(enabled, 42), 0)
+  assert.equal(library.sourcePlaybackIndex([...enabled], 42), undefined)
+  assert.equal(library.sourcePlaybackIndex(await rows(), 42), undefined)
+  assert.equal(library.sourcePlaybackIndex(enabled, 42), undefined)
 })

@@ -123,6 +123,17 @@ impl BrowseRevision {
         self.version
     }
 
+    pub(super) fn playback_index(
+        &self,
+        revision: u64,
+        metadata: u64,
+    ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, String> {
+        if self.version != revision || self.metadata != metadata {
+            return Err("Library changed before playback. Select the track again.".into());
+        }
+        Ok(Arc::clone(&self.indexes.navigation))
+    }
+
     fn candidates(&self, revision: u64, query: &str) -> Option<Arc<Vec<usize>>> {
         if self.version != revision {
             return None;
@@ -170,6 +181,8 @@ enum BrowseTracks<'a> {
 struct BrowseView<'a> {
     facets: FacetsView,
     revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_revision: Option<u64>,
     #[serde(flatten)]
     tracks: BrowseTracks<'a>,
     album_rating: Option<u8>,
@@ -1027,6 +1040,11 @@ fn browse_view<'a>(
 
     BrowseView {
         revision,
+        queue_revision: (index.is_some()
+            && !reuse
+            && query.is_empty()
+            && selection == Selection::default())
+        .then_some(revision),
         facets: FacetsView {
             cats: (!reuse).then_some(facet_view.cats),
             arts: (!reuse || !selection.cat().is_empty()).then_some(facet_view.arts),
@@ -1658,11 +1676,14 @@ mod tests {
     fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
         let mut versions = BrowseRevision::default();
         let revision = versions.version_for(1, SourceId::Music);
+        assert!(versions.playback_index(revision, 1).is_ok());
+        assert!(versions.playback_index(revision, 2).is_err());
         let first = Arc::clone(&versions.indexes.navigation);
         assert_eq!(revision, versions.version_for(1, SourceId::Music));
         assert!(Arc::ptr_eq(&first, &versions.indexes.navigation));
         let podcasts = versions.version_for(1, SourceId::Podcasts);
         assert_ne!(revision, podcasts);
+        assert!(versions.playback_index(revision, 1).is_err());
         assert!(!Arc::ptr_eq(&first, &versions.indexes.navigation));
         let returned = versions.version_for(1, SourceId::Music);
         assert_ne!(returned, revision);

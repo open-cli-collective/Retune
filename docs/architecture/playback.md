@@ -32,6 +32,23 @@ They emit neutral events carrying generation/request identity; one reducer
 rejects stale events, updates the snapshot, advances the queue, and persists play
 history.
 
+A complete indexed library browse offers a queue revision. The main window
+can send that revision and the source order, or an ordered list of source
+positions for filtered, reordered or partially disabled views. Only identical
+cached row objects qualify. The gateway counts excluded rows while building
+the ID index and updates that count with enabled edits. An exact, fully
+playable source can reuse both the array and the clicked row position.
+Rust checks the revision against both the current
+source and catalog metadata before interpreting any positions. Stale handles
+fail before replacing the queue. The resolver enforces the same size and URI
+limits and rechecks enabled state. Playlists, unmatched rows and unindexed
+libraries still send explicit ID and URI pairs.
+
+Indexed queues pin the immutable library snapshot and store validated storage
+positions. Queue copies share that backing and lazily materialize track metadata
+on demand. Identity scans read the snapshot directly. Shuffle and exclusions
+change only the playback order, leaving the pinned catalog untouched.
+
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
 publish, count, or advance after a newer intent. A built-in runtime prepared
@@ -194,7 +211,15 @@ normal unavailable/advance policy. The reducer binds the retry to the current
 generation, request, URI, and load intent; newer playback commands supersede it.
 A second failure follows the normal error policy. Healthy-session failures and
 local-file failures are not retried this way. Recovery does not clear the audio
-cache: missing decryption keys do not establish corrupt cached audio.
+cache. If the key request fails, librespot may still try an unencrypted
+file. Failure of that fallback preserves the cached bytes. Only a decoder
+failure with a key can evict a cache hit and retry the download.
+
+A direct track selection or manual Next/Previous uses a replacement load on
+the built-in Spotify player. The player discards queued rodio samples from the
+old track as it processes that command, reusing the output stream. Automatic
+advance, repeat, session retry and backend restoration use ordinary loads so
+the previous track can finish playing through a gapless boundary.
 
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the
