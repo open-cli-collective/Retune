@@ -35,6 +35,12 @@ The host authorizes playlist access and supplies pinned snapshots to
 and catalog revision, then applies display order and current enabled flags.
 The host fetches missing provider metadata.
 
+Each catalog keeps one validated playlist-to-library mapping in playlist order.
+It holds a weak reference to the playlist cache and one storage position per
+occurrence. Overlay changes reuse the mapping. Playback always checks the
+requested order and filters using the current enabled state. Mixed queues skip
+this cache. A new catalog or playlist publication forces fresh resolution.
+
 ## Ownership
 
 The controller owns the canonical track list, active order, current position,

@@ -3,7 +3,7 @@ use retune_core::model::SourceId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
 };
 pub const TRACK_METADATA_VERSION: u8 = 2;
 /// A generation travels with the precise immutable cache it identifies.
@@ -23,6 +23,53 @@ impl PlaylistSnapshot {
         self.cache
     }
 }
+// One mapping per catalog, in original playlist order. A weak cache identity
+// distinguishes even unrelated hosts with equal generation numbers.
+struct Mapping {
+    cache: Weak<PlaylistCache>,
+    playlist: usize,
+    positions: Arc<[usize]>,
+}
+
+#[derive(Default)]
+pub(crate) struct PlaylistPositions(Mutex<Option<Mapping>>);
+
+impl PlaylistPositions {
+    pub(crate) fn resolve(
+        &self,
+        snapshot: &PlaylistSnapshot,
+        playlist: usize,
+        build: impl FnOnce() -> Result<Option<Vec<usize>>, String>,
+    ) -> Result<Option<Arc<[usize]>>, String> {
+        let cache = Arc::downgrade(&snapshot.cache);
+        {
+            let slot = self.0.lock().expect("playlist positions poisoned");
+            if let Some(hit) = slot
+                .as_ref()
+                .filter(|entry| entry.playlist == playlist && entry.cache.ptr_eq(&cache))
+            {
+                return Ok(Some(Arc::clone(&hit.positions)));
+            }
+        }
+        // Concurrent misses can race safely. Never hold the lock during a scan.
+        let Some(rows) = build()? else {
+            return Ok(None);
+        };
+        let positions: Arc<[usize]> = rows.into();
+        *self.0.lock().expect("playlist positions poisoned") = Some(Mapping {
+            cache,
+            playlist,
+            positions: Arc::clone(&positions),
+        });
+        Ok(Some(positions))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
 pub struct PlaylistSession {
     cache: Arc<PlaylistCache>,
     authoritative: bool,

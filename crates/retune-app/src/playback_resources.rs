@@ -71,38 +71,46 @@ pub fn resolve_playlist(
     if request.generation != snapshot.generation() || request.metadata != view.metadata {
         return Err("Playlist changed before playback. Select the track again.".into());
     }
-    let playlist = playlists
+    let (list_index, playlist) = playlists
         .playlists
         .iter()
-        .find(|p| p.id == request.id)
+        .enumerate()
+        .find(|(_, p)| p.id == request.id)
         .ok_or("Unknown playlist.")?;
     validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
     const SYNTHETIC_BASE: u64 = 1 << 40;
-    for uri in playlist.tracks.iter() {
-        validate_uri(uri)?;
-    }
-    let order =
-        retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?
-            .map(|i| (i, &playlist.tracks[i]));
-    // Only exact catalog matches can use the library identity. Aliases and
-    // playlist-only entries retain their own per-occurrence IDs below.
-    let positions = order
-        .clone()
-        .map(|(_, uri)| {
-            if view.library.canonical_uri(uri) != uri {
-                return None;
+    let positions = view
+        .playlist_positions()
+        .resolve(snapshot, list_index, || {
+            // Validate the entire playlist, including rows after a missing match.
+            for uri in playlist.tracks.iter() {
+                validate_uri(uri)?;
             }
-            view.position_at_uri(uri)
-        })
-        .collect::<Option<Vec<_>>>();
-    if let Some(positions) = positions {
+            // Aliases and playlist-only entries need per-occurrence identities.
+            Ok(playlist
+                .tracks
+                .iter()
+                .map(|uri| {
+                    if view.library.canonical_uri(uri) != uri {
+                        return None;
+                    }
+                    view.position_at_uri(uri)
+                })
+                .collect())
+        })?;
+    // Validate every supplied permutation and read enabled flags on every play.
+    let order =
+        retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?;
+    if let Some(mapping) = positions {
+        let positions = order.map(|i| mapping[i]).collect();
         let (positions, resolved) = enabled_positions(positions, start, &view.library)?;
         return Ok(PlaylistResolution::Indexed(
             crate::playback::QueueTracks::indexed(view.library.clone(), positions)?,
             resolved,
         ));
     }
-    let rows = order.map(|(i, uri)| {
+    let rows = order.map(|i| {
+        let uri = &playlist.tracks[i];
         let canonical = view.library.canonical_uri(uri);
         let track = view.track_at_uri(canonical);
         let id = if canonical == uri {
@@ -895,6 +903,10 @@ mod tests {
         measure("snapshot", 50000, || session.browse_snapshot(Some(0)));
         measure("library", 20, || {
             resolve_library(LibraryOrder::Source, Some(50), &view.library, &index).unwrap()
+        });
+        measure("uncached mapping", 20, || {
+            view.playlist_positions().clear();
+            resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
         });
         measure("playlist", 20, || {
             resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()

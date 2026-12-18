@@ -37,7 +37,8 @@ crates depends on Tauri.
 ## State ownership
 
 - The core `Library` owns durable overlay records and pure projections.
-- The Tauri shell owns live application state and saves changes through stores.
+- `retune-app` owns published library and playlist generations and browse indexes.
+- The Tauri shell hosts the sessions, serializes writes and saves changes through stores.
 - Spotify owns remote library membership, follows, and owned-playlist content.
 - `retune-spotify` owns the install-local versioned Spotify music catalog;
   the desktop shell loads and atomically persists it, while account changes

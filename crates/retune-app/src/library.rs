@@ -87,7 +87,12 @@ impl UriIndex {
     }
 }
 
-type UriPositions = Arc<OnceLock<UriIndex>>;
+#[derive(Default)]
+struct CatalogIndexes {
+    uris: OnceLock<UriIndex>,
+    playlist: crate::playlists::PlaylistPositions,
+}
+type UriPositions = Arc<CatalogIndexes>;
 
 pub struct LibrarySession {
     positions: UriPositions,
@@ -107,12 +112,17 @@ pub struct BrowseSnapshot {
 }
 
 impl BrowseSnapshot {
+    pub(crate) fn playlist_positions(&self) -> &crate::playlists::PlaylistPositions {
+        &self.positions.playlist
+    }
+
     pub fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
         self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
     }
 
     pub fn position_at_uri(&self, uri: &str) -> Option<usize> {
         self.positions
+            .uris
             .get_or_init(|| UriIndex::build(&self.library))
             .find(&self.library, uri)
     }
