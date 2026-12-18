@@ -146,24 +146,14 @@ pub(crate) fn resolve_library(
 // Both sources supply validated storage positions. Filter in place and keep
 // the explicitly clicked occurrence even if its track is disabled.
 fn enabled_positions(
-    mut tracks: Vec<usize>,
+    tracks: Vec<usize>,
     start: Option<usize>,
     library: &Library,
 ) -> Result<(Vec<usize>, usize), String> {
-    let mut resolved = start.unwrap_or(0);
-    let mut index = 0;
-    tracks.retain(|&position| {
-        let keep = start == Some(index) || library.tracks()[position].enabled;
-        if !keep && index < start.unwrap_or(0) {
-            resolved -= 1;
-        }
-        index += 1;
-        keep
-    });
-    if tracks.is_empty() {
-        return Err("Choose an enabled track to play.".into());
-    }
-    Ok((tracks, resolved))
+    retune_core::playlist::retain_playable(tracks, start, |_, &position| {
+        library.tracks()[position].enabled
+    })
+    .map_err(str::to_owned)
 }
 
 // A single URI only needs a string comparison per candidate. For larger
@@ -293,24 +283,11 @@ pub(crate) fn finish(
     start_index: Option<usize>,
     enabled: &[bool],
 ) -> Result<(Vec<SnapshotTrack>, usize), String> {
-    if tracks.get(start_index.unwrap_or(0)).is_none() || enabled.len() != tracks.len() {
+    if enabled.len() != tracks.len() {
         return Err("Playback start index is out of range.".into());
     }
-    let mut resolved_index = 0;
-    let tracks: Vec<_> = tracks
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, track)| {
-            if index < start_index.unwrap_or(0) && enabled[index] {
-                resolved_index += 1;
-            }
-            (Some(index) == start_index || enabled[index]).then_some(track)
-        })
-        .collect();
-    if tracks.is_empty() {
-        return Err("Choose an enabled track to play.".into());
-    }
-    Ok((tracks, resolved_index))
+    retune_core::playlist::retain_playable(tracks, start_index, |index, _| enabled[index])
+        .map_err(str::to_owned)
 }
 
 pub(crate) fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> SnapshotTrack {

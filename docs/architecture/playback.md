@@ -62,7 +62,9 @@ as library playback. Aliases and playlist-only rows use the mixed resolver
 to preserve the original identities. Each non-library occurrence uses the
 same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
 and playlist starts share cached metadata lookup, hydration and enabled
-filtering. React builds its metadata for the player and authorization retries
+filtering. The core applies the same start policy to every queue. A direct
+start keeps the clicked occurrence even if disabled. A collection start
+skips all disabled tracks. React builds metadata for authorization retries
 only when starting playback, without preparing a second queue during render.
 
 Indexed queues pin the immutable library snapshot and store validated storage
