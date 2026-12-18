@@ -354,6 +354,11 @@ The removed Development Mode multi-track endpoint is not used. Metadata reuse
 does not imply saved membership: explicit saves still use the shared membership
 owner and its batched writes, atomic persistence, and overlay preservation.
 
+Each playlist snapshot shares an immutable, exact-length slice of Spotify
+metadata with edit candidates. Refreshing one playlist replaces its slice
+without copying the metadata for every other playlist. The on-disk format
+remains an array of records.
+
 Spotify is canonical for owned-playlist content. Reordering uses snapshot IDs to
 detect concurrent changes, then reloads stale state. Ordinary Web API sync only
 requests contents for owned or collaborative playlists. Other playlists can be

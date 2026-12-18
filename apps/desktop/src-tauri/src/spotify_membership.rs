@@ -1195,7 +1195,7 @@ mod tests {
                 tracks: uris.clone(),
                 track_metadata_version: 1,
                 shadow: None,
-                spotify_tracks: cached_tracks,
+                spotify_tracks: cached_tracks.into(),
             }],
         };
         // Simulate loading the existing playlist cache after a restart with an empty catalog.

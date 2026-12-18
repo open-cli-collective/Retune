@@ -445,7 +445,7 @@ mod tests {
                 error: None,
             }),
             track_metadata_version: playlists::TRACK_METADATA_VERSION,
-            spotify_tracks: vec![],
+            spotify_tracks: Default::default(),
         };
         let mut library = Library::new();
         let me = Some("me");
@@ -563,7 +563,8 @@ mod tests {
                     disc_no: Some(2),
                     track_no: Some(7),
                     release_date: Some("1999".into()),
-                }],
+                }]
+                .into(),
             }],
         };
 
@@ -602,7 +603,7 @@ mod tests {
         let list = &mut large.playlists[0];
         let mut duplicate = list.spotify_tracks[0].clone();
         duplicate.name = "Later".into();
-        list.spotify_tracks.push(duplicate);
+        list.spotify_tracks = [list.spotify_tracks[0].clone(), duplicate].into();
         list.tracks.resize(10_000, "spotify:track:one".into());
         list.tracks[0] = "spotify:track:missing".into();
         let mut prefix = None;
@@ -620,7 +621,7 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(&all[9999]).unwrap()[1], "Song");
 
-        playlists.playlists[0].spotify_tracks.clear();
+        playlists.playlists[0].spotify_tracks = Default::default();
         for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {
             let rows = playlist_track_views(&playlists, &view, "playlist", source, |_| {}).unwrap();
             if source == Some(SourceId::Music) {
@@ -647,7 +648,7 @@ mod tests {
                 tracks: vec!["one".into(), "two".into()],
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
 

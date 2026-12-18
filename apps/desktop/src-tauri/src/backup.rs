@@ -721,7 +721,7 @@ mod tests {
                     tracks: Vec::new(),
                     shadow: None,
                     track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                    spotify_tracks: Vec::new(),
+                    spotify_tracks: Default::default(),
                 }],
             },
             crate::store::FsPlaylistStore::new(directory.path()),

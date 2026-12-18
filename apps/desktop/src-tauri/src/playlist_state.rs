@@ -284,7 +284,7 @@ mod tests {
             tracks: Vec::new(),
             shadow: None,
             track_metadata_version: crate::playlists::TRACK_METADATA_VERSION,
-            spotify_tracks: Vec::new(),
+            spotify_tracks: Default::default(),
         }
     }
 

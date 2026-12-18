@@ -304,7 +304,7 @@ mod tests {
                 tracks: vec!["spotify:track:restored".into()],
                 shadow: None,
                 track_metadata_version: TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         Change { before, after }

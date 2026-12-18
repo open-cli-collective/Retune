@@ -417,7 +417,8 @@ mod tests {
                     disc_no: None,
                     track_no: None,
                     release_date: None,
-                }],
+                }]
+                .into(),
             }],
         }
     }

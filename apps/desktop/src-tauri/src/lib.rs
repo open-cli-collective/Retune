@@ -2262,7 +2262,7 @@ mod tests {
                 tracks: vec!["one".into(), "two".into()],
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         }
     }
@@ -3282,7 +3282,7 @@ mod tests {
                     tracks: vec![],
                     shadow: None,
                     track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                    spotify_tracks: vec![],
+                    spotify_tracks: Default::default(),
                 })
                 .to_vec(),
         };
@@ -3515,7 +3515,7 @@ mod tests {
                 tracks: vec!["spotify:track:restored".into()],
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         let restored_mappings = lastfm_import::PersistedLastFmMappings {
@@ -3626,7 +3626,7 @@ mod tests {
                 tracks: vec![],
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         let restored_mappings = lastfm_import::PersistedLastFmMappings {
@@ -3728,7 +3728,7 @@ mod tests {
                 tracks: vec![],
                 shadow: None,
                 track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         let baseline_mappings = lastfm_import::PersistedLastFmMappings {

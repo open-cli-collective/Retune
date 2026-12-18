@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use retune_core::model::Library;
 use retune_spotify::{
@@ -80,7 +81,7 @@ pub struct CachedPlaylist {
     #[serde(default)]
     pub shadow: Option<crate::shadow_playlists::Shadow>,
     #[serde(default, alias = "non_library_tracks")]
-    pub spotify_tracks: Vec<CachedTrack>,
+    pub spotify_tracks: Arc<[CachedTrack]>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -109,7 +110,7 @@ pub(crate) fn cached_library_tracks(
     cache
         .playlists
         .iter()
-        .flat_map(|playlist| &playlist.spotify_tracks)
+        .flat_map(|playlist| playlist.spotify_tracks.iter())
         .filter(|track| {
             wanted.contains(track.uri.as_str())
                 && !track.name.is_empty()
@@ -174,7 +175,7 @@ pub async fn sync<T: Transport>(
                     tracks: vec![],
                     shadow: None,
                     track_metadata_version: TRACK_METADATA_VERSION,
-                    spotify_tracks: vec![],
+                    spotify_tracks: Default::default(),
                 });
                 cached.name = summary.name;
                 cached.snapshot_id = summary.snapshot_id;
@@ -280,7 +281,7 @@ pub async fn create<T: Transport>(
         tracks: vec![],
         shadow: None,
         track_metadata_version: TRACK_METADATA_VERSION,
-        spotify_tracks: vec![],
+        spotify_tracks: Default::default(),
     });
     Ok(())
 }
@@ -609,7 +610,7 @@ async fn fetch<T: Transport>(
 async fn fetch_tracks<T: Transport>(
     client: &SpotifyClient<T>,
     id: &str,
-) -> retune_spotify::Result<(usize, Vec<String>, Vec<CachedTrack>)> {
+) -> retune_spotify::Result<(usize, Vec<String>, Arc<[CachedTrack]>)> {
     let mut tracks = vec![];
     let mut spotify_tracks = vec![];
     let mut track_count = None;
@@ -627,7 +628,11 @@ async fn fetch_tracks<T: Transport>(
             break;
         }
     }
-    Ok((track_count.unwrap_or_default(), tracks, spotify_tracks))
+    Ok((
+        track_count.unwrap_or_default(),
+        tracks,
+        spotify_tracks.into(),
+    ))
 }
 
 fn cached_track(track: &Track) -> CachedTrack {
@@ -706,7 +711,7 @@ mod tests {
                 tracks: vec!["spotify:track:1".into(), "spotify:track:2".into()],
                 shadow: None,
                 track_metadata_version: TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         }
     }
@@ -1162,12 +1167,17 @@ mod tests {
         let synced = sync(&client, &current).await.unwrap();
 
         let playlist = &synced.playlists[0];
+        let snapshot = playlist.clone();
+        assert!(Arc::ptr_eq(
+            &playlist.spotify_tracks,
+            &snapshot.spotify_tracks
+        ));
         assert_eq!(playlist.track_count, 2);
         assert!(!playlist.owned);
         assert_eq!(playlist.tracks, ["spotify:track:1", "spotify:track:2"]);
         assert_eq!(
-            playlist.spotify_tracks,
-            [
+            &*playlist.spotify_tracks,
+            &[
                 CachedTrack {
                     uri: "spotify:track:1".into(),
                     name: "Library track".into(),

@@ -238,7 +238,7 @@ fn prepare_rows<'a>(
         playlists
             .playlists
             .iter()
-            .flat_map(|playlist| &playlist.spotify_tracks)
+            .flat_map(|playlist| playlist.spotify_tracks.iter())
             .map(|track| (track.uri.as_str(), track)),
     );
     let mut missing = Vec::new();
@@ -574,7 +574,7 @@ mod tests {
                 shadow: None,
                 tracks: vec![outside.clone(), uri.clone(), outside, uri],
                 track_metadata_version: TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         let mut request = PlaylistQueue {
@@ -639,7 +639,7 @@ mod tests {
                 shadow: None,
                 tracks: vec![a.clone(), a, b.clone(), b],
                 track_metadata_version: TRACK_METADATA_VERSION,
-                spotify_tracks: vec![],
+                spotify_tracks: Default::default(),
             }],
         };
         let request = PlaylistQueue {
@@ -686,7 +686,8 @@ mod tests {
                 disc_no: None,
                 track_no: None,
                 release_date: None,
-            }],
+            }]
+            .into(),
         };
         let playlists = PlaylistCache {
             playlists: vec![playlist("first", "First"), playlist("second", "Second")],
@@ -769,7 +770,7 @@ mod tests {
                     .collect(),
                 shadow: None,
                 track_metadata_version: TRACK_METADATA_VERSION,
-                spotify_tracks: playlist_tracks,
+                spotify_tracks: playlist_tracks.into(),
             }],
         };
         let catalog = Mutex::default();
