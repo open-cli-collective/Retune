@@ -99,6 +99,8 @@ action establishes the canonical queue and current position. Repeat off stops
 at that queue's end, repeat all may wrap, and repeat one remains on the current
 track. The playback IPC accepts queues up to 100,000 tracks as a resource-safety
 boundary; backend-specific request windows do not truncate the canonical queue.
+Explicit queues share read-only library and playlist snapshots. Playlist writes
+publish a replacement so in-flight readers can finish on their original data.
 Queue preparation runs on the blocking pool. It builds transient URI indexes
 only for requested resources, preserves the first cached-playlist match and
 duplicate queue entries, and carries an enabled flag beside each prepared row so

@@ -3,6 +3,7 @@ use retune_spotify::{
     catalog::SpotifyCatalog,
     client::{SpotifyClient, Transport},
 };
+use std::sync::Arc;
 use tauri::Manager;
 
 use crate::{
@@ -153,8 +154,8 @@ pub(super) async fn play_tracks(
             .map_err(|error| error.to_string())??
         }
         (None, Some(resources)) => {
-            let library = state.library.snapshot();
-            let playlists = state.playlists.snapshot()?;
+            let library = state.library.read_snapshot();
+            let playlists = state.playlists.read_snapshot()?;
             let catalog = state
                 .spotify_catalog
                 .lock()
@@ -198,8 +199,8 @@ pub(super) async fn play_tracks(
 async fn resolve_resources<T: Transport>(
     resources: Vec<PlaybackResource>,
     start_index: Option<usize>,
-    library: Library,
-    playlists: crate::playlists::PlaylistCache,
+    library: Arc<Library>,
+    playlists: Arc<crate::playlists::PlaylistCache>,
     catalog: SpotifyCatalog,
     client: Option<&SpotifyClient<T>>,
 ) -> Result<(Vec<crate::playback::SnapshotTrack>, usize), String> {
@@ -400,8 +401,8 @@ mod tests {
             let (tracks, index) = resolve_resources(
                 vec![resource(7, uri)],
                 Some(0),
-                Library::new(),
-                playlist_track(uri, name),
+                Library::new().into(),
+                playlist_track(uri, name).into(),
                 SpotifyCatalog::default(),
                 Some(&client),
             )
@@ -430,8 +431,8 @@ mod tests {
         let (tracks, _) = resolve_resources(
             vec![resource(8, "spotify:track:track2")],
             Some(0),
-            Library::new(),
-            PlaylistCache::default(),
+            Library::new().into(),
+            PlaylistCache::default().into(),
             SpotifyCatalog::default(),
             Some(&client),
         )
@@ -459,8 +460,8 @@ mod tests {
         let (tracks, index) = resolve_resources(
             resources.to_vec(),
             Some(1),
-            library,
-            playlist_track("spotify:track:track3", "Spotify"),
+            library.into(),
+            playlist_track("spotify:track:track3", "Spotify").into(),
             SpotifyCatalog::default(),
             Some(&client),
         )
