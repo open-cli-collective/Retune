@@ -8,6 +8,7 @@
 pub mod browse;
 pub mod io;
 pub mod model;
+pub mod playback;
 pub mod playlist;
 pub mod search;
 

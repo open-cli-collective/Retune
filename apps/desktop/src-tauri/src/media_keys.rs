@@ -194,6 +194,8 @@ mod tests {
 
     fn event(track_id: Option<u64>, name: Option<&str>, is_playing: bool) -> PlayerStateEvent {
         PlayerStateEvent {
+            queue_index: None,
+            queue_length: 0,
             track_id,
             uri: track_id.map(|id| format!("spotify:track:{id}")),
             elapsed: 42,

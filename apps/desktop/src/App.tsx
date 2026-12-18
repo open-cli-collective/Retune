@@ -77,9 +77,8 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
     progress.update(player.elapsed)
     const current = playingRef.current
     if (onlyPlaybackProgressChanged(current, player)
-      && (player.external || current?.queue === queue.current)
       && current?.origin === origin.current) return
-    dispatch({ type: 'playerState', player, queue: queue.current, origin: origin.current })
+    dispatch({ type: 'playerState', player, origin: origin.current })
   }, [dispatch, progress])
 
   const onAuthorizationRequired = useCallback((prompt: import('./types.ts').PlaybackAuthorizationPrompt) => {
@@ -249,7 +248,6 @@ function App() {
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const playbackTracks = state.playing?.queue ?? emptyTracks
   const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)
 
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
@@ -551,7 +549,6 @@ function App() {
     dispatch({ type: 'settings', settings: { spotifyClientId } })
     await appGateway.updateSettings({ spotifyClientId })
   }
-  const playingTrack = playbackTracks.find((track) => track.id === state.playing?.trackId)
   const selectedAlbum = state.sel.alb?.length === 1 ? state.sel.alb[0] : undefined
   const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.key.length !== 1) return false
@@ -749,7 +746,6 @@ function App() {
       <TransportBar
         playing={state.playing}
         progress={player.progress}
-        track={playingTrack}
         query={state.query}
         queryReset={state.queryReset}
         scope={state.scope}
@@ -766,12 +762,12 @@ function App() {
         onOrigin={showPlayingOrigin}
         onArtwork={() => setArtworkOpen(true)}
         onContextMenu={(event) => {
-          const uri = state.playing?.external ? state.playing.uri : playingTrack?.uri
+          const uri = state.playing?.uri
           if (!uri) return
           event.preventDefault()
-          const id = state.playing?.external ? undefined : playingTrack?.id
+          const id = state.playing?.external ? undefined : state.playing?.trackId ?? undefined
           setPlayingMenu({ x: event.clientX, y: event.clientY, uri,
-            name: state.playing?.external ? state.playing.name ?? 'Unknown Track' : playingTrack!.name,
+            name: state.playing?.name ?? 'Unknown Track',
             trackId: id !== undefined && id < SYNTHETIC_BASE ? id : undefined,
           })
         }}
@@ -799,7 +795,7 @@ function App() {
           onError={(error) => dispatch({ type: 'error', error })}
           artwork={artworkOpen && state.playing?.uri ? <ArtworkPanel
             uri={state.playing.uri}
-            name={state.playing.external ? state.playing.name ?? 'Now Playing' : playingTrack?.name ?? 'Now Playing'}
+            name={state.playing.name ?? 'Now Playing'}
             onClose={() => setArtworkOpen(false)}
           /> : undefined}
         />
@@ -997,8 +993,8 @@ function TrackArtworkLightbox({ uri, name, onClose }: { uri: string; name: strin
 
 const noProgressSubscription = () => () => {}
 
-export function TransportBar({ playing, progress, track, query, queryReset, scope, volume, searchRef, onQuery, onScope, onPlay, onPrepareStep, onPrev, onNext, onVolume, onSeek, onOrigin, onArtwork, onContextMenu }: {
-  playing: State['playing']; track?: PlaybackTrack; query: string; queryReset?: number; scope: State['scope']
+export function TransportBar({ playing, progress, query, queryReset, scope, volume, searchRef, onQuery, onScope, onPlay, onPrepareStep, onPrev, onNext, onVolume, onSeek, onOrigin, onArtwork, onContextMenu }: {
+  playing: State['playing']; query: string; queryReset?: number; scope: State['scope']
   progress?: ReturnType<typeof createPlaybackProgress>
   volume: number
   searchRef: React.RefObject<HTMLInputElement | null>
@@ -1026,14 +1022,13 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
   }
   const nativeElapsed = useSyncExternalStore(progress?.subscribe ?? noProgressSubscription, progress?.getSnapshot ?? (() => playing?.elapsed ?? 0))
   const elapsed = !playing ? 0 : nativeElapsed
-  const shown = playing?.external ? {
-    name: `${playing.name ?? 'Unknown Track'} (Spotify)`,
+  const shown = playing && {
+    name: (playing.name ?? 'Unknown Track') + (playing.external ? ' (Spotify)' : ''),
     art: playing.art ?? '',
     alb: playing.alb ?? '',
-    durationSecs: playing.durationSecs ?? 0,
-  } : track
-  const duration = playing?.durationSecs || shown?.durationSecs || 0
-  const uri = playing?.external ? playing.uri : track?.uri
+  }
+  const duration = playing?.durationSecs ?? 0
+  const uri = playing?.uri
   const artwork = useArtwork(uri, 128)
   function prepareStep(event: React.MouseEvent, direction: -1 | 1) {
     if (event.button === 0 && !event.ctrlKey && playing && !playing.external && playing.trackId !== null) {

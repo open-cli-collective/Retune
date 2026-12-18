@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 
 use super::{
-    empty_event, local_event, ListeningFact, NeutralEvent, NeutralState, PlayerStateEvent,
-    RepeatMode, Snapshot,
+    empty_event, ListeningFact, NeutralEvent, NeutralState, PlayerStateEvent, RepeatMode, Snapshot,
 };
 
 fn duration_secs_ceil(duration_ms: Option<u32>) -> u64 {
@@ -135,6 +134,16 @@ impl EventReducer {
         }
         self.shuffle = shuffle;
         self.state.shuffle = shuffle;
+        self.refresh_queue_position();
+    }
+
+    pub(super) fn refresh_queue_position(&mut self) {
+        if let Some(snapshot) = &self.snapshot {
+            if self.state.queue_index.is_some() {
+                self.state.queue_index = Some(snapshot.index);
+                self.state.queue_length = snapshot.len();
+            }
+        }
     }
 
     pub(super) fn set_repeat(&mut self, repeat: RepeatMode) {
@@ -390,20 +399,34 @@ impl EventReducer {
             .cloned()
     }
 
+    fn session_state(
+        &self,
+        uri: &str,
+        position_ms: u32,
+        playing: bool,
+        volume_supported: bool,
+    ) -> Option<PlayerStateEvent> {
+        let snapshot = self.snapshot.as_ref()?;
+        let index = snapshot.active_position(uri)?;
+        Some(PlayerStateEvent::active(
+            index,
+            snapshot.len(),
+            snapshot.track_at(index),
+            u64::from(position_ms) / 1000,
+            playing,
+            volume_supported,
+            self.shuffle,
+        ))
+    }
+
     fn emit_track(&mut self, uri: &str, position_ms: u32, playing: bool) -> Vec<ReducerAction> {
-        let Some(track) = self.track(uri).cloned() else {
+        let Some(event) = self.session_state(uri, position_ms, playing, true) else {
             return vec![ReducerAction::Error(format!(
                 "Playback returned a track outside the active queue: {uri}"
             ))];
         };
         self.previous_position_ms = position_ms;
-        self.state = local_event(
-            &track,
-            u64::from(position_ms) / 1000,
-            playing,
-            true,
-            self.shuffle,
-        );
+        self.state = event;
         vec![ReducerAction::Emit(self.state.clone())]
     }
 
@@ -554,6 +577,8 @@ impl EventReducer {
             });
             self.previous_position_ms = state.position_ms;
             self.state = PlayerStateEvent {
+                queue_index: None,
+                queue_length: 0,
                 track_id: None,
                 uri: state.uri,
                 elapsed: u64::from(state.position_ms) / 1000,
@@ -595,19 +620,16 @@ impl EventReducer {
 
     fn current_state(&mut self, state: NeutralState) -> Option<PlayerStateEvent> {
         if let Some(uri) = state.uri {
-            if let Some(snapshot) = &mut self.snapshot {
-                if let Some(index) = snapshot.active_position(&uri) {
-                    snapshot.index = index;
-                }
-            }
-            let track = self.track(&uri).cloned()?;
-            Some(local_event(
-                &track,
-                u64::from(state.position_ms) / 1000,
+            let event = self.session_state(
+                &uri,
+                state.position_ms,
                 state.is_playing,
                 state.volume_supported,
-                self.shuffle,
-            ))
+            )?;
+            if let (Some(snapshot), Some(index)) = (&mut self.snapshot, event.queue_index) {
+                snapshot.index = index;
+            }
+            Some(event)
         } else {
             Some(empty_event(false, self.shuffle))
         }
@@ -809,6 +831,9 @@ mod tests {
         });
 
         assert_eq!(reducer.snapshot().unwrap().index, 2);
+        assert_eq!(reducer.state().queue_index, Some(2));
+        assert_eq!(reducer.state().queue_length, 3);
+        assert_eq!(reducer.state().name.as_deref(), Some("Track 1"));
     }
 
     #[test]

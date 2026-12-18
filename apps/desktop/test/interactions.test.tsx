@@ -273,7 +273,8 @@ describe('mounted native interaction boundaries', () => {
       }
       if (command === 'play_tracks') {
         const resource = (args!.resources as Array<{ id: number; uri: string }>)[0]
-        playback = { ...playback, trackId: resource.id, uri: resource.uri, elapsed: 0, isPlaying: true }
+        const name = resource.uri === mainTrack.uri ? mainTrack.name : resource.uri === 'spotify:track:matched' ? 'Matched Recording' : 'Other Recording'
+        playback = { ...playback, trackId: resource.id, uri: resource.uri, name, art: 'Artist', alb: 'Selected Release', elapsed: 0, isPlaying: true }
         publishPlayback()
         return 'started'
       }
@@ -738,8 +739,7 @@ describe('mounted native interaction boundaries', () => {
     const onPrev = vi.fn()
     const onSeek = vi.fn()
     const view = await render(<TransportBar
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: null, shuffle: false, queue: [{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }] }}
-      track={{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -981,7 +981,7 @@ describe('mounted native interaction boundaries', () => {
     let channel: { onmessage: (event: MainEvent) => void }
     const playerState = (index: number, overrides: Partial<PlayerState> = {}): PlayerState => ({
       trackId: tracks[index].id, uri: tracks[index].uri, elapsed: 10, isPlaying: true, external: false,
-      name: null, art: null, alb: null, durationSecs: null, shuffle: false, ...overrides,
+      name: tracks[index].name, art: tracks[index].art, alb: tracks[index].alb, durationSecs: tracks[index].durationSecs, shuffle: false, ...overrides,
     })
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return browse
@@ -1012,6 +1012,11 @@ describe('mounted native interaction boundaries', () => {
     expect(menuItems()).toHaveLength(0)
     await act(async () => view.querySelector('[data-track-id="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     await waitFor(() => expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Playing'))
+    // The Rust session can advance or refresh independently of the launch rows.
+    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { name: 'Native title', art: 'Native artist' }) }))
+    expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Native title')
+    expect(view.querySelector('.lcd-artist')?.textContent).toBe('Native artist')
+    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0) }))
     readTracks.mockClear()
     await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { elapsed: 11 }) }))
     expect(view.querySelector<HTMLInputElement>('[aria-label="Playback position"]')?.value).toBe('11')

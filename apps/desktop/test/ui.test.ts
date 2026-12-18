@@ -756,11 +756,7 @@ test('facet selections are remembered independently for each library source', ()
   assert.deepEqual(restoreSelection(saved, 'audiobooks'), {})
 })
 
-test('navigation transitions preserve the active playback queue and origin', () => {
-  const queue: PlaybackTrack[] = [
-    { id: 1, uri: 'fixture:track:1', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 180, enabled: true },
-    { id: 2, uri: 'fixture:track:2', name: 'Two', art: 'Artist', alb: 'Album', durationSecs: 180, enabled: true },
-  ]
+test('navigation preserves the native session without retaining a track array', () => {
   const origin = { kind: 'playlist', id: 'playlist-a' } as const
   const view: BrowseView = {
     facets: { cats: [], arts: [], albs: [] },
@@ -780,14 +776,16 @@ test('navigation transitions preserve the active playback queue and origin', () 
   ]
   let state = reducer(initialState, {
     type: 'playerState',
-    player: { trackId: 2, uri: 'spotify:track:two', elapsed: 0, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: 180, shuffle: false },
-    queue,
+    player: { trackId: 2, uri: 'spotify:track:two', queueIndex: 1, queueLength: 2, elapsed: 0, isPlaying: true, external: false, name: 'Two', art: null, alb: null, durationSecs: 180, shuffle: false },
     origin,
   })
 
   for (const transition of transitions) {
     state = reducer(state, transition)
-    assert.deepEqual(state.playing?.queue, queue)
+    assert.equal(state.playing?.name, 'Two')
+    assert.equal(state.playing?.queueIndex, 1)
+    assert.equal(state.playing?.queueLength, 2)
+    assert.equal('queue' in state.playing!, false)
     assert.deepEqual(state.playing?.origin, origin)
   }
 })

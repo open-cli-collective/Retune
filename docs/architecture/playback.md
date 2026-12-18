@@ -11,9 +11,12 @@ reading its initial playback snapshot and receives only the controlled Spotify
 track URI and playing flag; elapsed-time updates do not refresh the review.
 
 The main window sends native elapsed-only changes to a per-player presentation
-store subscribed by the transport. Queue, origin, metadata, playback flags, and
-track changes still pass through the app reducer; the controller remains
-authoritative. The frontend does not synthesize playback state: start requests
+store subscribed by the transport. The controller publishes the current
+track metadata, active queue index and length, and playback flags through
+the main event subscription. The snapshot type and active projection live
+in `retune_core::playback`. The transport, artwork and context menu read
+this session directly. React keeps navigation origin separately and does
+not search or store a track array in the playing state. The frontend does not synthesize playback state: start requests
 accept only `spotify:` and `file:` URIs, and fixture or unknown URIs report an
 error before they can replace the active queue or origin.
 When the document is hidden, the presentation store retains native positions
