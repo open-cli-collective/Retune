@@ -74,6 +74,34 @@ pub(crate) fn resolve_library(
     Ok((tracks, resolved))
 }
 
+// A single URI only needs a string comparison per candidate. For larger
+// queues scan once and keep the first occurrence of each requested URI.
+fn first_matches<'a, T>(
+    requested: &HashSet<&str>,
+    mut candidates: impl Iterator<Item = (&'a str, &'a T)>,
+) -> HashMap<&'a str, &'a T> {
+    let mut matches = HashMap::new();
+    if requested.is_empty() {
+        return matches;
+    }
+    if requested.len() == 1 {
+        let target = *requested.iter().next().unwrap();
+        if let Some((uri, track)) = candidates.find(|(uri, _)| *uri == target) {
+            matches.insert(uri, track);
+        }
+        return matches;
+    }
+    for (uri, track) in candidates {
+        if requested.contains(uri) {
+            matches.entry(uri).or_insert(track);
+            if matches.len() == requested.len() {
+                break;
+            }
+        }
+    }
+    matches
+}
+
 pub(crate) fn resolve_cached(
     resources: &[PlaybackResource],
     start_index: usize,
@@ -86,15 +114,13 @@ pub(crate) fn resolve_cached(
         .iter()
         .map(|resource| library.canonical_uri(&resource.uri))
         .collect::<HashSet<_>>();
-    let mut library_by_uri = HashMap::with_capacity(requested.len());
-    for track in library.tracks() {
-        if requested.contains(track.uri.as_str()) {
-            library_by_uri.entry(track.uri.as_str()).or_insert(track);
-            if library_by_uri.len() == requested.len() {
-                break;
-            }
-        }
-    }
+    let library_by_uri = first_matches(
+        &requested,
+        library
+            .tracks()
+            .iter()
+            .map(|track| (track.uri.as_str(), track)),
+    );
     let mut unresolved = HashSet::new();
     let mut tracks = Vec::with_capacity(resources.len());
     let mut enabled = Vec::with_capacity(resources.len());
@@ -113,20 +139,14 @@ pub(crate) fn resolve_cached(
             enabled.push(true);
         }
     }
-    let mut playlist_by_uri = HashMap::new();
-    if !unresolved.is_empty() {
-        for track in playlists
+    let playlist_by_uri = first_matches(
+        &unresolved,
+        playlists
             .playlists
             .iter()
             .flat_map(|playlist| &playlist.spotify_tracks)
-            .filter(|track| unresolved.contains(track.uri.as_str()))
-        {
-            playlist_by_uri.entry(track.uri.as_str()).or_insert(track);
-            if playlist_by_uri.len() == unresolved.len() {
-                break;
-            }
-        }
-    }
+            .map(|track| (track.uri.as_str(), track)),
+    );
     for (resource, resolved) in resources.iter().zip(&mut tracks) {
         if resolved.is_some() {
             continue;
@@ -279,6 +299,16 @@ mod tests {
         PlaybackResource {
             id,
             uri: uri.into(),
+        }
+    }
+
+    #[test]
+    fn single_and_multi_uri_lookups_keep_the_first_match() {
+        let candidates = [("other", &0), ("a", &1), ("a", &2), ("b", &3)];
+        for requested in [HashSet::from(["a"]), HashSet::from(["a", "b"])] {
+            let found = first_matches(&requested, candidates.into_iter());
+            assert_eq!(found.len(), requested.len());
+            assert_eq!(*found["a"], 1);
         }
     }
 
