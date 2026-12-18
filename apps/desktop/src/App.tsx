@@ -1859,6 +1859,34 @@ function statusDuration(totalSeconds: number) {
   return parts.slice(0, 3).join(' ') || '<1m'
 }
 
+// The labels use whole minutes. Elapsed minutes roll over at the boundary,
+// remaining minutes one second after it (the display rounds down).
+function useSyncStatusTime({ connected, running, lastFullSync, nextSync, cooldown }: SpotifySyncStatus) {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const last = !running && !cooldown && connected ? lastFullSync : null
+  const next = running ? null : cooldown?.deadline ?? (connected ? nextSync : null)
+  useEffect(() => {
+    if (!last && !next) return
+    let timer: number | undefined
+    const refresh = () => {
+      window.clearTimeout(timer)
+      if (!documentVisible()) return
+      const ms = Date.now()
+      const seconds = Math.floor(ms / 1000)
+      setNow(seconds)
+      const elapsed = last ? Math.max(0, seconds - last) : 0
+      const remaining = next ? next - seconds : 0
+      const delay = Math.min(last ? 60 - elapsed % 60 : Infinity,
+        remaining >= 60 ? remaining % 60 + 1 : Infinity)
+      if (Number.isFinite(delay)) timer = window.setTimeout(refresh, (seconds + delay) * 1000 - ms)
+    }
+    const unsubscribe = subscribeDocumentVisibility(refresh)
+    refresh()
+    return () => { unsubscribe(); window.clearTimeout(timer) }
+  }, [last, next])
+  return now
+}
+
 export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: Pick<BrowseView, 'counts'> | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: string; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: string; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
   const total = counts?.totalSecs ?? 0
   const hours = Math.floor(total / 3600)
@@ -1867,12 +1895,7 @@ export function StatusBar({ view, counts = view?.counts, unit, browsePending, sy
   const sourceWork = lastfmImport.phase === 'downloading' || lastfmImport.phase === 'aggregating'
   const lastfmLoading = lastfmImport.syncProblem === 'Retune is still loading Last.fm import state.'
   const progress = importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-  useEffect(() => {
-    if (!spotifySyncStatus.lastFullSync && !spotifySyncStatus.nextSync && !spotifySyncStatus.cooldown) return
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1_000)
-    return () => window.clearInterval(timer)
-  }, [spotifySyncStatus.cooldown, spotifySyncStatus.lastFullSync, spotifySyncStatus.nextSync])
+  const now = useSyncStatusTime(spotifySyncStatus)
 
   const librarySummary = importStatus ?? (browsePending ? 'Filtering library…' : empty ? 'No library — set up to begin' : counts === null ? 'Track totals unavailable' : `${count.toLocaleString()} ${count === 1 ? unit : `${unit}s`}, ${hours}:${String(minutes).padStart(2, '0')} hours`)
   const spotifySegment = spotifySyncStatus.running
