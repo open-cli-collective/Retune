@@ -1,3 +1,4 @@
+import { libraryGateway } from './libraryGateway.ts'
 import { createProgressChannel, tauriInvoker, type Invoker } from './ipc.ts'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, PlaylistListView, PlaylistTrack, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
@@ -16,15 +17,24 @@ type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
 const maxPlaylists = 8
 const maxRows = 25_000
 
-export function createSpotifyGateway(invoke: Invoker) {
+export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof libraryGateway.playlistCatalog = () => undefined) {
   const recent = new Map<string, PlaylistRows>()
   async function playlistTracks(id: string) {
     const cached = recent.get(id)
-    const reply = await invoke<PlaylistRows | { revision: string; rows: null }>(
-      'playlist_tracks', cached ? { id, known: cached.revision } : { id },
+    // Hold the exact offered snapshot across IPC, including any concurrent browse.
+    const catalog = getCatalog()
+    const reply = await invoke<{ revision: string; rows: (PlaylistTrack | number)[] | null }>(
+      'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }) },
     )
     // A validation refers to the rows sent with this request, even if evicted in flight.
-    const entry = reply.rows !== null ? reply : cached
+    const entry = reply.rows === null ? cached : {
+      revision: reply.revision,
+      rows: reply.rows.map(row => {
+        if (typeof row !== 'number') return row
+        if (!catalog) throw new Error('Missing playlist catalog')
+        return catalog.track(row)
+      }),
+    }
     if (!entry || entry.revision !== reply.revision) throw new Error('Invalid playlist revision')
     if (recent.get(id) === cached) {
       recent.delete(id)
@@ -79,4 +89,4 @@ export function createSpotifyGateway(invoke: Invoker) {
   }
 }
 
-export const spotifyGateway = createSpotifyGateway(tauriInvoker)
+export const spotifyGateway = createSpotifyGateway(tauriInvoker, libraryGateway.playlistCatalog)

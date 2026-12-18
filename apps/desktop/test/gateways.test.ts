@@ -846,3 +846,21 @@ test('playlist rows require validation on every read and expire under row pressu
     { id: 'one', known: 'b' }, { id: 'two' }, { id: 'one' },
   ])
 })
+
+test('playlist IDs resolve against the offered catalog across a concurrent library update', async () => {
+  const replies = [browseReply(7, [[42, 'spotify:track:one', ...browseRow.slice(2)]]),
+    { revision: 7, matchingIds: null, statsRevision: 1, playUpdates: [[42, 30, 701]] }]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const initial = await library.browse('music', {})
+  const other = { ...initial.tracks[0], id: null, uri: 'spotify:track:two' }
+  const spotify = createSpotifyGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    assert.deepEqual(args?.catalog, [7, 0])
+    await library.browse('music', {})
+    return { revision: 'one', rows: [42, other, 42] } as T
+  }, library.playlistCatalog)
+  const rows = await spotify.playlistTracks('mix')
+  assert.equal(rows[0], initial.tracks[0])
+  assert.equal(rows[1], other)
+  assert.equal(rows[2], rows[0])
+  assert.equal(library.playlistCatalog()?.track(42).playCount, 30)
+})

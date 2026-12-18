@@ -752,6 +752,7 @@ mod tests {
                     &playlists.read_snapshot().unwrap(),
                     &library.read_snapshot(),
                     "playlist",
+                    None,
                 )
                 .unwrap();
                 done.send(()).unwrap();

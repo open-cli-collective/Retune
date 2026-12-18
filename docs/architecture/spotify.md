@@ -399,6 +399,13 @@ authority and shadow account. Only a matching playlist generation, library
 metadata revision and stats revision permit a null rows reply. An empty array
 replaces old rows. Revisions are process-local and never persisted.
 
+On a row miss the gateway can offer its complete browse source revision and
+stats cursor. Rust checks both against the library snapshot and returns IDs
+for matching source rows that need no Spotify supplements. The gateway
+resolves them against the exact immutable snapshot offered before IPC,
+preserving duplicates and order even across concurrent browse changes.
+Other library rows retain their full playlist projection.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation

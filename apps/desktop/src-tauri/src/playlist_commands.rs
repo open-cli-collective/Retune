@@ -3,13 +3,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use retune_core::model::Library;
+use retune_core::model::{Library, SourceId};
 use retune_spotify::tokens::Tokens;
 use serde::Serialize;
 use tauri::Manager;
 
 use crate::{
-    library_commands::{rating_view, RatingView},
+    library_commands::{rating_view, BrowseRevision, RatingView},
     notify_error, playlists, provider, provider_from,
     spotify_commands::{
         spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
@@ -145,9 +145,16 @@ pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Resu
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum PlaylistRow {
+    Catalog(u64),
+    Full(Box<PlaylistTrackView>),
+}
+
+#[derive(Serialize)]
 pub(super) struct PlaylistTracksReply {
     revision: String,
-    rows: Option<Vec<PlaylistTrackView>>,
+    rows: Option<Vec<PlaylistRow>>,
 }
 
 #[tauri::command]
@@ -155,6 +162,7 @@ pub(super) async fn playlist_tracks(
     app: tauri::AppHandle,
     id: String,
     known: Option<String>,
+    catalog: Option<(u64, u64)>,
 ) -> Result<PlaylistTracksReply, String> {
     playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
@@ -175,9 +183,17 @@ pub(super) async fn playlist_tracks(
     let rows = if known.as_ref() == Some(&revision) {
         None
     } else {
+        let source = catalog
+            .filter(|&(_, stats)| stats == view.stats)
+            .and_then(|(revision, _)| {
+                app.state::<std::sync::Mutex<BrowseRevision>>()
+                    .lock()
+                    .expect("browse revision mutex poisoned")
+                    .catalog_source(revision, view.metadata)
+            });
         Some(
             tauri::async_runtime::spawn_blocking(move || {
-                playlist_track_views(&cache, &view.library, &id)
+                playlist_track_views(&cache, &view.library, &id, source)
             })
             .await
             .map_err(|error| error.to_string())??,
@@ -244,7 +260,8 @@ pub(super) fn playlist_track_views(
     playlists: &playlists::PlaylistCache,
     library: &Library,
     id: &str,
-) -> Result<Vec<PlaylistTrackView>, String> {
+    source: Option<SourceId>,
+) -> Result<Vec<PlaylistRow>, String> {
     let playlist = playlists
         .playlists
         .iter()
@@ -264,7 +281,15 @@ pub(super) fn playlist_track_views(
         .iter()
         .map(|uri| {
             let cached = cached_by_uri.get(uri.as_str()).copied();
-            if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
+            let row = if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
+                let supplemental = cached.is_some_and(|extra| {
+                    (track.disc_no.is_none() && extra.disc_no.is_some())
+                        || (track.track_no.is_none() && extra.track_no.is_some())
+                        || (track.release_date.is_none() && extra.release_date.is_some())
+                });
+                if source == Some(track.source) && !supplemental && !uri.starts_with("file:") {
+                    return PlaylistRow::Catalog(track.id.0);
+                }
                 PlaylistTrackView {
                     id: Some(track.id.0),
                     uri: track.uri.clone(),
@@ -318,7 +343,8 @@ pub(super) fn playlist_track_views(
                     is_local: false,
                     rating: None,
                 }
-            }
+            };
+            PlaylistRow::Full(Box::new(row))
         })
         .collect())
 }
@@ -411,7 +437,7 @@ mod tests {
             duration: Duration::from_secs(180),
             ..NewTrack::default()
         });
-        let playlists = playlists::PlaylistCache {
+        let mut playlists = playlists::PlaylistCache {
             playlists: vec![playlists::CachedPlaylist {
                 id: "playlist".into(),
                 name: "Playlist".into(),
@@ -435,11 +461,28 @@ mod tests {
             }],
         };
 
-        let tracks = playlist_track_views(&playlists, &library, "playlist").unwrap();
+        let tracks =
+            playlist_track_views(&playlists, &library, "playlist", Some(SourceId::Music)).unwrap();
 
-        assert_eq!(tracks[0].id, Some(id.0));
-        assert_eq!((tracks[0].disc_no, tracks[0].track_no), (Some(2), Some(7)));
-        assert_eq!(tracks[0].release_date.as_deref(), Some("1999"));
+        let PlaylistRow::Full(track) = &tracks[0] else {
+            panic!("missing Spotify fields")
+        };
+        assert_eq!(track.id, Some(id.0));
+        assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
+        assert_eq!(track.release_date.as_deref(), Some("1999"));
+
+        playlists.playlists[0].spotify_tracks.clear();
+        for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {
+            let rows = playlist_track_views(&playlists, &library, "playlist", source).unwrap();
+            if source == Some(SourceId::Music) {
+                assert_eq!(
+                    serde_json::to_value(rows).unwrap(),
+                    serde_json::json!([id.0])
+                );
+            } else {
+                assert!(matches!(rows[0], PlaylistRow::Full(_)));
+            }
+        }
     }
 
     #[test]
