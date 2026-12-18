@@ -210,6 +210,35 @@ pub(super) fn sink_volume(volume: u8) -> f32 {
     (f32::from(volume.min(100)) / 100.0).powi(2)
 }
 
+#[derive(Debug, PartialEq)]
+enum WorkerWait {
+    Park,
+    Timed(Duration),
+    Retire,
+}
+
+// Unrelated commands such as volume updates must not extend the grace period.
+fn worker_wait(
+    paused: Option<bool>,
+    has_output: bool,
+    deadline: &mut Option<Instant>,
+    now: Instant,
+) -> WorkerWait {
+    if paused.is_none() && has_output {
+        let end = *deadline.get_or_insert_with(|| now + Duration::from_secs(3));
+        return if now >= end {
+            WorkerWait::Retire
+        } else {
+            WorkerWait::Timed(end - now)
+        };
+    }
+    *deadline = None;
+    match paused {
+        Some(false) => WorkerWait::Timed(Duration::from_millis(100)),
+        Some(true) | None => WorkerWait::Park,
+    }
+}
+
 fn run(
     commands: mpsc::Receiver<Command>,
     events: tokio_mpsc::UnboundedSender<NeutralEvent>,
@@ -217,15 +246,20 @@ fn run(
 ) {
     let mut stream = None;
     let mut runtime: Option<Active> = None;
+    let mut deadline = None;
     loop {
-        // Keep the output warm between tracks. A paused sink retains its
-        // decoder and stream so a resume or seek can continue immediately.
-        let command = match runtime.as_ref() {
-            Some(active) if !active.sink.is_paused() => {
-                commands.recv_timeout(Duration::from_millis(100))
+        let command = match worker_wait(
+            runtime.as_ref().map(|active| active.sink.is_paused()),
+            stream.is_some(),
+            &mut deadline,
+            Instant::now(),
+        ) {
+            WorkerWait::Park => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            WorkerWait::Timed(duration) => commands.recv_timeout(duration),
+            WorkerWait::Retire => {
+                stream = None;
+                continue;
             }
-            None if stream.is_some() => commands.recv_timeout(Duration::from_secs(3)),
-            _ => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match command {
             Ok(Command::Load {
@@ -331,10 +365,6 @@ fn run(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) if runtime.is_none() => {
-                stream = None;
-                continue;
-            }
             Err(RecvTimeoutError::Timeout) => {}
         }
 
@@ -454,6 +484,35 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn output_deadline_survives_idle_commands_and_cancels_on_play_or_pause() {
+        use WorkerWait::*;
+        let start = Instant::now();
+        let mut deadline = None;
+        let mut wait = |paused, output, seconds| {
+            worker_wait(
+                paused,
+                output,
+                &mut deadline,
+                start + Duration::from_secs(seconds),
+            )
+        };
+        assert_eq!(wait(None, false, 0), Park);
+        assert_eq!(wait(None, true, 1), Timed(Duration::from_secs(3)));
+        assert_eq!(wait(None, true, 3), Timed(Duration::from_secs(1)));
+        assert_eq!(wait(None, true, 4), Retire);
+        assert_eq!(wait(None, false, 4), Park);
+        assert_eq!(wait(None, true, 5), Timed(Duration::from_secs(3)));
+        assert_eq!(wait(Some(true), true, 6), Park);
+        assert_eq!(wait(Some(true), true, 20), Park);
+        assert_eq!(wait(None, true, 21), Timed(Duration::from_secs(3)));
+        assert_eq!(
+            wait(Some(false), true, 22),
+            Timed(Duration::from_millis(100))
+        );
+        assert_eq!(wait(None, true, 25), Timed(Duration::from_secs(3)));
     }
 
     #[test]
