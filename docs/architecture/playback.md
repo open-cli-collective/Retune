@@ -167,7 +167,9 @@ usable while signed out of Last.fm or Spotify.
 - Spotify Connect controls the active Spotify device through the Web API and
   polls its state. Queue requests read at most 200 URIs directly from active
   playback order. Longer runs start at the requested position with offset zero.
-  Shorter runs retain their original offset. It distinguishes natural completion, external takeover, and
+  Shorter runs retain their original offset. A mixed queue uses the nearest
+  local file on either side of the current track to bound the run, sharing
+  track storage with the controller. It distinguishes natural completion, external takeover, and
   device disappearance. One narrow async operation gate orders command and
   poll-driven Spotify calls. The backend captures revision/context identity
   under its state mutex, awaits outside it, and commits only while that identity

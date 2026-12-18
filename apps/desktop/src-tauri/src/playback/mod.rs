@@ -246,6 +246,7 @@ impl Snapshot {
         rows
     }
 
+    #[cfg(test)]
     fn new(tracks: Vec<SnapshotTrack>, index: usize) -> Self {
         Self::from_queue(tracks.into(), index)
     }
@@ -289,6 +290,15 @@ impl Snapshot {
         self.tracks.identity(self.order[index]).1
     }
 
+    fn into_segment(mut self, range: std::ops::Range<usize>) -> Self {
+        debug_assert!(range.contains(&self.index));
+        self.order.truncate(range.end);
+        self.order.drain(..range.start);
+        self.index -= range.start;
+        self
+    }
+
+    #[cfg(test)]
     fn active_tracks(&self) -> Vec<SnapshotTrack> {
         self.order
             .iter()

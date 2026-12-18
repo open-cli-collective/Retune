@@ -441,13 +441,16 @@ impl ConnectBackend {
     }
 
     pub(super) async fn update_snapshot(&self, snapshot: Snapshot, repeat: RepeatMode) {
+        if snapshot.uri_at(snapshot.index).starts_with("file:") {
+            return;
+        }
         let (snapshot, route_at_end, file_after_segment, file_in_queue) =
             connect_snapshot_parts(snapshot, repeat);
         let mut state = self.state.lock().await;
         let Some(context) = state.context.as_mut() else {
             return;
         };
-        if snapshot.current().uri != context.snapshot.current().uri {
+        if snapshot.uri_at(snapshot.index) != context.snapshot.uri_at(context.snapshot.index) {
             return;
         }
         context.snapshot = snapshot;
@@ -748,20 +751,20 @@ fn connect_snapshot(snapshot: Snapshot, repeat: RepeatMode) -> (Snapshot, bool) 
 }
 
 fn connect_snapshot_parts(snapshot: Snapshot, repeat: RepeatMode) -> (Snapshot, bool, bool, bool) {
-    let tracks = snapshot.active_tracks();
-    let start = tracks[..snapshot.index]
-        .iter()
-        .rposition(|track| track.uri.starts_with("file:"))
-        .map_or(0, |index| index + 1);
-    let end = tracks[start..]
-        .iter()
-        .position(|track| track.uri.starts_with("file:"))
-        .map_or(tracks.len(), |offset| start + offset);
-    let file_after_segment = end < tracks.len();
-    let file_in_queue = tracks.iter().any(|track| track.uri.starts_with("file:"));
+    // The nearest file on either side bounds this Spotify run. Work in
+    // playback order so shuffled and duplicate occurrences keep their offsets.
+    let is_file = |i| snapshot.uri_at(i).starts_with("file:");
+    let start = (0..snapshot.index)
+        .rfind(|&i| is_file(i))
+        .map_or(0, |i| i + 1);
+    let end = (snapshot.index..snapshot.len())
+        .find(|&i| is_file(i))
+        .unwrap_or(snapshot.len());
+    let file_after_segment = end < snapshot.len();
+    let file_in_queue = start != 0 || file_after_segment;
     let route_at_end = file_after_segment || (repeat.wraps() && file_in_queue);
     (
-        Snapshot::new(tracks[start..end].to_vec(), snapshot.index - start),
+        snapshot.into_segment(start..end),
         route_at_end,
         file_after_segment,
         file_in_queue,
@@ -1460,6 +1463,29 @@ mod tests {
 
         let (uris, _) = queue_request(&Snapshot::new(tracks, 0), 0);
         assert_eq!(uris, ["spotify:track:1"]);
+    }
+
+    #[test]
+    fn run_after_a_file_shares_tracks_and_only_routes_back_on_wrap() {
+        let snapshot = Snapshot::new(
+            vec![
+                SnapshotTrack {
+                    uri: "file:///local.mp3".into(),
+                    ..track(1, 100)
+                },
+                track(2, 100),
+                track(2, 100),
+            ],
+            2,
+        );
+        for repeat in [RepeatMode::Off, RepeatMode::One, RepeatMode::All] {
+            let (run, route, file_after, has_file) =
+                connect_snapshot_parts(snapshot.clone(), repeat);
+            assert!(Arc::ptr_eq(&run.tracks, &snapshot.tracks));
+            assert_eq!((run.index, run.len()), (1, 2));
+            assert_eq!(queue_request(&run, run.index).1, 1);
+            assert_eq!((route, file_after, has_file), (repeat.wraps(), false, true));
+        }
     }
 
     #[test]
