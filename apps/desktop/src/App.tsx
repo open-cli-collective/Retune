@@ -1348,7 +1348,11 @@ function PlaylistView({ playlist, ignoreLeadingThe, onTotals, backLabel, revisio
     }
     let active = true
     spotifyGateway.playlistTracks(playlist.id)
-      .then((rows) => active && setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows)))
+      .then((rows) => {
+        if (!active) return
+        // Commit the validated rows before WebKit takes its next rendering opportunity.
+        flushSync(() => setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows)))
+      })
       .catch(() => {
         if (!active) return
         setTrackState((current) => playlistRowsReady(current, playlist.id) ? current : failedPlaylistRows(current, playlist.id))
