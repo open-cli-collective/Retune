@@ -21,10 +21,10 @@ fn save_playlist_candidate(
     };
     match store.save(&next) {
         Ok(()) => {
-            *current.lock().expect("playlist mutex poisoned") = CurrentPlaylistCache {
-                cache: Arc::new(next),
-                authoritative: true,
-            };
+            current
+                .lock()
+                .expect("playlist mutex poisoned")
+                .publish(next);
             Ok(())
         }
         Err(error) => {
@@ -86,6 +86,15 @@ impl Drop for PlaylistOperation {
 struct CurrentPlaylistCache {
     cache: Arc<PlaylistCache>,
     authoritative: bool,
+    revision: u64,
+}
+
+impl CurrentPlaylistCache {
+    fn publish(&mut self, next: PlaylistCache) {
+        self.cache = Arc::new(next);
+        self.authoritative = true;
+        self.revision += 1;
+    }
 }
 
 pub(crate) struct PlaylistRestore<'a> {
@@ -108,6 +117,7 @@ impl PlaylistState {
             current: Arc::new(Mutex::new(CurrentPlaylistCache {
                 cache: Arc::new(current),
                 authoritative: true,
+                revision: 0,
             })),
             mutation_gate: Arc::new(AsyncMutex::new(())),
             store,
@@ -120,10 +130,14 @@ impl PlaylistState {
     }
 
     pub(crate) fn read_snapshot(&self) -> Result<Arc<PlaylistCache>, String> {
+        self.versioned_snapshot().map(|(cache, _)| cache)
+    }
+
+    pub(crate) fn versioned_snapshot(&self) -> Result<(Arc<PlaylistCache>, u64), String> {
         let current = self.current.lock().expect("playlist mutex poisoned");
         current
             .authoritative
-            .then(|| Arc::clone(&current.cache))
+            .then(|| (Arc::clone(&current.cache), current.revision))
             .ok_or_else(|| {
                 "Playlist data must be refreshed from Spotify before it can be used again.".into()
             })
@@ -243,10 +257,11 @@ impl PlaylistRestore<'_> {
     }
 
     pub(crate) fn install_recovered(&self, next: PlaylistCache) {
-        *self.state.current.lock().expect("playlist mutex poisoned") = CurrentPlaylistCache {
-            cache: Arc::new(next),
-            authoritative: true,
-        };
+        self.state
+            .current
+            .lock()
+            .expect("playlist mutex poisoned")
+            .publish(next);
     }
 }
 
@@ -280,7 +295,7 @@ mod tests {
             PlaylistCache::default(),
             FsPlaylistStore::new(directory.path()),
         );
-        let old = state.read_snapshot().unwrap();
+        let (old, revision) = state.versioned_snapshot().unwrap();
         assert!(Arc::ptr_eq(&old, &state.read_snapshot().unwrap()));
         state
             .begin_restore()
@@ -290,6 +305,7 @@ mod tests {
                 playlists: vec![playlist("new")],
             });
         assert!(old.playlists.is_empty());
+        assert_ne!(revision, state.versioned_snapshot().unwrap().1);
         assert_eq!(state.read_snapshot().unwrap().playlists[0].id, "new");
 
         let (mut operation, _) = state.begin_mutation().await.unwrap();

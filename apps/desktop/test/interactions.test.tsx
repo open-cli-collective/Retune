@@ -1468,7 +1468,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: scope !== 'shadow', itemsAvailable: true, trackCount: tracks.length, ...(scope === 'shadow' ? { shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: null } } : {}) }]
-      if (command === 'playlist_tracks') return tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       return null
     })
     const view = await render(<App />)
@@ -1504,7 +1504,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return playlists
-      if (command === 'playlist_tracks') return [track(1, 'Song')]
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: [track(1, 'Song')] }
       return null
     })
     const view = await render(<App />)
@@ -1546,7 +1546,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: scope !== 'shadow', itemsAvailable: true, trackCount: tracks.length, ...(scope === 'shadow' ? { shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: null } } : {}) }]
-      if (command === 'playlist_tracks') return tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
       if (command === 'play_tracks') {
         const resource = (args!.resources as { id: number; uri: string }[])[Number(args!.startIndex)]
@@ -1688,7 +1688,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: 1 }]
-      if (command === 'playlist_tracks') return [song]
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: [song] }
       if (command === 'click_track_star') song = { ...song, rating: { stars: args?.stars as number, explicit: true } }
       return null
     })
@@ -1720,7 +1720,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: tracks.length }]
-      if (command === 'playlist_tracks') return refreshing ? refreshed.promise : tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: refreshing ? await refreshed.promise : tracks }
       return null
     })
     const view = await render(<App />)
@@ -1755,7 +1755,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: tracks.length }]
-      if (command === 'playlist_tracks') return tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       if (command === 'play_tracks') return 'started'
       return null
     })
@@ -1820,7 +1820,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'discover_shadow_playlists') return [{ id: 'weekly', name: 'Discover Weekly', owner: 'spotify', account: 'me' }]
       if (command === 'shadow_playlist') { shadowed = true; return null }
       if (command === 'playlists_list') return shadowed ? [{ id: 'weekly', name: 'Discover Weekly', owned: false, owner: 'spotify', itemsAvailable: true, trackCount: 1, shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: refreshFailed ? 'offline' : null } }] : []
-      if (command === 'playlist_tracks') return tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       if (command === 'refresh_shadow_playlists' && args?.force) { refreshFailed = true; throw new Error('offline') }
       if (command === 'play_tracks') return 'started'
       return null
@@ -1864,7 +1864,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return ['first', 'second'].map(id => ({ id, name: id, owned: true, itemsAvailable: true, trackCount: 1 }))
-      if (command === 'playlist_tracks') return args?.id === 'first' ? first.promise : [track(2, 'Second')]
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: args?.id === 'first' ? await first.promise : [track(2, 'Second')] }
       if (command === 'play_tracks') return 'started'
       return null
     })
@@ -1887,7 +1887,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: tracks.length }]
-      if (command === 'playlist_tracks') return tracks
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       if (command === 'play_tracks') return 'started'
       return null
     })

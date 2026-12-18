@@ -736,6 +736,7 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
+    if (command === 'playlist_tracks') return { revision: 'initial', rows: [] } as T
     return undefined as T
   }
   const spotify = createSpotifyGateway(invoke)
@@ -816,4 +817,32 @@ test('direct playback indexes follow enabled changes and require the complete cu
   assert.equal(library.sourcePlaybackIndex([...enabled], 42), undefined)
   assert.equal(library.sourcePlaybackIndex(await rows(), 42), undefined)
   assert.equal(library.sourcePlaybackIndex(enabled, 42), undefined)
+})
+
+test('playlist rows require validation on every read and expire under row pressure', async () => {
+  const calls: unknown[] = []
+  const replies = [
+    { revision: 'a', rows: [] },
+    { revision: 'a', rows: null },
+    { revision: 'b', rows: Array(15_000) },
+    new Error('unauthorized'),
+    { revision: 'c', rows: Array(15_000) },
+    { revision: 'd', rows: [] },
+  ]
+  const spotify = createSpotifyGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(args)
+    const reply = replies.shift()
+    if (reply instanceof Error) throw reply
+    return reply as T
+  })
+  const empty = await spotify.playlistTracks('one')
+  assert.equal(await spotify.playlistTracks('one'), empty)
+  assert.equal((await spotify.playlistTracks('one')).length, 15_000)
+  await assert.rejects(spotify.playlistTracks('one'), /unauthorized/)
+  await spotify.playlistTracks('two')
+  await spotify.playlistTracks('one')
+  assert.deepEqual(calls, [
+    { id: 'one' }, { id: 'one', known: 'a' }, { id: 'one', known: 'a' },
+    { id: 'one', known: 'b' }, { id: 'two' }, { id: 'one' },
+  ])
 })

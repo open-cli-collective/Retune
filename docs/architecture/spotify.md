@@ -393,6 +393,12 @@ List and track reads share the published immutable cache. A track read checks
 shadow ownership and projects rows from the same snapshot, without copying
 unrelated playlists or holding the cache lock across the credential lookup.
 
+The desktop gateway keeps up to eight recent row sets (25,000 rows total)
+per window. Each open still asks Rust to validate the playlist ID, cache
+authority and shadow account. Only a matching playlist generation, library
+metadata revision and stats revision permit a null rows reply. An empty array
+replaces old rows. Revisions are process-local and never persisted.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation

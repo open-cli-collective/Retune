@@ -12,7 +12,36 @@ export const spotifyEvents = {
   playlistsChanged: 'playlists-changed',
 } as const
 
+type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
+const maxPlaylists = 8
+const maxRows = 25_000
+
 export function createSpotifyGateway(invoke: Invoker) {
+  const recent = new Map<string, PlaylistRows>()
+  async function playlistTracks(id: string) {
+    const cached = recent.get(id)
+    const reply = await invoke<PlaylistRows | { revision: string; rows: null }>(
+      'playlist_tracks', cached ? { id, known: cached.revision } : { id },
+    )
+    // A validation refers to the rows sent with this request, even if evicted in flight.
+    const entry = reply.rows !== null ? reply : cached
+    if (!entry || entry.revision !== reply.revision) throw new Error('Invalid playlist revision')
+    if (recent.get(id) === cached) {
+      recent.delete(id)
+      if (entry.rows.length <= maxRows) {
+        recent.set(id, entry)
+        let count = 0
+        for (const list of recent.values()) count += list.rows.length
+        for (const [key, list] of recent) {
+          if (count <= maxRows && recent.size <= maxPlaylists) break
+          count -= list.rows.length
+          recent.delete(key)
+        }
+      }
+    }
+    return entry.rows
+  }
+
   return {
     connectionState: () => invoke<ConnectionState>('connection_state'),
     connect: () => invoke<void>('connect_spotify'),
@@ -41,7 +70,7 @@ export function createSpotifyGateway(invoke: Invoker) {
     shadowPlaylist: (id: string, account?: string, progress?: (update: ShadowProgress) => void) => invoke<void>('shadow_playlist', { id, account: account ?? null, ...progressArgs(progress) }),
     stopShadowing: (id: string) => invoke<void>('stop_shadowing_playlist', { id }),
     refreshShadows: (id?: string, force = false, progress?: (update: ShadowProgress) => void) => invoke<void>('refresh_shadow_playlists', { id: id ?? null, force, ...progressArgs(progress) }),
-    playlistTracks: (id: string) => invoke<PlaylistTrack[]>('playlist_tracks', { id }),
+    playlistTracks,
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),
     reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength }),

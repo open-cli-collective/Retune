@@ -144,29 +144,46 @@ pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Resu
     save_playlists(&app, operation, cache, true).await
 }
 
+#[derive(Serialize)]
+pub(super) struct PlaylistTracksReply {
+    revision: String,
+    rows: Option<Vec<PlaylistTrackView>>,
+}
+
 #[tauri::command]
 pub(super) async fn playlist_tracks(
     app: tauri::AppHandle,
     id: String,
-) -> Result<Vec<PlaylistTrackView>, String> {
+    known: Option<String>,
+) -> Result<PlaylistTracksReply, String> {
     playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let cache = state.playlists.read_snapshot()?;
-    if let Some(shadow) = cache
+    let (cache, generation) = state.playlists.versioned_snapshot()?;
+    let playlist = cache
         .playlists
         .iter()
         .find(|p| p.id == id)
-        .and_then(|p| p.shadow.as_ref())
-    {
+        .ok_or_else(|| format!("Unknown playlist {id}"))?;
+    if let Some(shadow) = &playlist.shadow {
         if shadow_credentials(&state).await?.username != shadow.account {
             return Err("This shadow belongs to another Spotify account.".into());
         }
     }
-    // Project the same immutable playlist snapshot that passed the account check.
-    let library = state.library.read_snapshot();
-    tauri::async_runtime::spawn_blocking(move || playlist_track_views(&cache, &library, &id))
-        .await
-        .map_err(|error| error.to_string())?
+    // Only validate session-local rows after checking authority and ownership.
+    let view = state.library.browse_snapshot(None);
+    let revision = format!("{id}:{generation}:{}:{}", view.metadata, view.stats);
+    let rows = if known.as_ref() == Some(&revision) {
+        None
+    } else {
+        Some(
+            tauri::async_runtime::spawn_blocking(move || {
+                playlist_track_views(&cache, &view.library, &id)
+            })
+            .await
+            .map_err(|error| error.to_string())??,
+        )
+    };
+    Ok(PlaylistTracksReply { revision, rows })
 }
 
 #[tauri::command]
