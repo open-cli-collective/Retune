@@ -1,3 +1,4 @@
+import { libraryGateway } from './libraryGateway.ts'
 import { createProgressChannel, tauriInvoker, type Invoker } from './ipc.ts'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, PlaylistListView, PlaylistTrack, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
 
@@ -12,7 +13,61 @@ export const spotifyEvents = {
   playlistsChanged: 'playlists-changed',
 } as const
 
-export function createSpotifyGateway(invoke: Invoker) {
+type ExternalTrack = [
+  uri: string, name: string, art: string, alb: string, durationSecs: number,
+  discNo: number | null, trackNo: number | null, releaseDate: string | null,
+]
+
+function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, releaseDate]: ExternalTrack): PlaylistTrack {
+  return {
+    id: null, uri, name, art, alb, cat: '', discNo, trackNo, durationSecs, enabled: true,
+    playCount: 0, lastPlayedAt: null, addedAt: null, releaseDate, kind: null,
+    bitrateKbps: null, overridden: false, isLocal: false, rating: null,
+  }
+}
+
+type PlaylistWireRow = PlaylistTrack | ExternalTrack | number
+type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
+const maxPlaylists = 8
+const maxRows = 25_000
+
+export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof libraryGateway.playlistCatalog = () => undefined) {
+  const recent = new Map<string, PlaylistRows>()
+  async function playlistTracks(id: string, onPreview?: (tracks: PlaylistTrack[]) => void) {
+    const cached = recent.get(id)
+    // Hold the exact offered snapshot across IPC, including any concurrent browse.
+    const catalog = getCatalog()
+    const decode = (row: PlaylistWireRow) => {
+      if (Array.isArray(row)) return externalTrack(row)
+      if (typeof row !== 'number') return row
+      if (!catalog) throw new Error('Missing playlist catalog')
+      return catalog.track(row)
+    }
+    const preview = onPreview && !cached
+      ? createProgressChannel<PlaylistWireRow[]>(rows => onPreview(rows.map(decode)))
+      : undefined
+    const reply = await invoke<{ revision: string; rows: PlaylistWireRow[] | null }>(
+      'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }), ...(preview && { preview }) },
+    )
+    // Only complete replies can enter the cache.
+    const entry = reply.rows === null ? cached : { revision: reply.revision, rows: reply.rows.map(decode) }
+    if (!entry || entry.revision !== reply.revision) throw new Error('Invalid playlist revision')
+    if (recent.get(id) === cached) {
+      recent.delete(id)
+      if (entry.rows.length <= maxRows) {
+        recent.set(id, entry)
+        let count = 0
+        for (const list of recent.values()) count += list.rows.length
+        for (const [key, list] of recent) {
+          if (count <= maxRows && recent.size <= maxPlaylists) break
+          count -= list.rows.length
+          recent.delete(key)
+        }
+      }
+    }
+    return entry.rows
+  }
+
   return {
     connectionState: () => invoke<ConnectionState>('connection_state'),
     connect: () => invoke<void>('connect_spotify'),
@@ -41,7 +96,7 @@ export function createSpotifyGateway(invoke: Invoker) {
     shadowPlaylist: (id: string, account?: string, progress?: (update: ShadowProgress) => void) => invoke<void>('shadow_playlist', { id, account: account ?? null, ...progressArgs(progress) }),
     stopShadowing: (id: string) => invoke<void>('stop_shadowing_playlist', { id }),
     refreshShadows: (id?: string, force = false, progress?: (update: ShadowProgress) => void) => invoke<void>('refresh_shadow_playlists', { id: id ?? null, force, ...progressArgs(progress) }),
-    playlistTracks: (id: string) => invoke<PlaylistTrack[]>('playlist_tracks', { id }),
+    playlistTracks,
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),
     reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength }),
@@ -50,4 +105,4 @@ export function createSpotifyGateway(invoke: Invoker) {
   }
 }
 
-export const spotifyGateway = createSpotifyGateway(tauriInvoker)
+export const spotifyGateway = createSpotifyGateway(tauriInvoker, libraryGateway.playlistCatalog)

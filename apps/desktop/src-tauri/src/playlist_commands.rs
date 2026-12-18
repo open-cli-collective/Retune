@@ -3,13 +3,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use retune_core::model::Library;
+use retune_core::model::{Library, SourceId};
 use retune_spotify::tokens::Tokens;
 use serde::Serialize;
 use tauri::Manager;
 
 use crate::{
-    library_commands::{rating_view, RatingView},
+    library_commands::{rating_view, BrowseRevision, RatingView},
     notify_error, playlists, provider, provider_from,
     spotify_commands::{
         spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
@@ -31,7 +31,7 @@ pub(super) struct PlaylistListView {
     shadow: Option<crate::shadow_playlists::Shadow>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PlaylistTrackView {
     id: Option<u64>,
@@ -81,14 +81,15 @@ pub(super) async fn playlists_list(
 ) -> Result<Vec<PlaylistListView>, String> {
     let uris = uris.unwrap_or_default();
     playlists::validate_playlist_uris(&uris)?;
-    let mut cache = state.playlists.snapshot()?;
+    let cache = state.playlists.read_snapshot()?;
     let account = shadow_credentials(&state).await.ok().map(|c| c.username);
-    cache.playlists.retain(|p| {
+    let mut views = playlist_list_views(&cache, &uris);
+    views.retain(|p| {
         p.shadow
             .as_ref()
             .is_none_or(|s| Some(&s.account) == account.as_ref())
     });
-    Ok(playlist_list_views(&cache, &uris))
+    Ok(views)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -143,32 +144,85 @@ pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Resu
     save_playlists(&app, operation, cache, true).await
 }
 
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum PlaylistRow {
+    Catalog(u64),
+    External(Box<ExternalTrack>),
+    Full(Box<PlaylistTrackView>),
+}
+
+// Playlist-only tracks have no library overlay. Keep this tuple aligned with
+// ExternalTrack in spotifyGateway.ts.
+#[derive(Clone, Serialize)]
+pub(super) struct ExternalTrack(
+    String,
+    String,
+    String,
+    String,
+    u64,
+    Option<u32>,
+    Option<u32>,
+    Option<String>,
+);
+
+#[derive(Serialize)]
+pub(super) struct PlaylistTracksReply {
+    revision: String,
+    rows: Option<Vec<PlaylistRow>>,
+}
+
 #[tauri::command]
 pub(super) async fn playlist_tracks(
     app: tauri::AppHandle,
     id: String,
-) -> Result<Vec<PlaylistTrackView>, String> {
+    known: Option<String>,
+    catalog: Option<(u64, u64)>,
+    webview: tauri::Webview,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<PlaylistTracksReply, String> {
+    // Bind before any fallible work so early returns also release the JS callback.
+    let preview = preview.map(|channel| channel.channel_on(webview));
     playlists::validate_playlist_id(&id)?;
-    {
-        let state = app.state::<AppState>();
-        let cache = state.playlists.snapshot()?;
-        if let Some(shadow) = cache
-            .playlists
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.shadow.as_ref())
-        {
-            if shadow_credentials(&state).await?.username != shadow.account {
-                return Err("This shadow belongs to another Spotify account.".into());
-            }
+    let state = app.state::<AppState>();
+    let (cache, generation) = state.playlists.versioned_snapshot()?;
+    let playlist = cache
+        .playlists
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("Unknown playlist {id}"))?;
+    if let Some(shadow) = &playlist.shadow {
+        if shadow_credentials(&state).await?.username != shadow.account {
+            return Err("This shadow belongs to another Spotify account.".into());
         }
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        playlist_track_views_from_state(&state.playlists, &state.library, &id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    // Only validate session-local rows after checking authority and ownership.
+    let view = state.library.browse_snapshot(None);
+    let revision = format!("{id}:{generation}:{}:{}", view.metadata, view.stats);
+    let rows = if known.as_ref() == Some(&revision) {
+        None
+    } else {
+        let source = catalog
+            .filter(|&(_, stats)| stats == view.stats)
+            .and_then(|(revision, _)| {
+                app.state::<std::sync::Mutex<BrowseRevision>>()
+                    .lock()
+                    .expect("browse revision mutex poisoned")
+                    .catalog_source(revision, view.metadata)
+            });
+        Some(
+            tauri::async_runtime::spawn_blocking(move || {
+                playlist_track_views(&cache, &view, &id, source, |rows| {
+                    if let Some(channel) = preview {
+                        let _ = channel.send(rows.to_vec());
+                    }
+                })
+            })
+            .await
+            .map_err(|error| error.to_string())??,
+        )
+    };
+    Ok(PlaylistTracksReply { revision, rows })
 }
 
 #[tauri::command]
@@ -225,98 +279,92 @@ fn playlist_hint_target<'a>(
     }
 }
 
-pub(super) fn playlist_track_views_from_state(
-    playlists: &crate::playlist_state::PlaylistState,
-    library: &crate::library_state::LibraryState,
-    id: &str,
-) -> Result<Vec<PlaylistTrackView>, String> {
-    let playlists = playlists.snapshot()?;
-    crate::library_commands::project_library(library, |library| {
-        playlist_track_views(&playlists, library, id)
-    })
-}
-
-fn playlist_track_views(
+pub(super) fn playlist_track_views(
     playlists: &playlists::PlaylistCache,
-    library: &Library,
+    view: &crate::library_state::BrowseSnapshot,
     id: &str,
-) -> Result<Vec<PlaylistTrackView>, String> {
+    source: Option<SourceId>,
+    preview: impl FnOnce(&[PlaylistRow]),
+) -> Result<Vec<PlaylistRow>, String> {
     let playlist = playlists
         .playlists
         .iter()
         .find(|playlist| playlist.id == id)
         .ok_or_else(|| format!("Unknown playlist {id}"))?;
+    // Consume metadata only as far as needed for the visible prefix. Keep
+    // the first occurrence even for duplicates and reordered playlists.
+    let mut metadata = playlist.spotify_tracks.iter();
     let mut cached_by_uri = HashMap::with_capacity(playlist.spotify_tracks.len());
-    for track in &playlist.spotify_tracks {
-        cached_by_uri.entry(track.uri.as_str()).or_insert(track);
-    }
-    let library_by_uri = library
-        .tracks()
-        .iter()
-        .map(|track| (track.uri.as_str(), track))
-        .collect::<HashMap<_, _>>();
-    Ok(playlist
-        .tracks
-        .iter()
-        .map(|uri| {
-            let cached = cached_by_uri.get(uri.as_str()).copied();
-            if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
-                PlaylistTrackView {
-                    id: Some(track.id.0),
-                    uri: track.uri.clone(),
-                    name: track.name.clone(),
-                    art: track.art.clone(),
-                    alb: track.alb.clone(),
-                    cat: track.cat.clone(),
-                    disc_no: track
-                        .disc_no
-                        .or_else(|| cached.and_then(|track| track.disc_no)),
-                    track_no: track
-                        .track_no
-                        .or_else(|| cached.and_then(|track| track.track_no)),
-                    duration_secs: track.duration.as_secs(),
-                    enabled: track.enabled,
-                    play_count: track.play_count,
-                    last_played_at: track.last_played_at,
-                    added_at: track.added_at,
-                    release_date: track
-                        .release_date
-                        .clone()
-                        .or_else(|| cached.and_then(|track| track.release_date.clone())),
-                    kind: track.kind.clone(),
-                    bitrate_kbps: track.bitrate_kbps,
-                    overridden: track
-                        .orig_cat
-                        .as_ref()
-                        .is_some_and(|original| original != &track.cat),
-                    is_local: false,
-                    rating: library.effective_rating(track).map(rating_view),
-                }
-            } else {
-                PlaylistTrackView {
-                    id: None,
-                    uri: uri.clone(),
-                    name: cached.map(|track| track.name.clone()).unwrap_or_default(),
-                    art: cached.map(|track| track.art.clone()).unwrap_or_default(),
-                    alb: cached.map(|track| track.alb.clone()).unwrap_or_default(),
-                    cat: String::new(),
-                    disc_no: cached.and_then(|track| track.disc_no),
-                    track_no: cached.and_then(|track| track.track_no),
-                    duration_secs: cached.map_or(0, |track| track.duration / 1000),
-                    enabled: true,
-                    play_count: 0,
-                    last_played_at: None,
-                    added_at: None,
-                    release_date: cached.and_then(|track| track.release_date.clone()),
-                    kind: None,
-                    bitrate_kbps: None,
-                    overridden: false,
-                    is_local: false,
-                    rating: None,
+    let mut projected = playlist.tracks.iter().map(|uri| {
+        let cached = cached_by_uri.get(uri.as_str()).copied().or_else(|| {
+            for track in metadata.by_ref() {
+                cached_by_uri.entry(track.uri.as_str()).or_insert(track);
+                if track.uri == *uri {
+                    return Some(track);
                 }
             }
-        })
-        .collect())
+            None
+        });
+        if let Some(track) = view.track_at_uri(uri) {
+            let supplemental = cached.is_some_and(|extra| {
+                (track.disc_no.is_none() && extra.disc_no.is_some())
+                    || (track.track_no.is_none() && extra.track_no.is_some())
+                    || (track.release_date.is_none() && extra.release_date.is_some())
+            });
+            if source == Some(track.source) && !supplemental && !uri.starts_with("file:") {
+                return PlaylistRow::Catalog(track.id.0);
+            }
+            PlaylistRow::Full(Box::new(PlaylistTrackView {
+                id: Some(track.id.0),
+                uri: track.uri.clone(),
+                name: track.name.clone(),
+                art: track.art.clone(),
+                alb: track.alb.clone(),
+                cat: track.cat.clone(),
+                disc_no: track
+                    .disc_no
+                    .or_else(|| cached.and_then(|track| track.disc_no)),
+                track_no: track
+                    .track_no
+                    .or_else(|| cached.and_then(|track| track.track_no)),
+                duration_secs: track.duration.as_secs(),
+                enabled: track.enabled,
+                play_count: track.play_count,
+                last_played_at: track.last_played_at,
+                added_at: track.added_at,
+                release_date: track
+                    .release_date
+                    .clone()
+                    .or_else(|| cached.and_then(|track| track.release_date.clone())),
+                kind: track.kind.clone(),
+                bitrate_kbps: track.bitrate_kbps,
+                overridden: track
+                    .orig_cat
+                    .as_ref()
+                    .is_some_and(|original| original != &track.cat),
+                is_local: false,
+                rating: view.library.effective_rating(track).map(rating_view),
+            }))
+        } else {
+            PlaylistRow::External(Box::new(ExternalTrack(
+                uri.clone(),
+                cached.map(|track| track.name.clone()).unwrap_or_default(),
+                cached.map(|track| track.art.clone()).unwrap_or_default(),
+                cached.map(|track| track.alb.clone()).unwrap_or_default(),
+                cached.map_or(0, |track| track.duration / 1000),
+                cached.and_then(|track| track.disc_no),
+                cached.and_then(|track| track.track_no),
+                cached.and_then(|track| track.release_date.clone()),
+            )))
+        }
+    });
+    let mut rows = Vec::with_capacity(playlist.tracks.len());
+    if playlist.tracks.len() >= 4096 {
+        rows.extend(projected.by_ref().take(64));
+        preview(&rows);
+    }
+    rows.extend(projected);
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -407,7 +455,7 @@ mod tests {
             duration: Duration::from_secs(180),
             ..NewTrack::default()
         });
-        let playlists = playlists::PlaylistCache {
+        let mut playlists = playlists::PlaylistCache {
             playlists: vec![playlists::CachedPlaylist {
                 id: "playlist".into(),
                 name: "Playlist".into(),
@@ -431,11 +479,71 @@ mod tests {
             }],
         };
 
-        let tracks = playlist_track_views(&playlists, &library, "playlist").unwrap();
+        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let tracks =
+            playlist_track_views(&playlists, &view, "playlist", Some(SourceId::Music), |_| {})
+                .unwrap();
 
-        assert_eq!(tracks[0].id, Some(id.0));
-        assert_eq!((tracks[0].disc_no, tracks[0].track_no), (Some(2), Some(7)));
-        assert_eq!(tracks[0].release_date.as_deref(), Some("1999"));
+        let PlaylistRow::Full(track) = &tracks[0] else {
+            panic!("missing Spotify fields")
+        };
+        assert_eq!(track.id, Some(id.0));
+        assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
+        assert_eq!(track.release_date.as_deref(), Some("1999"));
+
+        let empty =
+            crate::library_state::PublishedLibrary::new(Library::new()).browse_snapshot(None);
+        let outside = playlist_track_views(&playlists, &empty, "playlist", None, |_| {}).unwrap();
+        assert_eq!(
+            serde_json::to_value(outside).unwrap(),
+            serde_json::json!([[
+                "spotify:track:one",
+                "Song",
+                "Artist",
+                "Album",
+                180,
+                2,
+                7,
+                "1999"
+            ]])
+        );
+
+        // The first metadata entry wins even if the request starts out of order
+        // and duplicate URIs span the preview boundary.
+        let mut large = playlists.clone();
+        let list = &mut large.playlists[0];
+        let mut duplicate = list.spotify_tracks[0].clone();
+        duplicate.name = "Later".into();
+        list.spotify_tracks.push(duplicate);
+        list.tracks.resize(10_000, "spotify:track:one".into());
+        list.tracks[0] = "spotify:track:missing".into();
+        let mut prefix = None;
+        let all = playlist_track_views(&large, &empty, "playlist", None, |rows| {
+            prefix = Some(serde_json::to_value(rows).unwrap());
+        })
+        .unwrap();
+        assert_eq!(all.len(), 10_000);
+        let prefix = prefix.unwrap();
+        assert_eq!(prefix[0][1], "");
+        assert_eq!(prefix[1][1], "Song");
+        assert_eq!(
+            prefix,
+            serde_json::to_value(&all[..prefix.as_array().unwrap().len()]).unwrap()
+        );
+        assert_eq!(serde_json::to_value(&all[9999]).unwrap()[1], "Song");
+
+        playlists.playlists[0].spotify_tracks.clear();
+        for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {
+            let rows = playlist_track_views(&playlists, &view, "playlist", source, |_| {}).unwrap();
+            if source == Some(SourceId::Music) {
+                assert_eq!(
+                    serde_json::to_value(rows).unwrap(),
+                    serde_json::json!([id.0])
+                );
+            } else {
+                assert!(matches!(rows[0], PlaylistRow::Full(_)));
+            }
+        }
     }
 
     #[test]

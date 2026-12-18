@@ -123,12 +123,17 @@ impl BrowseRevision {
         self.version
     }
 
+    pub(super) fn catalog_source(&self, revision: u64, metadata: u64) -> Option<SourceId> {
+        self.source
+            .filter(|_| self.version == revision && self.metadata == metadata)
+    }
+
     pub(super) fn playback_index(
         &self,
         revision: u64,
         metadata: u64,
     ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, String> {
-        if self.version != revision || self.metadata != metadata {
+        if self.catalog_source(revision, metadata).is_none() {
             return Err("Library changed before playback. Select the track again.".into());
         }
         Ok(Arc::clone(&self.indexes.navigation))

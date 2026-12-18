@@ -94,6 +94,14 @@ export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
   return {
+    playlistCatalog() {
+      const snapshot = cache
+      if (!snapshot) return
+      return {
+        version: [snapshot.revision, snapshot.statsRevision] as const,
+        track: (id: number) => snapshot.view.tracks[positionOf(snapshot, id)],
+      }
+    },
     // Only an unchanged, fully playable source can skip filtering and ID scans.
     sourcePlaybackIndex(tracks: readonly PlaybackTrack[], id: number) {
       if (cache?.indexed && !cache.excluded && tracks === cache.view.tracks) return cache.positions.get(id)

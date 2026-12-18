@@ -389,6 +389,32 @@ Shadows appear under **Shadowed playlists**, with a ◐ hint and a read-only sta
 showing their last successful refresh. All content mutation guards remain in
 force because shadows are never owned playlists.
 
+List and track reads share the published immutable cache. A track read checks
+shadow ownership and projects rows from the same snapshot, without copying
+unrelated playlists or holding the cache lock across the credential lookup.
+
+The desktop gateway keeps up to eight recent row sets (25,000 rows total)
+per window. Each open still asks Rust to validate the playlist ID, cache
+authority and shadow account. Only a matching playlist generation, library
+metadata revision and stats revision permit a null rows reply. An empty array
+replaces old rows. Revisions are process-local and never persisted.
+
+On a row miss the gateway can offer its complete browse source revision and
+stats cursor. Rust checks both against the library snapshot and returns IDs
+for matching source rows that need no Spotify supplements. The gateway
+resolves them against the exact immutable snapshot offered before IPC,
+preserving duplicates and order even across concurrent browse changes.
+Other library rows retain their full playlist projection. Tracks outside the
+library use an eight-field Spotify tuple. The gateway restores the default
+library fields for those tracks, including a null ID and no rating.
+
+For large sidebar opens (4,096 tracks or more), the gateway can request
+a 64-row preview. Rust emits it during the same authorized projection,
+then returns the complete list even if preview delivery fails. The preview
+reserves the playlist height and remains inert while loading. Sorting,
+playback, mutations, totals and the recent playlist cache require complete
+rows. Late previews cannot replace a completed or superseded request.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation
