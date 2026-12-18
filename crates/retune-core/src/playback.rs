@@ -108,6 +108,19 @@ impl PlaybackOrder {
         }
     }
 
+    /// Restore the original order of surviving occurrences. A complete queue
+    /// can be regenerated linearly. A filtered queue must keep its exclusions.
+    pub fn restore(&mut self, current: usize, original_len: usize) -> usize {
+        let occurrence = self[current];
+        if self.len() == original_len {
+            *self = Self::canonical(original_len);
+            return occurrence;
+        }
+        self.editable().sort_unstable();
+        self.binary_search(&occurrence)
+            .expect("current occurrence is retained")
+    }
+
     /// Keep the order shared if no occurrence is excluded.
     pub fn remove_matching(&mut self, mut remove: impl FnMut(usize) -> bool) -> bool {
         let Some(first) = self.iter().position(|&i| remove(i)) else {

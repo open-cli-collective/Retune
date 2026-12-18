@@ -325,9 +325,7 @@ impl Snapshot {
         if shuffle {
             self.order.permute_from(self.index + 1, permute);
         } else {
-            let canonical_index = self.order[self.index];
-            self.order = PlaybackOrder::canonical(self.tracks.len());
-            self.index = canonical_index;
+            self.index = self.order.restore(self.index, self.tracks.len());
         }
     }
 
@@ -2178,6 +2176,25 @@ mod tests {
         assert!(snapshot.exclude(1));
         assert_eq!(snapshot.current().id, 2);
         assert_eq!(snapshot.index, 0);
+    }
+
+    #[test]
+    fn restoring_order_preserves_exclusions_and_the_current_duplicate() {
+        let mut tracks = file_tracks(4);
+        tracks.push(tracks[1].clone());
+        let mut snapshot = Snapshot::new(tracks, 0);
+        snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
+        snapshot.index = 1; // second occurrence of track 2
+        let before = snapshot.clone();
+        assert!(snapshot.exclude(1));
+        assert!(snapshot.exclude(2)); // remove only the other occurrence
+        let shuffled = snapshot.clone();
+        snapshot.set_shuffle_with(false, |_| unreachable!());
+        assert_eq!(&*snapshot.order, [2, 3, 4]);
+        assert_eq!(snapshot.index, 2);
+        assert_eq!(snapshot.current().id, 2);
+        assert_eq!(&*shuffled.order, [4, 3, 2]);
+        assert_eq!(&*before.order, [0, 4, 3, 2, 1]);
     }
 
     #[tokio::test]

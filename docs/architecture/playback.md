@@ -78,8 +78,8 @@ Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
 on demand. Identity scans read the snapshot directly. The core's playback
 order shares storage across snapshots and represents contiguous runs as
-ranges. Shuffle and exclusions detach on write,
-leaving earlier snapshots and the pinned catalog untouched.
+ranges. Shuffle and exclusions detach on write, leaving earlier snapshots
+and the pinned catalog untouched.
 
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
@@ -104,8 +104,9 @@ queue before selecting its first track. Explicit track starts retain a numeric
 index and keep the selected track first. Late playlist loads cannot replace a
 newer frontend play request.
 
-During playback, shuffle permutes only the future suffix and retains the canonical list so turning
-shuffle off restores normal order without losing the current track. Repeat off,
+During playback, shuffle permutes only the future suffix. Turning shuffle
+off restores the remaining occurrences to canonical order without losing
+the current occurrence or reinstating excluded tracks. Repeat off,
 all, and one are controller policies shared by every backend.
 The persisted and IPC boundaries use closed lowercase `RepeatMode`
 (`off`/`all`/`one`) and `PlaybackBackend` (`connect`/`local`) enums. The
