@@ -221,6 +221,13 @@ old track as it processes that command, reusing the output stream. Automatic
 advance, repeat, session retry and backend restoration use ordinary loads so
 the previous track can finish playing through a gapless boundary.
 
+The second primary press on an enabled Spotify library row sends a
+best-effort hint to the existing built-in player before double-click release.
+Single selection and hover do not fetch media. A canceled double-click can
+still fetch audio, but only the normal play command can start it. Busy
+controllers drop hints. The player has one preload slot, so a current
+automatic preload suggestion reserves it until the next actual load.
+
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the
 next built-in Spotify track from the active queue order. Shuffle order is already

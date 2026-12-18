@@ -206,8 +206,9 @@ export function LibraryTrackList({ selection, projection, ...props }: LibraryTra
     onSelect={(id, event) => selection.select(tracks, id, event.shiftKey, event.metaKey || event.ctrlKey)} />
 }
 
-export function TrackList({ tracks, projection, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
+export function TrackList({ tracks, projection, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onPreparePlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
   projection?: TrackProjection
+  onPreparePlay?: (id: number) => void
   tracks: Track[]; label: (typeof labels)[Source]; selectedIds: ReadonlySet<number>; selectionAnchor?: number; playing: Playing | null
   columnOrder: ColumnKey[]; columnWidths: Partial<Record<ColumnKey, number>>; hiddenColumns: ColumnKey[]; sortColumn: ColumnKey | null; sortDesc: boolean; empty: boolean; onSelect: (id: number, event: Pick<React.MouseEvent | React.KeyboardEvent, 'shiftKey' | 'metaKey' | 'ctrlKey'>) => void; onPlay: (id: number) => void; onEnabled: (id: number, enabled: boolean) => void
   onRate: (id: number, stars: number) => void; onInfo: (id: number) => void; onReorder: (order: ColumnKey[]) => void
@@ -315,7 +316,14 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
       {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong>Your library is empty</strong><span>Connect Spotify and sync to pull your saved music into a local overlay.</span><button onClick={onSetup}>Set Up Library…</button></div> : <div className="track-window" role="list" aria-label="Tracks" style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
         const track = tracks[index]
         const isPlaying = isCurrentTrack(playing, track)
-        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} draggable className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
+        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} draggable className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
+          // A double-click commits on release. Use only its second press so
+          // browsing, hovering and single selection never fetch audio.
+          if (event.detail === 2 && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+            && track.enabled && track.uri.startsWith('spotify:track:') && !(event.target as Element).closest('input,button,[role="button"]')) {
+            onPreparePlay?.(track.id)
+          }
+        }} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter') {
             event.preventDefault()

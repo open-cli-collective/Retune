@@ -1371,10 +1371,21 @@ describe('mounted native interaction boundaries', () => {
       onGoToAlbum: () => {}, onGoToArtist: () => {}, onReorder: () => {}, onColumnWidths: () => {},
       onHiddenColumns: () => {}, onSort: () => {},
     }
-    const view = await render(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={tracks} />)
+    const onPreparePlay = vi.fn()
+    const view = await render(<TrackList {...props} onPreparePlay={onPreparePlay} columnOrder={[...props.columnOrder]} tracks={tracks} />)
     const rows = [...view.querySelectorAll<HTMLElement>('[data-track-id]')]
     expect(rows.length).toBeLessThan(100)
     expect(rows[0].getAttribute('aria-setsize')).toBe(String(size))
+    const press = (target: Element, options: MouseEventInit = {}) =>
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2, ...options }))
+    press(rows[0], { detail: 1 })
+    press(rows[0], { shiftKey: true })
+    press(rows[0], { button: 2 })
+    press(rows[0].querySelector('input')!)
+    expect(onPreparePlay).not.toHaveBeenCalled()
+    press(rows[0])
+    expect(onPreparePlay).toHaveBeenCalledExactlyOnceWith(1)
+    expect(onPlay).not.toHaveBeenCalled()
     const globalHandler = vi.fn()
     const listener = (event: KeyboardEvent) => { if (routeGlobalShortcut(event)) globalHandler(event.key) }
     document.addEventListener('keydown', listener)

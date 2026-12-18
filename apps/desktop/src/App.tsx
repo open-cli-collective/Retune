@@ -851,6 +851,7 @@ function App() {
                 empty={libraryEmpty}
                 onActivate={() => setActivePane('track')}
                 onSetup={() => dispatch({ type: 'setup', open: true })}
+                onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadLibraryTrack : undefined}
                 onPlay={(id) => player.start(id, projection.getSnapshot(), { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
                 onEnabled={setTrackEnabled}
                 onRate={rateTrack}

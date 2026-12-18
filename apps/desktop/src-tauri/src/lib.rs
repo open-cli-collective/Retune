@@ -1478,6 +1478,7 @@ pub fn run() {
             playlist_commands::playlist_add_album,
             playlist_commands::playlist_reorder,
             playlist_commands::playlist_remove,
+            playback_commands::preload_library_track,
             playback_commands::play_tracks,
             playback_commands::player_toggle,
             playback_commands::player_next,

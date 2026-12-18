@@ -85,6 +85,22 @@ pub(crate) async fn handle_media_control(
     }
 }
 
+// Hints never authorize, activate a backend, or change the queue.
+#[tauri::command]
+pub(super) async fn preload_library_track(app: tauri::AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    if !state.playback.is_local_active().await {
+        return;
+    }
+    let library = state.library.read_snapshot();
+    let Some(track) = library.get(retune_core::model::TrackId(id)) else {
+        return;
+    };
+    if track.id.0 == id && track.enabled && track.uri.starts_with("spotify:track:") {
+        state.playback.hint_track(&track.uri);
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn play_tracks(
     app: tauri::AppHandle,

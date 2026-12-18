@@ -1090,6 +1090,26 @@ impl Playback {
         }
     }
 
+    pub(crate) fn hint_track(&self, uri: &str) {
+        // Drop a late hint instead of waiting behind a real playback command.
+        let Ok(backend) = self.backend.try_lock() else {
+            return;
+        };
+        let PlayerBackend::Local(local) = &*backend else {
+            return;
+        };
+        let Ok(state) = self.state.try_lock() else {
+            return;
+        };
+        if self.local_requested()
+            && !local.session_is_invalid()
+            && !local.player_is_invalid()
+            && state.reducer.accepts_hint(uri)
+        {
+            let _ = local.preload(uri);
+        }
+    }
+
     /// Whether the LOCAL backend is what commands currently dispatch to —
     /// can differ from the persisted setting when activation failed and
     /// playback fell back to Connect.
