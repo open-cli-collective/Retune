@@ -260,7 +260,7 @@ function App() {
   const addToPlaylist = useCallback((id: string, subject: PlaylistSubject) => subject.kind === 'album'
     ? spotifyGateway.addAlbumToPlaylist(id, subject.albumUri, subject.label)
     : spotifyGateway.addToPlaylist(id, subject.uris), [])
-  const selectFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
+  const commitFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
     facetAnchors.current[facet] = anchor
     if (facet === 'cat') {
       delete facetAnchors.current.art
@@ -270,10 +270,6 @@ function App() {
     }
     dispatch({ type: 'select', facet, values })
   }, [])
-  const playFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
-    selectFacet(facet, values, anchor)
-    setBrowserPlayKey(browseRequestKey(state.source, selectionAfterFacet(state.sel, facet, values), state.query, state.scope))
-  }, [selectFacet, state.query, state.scope, state.sel, state.source])
   useEffect(() => {
     if (!browserPlayKey) return
     if (browserPlayKey !== browseKey) {
@@ -334,7 +330,7 @@ function App() {
     libraryGateway.browse(request.source, request.sel, request.query).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       const fallback = staleSelectionFacet(request.sel, next.facets)
-      if (fallback) selectFacet(fallback, [])
+      if (fallback) commitFacet(fallback, [])
       else if (!request.target?.update(next)) dispatch({ type: 'view', view: next, key: request.key })
     }).catch(() => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
@@ -344,25 +340,40 @@ function App() {
       browseInFlight.current = false
       drain()
     })
-  }, [selectFacet])
-  const enqueueBrowse = useCallback((target?: LibraryData) => {
+  }, [commitFacet])
+  const enqueueBrowse = useCallback((key: string, sel: Selection, target?: LibraryData) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, target, key: browseKey, source: state.source, sel: state.sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, target, key, source: state.source, sel, query }
     drainBrowse()
-  }, [browseKey, state.source, state.sel, state.scope, state.query, drainBrowse])
-  useEffect(() => {
-    if (lastBrowse.current?.key === browseKey && lastBrowse.current.revision === state.revision) return
-    lastBrowse.current = { key: browseKey, revision: state.revision }
+  }, [state.source, state.scope, state.query, drainBrowse])
+  const requestBrowse = useCallback((key: string, sel: Selection) => {
+    if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
+    lastBrowse.current = { key, revision: state.revision }
     dispatch({ type: 'browsePending', pending: true })
-    enqueueBrowse()
-  }, [browseKey, enqueueBrowse, state.revision])
+    enqueueBrowse(key, sel)
+  }, [enqueueBrowse, state.revision])
+  const selectFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
+    const sel = selectionAfterFacet(state.sel, facet, values)
+    const key = browseRequestKey(state.source, sel, state.query, state.scope)
+    // Start IPC in the input event and batch the pending state with selection.
+    // The effect below covers other navigation and concurrent revision changes.
+    requestBrowse(key, sel)
+    commitFacet(facet, values, anchor)
+    return key
+  }, [commitFacet, requestBrowse, state.query, state.scope, state.sel, state.source])
+  const playFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
+    setBrowserPlayKey(selectFacet(facet, values, anchor))
+  }, [selectFacet])
+  useEffect(() => {
+    requestBrowse(browseKey, state.sel)
+  }, [browseKey, requestBrowse, state.sel])
   // An edit may finish after navigation. Refresh the currently committed view,
   // and keep playlist invalidation and pending navigations on the full path.
   useLayoutEffect(() => {
     refreshRows.current = tracklistVisible && view && state.viewKey === browseKey && !state.browsePending
-      ? () => enqueueBrowse(view)
+      ? () => enqueueBrowse(browseKey, state.sel, view)
       : () => dispatch({ type: 'refresh' })
-  }, [tracklistVisible, view, state.viewKey, browseKey, state.browsePending, enqueueBrowse])
+  }, [tracklistVisible, view, state.viewKey, browseKey, state.sel, state.browsePending, enqueueBrowse])
   useEffect(() => {
     browseMounted.current = true
     drainBrowse()

@@ -457,8 +457,11 @@ to assistive technology.
 
 The UI keeps the last resolved projection visible while the same source and
 facet selection is refreshed or its Library query changes. Source or facet
-changes hide incompatible track rows until the new projection resolves. A
-single-flight browse boundary admits one request at a time, replaces queued
+changes hide incompatible track rows until the new projection resolves.
+Facet input starts a request during the event, batching the pending indicator
+with the selection. The committed view effect uses the same key and revision
+check so it can handle concurrent navigation without duplicating the request.
+A single-flight browse boundary admits one request at a time, replaces queued
 work with the latest query, and ignores late responses. Spotify-scope typing
 does not issue or invalidate a local browse; source, facet, and revision changes
 still refresh the local projection used when Spotify search is closed. Category

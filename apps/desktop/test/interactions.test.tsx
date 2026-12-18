@@ -425,6 +425,48 @@ describe('mounted native interaction boundaries', () => {
     expect(element.textContent).toBe('0')
   })
 
+  it('starts facet navigation in the click and only publishes the latest selection', async () => {
+    const initial: BrowseView = {
+      facets: { cats: ['Jazz', 'Rock'], arts: [], albs: [] }, tracks: [track(1, 'Original')],
+      albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+      counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
+    }
+    const held: ReturnType<typeof deferred<BrowseView>>[] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') {
+        if (!(args?.sel as { cat: string[] } | undefined)?.cat?.length) return initial
+        const reply = deferred<BrowseView>()
+        held.push(reply)
+        return reply.promise
+      }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<StrictMode><App /></StrictMode>)
+    const genre = (index: number) => view.querySelector<HTMLButtonElement>(`[data-facet="cat"] [data-row-index="${index}"]`)!
+    await act(async () => {
+      genre(1).click()
+      expect(held).toHaveLength(1)
+    })
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('true')
+    expect(view.querySelector('[data-track-id]')).toBeNull()
+    await act(async () => genre(2).click())
+    expect(held).toHaveLength(1)
+    await act(async () => held[0].resolve({ ...initial, tracks: [track(2, 'Stale')] }))
+    expect(view.querySelector('[data-track-id]')).toBeNull()
+    expect(held).toHaveLength(2)
+    await act(async () => held[1].resolve({ ...initial, tracks: [track(3, 'Latest')] }))
+    expect(view.querySelector('[data-track-id="3"]')).not.toBeNull()
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
+    await act(async () => genre(2).click())
+    expect(held).toHaveLength(2)
+  })
+
   it.each(['cat', 'art', 'alb'].flatMap(facet => [false, true].map(shuffle => ({ facet, shuffle }))))('double-clicking $facet starts its scope as a collection with shuffle=$shuffle', async ({ facet, shuffle }) => {
     const tracks = [track(1, 'First'), { ...track(2, 'Disabled'), enabled: false }, track(3, 'Last')]
     const browse: BrowseView = {
