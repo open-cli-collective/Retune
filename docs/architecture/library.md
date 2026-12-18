@@ -427,6 +427,13 @@ one build slot between startup and live navigation, with a 32 MiB estimate
 limit. Changing source or metadata replaces that slot. Listening statistics,
 ratings and enabled state continue to resolve from the current snapshot.
 
+When the desktop gateway offers a complete source at the same revision
+and the row history still covers its cursor, selected views send ordered IDs,
+visible counts and only the columns affected by broader filters. The gateway
+combines these with the updated source snapshot, never with the previous
+selection. Explicit empty columns replace cached values. Overlay updates
+supply the latest global edit count. Full replies remain self-contained.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized

@@ -175,9 +175,12 @@ struct BrowseView<'a> {
 
 #[derive(Serialize)]
 struct FacetsView {
-    cats: Vec<String>,
-    arts: Vec<String>,
-    albs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cats: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    albs: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -417,6 +420,13 @@ pub(crate) struct RatingView {
 struct CountsView {
     tracks: usize,
     total_secs: u64,
+    #[serde(flatten)]
+    totals: Option<LibraryTotals>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryTotals {
     overlay_edits: usize,
     per_source: PerSourceView,
 }
@@ -491,7 +501,7 @@ fn album_rating_view(
     )
 }
 
-fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
+fn library_totals(library: &Library) -> LibraryTotals {
     let mut overlay_edits = library.active_album_rating_count();
     let mut per_source = PerSourceView {
         music: 0,
@@ -514,11 +524,17 @@ fn counts(library: &Library, visible: &[&TrackRecord]) -> CountsView {
             );
     }
 
+    LibraryTotals {
+        overlay_edits,
+        per_source,
+    }
+}
+
+fn counts(visible: &[&TrackRecord], totals: Option<LibraryTotals>) -> CountsView {
     CountsView {
         tracks: visible.len(),
         total_secs: visible.iter().map(|track| track.duration.as_secs()).sum(),
-        overlay_edits,
-        per_source,
+        totals,
     }
 }
 
@@ -849,7 +865,7 @@ fn browse_json(
                         )
                     })
                     .collect(),
-                overlay_edits: counts(library, &[]).overlay_edits,
+                overlay_edits: library_totals(library).overlay_edits,
             });
         }
         Some(
@@ -971,8 +987,11 @@ fn browse_view<'a>(
     };
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, &selection, &selected_tracks);
-    let counts = counts(library, &selected_tracks);
-    let tracks = if known_revision == Some(revision) {
+    // The complete source already holds global counts and unchanged columns.
+    // Overlay deltas carry updated edit counts even for hidden tracks.
+    let reuse = known_revision == Some(revision);
+    let counts = counts(&selected_tracks, (!reuse).then(|| library_totals(library)));
+    let tracks = if reuse {
         BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
     } else {
         BrowseTracks::Tracks(
@@ -986,9 +1005,10 @@ fn browse_view<'a>(
     BrowseView {
         revision,
         facets: FacetsView {
-            cats: facet_view.cats,
-            arts: facet_view.arts,
-            albs: facet_view.albs,
+            cats: (!reuse).then_some(facet_view.cats),
+            arts: (!reuse || !selection.cat().is_empty()).then_some(facet_view.arts),
+            albs: (!reuse || !selection.cat().is_empty() || !selection.art().is_empty())
+                .then_some(facet_view.albs),
         },
         tracks,
         album_rating,
@@ -1361,10 +1381,10 @@ mod tests {
             rated["overlay"]["tracks"],
             serde_json::json!([[second.0,true,{"stars":3,"explicit":false}]])
         );
-        assert_eq!(
-            rated["counts"]["overlayEdits"],
-            rated["overlay"]["overlayEdits"]
-        );
+        assert!(rated["counts"].get("overlayEdits").is_none());
+        assert!(rated["facets"].get("arts").is_none());
+        assert_eq!(rated["facets"]["albs"], serde_json::json!(["Live"]));
+        assert_eq!(rated["overlay"]["overlayEdits"], 2);
         state.set_album_rating(key.clone(), None).unwrap();
         let cleared = browse(1);
         assert!(cleared["albumRating"].is_null());
@@ -1655,8 +1675,14 @@ mod tests {
         let ids = response(Some(7), Some(&navigation));
         assert_eq!(ids, response(Some(7), Some(&OnceLock::from(None))));
         assert!(ids.get("tracks").is_none());
-        assert_eq!(ids["facets"], full["facets"]);
-        assert_eq!(ids["counts"], full["counts"]);
+        assert!(ids["facets"].get("cats").is_none());
+        for key in ["arts", "albs"] {
+            assert_eq!(ids["facets"][key], full["facets"][key]);
+        }
+        assert!(ids["counts"].get("perSource").is_none());
+        for key in ["tracks", "totalSecs"] {
+            assert_eq!(ids["counts"][key], full["counts"][key]);
+        }
         let expected: Vec<_> = full["tracks"]
             .as_array()
             .unwrap()
@@ -1973,8 +1999,9 @@ mod tests {
         let library = fixture::library();
         let selection = Selection::default();
         let all_tracks = browse::tracks(&library, SourceId::Music, &selection);
-        let all = counts(&library, &all_tracks);
+        let all = counts(&all_tracks, Some(library_totals(&library)));
         assert_eq!(all.tracks, 26);
+        let all = all.totals.unwrap();
         assert_eq!(all.per_source.music, 26);
         assert_eq!(all.per_source.podcasts, 4);
         assert_eq!(all.per_source.audiobooks, 3);
@@ -1984,7 +2011,7 @@ mod tests {
             .into_iter()
             .filter(|track| track.name.to_lowercase().contains("bohemian"))
             .collect::<Vec<_>>();
-        let filtered = counts(&library, &filtered_tracks);
+        let filtered = counts(&filtered_tracks, None);
         assert_eq!(filtered.tracks, 1);
     }
 
