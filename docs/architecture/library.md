@@ -424,7 +424,9 @@ artist and album. A stable sort on normalized label ranks, disc and track
 number establishes order within every group. The narrowest selection supplies
 group order. The caller owns the source and metadata revision and reads
 current records at those positions. The scan projection remains available
-when the estimated storage exceeds the caller's budget. The desktop shares
+when the estimated storage exceeds the caller's budget or an offset cannot
+fit in 32 bits. Only internal row, group and storage offsets are packed.
+Track IDs and the public position API keep their original widths. The desktop shares
 one build slot between startup and live navigation, with a 32 MiB estimate
 limit. Changing source or metadata replaces that slot. Listening statistics,
 ratings and enabled state continue to resolve from the current snapshot.
