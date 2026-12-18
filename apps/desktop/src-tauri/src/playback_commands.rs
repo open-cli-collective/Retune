@@ -161,8 +161,7 @@ pub(super) async fn play_tracks(
             let prepared = tauri::async_runtime::spawn_blocking(move || {
                 playback_resources::resolve_playlist(
                     &queue,
-                    snapshot.generation(),
-                    snapshot.cache(),
+                    &snapshot,
                     &view,
                     start_index,
                     &catalog,

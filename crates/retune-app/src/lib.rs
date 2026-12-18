@@ -3,4 +3,5 @@
 
 pub mod library;
 pub mod playback;
+pub mod playback_resources;
 pub mod playlists;

@@ -30,6 +30,11 @@ audio, and listening bookkeeping continue normally.
 The `retune_app::playback` module owns the controller and three execution
 paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 
+The host authorizes playlist access and supplies pinned snapshots to
+`retune_app::playback_resources`. Queue resolution checks the playlist generation
+and catalog revision, then applies display order and current enabled flags.
+The host fetches missing provider metadata.
+
 ## Ownership
 
 The controller owns the canonical track list, active order, current position,

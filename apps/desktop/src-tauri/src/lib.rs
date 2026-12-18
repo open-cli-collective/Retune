@@ -14,7 +14,7 @@ mod media_keys;
 mod persistence;
 use retune_app::playback;
 mod playback_commands;
-mod playback_resources;
+use retune_app::playback_resources;
 mod playlist_commands;
 mod playlist_state;
 mod playlists;
