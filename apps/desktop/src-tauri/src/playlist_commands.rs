@@ -172,6 +172,33 @@ pub(super) struct PlaylistTracksReply {
     rows: Option<Vec<PlaylistRow>>,
 }
 
+#[derive(Debug, PartialEq)]
+enum RowPlan {
+    Reuse,
+    Project(Option<SourceId>),
+}
+
+fn plan_rows(
+    id: &str,
+    generation: u64,
+    metadata: u64,
+    stats: u64,
+    known: Option<&str>,
+    catalog: Option<(u64, u64)>,
+    source_for: impl FnOnce(u64, u64) -> Option<SourceId>,
+) -> (String, RowPlan) {
+    let revision = format!("{id}:{generation}:{metadata}:{stats}");
+    let plan = if known == Some(&revision) {
+        RowPlan::Reuse
+    } else {
+        let source = catalog
+            .filter(|&(_, cursor)| cursor == stats)
+            .and_then(|(version, _)| source_for(version, metadata));
+        RowPlan::Project(source)
+    };
+    (revision, plan)
+}
+
 #[tauri::command]
 pub(super) async fn playlist_tracks(
     app: tauri::AppHandle,
@@ -198,19 +225,23 @@ pub(super) async fn playlist_tracks(
     }
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);
-    let revision = format!("{id}:{generation}:{}:{}", view.metadata, view.stats);
-    let rows = if known.as_ref() == Some(&revision) {
-        None
-    } else {
-        let source = catalog
-            .filter(|&(_, stats)| stats == view.stats)
-            .and_then(|(revision, _)| {
-                app.state::<std::sync::Mutex<BrowseRevision>>()
-                    .lock()
-                    .expect("browse revision mutex poisoned")
-                    .catalog_source(revision, view.metadata)
-            });
-        Some(
+    let (revision, plan) = plan_rows(
+        &id,
+        generation,
+        view.metadata,
+        view.stats,
+        known.as_deref(),
+        catalog,
+        |revision, metadata| {
+            app.state::<std::sync::Mutex<BrowseRevision>>()
+                .lock()
+                .expect("browse revision mutex poisoned")
+                .catalog_source(revision, metadata)
+        },
+    );
+    let rows = match plan {
+        RowPlan::Reuse => None,
+        RowPlan::Project(source) => Some(
             tauri::async_runtime::spawn_blocking(move || {
                 playlist_track_views(&cache, &view, &id, source, |rows| {
                     if let Some(channel) = preview {
@@ -220,7 +251,7 @@ pub(super) async fn playlist_tracks(
             })
             .await
             .map_err(|error| error.to_string())??,
-        )
+        ),
     };
     Ok(PlaylistTracksReply { revision, rows })
 }
@@ -444,6 +475,44 @@ mod tests {
             playlist_hint_target(&playlist, 0, source, me, &library),
             None
         );
+    }
+
+    #[test]
+    fn playlist_reuse_requires_current_rows_and_catalog_cursors() {
+        let source = |rev, metadata| (rev == 11 && metadata == 3).then_some(SourceId::Music);
+        let (token, _) = plan_rows("a", 2, 3, 4, None, None, source);
+        let plan = |id, generation, metadata, stats, catalog| {
+            plan_rows(
+                id,
+                generation,
+                metadata,
+                stats,
+                Some(&token),
+                catalog,
+                source,
+            )
+            .1
+        };
+        assert_eq!(plan("a", 2, 3, 4, None), RowPlan::Reuse);
+        for (id, generation, metadata, stats) in [
+            ("b", 2, 3, 4),
+            ("a", 5, 3, 4),
+            ("a", 2, 5, 4),
+            ("a", 2, 3, 5),
+        ] {
+            assert_eq!(
+                plan(id, generation, metadata, stats, None),
+                RowPlan::Project(None)
+            );
+        }
+        assert_eq!(
+            plan("a", 5, 3, 4, Some((11, 4))),
+            RowPlan::Project(Some(SourceId::Music))
+        );
+        for cursor in [(10, 4), (11, 3)] {
+            assert_eq!(plan("a", 5, 3, 4, Some(cursor)), RowPlan::Project(None));
+        }
+        assert_eq!(plan("a", 5, 6, 4, Some((11, 4))), RowPlan::Project(None));
     }
 
     #[test]
