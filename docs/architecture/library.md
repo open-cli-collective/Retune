@@ -45,7 +45,10 @@ keeps untouched pages shared. Each record stores its ID and listening state
 inline and holds a shared `TrackMetadata` reference. Rating, enabled, and play
 updates leave the original metadata allocation intact. Text and technical
 metadata edits detach the affected record on demand. Structural edits may
-repack the collection.
+repack the collection. Loading, local import and provider upsert share exact
+category, original category and kind combinations within each batch. The
+temporary lookup drops at the batch boundary. Editing a shared combination
+detaches just that track.
 Album ratings and archived decisions have separate copy-on-write owners.
 A live play shares both, even in libraries with substantial merge history.
 The portable format remains one ordered array of records. Loading streams

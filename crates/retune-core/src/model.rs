@@ -82,8 +82,7 @@ pub struct TrackMetadata {
     /// the dedupe key for merge and all provider-facing operations.
     pub uri: String,
     pub source: SourceId,
-    /// Overlay-normalized category (genre for music).
-    pub cat: String,
+    classification: Arc<TrackClassification>,
     pub art: String,
     pub alb: String,
     pub name: String,
@@ -92,12 +91,42 @@ pub struct TrackMetadata {
     pub disc_no: Option<u32>,
     pub added_at: Option<u64>,
     pub release_date: Option<String>,
-    pub kind: Option<String>,
     pub bitrate_kbps: Option<u32>,
+}
+
+/// Exact category and media labels shared within a batch of tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackClassification {
+    /// Overlay-normalized category (genre for music).
+    pub cat: String,
+    pub kind: Option<String>,
     /// The provider's original category, recorded the first time `cat`
     /// diverges from it. The "●" override marker shows iff
     /// `orig_cat.is_some() && cat != orig_cat`.
     pub orig_cat: Option<String>,
+}
+
+impl std::ops::Deref for TrackMetadata {
+    type Target = TrackClassification;
+    fn deref(&self) -> &Self::Target {
+        &self.classification
+    }
+}
+
+impl std::ops::DerefMut for TrackMetadata {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.classification)
+    }
+}
+
+impl TrackRecord {
+    fn share_classification(&mut self, pool: &mut HashSet<Arc<TrackClassification>>) {
+        if let Some(shared) = pool.get(&self.classification) {
+            self.classification = Arc::clone(shared);
+        } else {
+            pool.insert(Arc::clone(&self.classification));
+        }
+    }
 }
 
 impl std::ops::Deref for TrackRecord {
@@ -167,7 +196,11 @@ impl From<TrackWire> for TrackRecord {
             metadata: Arc::new(TrackMetadata {
                 uri: row.uri,
                 source: row.source,
-                cat: row.cat,
+                classification: Arc::new(TrackClassification {
+                    cat: row.cat,
+                    kind: row.kind,
+                    orig_cat: row.orig_cat,
+                }),
                 art: row.art,
                 alb: row.alb,
                 name: row.name,
@@ -176,9 +209,7 @@ impl From<TrackWire> for TrackRecord {
                 disc_no: row.disc_no,
                 added_at: row.added_at,
                 release_date: row.release_date,
-                kind: row.kind,
                 bitrate_kbps: row.bitrate_kbps,
-                orig_cat: row.orig_cat,
             }),
         }
     }
@@ -484,9 +515,12 @@ impl Library {
             .collect::<HashSet<_>>();
         uris.extend(self.inactive_uri_ids().into_keys());
         let before = self.tracks.len();
+        let mut labels = HashSet::new();
         for track in incoming {
             if uris.insert(track.uri.clone()) {
+                let index = self.tracks.len();
                 self.push(track);
+                self.tracks[index].share_classification(&mut labels);
             }
         }
         self.tracks.len() - before
@@ -545,24 +579,30 @@ impl Library {
             .enumerate()
             .map(|(index, track)| (track.uri.clone(), index))
             .collect::<HashMap<_, _>>();
+        let mut labels = HashSet::new();
         for track in incoming {
             if inactive.contains_key(&track.uri) {
                 continue;
             }
-            if let Some(&index) = indexes.get(&track.uri) {
+            let index = if let Some(&index) = indexes.get(&track.uri) {
                 Self::update(&mut self.tracks[index], track);
+                index
             } else {
-                let uri = track.uri.clone();
+                let index = self.tracks.len();
+                indexes.insert(track.uri.clone(), index);
                 self.push(track);
-                indexes.insert(uri, self.tracks.len() - 1);
-            }
+                index
+            };
+            self.tracks[index].share_classification(&mut labels);
         }
     }
 
     fn update(track: &mut TrackRecord, incoming: NewTrack) -> TrackId {
         track.track_no = incoming.track_no;
         track.disc_no = incoming.disc_no;
-        track.kind = incoming.kind;
+        if track.kind != incoming.kind {
+            track.kind = incoming.kind;
+        }
         track.bitrate_kbps = incoming.bitrate_kbps;
         track.release_date = incoming.release_date;
         track.added_at = match (track.added_at, incoming.added_at) {
@@ -570,9 +610,11 @@ impl Library {
             (None, discovered) => discovered,
             (existing, None) => existing,
         };
-        if track.orig_cat.is_some() {
-            track.orig_cat = Some(incoming.cat);
-        } else {
+        if let Some(original) = &track.orig_cat {
+            if original != &incoming.cat {
+                track.orig_cat = Some(incoming.cat);
+            }
+        } else if track.cat != incoming.cat {
             track.cat = incoming.cat;
         }
         track.id
@@ -984,6 +1026,48 @@ mod tests {
 
     fn rating(stars: u8) -> Rating {
         Rating::new(stars).unwrap()
+    }
+
+    #[test]
+    fn repeated_classifications_share_storage_and_detach_on_edit() {
+        let batch = || {
+            [
+                track("one", "Rock", "A", "X"),
+                track("two", "Rock", "B", "Y"),
+            ]
+        };
+        let shared = |library: &Library| {
+            Arc::ptr_eq(
+                &library.tracks()[0].classification,
+                &library.tracks()[1].classification,
+            )
+        };
+        let mut library = Library::new();
+        library.add_all(batch());
+        assert!(shared(&library));
+        let encoded = crate::io::export_json(&library);
+        let mut loaded = crate::io::import(&encoded).unwrap();
+        assert!(shared(&loaded));
+        assert_eq!(crate::io::export_json(&loaded), encoded);
+        let id = loaded.tracks()[0].id;
+        loaded
+            .edit(
+                id,
+                TrackEdit {
+                    cat: Some("Custom".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!shared(&loaded));
+        loaded.upsert_all(batch());
+        assert_eq!(loaded.tracks()[0].cat, "Custom");
+        assert_eq!(loaded.tracks()[0].orig_cat.as_deref(), Some("Rock"));
+        assert_eq!(loaded.tracks()[1].cat, "Rock");
+        assert_eq!(loaded.tracks()[1].orig_cat, None);
+        let mut synced = Library::new();
+        synced.upsert_all(batch());
+        assert!(shared(&synced));
     }
 
     #[test]

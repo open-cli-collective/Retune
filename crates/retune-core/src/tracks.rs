@@ -122,7 +122,9 @@ impl<'de> Deserialize<'de> for Tracks {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Tracks, A::Error> {
                 let mut tracks = Tracks::default();
-                while let Some(track) = seq.next_element()? {
+                let mut labels = std::collections::HashSet::new();
+                while let Some(mut track) = seq.next_element::<TrackRecord>()? {
+                    track.share_classification(&mut labels);
                     tracks.push(track);
                 }
                 Ok(tracks)
