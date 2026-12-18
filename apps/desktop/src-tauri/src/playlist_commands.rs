@@ -181,6 +181,8 @@ pub(super) async fn playlist_tracks(
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<PlaylistTracksReply, String> {
+    // Bind before any fallible work so early returns also release the JS callback.
+    let preview = preview.map(|channel| channel.channel_on(webview));
     playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
     let (cache, generation) = state.playlists.versioned_snapshot()?;
@@ -197,7 +199,6 @@ pub(super) async fn playlist_tracks(
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);
     let revision = format!("{id}:{generation}:{}:{}", view.metadata, view.stats);
-    let preview = preview.map(|channel| channel.channel_on(webview));
     let rows = if known.as_ref() == Some(&revision) {
         None
     } else {
