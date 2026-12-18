@@ -748,8 +748,10 @@ mod tests {
             let done = done_tx;
             std::thread::spawn(move || {
                 barrier.wait();
-                let views = crate::playlist_commands::playlist_track_views_from_state(
-                    &playlists, &library, "playlist",
+                let views = crate::playlist_commands::playlist_track_views(
+                    &playlists.read_snapshot().unwrap(),
+                    &library.read_snapshot(),
+                    "playlist",
                 )
                 .unwrap();
                 done.send(()).unwrap();

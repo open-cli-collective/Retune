@@ -81,14 +81,15 @@ pub(super) async fn playlists_list(
 ) -> Result<Vec<PlaylistListView>, String> {
     let uris = uris.unwrap_or_default();
     playlists::validate_playlist_uris(&uris)?;
-    let mut cache = state.playlists.snapshot()?;
+    let cache = state.playlists.read_snapshot()?;
     let account = shadow_credentials(&state).await.ok().map(|c| c.username);
-    cache.playlists.retain(|p| {
+    let mut views = playlist_list_views(&cache, &uris);
+    views.retain(|p| {
         p.shadow
             .as_ref()
             .is_none_or(|s| Some(&s.account) == account.as_ref())
     });
-    Ok(playlist_list_views(&cache, &uris))
+    Ok(views)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -149,26 +150,23 @@ pub(super) async fn playlist_tracks(
     id: String,
 ) -> Result<Vec<PlaylistTrackView>, String> {
     playlists::validate_playlist_id(&id)?;
+    let state = app.state::<AppState>();
+    let cache = state.playlists.read_snapshot()?;
+    if let Some(shadow) = cache
+        .playlists
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.shadow.as_ref())
     {
-        let state = app.state::<AppState>();
-        let cache = state.playlists.snapshot()?;
-        if let Some(shadow) = cache
-            .playlists
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.shadow.as_ref())
-        {
-            if shadow_credentials(&state).await?.username != shadow.account {
-                return Err("This shadow belongs to another Spotify account.".into());
-            }
+        if shadow_credentials(&state).await?.username != shadow.account {
+            return Err("This shadow belongs to another Spotify account.".into());
         }
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        playlist_track_views_from_state(&state.playlists, &state.library, &id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    // Project the same immutable playlist snapshot that passed the account check.
+    let library = state.library.read_snapshot();
+    tauri::async_runtime::spawn_blocking(move || playlist_track_views(&cache, &library, &id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -225,18 +223,7 @@ fn playlist_hint_target<'a>(
     }
 }
 
-pub(super) fn playlist_track_views_from_state(
-    playlists: &crate::playlist_state::PlaylistState,
-    library: &crate::library_state::LibraryState,
-    id: &str,
-) -> Result<Vec<PlaylistTrackView>, String> {
-    let playlists = playlists.snapshot()?;
-    crate::library_commands::project_library(library, |library| {
-        playlist_track_views(&playlists, library, id)
-    })
-}
-
-fn playlist_track_views(
+pub(super) fn playlist_track_views(
     playlists: &playlists::PlaylistCache,
     library: &Library,
     id: &str,

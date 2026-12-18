@@ -389,6 +389,10 @@ Shadows appear under **Shadowed playlists**, with a ◐ hint and a read-only sta
 showing their last successful refresh. All content mutation guards remain in
 force because shadows are never owned playlists.
 
+List and track reads share the published immutable cache. A track read checks
+shadow ownership and projects rows from the same snapshot, without copying
+unrelated playlists or holding the cache lock across the credential lookup.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation
