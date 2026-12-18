@@ -2862,6 +2862,7 @@ describe('type-ahead behavior', () => {
     />)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
     await typeInput(input, 'z')
+    expect(commits).toEqual([])
     await act(async () => { vi.advanceTimersByTime(0) })
     const immediate = scope === 'library' ? ['z'] : []
     expect(commits).toEqual(immediate)
