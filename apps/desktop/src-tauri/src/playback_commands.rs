@@ -147,7 +147,7 @@ pub(super) async fn play_tracks(
                     index,
                 )?;
                 Ok::<_, String>((
-                    crate::playback::QueueTracks::indexed(view.library, positions),
+                    crate::playback::QueueTracks::indexed(view.library, positions)?,
                     start,
                 ))
             })

@@ -95,7 +95,7 @@ pub(crate) fn resolve_playlist(
     if let Some(positions) = positions {
         let (positions, resolved) = enabled_positions(positions, start, &view.library)?;
         return Ok(PlaylistResolution::Indexed(
-            crate::playback::QueueTracks::indexed(view.library.clone(), positions),
+            crate::playback::QueueTracks::indexed(view.library.clone(), positions)?,
             resolved,
         ));
     }
@@ -640,17 +640,12 @@ mod tests {
             metadata: view.metadata,
         };
         let plan = |start| {
-            let PlaylistResolution::Indexed(
-                crate::playback::QueueTracks::Library {
-                    positions, loaded, ..
-                },
-                index,
-            ) = resolve_playlist(&request, 7, &cache, &view, start, &Mutex::default()).unwrap()
+            let PlaylistResolution::Indexed(queue, index) =
+                resolve_playlist(&request, 7, &cache, &view, start, &Mutex::default()).unwrap()
             else {
                 panic!("expected a lazy catalog queue")
             };
-            assert!(loaded.iter().all(|slot| slot.get().is_none()));
-            (positions, index)
+            (queue.library_positions().unwrap().to_vec(), index)
         };
         assert_eq!(plan(Some(2)), (vec![1, 0, 1], 1));
         assert_eq!(plan(None), (vec![1, 1], 0));

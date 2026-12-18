@@ -1438,17 +1438,14 @@ mod tests {
             });
         }
         let mut snapshot = Snapshot::from_queue(
-            QueueTracks::indexed(Arc::new(library), (0..205).collect()),
+            QueueTracks::indexed(Arc::new(library), (0..205).collect()).unwrap(),
             0,
         );
         snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
         let (uris, offset) = queue_request(&snapshot, 203);
         assert_eq!(offset, 0);
         assert_eq!(uris, ["spotify:track:2", "spotify:track:1"]);
-        let QueueTracks::Library { loaded, .. } = snapshot.tracks.as_ref() else {
-            unreachable!()
-        };
-        assert!(loaded.iter().all(|slot| slot.get().is_none()));
+        assert_eq!(snapshot.tracks.loaded_count(), 0);
     }
 
     #[test]

@@ -665,7 +665,7 @@ mod tests {
     #[ignore = "requires a real audio output device"]
     fn plays_wav_on_real_device_for_200ms() {
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../crates/retune-audio/tests/fixtures/cc0-audio.wav");
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
         let (events, mut receiver) = tokio_mpsc::unbounded_channel();
         let mut engine = FileEngine::new(events, 7, 50);
         let uri = retune_audio::file_uri(&fixture);

@@ -5,7 +5,10 @@ use retune_core::model::Library;
 use super::SnapshotTrack;
 
 #[derive(Debug)]
-pub(crate) enum QueueTracks {
+pub struct QueueTracks(Rows);
+
+#[derive(Debug)]
+enum Rows {
     Explicit(Vec<SnapshotTrack>),
     Library {
         library: Arc<Library>,
@@ -16,32 +19,60 @@ pub(crate) enum QueueTracks {
 
 impl From<Vec<SnapshotTrack>> for QueueTracks {
     fn from(value: Vec<SnapshotTrack>) -> Self {
-        Self::Explicit(value)
+        Self(Rows::Explicit(value))
     }
 }
 
 impl QueueTracks {
-    // Positions are validated against this exact snapshot by resolve_library.
-    pub(crate) fn indexed(library: Arc<Library>, positions: Vec<usize>) -> Self {
+    /// Pin the catalog that owns these storage positions. Repeated
+    /// occurrences are valid, but a foreign position must fail before play.
+    pub fn indexed(library: Arc<Library>, positions: Vec<usize>) -> Result<Self, &'static str> {
+        let len = library.tracks().len();
+        if positions.iter().any(|&i| i >= len) {
+            return Err("Invalid playback queue position.");
+        }
         let loaded = (0..positions.len()).map(|_| OnceLock::new()).collect();
-        Self::Library {
+        Ok(Self(Rows::Library {
             library,
             positions,
             loaded,
+        }))
+    }
+
+    pub fn library_positions(&self) -> Option<&[usize]> {
+        match &self.0 {
+            Rows::Explicit(_) => None,
+            Rows::Library { positions, .. } => Some(positions),
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn explicit_mut(&mut self) -> &mut Vec<SnapshotTrack> {
+        let Rows::Explicit(rows) = &mut self.0 else {
+            unreachable!()
+        };
+        rows
+    }
+
+    #[cfg(test)]
+    pub(super) fn loaded_count(&self) -> usize {
+        let Rows::Library { loaded, .. } = &self.0 else {
+            unreachable!()
+        };
+        loaded.iter().filter(|slot| slot.get().is_some()).count()
+    }
+
     pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Explicit(rows) => rows.len(),
-            Self::Library { positions, .. } => positions.len(),
+        match &self.0 {
+            Rows::Explicit(rows) => rows.len(),
+            Rows::Library { positions, .. } => positions.len(),
         }
     }
 
     pub(super) fn at(&self, i: usize) -> &SnapshotTrack {
-        match self {
-            Self::Explicit(rows) => &rows[i],
-            Self::Library {
+        match &self.0 {
+            Rows::Explicit(rows) => &rows[i],
+            Rows::Library {
                 library,
                 positions,
                 loaded,
@@ -54,9 +85,9 @@ impl QueueTracks {
 
     // Queue scans must not populate the metadata cache.
     pub(super) fn identity(&self, i: usize) -> (u64, &str) {
-        match self {
-            Self::Explicit(rows) => (rows[i].id, &rows[i].uri),
-            Self::Library {
+        match &self.0 {
+            Rows::Explicit(rows) => (rows[i].id, &rows[i].uri),
+            Rows::Library {
                 library, positions, ..
             } => {
                 let track = &library.tracks()[positions[i]];
@@ -82,15 +113,15 @@ mod tests {
                 ..Default::default()
             });
         }
-        let queue = QueueTracks::indexed(Arc::new(library), vec![1, 0, 1]);
+        let library = Arc::new(library);
+        assert!(QueueTracks::indexed(library.clone(), vec![0, 2]).is_err());
+        let queue = QueueTracks::indexed(library, vec![1, 0, 1]).unwrap();
+        assert_eq!(queue.loaded_count(), 0);
         let snapshot = Snapshot::from_queue(queue, 1);
         let copy = snapshot.clone();
         assert_eq!(copy.current().name, "one");
         assert!(std::ptr::eq(copy.current(), snapshot.current()));
         assert_eq!(snapshot.tracks.identity(2).1, "file:///two");
-        let QueueTracks::Library { loaded, .. } = snapshot.tracks.as_ref() else {
-            unreachable!()
-        };
-        assert_eq!(loaded.iter().filter(|slot| slot.get().is_some()).count(), 1);
+        assert_eq!(snapshot.tracks.loaded_count(), 1);
     }
 }

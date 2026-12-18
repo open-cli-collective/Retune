@@ -3,6 +3,7 @@ description: Reviews Retune Spotify and Last.fm authentication, token authority,
 model_tier: medium
 effort: high
 file_globs:
+  - "crates/retune-app/**"
   - "crates/retune-spotify/src/auth.rs"
   - "crates/retune-spotify/src/tokens.rs"
   - "crates/retune-spotify/src/lib.rs"

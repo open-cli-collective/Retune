@@ -27,7 +27,7 @@ without notifying the transport and the title marquee pauses. On visibility
 restoration, subscribers read the latest position. Native events, queue changes,
 audio, and listening bookkeeping continue normally.
 
-The desktop playback module is an application controller around three execution
+The `retune_app::playback` module owns the controller and three execution
 paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 
 ## Ownership
@@ -35,8 +35,8 @@ paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 The controller owns the canonical track list, active order, current position,
 repeat/shuffle state, generation, and volume. Backends do not mutate UI state.
 They emit neutral events carrying generation/request identity; one reducer
-rejects stale events, updates the snapshot, advances the queue, and persists play
-history.
+rejects stale events, updates the snapshot, and requests queue advancement.
+The host handles play history persistence from completion and listening effects.
 
 A complete indexed library browse offers a queue revision. The main window
 can send that revision and the source order, or an ordered list of source
@@ -90,13 +90,20 @@ installation.
 `Playback` owns the controller, reducer, and backend implementations. Application
 composition injects a current-provider resolver and consumes a closed
 `PlaybackEffect` callback for player state, errors/recovery, authorization,
-connection refresh, play completion, and listening facts. `playback/` has no
+connection refresh, play completion, and listening facts. `crates/retune-app` has no
 Tauri or `AppState` dependency. The listener takes its receiver synchronously
-and returns a future for the shell to spawn on its runtime. The shell maps those effects to main-window
-events, media/artwork updates, connection refresh, and durable play/Last.fm
-work. The callback runs on the serialized playback event path and must not
+and returns a future for the shell to spawn on its runtime. The shell maps
+those effects to main-window events, media/artwork updates, connection refresh,
+and durable play/Last.fm work. The callback runs on the serialized playback event path and must not
 synchronously re-enter `Playback`; artwork publication remains spawned by the
 shell.
+
+The desktop resolves IPC handles, validates source revisions and filters
+disabled rows before constructing `QueueTracks`. The application layer checks
+catalog offsets against the pinned snapshot before allocating lazy slots.
+Hosts can also supply explicit rows for mixed queues. The standalone host test
+in `crates/retune-app/tests/playback_host.rs` exercises the controller, file
+worker, reducer and effect callback on Tokio without opening an audio device.
 
 Playlist sidebar double-click loads the playlist in canonical order and starts a
 collection queue. The playback IPC uses a null start index for collection starts:

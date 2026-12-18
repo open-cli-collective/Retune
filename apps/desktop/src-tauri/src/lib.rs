@@ -12,7 +12,7 @@ mod localfiles;
 mod main_events;
 mod media_keys;
 mod persistence;
-mod playback;
+use retune_app::playback;
 mod playback_commands;
 mod playback_resources;
 mod playlist_commands;
