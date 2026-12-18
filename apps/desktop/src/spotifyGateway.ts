@@ -27,12 +27,14 @@ function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, rele
 }
 
 type PlaylistWireRow = PlaylistTrack | ExternalTrack | number
+export type PlaylistQueue = { id: string; generation: number; metadata: number }
 type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
 const maxPlaylists = 8
 const maxRows = 25_000
 
 export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof libraryGateway.playlistCatalog = () => undefined) {
   const recent = new Map<string, PlaylistRows>()
+  const queues = new WeakMap<readonly PlaylistTrack[], PlaylistQueue>()
   async function playlistTracks(id: string, onPreview?: (tracks: PlaylistTrack[]) => void) {
     const cached = recent.get(id)
     // Hold the exact offered snapshot across IPC, including any concurrent browse.
@@ -46,7 +48,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     const preview = onPreview && !cached
       ? createProgressChannel<PlaylistWireRow[]>(rows => onPreview(rows.map(decode)))
       : undefined
-    const reply = await invoke<{ revision: string; rows: PlaylistWireRow[] | null }>(
+    const reply = await invoke<{ revision: string; queue?: PlaylistQueue; rows: PlaylistWireRow[] | null }>(
       'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }), ...(preview && { preview }) },
     )
     // Only complete replies can enter the cache.
@@ -65,6 +67,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
         }
       }
     }
+    if (reply.queue?.id === id) queues.set(entry.rows, reply.queue)
     return entry.rows
   }
 
@@ -97,6 +100,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     stopShadowing: (id: string) => invoke<void>('stop_shadowing_playlist', { id }),
     refreshShadows: (id?: string, force = false, progress?: (update: ShadowProgress) => void) => invoke<void>('refresh_shadow_playlists', { id: id ?? null, force, ...progressArgs(progress) }),
     playlistTracks,
+    playlistQueue: (rows: readonly PlaylistTrack[]) => queues.get(rows),
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),
     reorderPlaylist: (id: string, rangeStart: number, insertBefore: number, rangeLength: number) => invoke<void>('playlist_reorder', { id, rangeStart, insertBefore, rangeLength }),

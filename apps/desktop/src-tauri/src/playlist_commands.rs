@@ -168,6 +168,7 @@ pub(super) struct ExternalTrack(
 
 #[derive(Serialize)]
 pub(super) struct PlaylistTracksReply {
+    queue: crate::playback_resources::PlaylistQueue,
     revision: String,
     rows: Option<Vec<PlaylistRow>>,
 }
@@ -199,6 +200,25 @@ fn plan_rows(
     (revision, plan)
 }
 
+pub(super) async fn authorized_playlist(
+    state: &AppState,
+    id: &str,
+) -> Result<(std::sync::Arc<playlists::PlaylistCache>, u64), String> {
+    playlists::validate_playlist_id(id)?;
+    let (cache, generation) = state.playlists.versioned_snapshot()?;
+    let playlist = cache
+        .playlists
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("Unknown playlist {id}"))?;
+    if let Some(shadow) = &playlist.shadow {
+        if shadow_credentials(state).await?.username != shadow.account {
+            return Err("This shadow belongs to another Spotify account.".into());
+        }
+    }
+    Ok((cache, generation))
+}
+
 #[tauri::command]
 pub(super) async fn playlist_tracks(
     app: tauri::AppHandle,
@@ -210,19 +230,8 @@ pub(super) async fn playlist_tracks(
 ) -> Result<PlaylistTracksReply, String> {
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
-    playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let (cache, generation) = state.playlists.versioned_snapshot()?;
-    let playlist = cache
-        .playlists
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("Unknown playlist {id}"))?;
-    if let Some(shadow) = &playlist.shadow {
-        if shadow_credentials(&state).await?.username != shadow.account {
-            return Err("This shadow belongs to another Spotify account.".into());
-        }
-    }
+    let (cache, generation) = authorized_playlist(&state, &id).await?;
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);
     let (revision, plan) = plan_rows(
@@ -239,6 +248,11 @@ pub(super) async fn playlist_tracks(
                 .catalog_source(revision, metadata)
         },
     );
+    let queue = crate::playback_resources::PlaylistQueue {
+        id: id.clone(),
+        generation,
+        metadata: view.metadata,
+    };
     let rows = match plan {
         RowPlan::Reuse => None,
         RowPlan::Project(source) => Some(
@@ -253,7 +267,11 @@ pub(super) async fn playlist_tracks(
             .map_err(|error| error.to_string())??,
         ),
     };
-    Ok(PlaylistTracksReply { revision, rows })
+    Ok(PlaylistTracksReply {
+        revision,
+        queue,
+        rows,
+    })
 }
 
 #[tauri::command]

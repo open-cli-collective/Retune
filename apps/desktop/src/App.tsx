@@ -9,7 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -22,7 +22,7 @@ import { playbackEvents, playbackGateway } from './playbackGateway.ts'
 import { createPlaybackProgress, documentVisible, onlyPlaybackProgressChanged, subscribeDocumentVisibility } from './playbackProgress.ts'
 import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { useTrackWindow } from './useTrackWindow.ts'
-import { spotifyEvents, spotifyGateway } from './spotifyGateway.ts'
+import { spotifyEvents, spotifyGateway, type PlaylistQueue } from './spotifyGateway.ts'
 import { dispatchMainEvent, subscribeMainEvents, type MainEvent, type SpotifyPlayRequest } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
@@ -52,6 +52,14 @@ function useTauriEvent<T = unknown>(event: string, handler: (payload: T) => void
   }, [event])
 }
 
+
+type PlaylistStart = { queue: PlaylistQueue; index: number }
+
+function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): PlaybackTrack {
+  if (track.id !== null) return track as Track
+  const { uri, name, art, alb, durationSecs, enabled } = track
+  return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, art, alb, durationSecs, enabled }
+}
 
 function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
@@ -86,8 +94,8 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
     request().catch(() => dispatch({ type: 'error', error: message }))
   }, [dispatch])
 
-  const start = useCallback((id: number, tracks: readonly PlaybackTrack[], launchOrigin?: PlaybackOrigin, collection = false) => {
-    const sourceIndex = launchOrigin?.kind === 'library' ? libraryGateway.sourcePlaybackIndex(tracks, id) : undefined
+  const start = useCallback((id: number, tracks: readonly PlaybackTrack[], launchOrigin?: PlaybackOrigin, collection = false, playlist?: PlaylistStart) => {
+    const sourceIndex = playlist?.index ?? (launchOrigin?.kind === 'library' ? libraryGateway.sourcePlaybackIndex(tracks, id) : undefined)
     const target = sourceIndex === undefined ? tracks.find((track) => track.id === id) : tracks[sourceIndex]
     if (!target || (!target.uri.startsWith('file:') && !target.uri.startsWith('spotify:'))) {
       dispatch({ type: 'error', error: 'This track can’t be played because its source isn’t supported.' })
@@ -112,7 +120,7 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
       run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
       return
     }
-    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined)
+    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined, playlist?.queue)
       .then((outcome) => {
         const authorization = currentPlaybackAuthorization(request, playGeneration, outcome, playable)
         if (!authorization) {
@@ -137,12 +145,14 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
     try {
       const rows = await spotifyGateway.playlistTracks(playlist.id)
       if (!isCurrentRequestGeneration(request, playGeneration)) return
-      const tracks = playbackQueue(rows.map((track, index) => ({ ...track, id: track.id ?? SYNTHETIC_BASE + index })))
-      if (!tracks.length) {
+      const index = rows.findIndex(track => track.enabled && nativePlaybackUri(track.uri))
+      if (index < 0) {
         dispatch({ type: 'error', error: 'This playlist has no enabled, playable tracks.' })
         return
       }
-      start(tracks[0].id, tracks, { kind: 'playlist', id: playlist.id }, true)
+      const tracks = rows.map(playlistPlaybackTrack)
+      const queue = spotifyGateway.playlistQueue(rows)
+      start(tracks[index].id, tracks, { kind: 'playlist', id: playlist.id }, true, queue && { queue, index })
     } catch {
       if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t load this playlist for playback. Try again.' })
     }
@@ -834,7 +844,7 @@ function App() {
             hiddenColumns={playlistLayout.hiddenColumns}
             onBack={() => dispatch({ type: 'playlist' })}
             onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadPlaylistTrack : undefined}
-            onPlay={(id, tracks, sortColumn, sortDesc) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc })}
+            onPlay={(id, tracks, sortColumn, sortDesc, playlist) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc }, false, playlist)}
             onRate={rateTrack}
             onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: 'Couldn’t open this playlist in Spotify. Try again.' }))}
             onPlaylist={setPlaylistSubject}
@@ -1303,7 +1313,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   hiddenColumns: ColumnKey[]
   onBack: () => void
   onPreparePlay?: typeof playbackGateway.preloadPlaylistTrack
-  onPlay: (id: number, tracks: readonly PlaybackTrack[], sortColumn: ColumnKey | null, sortDesc: boolean) => void
+  onPlay: (id: number, tracks: readonly PlaybackTrack[], sortColumn: ColumnKey | null, sortDesc: boolean, playlist?: PlaylistStart) => void
   onRate: (id: number, stars: number) => void
   onOpen: (target: 'app' | 'web') => void
   onPlaylist: (subject: PlaylistSubject) => void
@@ -1412,7 +1422,12 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   const rovingUpstreamIndex = rows.some((row) => row.upstreamIndex === focusedUpstreamIndex)
     ? focusedUpstreamIndex
     : rows.find((row) => selected.has(row.upstreamIndex))?.upstreamIndex ?? rows[0]?.upstreamIndex
-  const queue = useMemo(() => rows.map(({ track, upstreamIndex }) => ({ ...track, id: track.id ?? SYNTHETIC_BASE + upstreamIndex })), [rows])
+  const playRow = (index: number) => {
+    if (previewing) return
+    const queue = sortColumn === null ? spotifyGateway.playlistQueue(tracks) : undefined
+    const playback = rows.map(({ track, upstreamIndex }) => playlistPlaybackTrack(track, upstreamIndex))
+    onPlay(playback[index].id, playback, sortColumn, sortDesc, queue && { queue, index })
+  }
   const rowHeight = 20
   const rowCount = previewing ? playlist.trackCount : rows.length
   const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(rows.length, rowHeight, rows.findIndex(row => row.upstreamIndex === rovingUpstreamIndex))
@@ -1623,7 +1638,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         aria-label={`${track.name} by ${track.art}`}
         data-keyboard-row
         tabIndex={rovingUpstreamIndex === upstreamIndex ? 0 : -1}
-        className={`playlist-track-row track-row ${rowIndex % 2 === 0 ? 'alternate' : ''} ${canReorder && !mutating ? 'reorderable' : ''} ${selected.has(upstreamIndex) ? 'selected' : ''} ${insertBefore === upstreamIndex ? 'insert-before' : ''} ${isCurrentTrack(playing, queue[rowIndex]) ? 'playing' : ''}`}
+        className={`playlist-track-row track-row ${rowIndex % 2 === 0 ? 'alternate' : ''} ${canReorder && !mutating ? 'reorderable' : ''} ${selected.has(upstreamIndex) ? 'selected' : ''} ${insertBefore === upstreamIndex ? 'insert-before' : ''} ${isCurrentTrack(playing, track) ? 'playing' : ''}`}
         style={{ gridTemplateColumns: columns, top: rowIndex * rowHeight }}
         onFocus={() => setFocusedUpstreamIndex(upstreamIndex)}
         onMouseDown={(event) => {
@@ -1634,7 +1649,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           trackPrefix.current = { text: '', at: 0 }
           select(upstreamIndex, event)
         }}
-        onDoubleClick={() => onPlay(queue[rowIndex].id, queue, sortColumn, sortDesc)}
+        onDoubleClick={() => playRow(rowIndex)}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (!event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1) {
@@ -1658,7 +1673,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           }
           if (event.key === 'Enter') {
             event.preventDefault()
-            onPlay(queue[rowIndex].id, queue, sortColumn, sortDesc)
+            playRow(rowIndex)
             return
           }
           if (event.key === ' ') {
@@ -1718,7 +1733,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           if (!selected.has(upstreamIndex)) select(upstreamIndex, event)
           setMenu({ x: event.clientX, y: event.clientY, upstreamIndex })
         }}
-      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isCurrentTrack(playing, queue[rowIndex]) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
+      ><span className="track-number">{upstreamIndex + 1}</span>{visibleColumns.map((column) => <TrackCell key={column} track={track} column={column} facetTitle={headings.genre} playing={isCurrentTrack(playing, track) ? playing?.isPlaying ? 'playing' : 'paused' : false} selected={selected.has(upstreamIndex)} onRate={track.id === null ? undefined : onRate.bind(null, track.id)} />)}</div>
       })}</div></div>
       {canReorder && <div className={`playlist-end-drop ${insertBefore === tracks.length ? 'insert-before' : ''}`} />}
     </div>

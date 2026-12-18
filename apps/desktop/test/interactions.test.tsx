@@ -1913,6 +1913,35 @@ describe('mounted native interaction boundaries', () => {
     expect(list.querySelector('.playlist-track-row')?.getAttribute('aria-label')).toContain('First')
   })
 
+  it('uses native playlist positions for duplicate occurrences and explicit rows after sorting', async () => {
+    const queue = { id: 'list', generation: 3, metadata: 5 }
+    const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
+      if (command === 'playlist_tracks') return { revision: 'r', rows, queue }
+      if (command === 'play_tracks') return 'started'
+      return null
+    })
+    const view = await render(<App />)
+    const sidebar = view.querySelector<HTMLButtonElement>('.playlist-row')!
+    const play = async (element: Element) => {
+      await act(async () => element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+      return invokeMock.mock.calls.filter(([command]) => command === 'play_tracks').at(-1)?.[1]
+    }
+    await act(async () => sidebar.click())
+    expect(await play(view.querySelector('[data-upstream-index="2"]')!)).toEqual({ playlistQueue: queue, startIndex: 2 })
+    expect(await play(sidebar)).toEqual({ playlistQueue: queue, startIndex: null })
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
+    expect(await play(view.querySelector('[data-upstream-index="1"]')!)).toEqual({
+      resources: [rows[1], rows[0], rows[2]].map(({ id, uri }) => ({ id, uri })), startIndex: 0,
+    })
+  })
+
   it('ignores a late playlist start after a newer double-click', async () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {

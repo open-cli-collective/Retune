@@ -41,8 +41,22 @@ playable source can reuse both the array and the clicked row position.
 Rust checks the revision against both the current
 source and catalog metadata before interpreting any positions. Stale handles
 fail before replacing the queue. The resolver enforces the same size and URI
-limits and rechecks enabled state. Playlists, unmatched rows and unindexed
-libraries still send explicit ID and URI pairs.
+limits and rechecks enabled state. Unmatched rows and unindexed libraries
+still send explicit ID and URI pairs.
+
+Canonical playlist opens return a queue handle with the playlist ID, playlist
+generation and library metadata revision. The gateway associates it only with
+the complete row array. Sidebar starts and unsorted row starts send this
+handle and a null or upstream start index. The shell checks playlist authority
+and shadow ownership again. A stale generation or catalog fails before queue
+replacement. Sorted views and explicit retries retain their ordered resources.
+
+The Rust resolver walks the immutable playlist in order, using the current
+library overlay and URI position index. Each non-library occurrence uses the
+same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
+and playlist starts share cached metadata lookup, hydration and enabled
+filtering. React builds its metadata for the player and authorization retries
+only when starting playback, without preparing a second queue during render.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata

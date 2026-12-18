@@ -33,6 +33,58 @@ pub(crate) struct LibraryQueue {
     pub order: LibraryOrder,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlaylistQueue {
+    pub metadata: u64,
+    pub id: String,
+    pub generation: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedRows {
+    pub tracks: Vec<Option<SnapshotTrack>>,
+    pub enabled: Vec<bool>,
+    pub missing: Vec<(usize, PlaybackResource)>,
+}
+
+// Walk the actual playlist once. Resolve aliases for playback, but keep the
+// original row's identity so the UI can distinguish duplicate occurrences.
+pub(crate) fn resolve_playlist(
+    request: &PlaylistQueue,
+    generation: u64,
+    playlists: &PlaylistCache,
+    view: &crate::library_state::BrowseSnapshot,
+    start: Option<usize>,
+    catalog: &Mutex<SpotifyCatalog>,
+) -> Result<PreparedRows, String> {
+    if request.generation != generation || request.metadata != view.metadata {
+        return Err("Playlist changed before playback. Select the track again.".into());
+    }
+    let playlist = playlists
+        .playlists
+        .iter()
+        .find(|p| p.id == request.id)
+        .ok_or("Unknown playlist.")?;
+    validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
+    const SYNTHETIC_BASE: u64 = 1 << 40;
+    for uri in &playlist.tracks {
+        validate_uri(uri)?;
+    }
+    let rows = playlist.tracks.iter().enumerate().map(|(i, uri)| {
+        let canonical = view.library.canonical_uri(uri);
+        let track = view.track_at_uri(canonical);
+        let id = if canonical == uri {
+            track
+        } else {
+            view.track_at_uri(uri)
+        }
+        .map_or(SYNTHETIC_BASE + i as u64, |track| track.id.0);
+        (id, uri.as_str(), track)
+    });
+    prepare_rows(rows, playlists, catalog)
+}
+
 // Positions refer to the complete browse projection, never to raw IDs or
 // filesystem paths. Resolve enabled state from the current library snapshot.
 pub(crate) fn resolve_library(
@@ -108,7 +160,7 @@ pub(crate) fn resolve_cached(
     library: &Library,
     playlists: &PlaylistCache,
     catalog: &Mutex<SpotifyCatalog>,
-) -> Result<(Vec<Option<SnapshotTrack>>, Vec<bool>), String> {
+) -> Result<PreparedRows, String> {
     validate_request(resources, start_index)?;
     let requested = resources
         .iter()
@@ -121,24 +173,36 @@ pub(crate) fn resolve_cached(
             .iter()
             .map(|track| (track.uri.as_str(), track)),
     );
-    let mut unresolved = HashSet::new();
-    let mut tracks = Vec::with_capacity(resources.len());
-    let mut enabled = Vec::with_capacity(resources.len());
-    for resource in resources {
-        if let Some(track) = library_by_uri
+    let rows = resources.iter().map(|resource| {
+        let track = library_by_uri
             .get(library.canonical_uri(&resource.uri))
-            .copied()
-        {
-            tracks.push(Some(from_library(resource.id, track)));
+            .copied();
+        (resource.id, resource.uri.as_str(), track)
+    });
+    prepare_rows(rows, playlists, catalog)
+}
+
+fn prepare_rows<'a>(
+    rows: impl ExactSizeIterator<Item = (u64, &'a str, Option<&'a TrackRecord>)>,
+    playlists: &PlaylistCache,
+    catalog: &Mutex<SpotifyCatalog>,
+) -> Result<PreparedRows, String> {
+    let mut tracks = Vec::with_capacity(rows.len());
+    let mut enabled = Vec::with_capacity(rows.len());
+    let mut pending = Vec::new();
+    for (id, uri, track) in rows {
+        if let Some(track) = track {
+            tracks.push(Some(from_library(id, track)));
             enabled.push(track.enabled);
-        } else if resource.uri.starts_with("file://") {
+        } else if uri.starts_with("file://") {
             return Err("Local playback resource is not in the library.".into());
         } else {
-            unresolved.insert(resource.uri.as_str());
+            pending.push((tracks.len(), id, uri));
             tracks.push(None);
             enabled.push(true);
         }
     }
+    let unresolved = pending.iter().map(|&(_, _, uri)| uri).collect();
     let playlist_by_uri = first_matches(
         &unresolved,
         playlists
@@ -147,33 +211,41 @@ pub(crate) fn resolve_cached(
             .flat_map(|playlist| &playlist.spotify_tracks)
             .map(|track| (track.uri.as_str(), track)),
     );
-    for (resource, resolved) in resources.iter().zip(&mut tracks) {
-        if resolved.is_some() {
+    let mut missing = Vec::new();
+    for (i, id, uri) in pending {
+        let Some(track) = playlist_by_uri.get(uri) else {
+            missing.push((
+                i,
+                PlaybackResource {
+                    id,
+                    uri: uri.to_owned(),
+                },
+            ));
             continue;
-        }
-        *resolved = playlist_by_uri
-            .get(resource.uri.as_str())
-            .map(|track| SnapshotTrack {
-                id: resource.id,
-                uri: track.uri.clone(),
-                name: track.name.clone(),
-                art: track.art.clone(),
-                alb: track.alb.clone(),
-                duration_secs: track.duration / 1_000,
-            });
+        };
+        tracks[i] = Some(SnapshotTrack {
+            id,
+            uri: track.uri.clone(),
+            name: track.name.clone(),
+            art: track.art.clone(),
+            alb: track.alb.clone(),
+            duration_secs: track.duration / 1_000,
+        });
     }
-    // Finish the potentially large playlist scan before taking the catalog lock.
-    if tracks.iter().any(Option::is_none) {
+    if !missing.is_empty() {
         let catalog = catalog.lock().expect("Spotify catalog mutex poisoned");
-        for (resource, slot) in resources.iter().zip(&mut tracks) {
-            if slot.is_none() {
-                *slot = catalog
-                    .complete_track(&resource.uri)
-                    .map(|track| from_spotify(resource, &track));
-            }
-        }
+        missing.retain(|(i, resource)| {
+            tracks[*i] = catalog
+                .complete_track(&resource.uri)
+                .map(|track| from_spotify(resource, &track));
+            tracks[*i].is_none()
+        });
     }
-    Ok((tracks, enabled))
+    Ok(PreparedRows {
+        tracks,
+        enabled,
+        missing,
+    })
 }
 
 pub(crate) fn finish(
@@ -377,7 +449,7 @@ mod tests {
             &Mutex::default(),
         )
         .unwrap()
-        .0
+        .tracks
         .pop()
         .flatten()
         .unwrap();
@@ -412,7 +484,7 @@ mod tests {
                 &Mutex::default(),
             )
             .unwrap()
-            .0
+            .tracks
             .len(),
             2
         );
@@ -442,7 +514,7 @@ mod tests {
                 &Mutex::default(),
             )
             .unwrap()
-            .0
+            .tracks
             .len(),
             1_001
         );
@@ -462,6 +534,56 @@ mod tests {
             &Mutex::default(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn playlist_positions_are_bound_to_both_snapshots_and_preserve_occurrences() {
+        let mut library = Library::new();
+        let uri = "spotify:track:inLibrary".to_string();
+        let id = library.add(retune_core::model::NewTrack {
+            uri: uri.clone(),
+            ..Default::default()
+        });
+        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let outside = "spotify:track:outside".to_string();
+        let cache = PlaylistCache {
+            playlists: vec![CachedPlaylist {
+                id: "list".into(),
+                name: "List".into(),
+                snapshot_id: "snapshot".into(),
+                owned: true,
+                owner: None,
+                track_count: 4,
+                shadow: None,
+                tracks: vec![outside.clone(), uri.clone(), outside, uri],
+                track_metadata_version: TRACK_METADATA_VERSION,
+                spotify_tracks: vec![],
+            }],
+        };
+        let mut request = PlaylistQueue {
+            id: "list".into(),
+            generation: 7,
+            metadata: view.metadata,
+        };
+        let resolve = |req: &PlaylistQueue, generation, index| {
+            resolve_playlist(
+                req,
+                generation,
+                &cache,
+                &view,
+                Some(index),
+                &Mutex::default(),
+            )
+        };
+        let rows = resolve(&request, 7, 3).unwrap();
+        assert_eq!(rows.tracks[1].as_ref().unwrap().id, id.0);
+        assert_eq!(rows.tracks[3].as_ref().unwrap().id, id.0);
+        assert_eq!(rows.missing[0].1.id, 1 << 40);
+        assert_eq!(rows.missing[1].1.id, (1 << 40) + 2);
+        assert!(resolve(&request, 7, 4).is_err());
+        assert!(resolve(&request, 8, 3).is_err());
+        request.metadata += 1;
+        assert!(resolve(&request, 7, 3).is_err());
     }
 
     #[test]
@@ -499,7 +621,7 @@ mod tests {
             &Mutex::default(),
         )
         .unwrap()
-        .0;
+        .tracks;
 
         assert_eq!(resolved[0].as_ref().unwrap().name, "First");
     }
@@ -597,8 +719,9 @@ mod tests {
         ];
         for (name, resources) in cases {
             let run = || {
-                let (tracks, enabled) =
-                    resolve_cached(&resources, 0, &library, &playlists, &catalog).unwrap();
+                let PreparedRows {
+                    tracks, enabled, ..
+                } = resolve_cached(&resources, 0, &library, &playlists, &catalog).unwrap();
                 let tracks = tracks.into_iter().collect::<Option<Vec<_>>>().unwrap();
                 finish(tracks, Some(0), &enabled).unwrap().0
             };
