@@ -51,12 +51,15 @@ handle and a null or upstream start index. Sorted starts add the original
 position of each displayed occurrence and use a display-relative start
 index. The view owns locale-specific ordering. The pure `retune-core`
 playlist module checks for a complete permutation before resolving any
-occurrences. Synthetic IDs use the original position even after sorting. The shell checks playlist authority
-and shadow ownership again. A stale generation or catalog fails before queue
-replacement. Explicit retries retain their ordered resources.
+occurrences. The shell checks playlist authority and shadow ownership
+again. A stale generation or catalog fails before queue replacement.
+Explicit retries retain their ordered resources.
 
-The Rust resolver walks the immutable playlist in order, using the current
-library overlay and URI position index. Each non-library occurrence uses the
+The Rust resolver walks the immutable playlist in display order, using the
+current library overlay and URI position index. When every occurrence maps
+directly to a library record, the playlist uses the same lazy indexed queue
+as library playback. Aliases and playlist-only rows use the mixed resolver
+to preserve the original identities. Each non-library occurrence uses the
 same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
 and playlist starts share cached metadata lookup, hydration and enabled
 filtering. React builds its metadata for the player and authorization retries

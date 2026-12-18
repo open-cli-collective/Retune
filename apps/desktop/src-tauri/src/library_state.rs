@@ -61,11 +61,11 @@ impl UriIndex {
         self.hash.hash_one(uri) as usize % self.heads.len()
     }
 
-    fn find<'a>(&self, library: &'a Library, uri: &str) -> Option<&'a TrackRecord> {
+    fn find(&self, library: &Library, uri: &str) -> Option<usize> {
         let mut position = self.heads[self.bucket(uri)];
         while let Some(track) = library.tracks().get(position) {
             if track.uri == uri {
-                return Some(track);
+                return Some(position);
             }
             position = self.next[position];
         }
@@ -94,6 +94,10 @@ pub(crate) struct BrowseSnapshot {
 
 impl BrowseSnapshot {
     pub(crate) fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
+        self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
+    }
+
+    pub(crate) fn position_at_uri(&self, uri: &str) -> Option<usize> {
         self.positions
             .get_or_init(|| UriIndex::build(&self.library))
             .find(&self.library, uri)
@@ -796,8 +800,8 @@ mod tests {
             heads: vec![0],
             next: (1..=end).collect(),
         };
-        for track in library.tracks() {
-            assert_eq!(index.find(&library, &track.uri), Some(track));
+        for (i, track) in library.tracks().iter().enumerate() {
+            assert_eq!(index.find(&library, &track.uri), Some(i));
         }
         assert!(index.find(&library, "missing").is_none());
     }

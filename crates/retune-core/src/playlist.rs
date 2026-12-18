@@ -6,7 +6,7 @@
 pub fn occurrences<'a, T>(
     items: &'a [T],
     positions: Option<&'a [usize]>,
-) -> Result<impl ExactSizeIterator<Item = (usize, &'a T)> + 'a, &'static str> {
+) -> Result<impl ExactSizeIterator<Item = (usize, &'a T)> + Clone + 'a, &'static str> {
     if let Some(order) = positions {
         if order.len() != items.len() {
             return Err("Playlist order has the wrong length.");

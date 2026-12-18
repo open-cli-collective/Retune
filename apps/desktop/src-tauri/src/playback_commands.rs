@@ -171,9 +171,14 @@ pub(super) async fn play_tracks(
             })
             .await
             .map_err(|error| error.to_string())??;
-            let (tracks, start) =
-                finish_resources(prepared, start_index, client.as_deref()).await?;
-            (tracks.into(), start)
+            match prepared {
+                playback_resources::PlaylistResolution::Indexed(queue, start) => (queue, start),
+                playback_resources::PlaylistResolution::Mixed(rows) => {
+                    let (tracks, start) =
+                        finish_resources(rows, start_index, client.as_deref()).await?;
+                    (tracks.into(), start)
+                }
+            }
         }
         (None, None, Some(resources)) => {
             let library = state.library.read_snapshot();
