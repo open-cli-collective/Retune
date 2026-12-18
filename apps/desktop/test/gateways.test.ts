@@ -434,6 +434,25 @@ test('row subscriptions skip offscreen changes, handle reorders and reconnect wi
   stop()
 })
 
+test('source positions handle unsorted IDs, holes, sparse imports and invalid keys', async () => {
+  const row = (id: number) => [id, ...browseRow.slice(1)]
+  const high = Number.MAX_SAFE_INTEGER
+  for (const ids of [[high, high - 2], [high, 1]]) {
+    const library = createLibraryGateway(async <T>() => browseReply(1, ids.map(row)) as T)
+    const { tracks } = await library.browse('music', {})
+    const catalog = library.playlistCatalog()!
+    assert.equal(catalog.track(ids[0]), tracks[0])
+    assert.equal(catalog.track(ids[1]), tracks[1])
+    assert.throws(() => catalog.track(high - 1), /Missing library track/)
+    assert.throws(() => catalog.track(high + 1), /Missing library track/)
+  }
+  for (const ids of [[2, 2], [1, high, 1], [high + 1]]) {
+    const library = createLibraryGateway(async <T>() => browseReply(1, ids.map(row)) as T)
+    await library.browse('music', {})
+    assert.equal(library.playlistCatalog(), undefined)
+  }
+})
+
 test('only a complete source can supply cached tracks and edits retire its revision', async () => {
   const second = [45, 'spotify:track:two', ...browseRow.slice(2)]
   const requests: unknown[] = []

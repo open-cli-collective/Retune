@@ -438,7 +438,9 @@ combines these with the updated source snapshot, never with the previous
 selection. Explicit empty columns replace cached values. Overlay updates
 supply the latest global edit count. Clearing all filters and text reuses the
 complete source and its duration without walking the catalog. Full replies
-remain self-contained.
+remain self-contained. For a complete source, the gateway indexes a dense
+range of safe integer IDs with one-based 32-bit positions. Zero denotes a
+missing ID. Sparse ranges use a map, and duplicate or unsafe IDs prevent reuse.
 
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are

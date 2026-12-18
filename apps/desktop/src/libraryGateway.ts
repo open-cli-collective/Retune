@@ -22,7 +22,40 @@ type RowUpdates = {
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
 export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
-type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: Map<number, number> }
+type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: { get(id: number): number | undefined } }
+
+// Local IDs normally occupy a narrow range even when browse order is shuffled.
+// Store one-based positions so zero marks a hole. Sparse imports keep a Map.
+function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded'> | undefined {
+  let excluded = 0
+  let min = Infinity
+  let max = -Infinity
+  for (const track of tracks) {
+    const id = track.id
+    if (!track.enabled || !nativePlaybackUri(track.uri)) excluded++
+    if (!Number.isSafeInteger(id)) return
+    min = Math.min(min, id)
+    max = Math.max(max, id)
+  }
+  if (tracks.length && max - min < Math.min(tracks.length * 2, 0xffff_ffff)) {
+    const slots = new Uint32Array(max - min + 1)
+    for (let i = 0; i < tracks.length; i++) {
+      const key = tracks[i].id - min
+      if (slots[key]) return
+      slots[key] = i + 1
+    }
+    const positions = {
+      get(id: number) {
+        const slot = Number.isSafeInteger(id) && slots[id - min]
+        return slot ? slot - 1 : undefined
+      },
+    }
+    return { positions, excluded }
+  }
+  const positions = new Map<number, number>()
+  tracks.forEach(({ id }, i) => positions.set(id, i))
+  if (positions.size === tracks.length) return { positions, excluded }
+}
 
 function positionOf(cache: SourceCache, id: number): number {
   const index = cache.positions.get(id)
@@ -161,14 +194,9 @@ export function createLibraryGateway(invoke: Invoker) {
       if (request === latest) {
         cache = undefined
         if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
-          && tracks.length === view.counts.perSource[source] && tracks.every(track => Number.isSafeInteger(track.id))) {
-          const positions = new Map<number, number>()
-          let excluded = 0
-          tracks.forEach((track, index) => {
-            positions.set(track.id, index)
-            if (!track.enabled || !nativePlaybackUri(track.uri)) excluded++
-          })
-          if (positions.size === tracks.length) cache = { excluded, indexed: queueRevision === revision, view: result, source, revision, statsRevision, positions }
+          && tracks.length === view.counts.perSource[source]) {
+          const index = indexTracks(tracks)
+          if (index) cache = { ...index, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
         }
       }
       return result
