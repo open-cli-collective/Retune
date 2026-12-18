@@ -350,6 +350,9 @@ pub(super) struct NeutralState {
 
 #[derive(Clone, Debug)]
 pub(super) enum NeutralEvent {
+    QueueChanged {
+        generation: u64,
+    },
     ConnectState {
         generation: u64,
         state: NeutralState,
@@ -430,7 +433,8 @@ pub(super) enum NeutralEvent {
 impl NeutralEvent {
     fn generation(&self) -> u64 {
         match self {
-            Self::ConnectState { generation, .. }
+            Self::QueueChanged { generation }
+            | Self::ConnectState { generation, .. }
             | Self::RequestIdChanged { generation, .. }
             | Self::Loading { generation, .. }
             | Self::Playing { generation, .. }
@@ -719,6 +723,11 @@ impl Playback {
             return;
         }
         state.reducer.refresh_queue_position();
+        // Serialize publication with pending transport events. Read the latest
+        // session when the event is handled so a queued tick cannot rewind it.
+        let _ = self.events.send(NeutralEvent::QueueChanged {
+            generation: state.generation,
+        });
         let snapshot = state.reducer.snapshot().cloned();
         let repeat = state.reducer.repeat();
         drop(state);
@@ -2152,6 +2161,44 @@ mod tests {
         assert!(snapshot.exclude(1));
         assert_eq!(snapshot.current().id, 2);
         assert_eq!(snapshot.index, 0);
+    }
+
+    #[tokio::test]
+    async fn exclusion_publishes_the_paused_position_without_a_transport_tick() {
+        let playback = Arc::new(Playback::default());
+        let tracks = file_tracks(3);
+        let uri = tracks[1].uri.clone();
+        {
+            let mut state = playback.state.lock().await;
+            let generation = state.generation;
+            state.reducer.set_snapshot(Some(Snapshot::new(tracks, 1)));
+            state.reducer.handle(NeutralEvent::ConnectState {
+                generation,
+                state: NeutralState {
+                    uri: Some(uri),
+                    position_ms: 17000,
+                    ..Default::default()
+                },
+            });
+            assert_eq!(state.reducer.state().queue_index, Some(1));
+        }
+        let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
+        let resolver: Arc<ProviderResolver> = Arc::new(|| Err("offline".into()));
+        let (send, mut updates) = mpsc::unbounded_channel();
+        let effects: Arc<EffectSink> = Arc::new(move |effect| send.send(effect).unwrap());
+        playback.exclude_track(1).await;
+        playback
+            .handle_event(receiver.try_recv().unwrap(), &resolver, &effects)
+            .await;
+        let PlaybackEffect::PlayerState(player) = updates.try_recv().unwrap() else {
+            panic!("expected a session update");
+        };
+        assert_eq!((player.queue_index, player.queue_length), (Some(0), 2));
+        assert_eq!(
+            (player.track_id, player.elapsed, player.is_playing),
+            (Some(2), 17, false)
+        );
+        assert!(updates.try_recv().is_err());
     }
 
     #[tokio::test]

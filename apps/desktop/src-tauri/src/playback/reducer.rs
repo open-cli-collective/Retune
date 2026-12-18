@@ -215,6 +215,13 @@ impl EventReducer {
             return vec![];
         }
         match event {
+            NeutralEvent::QueueChanged { .. } => {
+                if self.snapshot.is_some() && self.state.queue_index.is_some() {
+                    vec![ReducerAction::Emit(self.state.clone())]
+                } else {
+                    vec![]
+                }
+            }
             NeutralEvent::ConnectState { state, .. } => self.connect_state(state),
             NeutralEvent::Error { message, .. } => vec![ReducerAction::Error(message)],
             // Disconnected means the local player/event channel died, not that

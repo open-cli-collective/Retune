@@ -253,15 +253,20 @@ mod tests {
         let mut paused = crate::empty_player_state(false);
         paused.name = Some("Paused".into());
         paused.track_id = Some(42);
+        paused.queue_index = Some(1);
+        paused.queue_length = 3;
+        sink.send(MainEvent::PlayerState(paused.clone())).unwrap();
+        paused.queue_index = Some(0);
+        paused.queue_length = 2;
         sink.send(MainEvent::PlayerState(paused.clone())).unwrap();
         let generation = sink.subscribe(counting_channel(count.clone())).unwrap();
-        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert_eq!(count.load(Ordering::Relaxed), 3);
         assert_eq!(sink.0.lock().unwrap().last_player, Some(paused));
         sink.unsubscribe(generation);
         let stopped = crate::empty_player_state(false);
         sink.send(MainEvent::PlayerState(stopped.clone())).unwrap();
         sink.subscribe(counting_channel(count.clone())).unwrap();
-        assert_eq!(count.load(Ordering::Relaxed), 3);
+        assert_eq!(count.load(Ordering::Relaxed), 4);
         assert_eq!(sink.0.lock().unwrap().last_player, Some(stopped));
     }
 
