@@ -76,8 +76,10 @@ for the explicit fallback.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
-on demand. Identity scans read the snapshot directly. Shuffle and exclusions
-change only the playback order, leaving the pinned catalog untouched.
+on demand. Identity scans read the snapshot directly. The core's playback
+order shares storage across snapshots and represents contiguous runs as
+ranges. Shuffle and exclusions detach on write,
+leaving earlier snapshots and the pinned catalog untouched.
 
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
