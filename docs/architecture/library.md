@@ -422,7 +422,10 @@ artist and album. A stable sort on normalized label ranks, disc and track
 number establishes order within every group. The narrowest selection supplies
 group order. The caller owns the source and metadata revision and reads
 current records at those positions. The scan projection remains available
-when the estimated storage exceeds the caller's budget.
+when the estimated storage exceeds the caller's budget. The desktop shares
+one build slot between startup and live navigation, with a 32 MiB estimate
+limit. Changing source or metadata replaces that slot. Listening statistics,
+ratings and enabled state continue to resolve from the current snapshot.
 
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
