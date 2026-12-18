@@ -211,7 +211,9 @@ normal unavailable/advance policy. The reducer binds the retry to the current
 generation, request, URI, and load intent; newer playback commands supersede it.
 A second failure follows the normal error policy. Healthy-session failures and
 local-file failures are not retried this way. Recovery does not clear the audio
-cache: missing decryption keys do not establish corrupt cached audio.
+cache. If the key request fails, librespot may still try an unencrypted
+file. Failure of that fallback preserves the cached bytes. Only a decoder
+failure with a key can evict a cache hit and retry the download.
 
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the

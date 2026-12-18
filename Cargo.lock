@@ -2501,7 +2501,7 @@ dependencies = [
 [[package]]
 name = "librespot-audio"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "aes",
  "bytes",
@@ -2520,7 +2520,7 @@ dependencies = [
 [[package]]
 name = "librespot-core"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2576,7 +2576,7 @@ dependencies = [
 [[package]]
 name = "librespot-metadata"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2593,7 +2593,7 @@ dependencies = [
 [[package]]
 name = "librespot-oauth"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "log",
  "oauth2",
@@ -2606,7 +2606,7 @@ dependencies = [
 [[package]]
 name = "librespot-playback"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "cpal",
  "form_urlencoded",
@@ -2629,7 +2629,7 @@ dependencies = [
 [[package]]
 name = "librespot-protocol"
 version = "0.8.0"
-source = "git+https://github.com/rianjs/librespot?branch=retune-0.8#e3203bdea8d611755e887f9e441fe5fe9190b1f7"
+source = "git+https://github.com/rianjs/librespot?rev=5de78af8c61289600febd104fb872abd386f7eb3#5de78af8c61289600febd104fb872abd386f7eb3"
 dependencies = [
  "protobuf",
  "protobuf-codegen",
