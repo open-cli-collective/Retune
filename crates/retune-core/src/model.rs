@@ -232,7 +232,7 @@ pub struct Library {
 
 #[derive(Deserialize)]
 struct LibraryWire {
-    tracks: Vec<TrackRecord>,
+    tracks: Tracks,
     album_ratings: Vec<(AlbumKey, Rating)>,
     next_id: u64,
     #[serde(default)]
@@ -343,7 +343,7 @@ impl<'de> Deserialize<'de> for Library {
             }
         }
         Ok(Self {
-            tracks: tracks.into_iter().collect(),
+            tracks,
             album_ratings: Arc::new(ratings),
             next_id,
             decisions: Arc::new(decisions),

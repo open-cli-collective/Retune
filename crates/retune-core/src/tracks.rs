@@ -1,7 +1,10 @@
 //! Dense storage in independently shared pages. Positions remain stable
 //! until a structural edit, and serialization is still one flat sequence.
 use super::TrackRecord;
-use serde::{Serialize, Serializer};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{SeqAccess, Visitor},
+};
 use std::{
     ops::{Index, IndexMut},
     sync::Arc,
@@ -102,6 +105,30 @@ impl Extend<TrackRecord> for Tracks {
 impl Serialize for Tracks {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self)
+    }
+}
+
+// Decode directly into the final pages. In particular, don't keep a flat
+// vector of the entire catalog alive while allocating its paged copy.
+impl<'de> Deserialize<'de> for Tracks {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pages;
+        impl<'de> Visitor<'de> for Pages {
+            type Value = Tracks;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of tracks")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Tracks, A::Error> {
+                let mut tracks = Tracks::default();
+                while let Some(track) = seq.next_element()? {
+                    tracks.push(track);
+                }
+                Ok(tracks)
+            }
+        }
+        deserializer.deserialize_seq(Pages)
     }
 }
 

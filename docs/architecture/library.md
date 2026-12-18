@@ -48,7 +48,8 @@ metadata edits detach the affected record on demand. Structural edits may
 repack the collection.
 Album ratings and archived decisions have separate copy-on-write owners.
 A live play shares both, even in libraries with substantial merge history.
-The portable format remains one ordered array of records.
+The portable format remains one ordered array of records. Loading streams
+that array directly into pages before validating the library identities.
 
 Album edits persist one keyed value and notify only inheriting rows.
 Archived tracks use full replacement. See [persistence](persistence.md) for
