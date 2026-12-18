@@ -1966,7 +1966,7 @@ mod tests {
             .collect()
     }
 
-    fn client_without_playback_credentials() -> Arc<LiveClient> {
+    pub(super) fn client_without_playback_credentials() -> Arc<LiveClient> {
         let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::new(None));
         Arc::new(SpotifyClient::new(
             "test",
