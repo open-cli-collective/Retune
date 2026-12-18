@@ -251,10 +251,14 @@ impl<'de> Deserialize<'de> for Library {
             mut decisions,
         } = LibraryWire::deserialize(deserializer)?;
         decisions.rebuild_aliases().map_err(D::Error::custom)?;
-        let mut ids = std::collections::HashSet::new();
-        let mut uris = std::collections::HashSet::new();
+        let count = tracks.len() + decisions.removed.len();
+        let mut identity_by_id = HashMap::with_capacity(count);
+        let mut identity_by_uri = HashMap::with_capacity(count);
         for track in tracks.iter().chain(&decisions.removed) {
-            if !ids.insert(track.id) {
+            if identity_by_id
+                .insert(track.id, track.uri.as_str())
+                .is_some()
+            {
                 return Err(D::Error::custom(format!(
                     "duplicate track id {}",
                     track.id.0
@@ -263,23 +267,31 @@ impl<'de> Deserialize<'de> for Library {
             if track.uri.is_empty() {
                 return Err(D::Error::custom("track uri must not be empty"));
             }
-            if !uris.insert(track.uri.as_str()) {
+            if identity_by_uri
+                .insert(track.uri.as_str(), track.id)
+                .is_some()
+            {
                 return Err(D::Error::custom(format!(
                     "duplicate track uri {:?}",
                     track.uri
                 )));
             }
         }
-        let mut identity_by_id = tracks
-            .iter()
-            .chain(&decisions.removed)
-            .map(|track| (track.id, track.uri.as_str()))
-            .collect::<HashMap<_, _>>();
-        let mut identity_by_uri = tracks
-            .iter()
-            .chain(&decisions.removed)
-            .map(|track| (track.uri.as_str(), track.id))
-            .collect::<HashMap<_, _>>();
+        // Aliases must end at a live or removed track, before journal-only
+        // identities are added to the same maps for conflict checks.
+        for (source, target) in &decisions.aliases {
+            if identity_by_uri.contains_key(source.as_str())
+                || !identity_by_uri.contains_key(target.as_str())
+            {
+                return Err(D::Error::custom(
+                    "A track merge must resolve to one live or removed target.",
+                ));
+            }
+        }
+        let mut ids = HashSet::new();
+        if !decisions.merges.is_empty() {
+            ids.extend(identity_by_id.keys().copied());
+        }
         for track in decisions
             .merges
             .iter()
@@ -294,13 +306,6 @@ impl<'de> Deserialize<'de> for Library {
                     .is_some_and(|id| id != track.id)
             {
                 return Err(D::Error::custom("Conflicting archived track identities."));
-            }
-        }
-        for (source, target) in &decisions.aliases {
-            if uris.contains(source.as_str()) || !uris.contains(target.as_str()) {
-                return Err(D::Error::custom(
-                    "A track merge must resolve to one live or removed target.",
-                ));
             }
         }
         // Replay undo against identities only: every journal must consume its
@@ -328,6 +333,9 @@ impl<'de> Deserialize<'de> for Library {
                 .checked_add(1)
                 .ok_or_else(|| D::Error::custom(format!("track id {max} exhausts the id space")))?,
         };
+        drop(identity_by_uri);
+        drop(identity_by_id);
+        drop(ids);
         let mut ratings = BTreeMap::new();
         for (key, rating) in album_ratings {
             if ratings.insert(key, rating).is_some() {
