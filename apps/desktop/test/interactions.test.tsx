@@ -405,6 +405,24 @@ describe('mounted native interaction boundaries', () => {
     expect(nativeEventHandlers.has('lastfm-import-playback')).toBe(false)
   })
 
+  it('clips overscan at both edges and keeps the offscreen keyboard row', async () => {
+    function List() {
+      const { scroll, readViewport, indices } = useTrackWindow(500, 20, 250)
+      return <div ref={scroll} onScroll={readViewport}>{indices.join(',')}</div>
+    }
+    const view = await render(<List />)
+    const element = view.firstElementChild!
+    const rows = () => element.textContent!.split(',').map(Number)
+    const range = (start: number, count: number) => Array.from({ length: count }, (_, i) => start + i)
+    expect(rows()).toEqual([...range(0, 42), 250])
+    element.scrollTop = 4800
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(rows()).toEqual(range(228, 54))
+    element.scrollTop = 9400
+    await act(async () => element.dispatchEvent(new Event('scroll')))
+    expect(rows()).toEqual([250, ...range(458, 42)])
+  })
+
   it('reuses viewport geometry until a shorter list can clamp the scroll position', async () => {
     function List({ count }: { count: number }) {
       const { scroll, readViewport, indices } = useTrackWindow(count, 18, -1)

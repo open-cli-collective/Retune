@@ -5,9 +5,12 @@ export function useTrackWindow(count: number, rowHeight: number, focusedIndex: n
   const scroll = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const overscan = 12
-  const visibleCount = Math.ceil(viewport.height / rowHeight) + overscan * 2
-  const first = Math.max(0, Math.min(Math.floor(viewport.top / rowHeight) - overscan, count - visibleCount))
-  const last = Math.min(count, first + visibleCount)
+  const visibleCount = Math.ceil(viewport.height / rowHeight)
+  // Clamp the viewport before adding overscan. At either edge, unused
+  // overscan needn't mount extra rows on the other side of the list.
+  const topIndex = Math.max(0, Math.min(Math.floor(viewport.top / rowHeight), count - visibleCount))
+  const first = Math.max(0, topIndex - overscan)
+  const last = Math.min(count, topIndex + visibleCount + overscan)
   const readViewport = useCallback(() => {
     const element = scroll.current
     if (element) setViewport(current => {
