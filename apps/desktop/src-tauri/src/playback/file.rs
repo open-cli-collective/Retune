@@ -424,7 +424,7 @@ fn load(
     playing: bool,
     volume: u8,
 ) -> Result<Active, String> {
-    let path = crate::localfiles::path_from_file_uri(&uri)?;
+    let path = retune_audio::path_from_file_uri(&uri)?;
     let mut source = FileSource::open(path).map_err(|error| error.to_string())?;
     let source_status = source.status();
     if position_ms != 0 {
@@ -668,7 +668,7 @@ mod tests {
             .join("../../../crates/retune-audio/tests/fixtures/cc0-audio.wav");
         let (events, mut receiver) = tokio_mpsc::unbounded_channel();
         let mut engine = FileEngine::new(events, 7, 50);
-        let uri = crate::localfiles::file_uri(&fixture);
+        let uri = retune_audio::file_uri(&fixture);
         engine.load(&uri, true, 0).unwrap();
         assert!(matches!(
             receiver.blocking_recv(),

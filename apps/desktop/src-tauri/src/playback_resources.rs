@@ -224,7 +224,7 @@ fn prepare_rows<'a>(
     let mut pending = Vec::new();
     for (id, uri, track) in rows {
         if let Some(track) = track {
-            tracks.push(Some(from_library(id, track)));
+            tracks.push(Some(SnapshotTrack::from_library(id, track)));
             enabled.push(track.enabled);
         } else if uri.starts_with("file://") {
             return Err("Local playback resource is not in the library.".into());
@@ -352,17 +352,6 @@ fn validate_uri(uri: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn from_library(id: u64, track: &TrackRecord) -> SnapshotTrack {
-    SnapshotTrack {
-        id,
-        uri: track.uri.clone(),
-        name: track.name.clone(),
-        art: track.art.clone(),
-        alb: track.alb.clone(),
-        duration_secs: track.duration.as_secs(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -425,7 +414,7 @@ mod tests {
                     .into_iter()
                     .map(|i| {
                         let t = &library.tracks()[i];
-                        from_library(t.id.0, t)
+                        SnapshotTrack::from_library(t.id.0, t)
                     })
                     .collect::<Vec<_>>(),
                 start,

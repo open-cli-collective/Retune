@@ -1282,10 +1282,10 @@ fn finish_startup(
     });
     let provider_app = app.clone();
     let playback_effect_app = app.clone();
-    playback.listen(
+    tauri::async_runtime::spawn(playback.listen(
         move || provider_from(&provider_app.state::<AppState>()),
         move |effect| playback_commands::execute_effect(&playback_effect_app, effect),
-    );
+    ));
     {
         let handle = app.clone();
         let credential_dir = app_data_dir.clone();
@@ -1856,6 +1856,16 @@ mod tests {
         .expect("delayed credential storage must not block initializing UI work");
         release.send(()).unwrap();
         assert!(!load.await.unwrap().unwrap().connected);
+    }
+
+    #[test]
+    fn listener_starts_without_a_current_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let playback = Arc::new(Playback::default());
+        let listener =
+            tauri::async_runtime::spawn(playback.listen(|| Err("offline".into()), |_| {}));
+
+        listener.abort();
     }
 
     #[test]

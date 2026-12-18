@@ -749,11 +749,13 @@ impl Playback {
         backend.set_shuffle_snapshot(snapshot, repeat).await;
     }
 
+    /// Take the single event receiver synchronously. The host chooses the
+    /// executor and owns the task handle, even during synchronous startup.
     pub fn listen(
         self: &Arc<Self>,
         resolve_provider: impl Fn() -> Result<Arc<LiveClient>, String> + Send + Sync + 'static,
         on_effect: impl Fn(PlaybackEffect) + Send + Sync + 'static,
-    ) -> tauri::async_runtime::JoinHandle<()> {
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut receiver = self
             .receiver
             .lock()
@@ -763,13 +765,13 @@ impl Playback {
         let playback = Arc::clone(self);
         let resolve_provider: Arc<ProviderResolver> = Arc::new(resolve_provider);
         let on_effect: Arc<EffectSink> = Arc::new(on_effect);
-        tauri::async_runtime::spawn(async move {
+        async move {
             while let Some(event) = receiver.recv().await {
                 playback
                     .handle_event(event, &resolve_provider, &on_effect)
                     .await;
             }
-        })
+        }
     }
 
     #[cfg(test)]
@@ -1828,15 +1830,6 @@ pub fn empty_event(external: bool, shuffle: bool) -> PlayerStateEvent {
 mod tests {
     use super::*;
     use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, TokenStore};
-
-    #[test]
-    fn listener_starts_without_a_current_tokio_runtime() {
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let playback = Arc::new(Playback::default());
-        let listener = playback.listen(|| Err("offline".into()), |_| {});
-
-        listener.abort();
-    }
 
     async fn delayed_backend_effect(
         playback: Arc<Playback>,

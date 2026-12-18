@@ -3,7 +3,6 @@ use std::sync::{Arc, OnceLock};
 use retune_core::model::Library;
 
 use super::SnapshotTrack;
-use crate::playback_resources::from_library;
 
 #[derive(Debug)]
 pub(crate) enum QueueTracks {
@@ -48,7 +47,7 @@ impl QueueTracks {
                 loaded,
             } => loaded[i].get_or_init(|| {
                 let track = &library.tracks()[positions[i]];
-                Box::new(from_library(track.id.0, track))
+                Box::new(SnapshotTrack::from_library(track.id.0, track))
             }),
         }
     }

@@ -91,7 +91,8 @@ installation.
 composition injects a current-provider resolver and consumes a closed
 `PlaybackEffect` callback for player state, errors/recovery, authorization,
 connection refresh, play completion, and listening facts. `playback/` has no
-Tauri or `AppState` dependency. The shell maps those effects to main-window
+Tauri or `AppState` dependency. The listener takes its receiver synchronously
+and returns a future for the shell to spawn on its runtime. The shell maps those effects to main-window
 events, media/artwork updates, connection refresh, and durable play/Last.fm
 work. The callback runs on the serialized playback event path and must not
 synchronously re-enter `Playback`; artwork publication remains spawned by the
