@@ -1950,7 +1950,11 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
-  it.each([false, true])('retries the correct sorted playlist occurrence after authorization (advanced: %s)', async advanced => {
+  it.each(['direct', 'advanced', 'superseded', 'replaced'])('guards sorted playlist authorization retries (%s)', async scenario => {
+    const advanced = scenario !== 'direct'
+    const delayed = scenario === 'superseded' || scenario === 'replaced'
+    const lookup = deferred<{ revision: string; rows: Track[]; queue: { id: string; generation: number; metadata: number } }>()
+    let reads = 0
     const queue = { id: 'list', generation: 3, metadata: 5 }
     const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
     let authorized = false
@@ -1965,7 +1969,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
-      if (command === 'playlist_tracks') return { revision: 'r', rows, queue }
+      if (command === 'playlist_tracks') return ++reads > 1 && delayed ? lookup.promise : { revision: 'r', rows, queue }
       if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
       return null
     })
@@ -1974,6 +1978,20 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
     await act(async () => view.querySelector('[data-upstream-index="2"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     if (advanced) await act(async () => channel.onmessage({ type: 'playbackAuthorizationRequired', payload: prompt }))
+    if (delayed) {
+      expect(reads).toBe(2)
+      if (scenario === 'superseded') {
+        await act(async () => view.querySelector('[data-upstream-index="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+      }
+      await act(async () => lookup.resolve(scenario === 'replaced'
+        ? { revision: 'changed', rows, queue: { ...queue, generation: queue.generation + 1 } }
+        : { revision: 'r', rows, queue }))
+      expect(view.querySelector('.playback-authorization')).toBeNull()
+      authorized = true
+      await emitNativeEvent('connection-changed', null)
+      expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(scenario === 'superseded' ? 2 : 1)
+      return
+    }
     await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
     authorized = true
     await emitNativeEvent('connection-changed', null)
