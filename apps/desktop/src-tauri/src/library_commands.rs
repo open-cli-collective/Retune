@@ -1,18 +1,20 @@
+use retune_app::browse::{matches_query, query_matches, BrowseIndexes, BrowseSession};
 use std::{
     collections::BTreeSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
 };
+#[cfg(test)]
+use {retune_core::search::SearchIndex, std::sync::OnceLock};
 
 use retune_core::{
     browse::{self, BrowseIndex, Selection},
     model::{
         AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackEdit, TrackId, TrackRecord,
     },
-    search::SearchIndex,
 };
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::{Deserialize, Serialize};
@@ -42,36 +44,21 @@ pub(super) struct SelectionDto {
     alb: Vec<String>,
 }
 
-#[derive(Default)]
 pub(super) struct BrowseRevision {
+    pub(super) session: Mutex<BrowseSession>,
     metadata: u64,
-    source: Option<SourceId>,
-    version: u64,
-    searches: Vec<SearchCandidates>,
-    indexes: BrowseIndexes,
-    initial: Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>,
+    initial: Mutex<Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>>,
 }
-
-#[derive(Clone, Default)]
-struct BrowseIndexes {
-    navigation: Arc<OnceLock<Option<BrowseIndex>>>,
-    search: Arc<OnceLock<Option<SearchIndex>>>,
-}
-
-struct SearchCandidates {
-    query: String,
-    positions: Arc<Vec<usize>>,
-}
-
 impl BrowseRevision {
     // Reserve the initial music revision before exposing the state to commands.
     // The first browse consumes the worker, even if it needs a different view.
     pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
-        let mut revisions = Self::default();
+        let mut revisions = BrowseSession::default();
         let snapshot = library.browse_snapshot(None);
         let revision = revisions.version_for(snapshot.metadata, SourceId::Music);
-        let indexes = revisions.indexes.clone();
-        revisions.initial = Some(tauri::async_runtime::spawn_blocking(move || {
+        let indexes = revisions.indexes().clone();
+        let metadata = snapshot.metadata;
+        let initial = Some(tauri::async_runtime::spawn_blocking(move || {
             let view = browse_view(
                 &snapshot.library,
                 SourceId::Music,
@@ -88,17 +75,25 @@ impl BrowseRevision {
                 overlay: None,
             })
         }));
-        revisions
+        Self {
+            session: Mutex::new(revisions),
+            metadata,
+            initial: Mutex::new(initial),
+        }
     }
 
     fn take_initial(
-        &mut self,
+        &self,
         snapshot: &retune_app::library::BrowseSnapshot,
         source: SourceId,
         sel: &SelectionDto,
         query: Option<&str>,
     ) -> Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>> {
-        let initial = self.initial.take()?;
+        let initial = self
+            .initial
+            .lock()
+            .expect("initial browse mutex poisoned")
+            .take()?;
         (source == SourceId::Music
             && snapshot.metadata == self.metadata
             && snapshot.stats == 0
@@ -107,70 +102,6 @@ impl BrowseRevision {
             && sel.alb.is_empty()
             && query.unwrap_or_default().is_empty())
         .then_some(initial)
-    }
-
-    fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
-        if self.source != Some(source) || self.metadata != metadata {
-            if self.metadata != metadata {
-                self.indexes.search = Arc::default();
-            }
-            self.indexes.navigation = Arc::default();
-            self.searches.clear();
-            self.version += 1;
-            self.metadata = metadata;
-            self.source = Some(source);
-        }
-        self.version
-    }
-
-    pub(super) fn catalog_source(&self, revision: u64, metadata: u64) -> Option<SourceId> {
-        self.source
-            .filter(|_| self.version == revision && self.metadata == metadata)
-    }
-
-    pub(super) fn playback_index(
-        &self,
-        revision: u64,
-        metadata: u64,
-    ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, String> {
-        if self.catalog_source(revision, metadata).is_none() {
-            return Err("Library changed before playback. Select the track again.".into());
-        }
-        Ok(Arc::clone(&self.indexes.navigation))
-    }
-
-    fn candidates(&self, revision: u64, query: &str) -> Option<Arc<Vec<usize>>> {
-        if self.version != revision {
-            return None;
-        }
-        // Every hit must contain every substring of the normalized query.
-        self.searches
-            .iter()
-            .filter(|entry| query.contains(&entry.query))
-            .min_by_key(|entry| entry.positions.len())
-            .map(|entry| Arc::clone(&entry.positions))
-    }
-
-    fn remember(&mut self, revision: u64, query: String, positions: Vec<usize>, limit: usize) {
-        if self.version != revision {
-            return;
-        }
-        // Bound both retained search text and total track positions. Entries are
-        // newest first so backspacing can reuse a recent, broader result.
-        self.searches.retain(|entry| entry.query != query);
-        self.searches.insert(
-            0,
-            SearchCandidates {
-                query,
-                positions: Arc::new(positions),
-            },
-        );
-        self.searches.truncate(8);
-        let mut retained = 0;
-        self.searches.retain(|entry| {
-            retained += entry.positions.len();
-            retained <= limit
-        });
     }
 }
 
@@ -729,97 +660,6 @@ fn format_import_failures(summary: &localfiles::ImportSummary) -> Option<String>
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QueryMatches {
-    revision: u64,
-    // None means the complete cached source still matches.
-    matching_ids: Option<Vec<u64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    total_secs: Option<u64>,
-}
-
-fn matches_query(track: &TrackRecord, query: &str) -> bool {
-    query.is_empty()
-        || [&track.name, &track.art, &track.alb, &track.cat]
-            .iter()
-            .any(|value| value.to_lowercase().contains(query))
-}
-
-fn query_matches(
-    library: &Library,
-    source: SourceId,
-    query: &str,
-    revision: u64,
-    revisions: &Mutex<BrowseRevision>,
-) -> QueryMatches {
-    let query = query.trim().to_lowercase();
-    // An unchanged complete source already carries its duration.
-    let complete = QueryMatches {
-        revision,
-        matching_ids: None,
-        total_secs: None,
-    };
-    if query.is_empty() {
-        return complete;
-    }
-    // Build only on demand, outside the revision lock. A late query may
-    // finish using its own index but cannot populate a newer generation.
-    let (previous, slot) = {
-        let state = revisions.lock().expect("browse revision mutex poisoned");
-        let slot = (state.version == revision && !query.contains('\0'))
-            .then(|| Arc::clone(&state.indexes.search));
-        (state.candidates(revision, &query), slot)
-    };
-    let index = slot.as_ref().and_then(|slot| {
-        slot.get_or_init(|| SearchIndex::build(library, 32 * 1024 * 1024))
-            .as_ref()
-    });
-    let matches = |i, track: &TrackRecord| {
-        index
-            .and_then(|index| index.matches(i, &query))
-            .unwrap_or_else(|| matches_query(track, &query))
-    };
-    let tracks = library.tracks();
-    let mut positions = Vec::new();
-    // Only partial results are cached, so a refinement cannot match all.
-    if let Some(prior) = previous {
-        for &index in prior.iter() {
-            if matches(index, &tracks[index]) {
-                positions.push(index);
-            }
-        }
-    } else {
-        let mut count = 0;
-        for (index, track) in tracks.iter().enumerate() {
-            if track.source == source {
-                count += 1;
-                if matches(index, track) {
-                    positions.push(index);
-                }
-            }
-        }
-        if positions.len() == count {
-            return complete;
-        }
-    }
-    let mut total_secs = 0;
-    let mut ids = Vec::with_capacity(positions.len());
-    for &index in &positions {
-        total_secs += tracks[index].duration.as_secs();
-        ids.push(tracks[index].id.0);
-    }
-    revisions
-        .lock()
-        .expect("browse revision mutex poisoned")
-        .remember(revision, query, positions, tracks.len());
-    QueryMatches {
-        revision,
-        matching_ids: Some(ids),
-        total_secs: Some(total_secs),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct BrowseReply<T> {
     #[serde(flatten)]
     view: T,
@@ -852,7 +692,7 @@ fn changed_tracks(
 
 fn browse_json(
     snapshot: retune_app::library::BrowseSnapshot,
-    revisions: &Mutex<BrowseRevision>,
+    revisions: &Mutex<BrowseSession>,
     source: SourceId,
     sel: SelectionDto,
     query: Option<String>,
@@ -864,7 +704,7 @@ fn browse_json(
     let (revision, indexes) = {
         let mut state = revisions.lock().expect("browse revision mutex poisoned");
         let revision = state.version_for(snapshot.metadata, source);
-        (revision, state.indexes.clone())
+        (revision, state.indexes().clone())
     };
     let library = &snapshot.library;
     let stats_revision = snapshot.stats;
@@ -950,21 +790,19 @@ pub(super) async fn browse(
 ) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
     let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
-    let initial = app
-        .state::<Mutex<BrowseRevision>>()
-        .lock()
-        .expect("browse revision mutex poisoned")
-        .take_initial(&snapshot, source, &sel, query.as_deref());
+    let initial =
+        app.state::<BrowseRevision>()
+            .take_initial(&snapshot, source, &sel, query.as_deref());
     if let Some(worker) = initial {
         if let Ok(Ok(json)) = worker.await {
             return Ok(tauri::ipc::Response::new(json));
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let revisions = app.state::<Mutex<BrowseRevision>>();
+        let revisions = app.state::<BrowseRevision>();
         let json = browse_json(
             snapshot,
-            &revisions,
+            &revisions.session,
             source,
             sel,
             query,
@@ -1358,7 +1196,7 @@ mod tests {
         let state = LibraryState::new(fixture::library(), FsOverlayStore::new(directory.path()));
         let source = SourceId::Music;
         let empty = SelectionDto::default();
-        let mut revisions = BrowseRevision::startup(&state);
+        let revisions = BrowseRevision::startup(&state);
         let snapshot = state.browse_snapshot(None);
         let task = revisions
             .take_initial(&snapshot, source, &empty, None)
@@ -1368,7 +1206,7 @@ mod tests {
             .is_none());
         let live = browse_json(
             snapshot,
-            &Mutex::new(revisions),
+            &revisions.session,
             source,
             SelectionDto::default(),
             None,
@@ -1378,13 +1216,13 @@ mod tests {
         .unwrap();
         assert_eq!(task.await.unwrap().unwrap(), live);
 
-        let mut filtered = BrowseRevision::startup(&state);
+        let filtered = BrowseRevision::startup(&state);
         assert!(filtered
             .take_initial(&state.browse_snapshot(None), source, &empty, Some("q"))
             .is_none());
-        assert!(filtered.initial.is_none());
-        let mut played = BrowseRevision::startup(&state);
-        let mut edited = BrowseRevision::startup(&state);
+        assert!(filtered.initial.lock().unwrap().is_none());
+        let played = BrowseRevision::startup(&state);
+        let edited = BrowseRevision::startup(&state);
         let library = state.read_snapshot();
         let track = &library.tracks()[0];
         state.record_play(&track.uri, 123).unwrap();
@@ -1416,7 +1254,7 @@ mod tests {
         library.set_track_rating(first, Rating::new(5)).unwrap();
         let key = AlbumKey::of(library.get(first).unwrap());
         let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
-        let versions = Mutex::new(BrowseRevision::default());
+        let versions = Mutex::new(BrowseSession::default());
         let browse = |stats| -> serde_json::Value {
             let sel = SelectionDto {
                 art: vec!["Queen".into()],
@@ -1474,7 +1312,7 @@ mod tests {
         let mut library = Library::new();
         let id = library.add(metadata_track("file:///song", "Rock", "Queen", "Debut"));
         let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
-        let versions = Mutex::new(BrowseRevision::default());
+        let versions = Mutex::new(BrowseSession::default());
         let set_enabled = |enabled| {
             state
                 .edit_tracks(|lib| {
@@ -1524,7 +1362,7 @@ mod tests {
         let id = library.add(metadata_track("file:///one", "Rock", "Queen", "Debut"));
         let other = library.add(metadata_track("file:///two", "Jazz", "Ella", "Live"));
         let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
-        let versions = Mutex::new(BrowseRevision::default());
+        let versions = Mutex::new(BrowseSession::default());
         let browse = |stats, query: &str| -> serde_json::Value {
             serde_json::from_str(
                 &browse_json(
@@ -1615,7 +1453,7 @@ mod tests {
             .uri
             .clone();
         let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
-        let versions = Mutex::new(BrowseRevision::default());
+        let versions = Mutex::new(BrowseSession::default());
         let browse = |revision, stats, query: &str, cat: Vec<String>| -> serde_json::Value {
             let json = browse_json(
                 state.browse_snapshot(stats),
@@ -1691,27 +1529,11 @@ mod tests {
             .unwrap()
             .iter()
             .any(|row| row[0] == id.0));
-        assert!(versions.lock().unwrap().searches.is_empty());
-    }
-
-    #[test]
-    fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
-        let mut versions = BrowseRevision::default();
-        let revision = versions.version_for(1, SourceId::Music);
-        assert!(versions.playback_index(revision, 1).is_ok());
-        assert!(versions.playback_index(revision, 2).is_err());
-        let first = Arc::clone(&versions.indexes.navigation);
-        assert_eq!(revision, versions.version_for(1, SourceId::Music));
-        assert!(Arc::ptr_eq(&first, &versions.indexes.navigation));
-        let podcasts = versions.version_for(1, SourceId::Podcasts);
-        assert_ne!(revision, podcasts);
-        assert!(versions.playback_index(revision, 1).is_err());
-        assert!(!Arc::ptr_eq(&first, &versions.indexes.navigation));
-        let returned = versions.version_for(1, SourceId::Music);
-        assert_ne!(returned, revision);
-        let previous = Arc::clone(&versions.indexes.navigation);
-        assert_ne!(returned, versions.version_for(2, SourceId::Music));
-        assert!(!Arc::ptr_eq(&previous, &versions.indexes.navigation));
+        assert!(versions
+            .lock()
+            .unwrap()
+            .candidates(edited["revision"].as_u64().unwrap(), "queen")
+            .is_none());
     }
 
     #[test]
@@ -1800,91 +1622,6 @@ mod tests {
         for query in ["ÉTÉ", "Studio", "é\0live", ""] {
             assert_eq!(project(query, Some(&indexes)), project(query, None));
         }
-    }
-
-    #[test]
-    fn search_index_is_lazy_and_tracks_only_metadata_revisions() {
-        let mut library = fixture::library();
-        let revisions = Mutex::new(BrowseRevision::default());
-        let source = SourceId::Music;
-        let rev = revisions.lock().unwrap().version_for(0, source);
-        let old = Arc::clone(&revisions.lock().unwrap().indexes.search);
-        let cleared = query_matches(&library, source, "  ", rev, &revisions);
-        assert_eq!(
-            serde_json::to_value(cleared).unwrap(),
-            serde_json::json!({"revision": rev, "matchingIds": null})
-        );
-        assert!(old.get().is_none());
-        let search = |lib: &Library, version| {
-            query_matches(lib, source, "eag", version, &revisions).matching_ids
-        };
-        let hits = search(&library, rev);
-        assert!(old.get().unwrap().is_some());
-        let id = library.tracks()[0].id;
-        library.set_track_enabled(id, false).unwrap();
-        library
-            .click_track_star(id, Rating::new(3).unwrap())
-            .unwrap();
-        assert_eq!(search(&library, rev), hits);
-        assert!(Arc::ptr_eq(&old, &revisions.lock().unwrap().indexes.search));
-        let next = revisions.lock().unwrap().version_for(1, source);
-        let new = Arc::clone(&revisions.lock().unwrap().indexes.search);
-        assert!(!Arc::ptr_eq(&old, &new));
-        search(&library, rev);
-        assert!(new.get().is_none());
-        library.add(NewTrack {
-            uri: "local:extra".into(),
-            name: "Eagle".into(),
-            ..Default::default()
-        });
-        assert_eq!(
-            search(&library, next),
-            query_matches(&library, source, "eag", next, &Mutex::default()).matching_ids
-        );
-        assert!(new.get().unwrap().is_some());
-    }
-
-    #[test]
-    fn search_refinements_and_backspacing_agree_with_cold_scans() {
-        let library = Arc::new(fixture::library());
-        let revisions = Mutex::new(BrowseRevision::default());
-        let source = SourceId::Music;
-        let version = revisions.lock().unwrap().version_for(1, source);
-        for query in [
-            "  EAG ",
-            "eagles",
-            "the eagles",
-            "eag",
-            "eaglezzz",
-            "eaglezzzz",
-            "queen",
-            "",
-        ] {
-            let hits = query_matches(&library, source, query, version, &revisions);
-            let cold = query_matches(&library, source, query, version, &Mutex::default());
-            assert_eq!(hits.matching_ids, cold.matching_ids);
-            assert_eq!(hits.total_secs, cold.total_secs);
-        }
-        let mut state = revisions.lock().unwrap();
-        assert!(state.candidates(version, "eaglezzzzz").unwrap().is_empty());
-        assert!(state.candidates(version, "eagles").is_some());
-        let next = state.version_for(2, source);
-        state.remember(version, "late".into(), vec![0], 10);
-        assert!(state.searches.is_empty());
-        assert!(state.candidates(next, "eagles").is_none());
-    }
-
-    #[test]
-    fn search_history_bounds_entries_and_retained_positions() {
-        let mut state = BrowseRevision::default();
-        for i in 0..12 {
-            state.remember(0, i.to_string(), vec![], 3);
-        }
-        assert_eq!(state.searches.len(), 8);
-        state.remember(0, "first".into(), vec![0, 1], 3);
-        state.remember(0, "second".into(), vec![1, 2], 3);
-        assert_eq!(state.searches.len(), 1);
-        assert_eq!(state.searches[0].query, "second");
     }
 
     #[test]

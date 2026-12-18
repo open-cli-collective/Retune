@@ -131,7 +131,8 @@ pub(super) async fn play_tracks(
         (Some(queue), None, None) => {
             let view = state.library.browse_snapshot(None);
             let slot = app
-                .state::<std::sync::Mutex<crate::library_commands::BrowseRevision>>()
+                .state::<crate::library_commands::BrowseRevision>()
+                .session
                 .lock()
                 .expect("browse revision mutex poisoned")
                 .playback_index(queue.revision, view.metadata)?;

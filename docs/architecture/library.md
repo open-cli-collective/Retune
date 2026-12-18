@@ -8,6 +8,11 @@ The host serializes writes and persists candidates before publication.
 history and lazy URI index. Hosts can pin a browse snapshot before releasing
 their lock. Replacing the catalog starts a new metadata revision.
 
+`retune_app::browse::BrowseSession` scopes navigation and search history to a
+source revision. The text index can survive a source switch. A late search
+cannot seed the next revision. The desktop owns its speculative startup worker
+and response serialization.
+
 ## Records and identity
 
 `TrackId` is a stable local integer. A track's provider URI is its deduplication

@@ -221,7 +221,8 @@ pub(super) async fn playlist_tracks(
         known.as_deref(),
         catalog,
         |revision, metadata| {
-            app.state::<std::sync::Mutex<BrowseRevision>>()
+            app.state::<BrowseRevision>()
+                .session
                 .lock()
                 .expect("browse revision mutex poisoned")
                 .catalog_source(revision, metadata)

@@ -1143,9 +1143,7 @@ fn finish_startup(
     let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
     let library =
         LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
-    app.manage(Mutex::new(library_commands::BrowseRevision::startup(
-        &library,
-    )));
+    app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
