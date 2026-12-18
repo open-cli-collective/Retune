@@ -142,6 +142,10 @@ impl Journal {
         if state.tracks.windows(2).any(|rows| rows[0].0 >= rows[1].0) {
             return Err(invalid("Duplicate or unordered track state").into());
         }
+        let mut albums = std::collections::BTreeSet::new();
+        if state.albums.iter().any(|(key, _)| !albums.insert(key)) {
+            return Err(invalid("Duplicate album state").into());
+        }
         let journal_size = bytes.len() - base.len();
         if journal_size > MAX_JOURNAL {
             return Err(invalid("User-state journal exceeds its limit").into());
@@ -447,6 +451,18 @@ mod tests {
         owner.set_album_rating(key, Rating::new(4)).unwrap();
         assert_ne!(store.generation().unwrap(), generation);
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
+    fn reject_conflicting_album_overrides_before_replay() {
+        let key = AlbumKey::of(&fixture::library().tracks()[0]);
+        let bytes = encode_base(&State {
+            generation: 42,
+            tracks: vec![],
+            albums: vec![(key.clone(), Rating::new(4)), (key, None)],
+        })
+        .unwrap();
+        assert!(Journal::decode(&bytes, 42).is_err());
     }
 
     #[test]
