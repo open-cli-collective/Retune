@@ -104,28 +104,72 @@ pub struct CachedTrack {
 /// duplicate occurrences. Aligned metadata already contains that exact list.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "Vec<String>")]
-pub enum PlaylistOrder {
+pub struct PlaylistOrder {
+    source: UriSource,
+    positions: Option<Arc<[usize]>>,
+}
+
+#[derive(Clone, Debug)]
+enum UriSource {
     Metadata(Arc<[CachedTrack]>),
     Explicit(Arc<[String]>),
 }
 
 impl From<Vec<String>> for PlaylistOrder {
     fn from(uris: Vec<String>) -> Self {
-        Self::Explicit(uris.into())
+        Self {
+            source: UriSource::Explicit(uris.into()),
+            positions: None,
+        }
     }
 }
 
 impl Default for PlaylistOrder {
     fn default() -> Self {
-        Self::Explicit(Arc::default())
+        Vec::new().into()
     }
 }
 
 impl PlaylistOrder {
+    pub fn metadata(rows: Arc<[CachedTrack]>) -> Self {
+        Self {
+            source: UriSource::Metadata(rows),
+            positions: None,
+        }
+    }
+
+    fn reuse_metadata(&mut self, rows: &Arc<[CachedTrack]>) {
+        if self.len() != rows.len() {
+            return;
+        }
+        if self.iter().eq(rows.iter().map(|t| &t.uri)) {
+            *self = Self::metadata(Arc::clone(rows));
+            return;
+        }
+        // A saved reorder leaves the metadata array in its original order.
+        // Positions resolve URI text only. Display metadata continues to use
+        // the first matching record, even when a URI occurs multiple times.
+        let by_uri: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.uri.as_str(), i))
+            .collect();
+        let positions = self
+            .iter()
+            .map(|uri| by_uri.get(uri.as_str()).copied())
+            .collect::<Option<Arc<[usize]>>>();
+        if positions.is_some() {
+            *self = Self {
+                source: UriSource::Metadata(Arc::clone(rows)),
+                positions,
+            };
+        }
+    }
+
     pub fn len(&self) -> usize {
-        match self {
-            Self::Metadata(rows) => rows.len(),
-            Self::Explicit(uris) => uris.len(),
+        match &self.source {
+            UriSource::Metadata(rows) => rows.len(),
+            UriSource::Explicit(uris) => uris.len(),
         }
     }
 
@@ -134,9 +178,13 @@ impl PlaylistOrder {
     }
 
     pub fn get(&self, i: usize) -> Option<&String> {
-        match self {
-            Self::Metadata(rows) => rows.get(i).map(|row| &row.uri),
-            Self::Explicit(uris) => uris.get(i),
+        let i = match &self.positions {
+            Some(order) => *order.get(i)?,
+            None => i,
+        };
+        match &self.source {
+            UriSource::Metadata(rows) => rows.get(i).map(|row| &row.uri),
+            UriSource::Explicit(uris) => uris.get(i),
         }
     }
 
@@ -179,13 +227,7 @@ fn read_playlists<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CachedPl
         ) -> Result<Self::Value, A::Error> {
             let mut lists = Vec::new();
             while let Some(mut list) = seq.next_element::<CachedPlaylist>()? {
-                if list
-                    .tracks
-                    .iter()
-                    .eq(list.spotify_tracks.iter().map(|t| &t.uri))
-                {
-                    list.tracks = PlaylistOrder::Metadata(Arc::clone(&list.spotify_tracks));
-                }
+                list.tracks.reuse_metadata(&list.spotify_tracks);
                 lists.push(list);
             }
             Ok(lists)
@@ -724,7 +766,7 @@ async fn fetch_tracks<T: Transport>(
     let spotify_tracks: Arc<[CachedTrack]> = spotify_tracks.into();
     Ok((
         track_count.unwrap_or_default(),
-        PlaylistOrder::Metadata(Arc::clone(&spotify_tracks)),
+        PlaylistOrder::metadata(Arc::clone(&spotify_tracks)),
         spotify_tracks,
     ))
 }
@@ -773,15 +815,19 @@ fn validate_reorder(
 }
 
 fn reorder_uris(order: &mut PlaylistOrder, start: usize, insert_before: usize, length: usize) {
-    let mut uris = order.iter().cloned().collect::<Vec<_>>();
-    let moved = uris.drain(start..start + length).collect::<Vec<_>>();
+    let len = order.len();
+    let positions = order.positions.get_or_insert_with(|| (0..len).collect());
+    let positions = Arc::make_mut(positions);
     let destination = if insert_before > start {
         insert_before.saturating_sub(length)
     } else {
         insert_before
     };
-    uris.splice(destination..destination, moved);
-    *order = uris.into();
+    if destination < start {
+        positions[destination..start + length].rotate_right(length);
+    } else if destination > start {
+        positions[start..destination + length].rotate_left(length);
+    }
 }
 
 #[cfg(test)]
@@ -796,7 +842,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_exact_uri_sequences_borrow_metadata_and_round_trip() {
+    fn complete_and_reordered_uri_sequences_borrow_metadata_and_round_trip() {
         let wire = |uris: &[&str]| {
             serde_json::json!({"playlists": [{
                 "id":"p", "name":"Mix", "snapshot_id":"s", "owned":true, "tracks":uris,
@@ -808,14 +854,19 @@ mod tests {
         for uris in [
             vec!["a", "b", "a"],
             vec!["a", "a", "b"],
+            vec!["a", "missing", "b"],
             vec!["a", "missing"],
             vec![],
         ] {
             let cache: PlaylistCache = serde_json::from_value(wire(&uris)).unwrap();
             let list = &cache.playlists[0];
-            let aligned = uris == ["a", "b", "a"];
-            assert_eq!(matches!(list.tracks, PlaylistOrder::Metadata(_)), aligned);
-            if let PlaylistOrder::Metadata(rows) = &list.tracks {
+            let complete = uris.len() == 3 && !uris.contains(&"missing");
+            assert_eq!(
+                matches!(list.tracks.source, UriSource::Metadata(_)),
+                complete
+            );
+            assert_eq!(list.tracks.positions.is_some(), uris == ["a", "a", "b"]);
+            if let UriSource::Metadata(rows) = &list.tracks.source {
                 assert!(Arc::ptr_eq(rows, &list.spotify_tracks));
             }
             assert_eq!(list.tracks.iter().collect::<Vec<_>>(), uris);
@@ -826,6 +877,23 @@ mod tests {
                 cache
             );
         }
+    }
+
+    #[test]
+    fn range_moves_only_detach_positions_from_older_snapshots() {
+        let original: PlaylistOrder = ["a", "b", "c", "d", "a"].map(String::from).to_vec().into();
+        let mut next = original.clone();
+        reorder_uris(&mut next, 1, 5, 2);
+        assert_eq!(next.iter().collect::<Vec<_>>(), ["a", "d", "a", "b", "c"]);
+        let previous = next.clone();
+        reorder_uris(&mut next, 3, 1, 2);
+        assert_eq!(original, next);
+        assert_eq!(
+            previous.iter().collect::<Vec<_>>(),
+            ["a", "d", "a", "b", "c"]
+        );
+        assert!(next.get(5).is_none());
+        assert!(std::ptr::eq(&original[1], &previous[3]));
     }
 
     fn cached() -> PlaylistCache {

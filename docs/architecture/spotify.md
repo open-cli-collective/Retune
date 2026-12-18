@@ -359,7 +359,9 @@ metadata with edit candidates. Refreshing one playlist replaces its slice
 without copying the metadata for every other playlist. The on-disk format
 remains an array of records. When the ordered URI list exactly matches
 metadata, including duplicate occurrences, both views share the same slice.
-Legacy, incomplete or differently ordered lists retain their explicit URIs.
+Reordering moves only positions, leaving prior snapshots and metadata intact.
+On reload, a differently ordered list of the same length can reuse metadata
+when every URI resolves. Missing or incomplete metadata keeps explicit URIs.
 The cache always serializes both arrays, regardless of in-memory storage.
 
 Spotify is canonical for owned-playlist content. Reordering uses snapshot IDs to

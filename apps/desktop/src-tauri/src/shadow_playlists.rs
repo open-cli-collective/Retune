@@ -326,7 +326,7 @@ impl Reader {
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             track_count: tracks.len(),
-            tracks: crate::playlists::PlaylistOrder::Metadata(spotify_tracks.clone()),
+            tracks: crate::playlists::PlaylistOrder::metadata(spotify_tracks.clone()),
             spotify_tracks,
             track_metadata_version: TRACK_METADATA_VERSION,
             shadow: Some(Shadow {
