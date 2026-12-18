@@ -722,6 +722,7 @@ function App() {
         onQuery={(query) => dispatch({ type: 'query', query })}
         onScope={(scope) => dispatch({ type: 'scope', scope })}
         onPlay={player.toggle}
+        onPrepareStep={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadStep : undefined}
         onPrev={() => player.step(-1)}
         onNext={() => player.step(1)}
         onVolume={(volume) => { dispatch({ type: 'settings', settings: { volume } }); player.setVolume(volume) }}
@@ -958,12 +959,13 @@ function TrackArtworkLightbox({ uri, name, onClose }: { uri: string; name: strin
 
 const noProgressSubscription = () => () => {}
 
-export function TransportBar({ playing, progress, track, query, queryReset, scope, volume, searchRef, onQuery, onScope, onPlay, onPrev, onNext, onVolume, onSeek, onOrigin, onArtwork, onContextMenu }: {
+export function TransportBar({ playing, progress, track, query, queryReset, scope, volume, searchRef, onQuery, onScope, onPlay, onPrepareStep, onPrev, onNext, onVolume, onSeek, onOrigin, onArtwork, onContextMenu }: {
   playing: State['playing']; track?: PlaybackTrack; query: string; queryReset?: number; scope: State['scope']
   progress?: ReturnType<typeof createPlaybackProgress>
   volume: number
   searchRef: React.RefObject<HTMLInputElement | null>
   onQuery: (query: string) => void; onScope: (scope: State['scope']) => void; onSeek: (seconds: number) => void
+  onPrepareStep?: (currentId: number, direction: -1 | 1) => void
   onPlay: () => void; onPrev: () => void; onNext: () => void; onVolume: (volume: number) => void; onOrigin: () => void; onArtwork: () => void
   onContextMenu?: React.MouseEventHandler<HTMLDivElement>
 }) {
@@ -995,12 +997,17 @@ export function TransportBar({ playing, progress, track, query, queryReset, scop
   const duration = playing?.durationSecs || shown?.durationSecs || 0
   const uri = playing?.external ? playing.uri : track?.uri
   const artwork = useArtwork(uri, 128)
+  function prepareStep(event: React.MouseEvent, direction: -1 | 1) {
+    if (event.button === 0 && !event.ctrlKey && playing && !playing.external && playing.trackId !== null) {
+      onPrepareStep?.(playing.trackId, direction)
+    }
+  }
   return <header className="transport">
     <div className="transport-controls">
       <div className="transport-buttons">
-        <button aria-label="Previous track" onClick={onPrev}>⏮</button>
+        <button aria-label="Previous track" onMouseDown={event => prepareStep(event, -1)} onClick={onPrev}>⏮</button>
         <button className="play-button" aria-label={playing?.isPlaying ? 'Pause' : 'Play'} onClick={onPlay}>{playing?.isPlaying ? '⏸' : '▶'}</button>
-        <button aria-label="Next track" onClick={onNext}>⏭</button>
+        <button aria-label="Next track" onMouseDown={event => prepareStep(event, 1)} onClick={onNext}>⏭</button>
       </div>
       <label className="volume-control"><span aria-hidden="true">−</span><input aria-label="Volume" type="range" min="0" max="100" value={volume} style={{ '--volume': `${volume}%` } as React.CSSProperties} onChange={(event) => onVolume(Number(event.target.value))} /><span aria-hidden="true">+</span></label>
     </div>

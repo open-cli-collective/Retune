@@ -732,7 +732,8 @@ describe('mounted native interaction boundaries', () => {
     }
   })
 
-  it('seeks with native range semantics', async () => {
+  it('hints on primary transport presses and seeks with native range semantics', async () => {
+    const onPrepareStep = vi.fn()
     const onSeek = vi.fn()
     const view = await render(<TransportBar
       playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: null, shuffle: false, queue: [{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }] }}
@@ -748,9 +749,17 @@ describe('mounted native interaction boundaries', () => {
       onNext={() => {}}
       onVolume={() => {}}
       onSeek={onSeek}
+      onPrepareStep={onPrepareStep}
       onOrigin={() => {}}
       onArtwork={() => {}}
     />)
+    const prev = view.querySelector('button[aria-label="Previous track"]')!
+    const next = view.querySelector('button[aria-label="Next track"]')!
+    prev.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))
+    next.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ctrlKey: true }))
+    expect(onPrepareStep).not.toHaveBeenCalled()
+    for (const button of [next, prev]) button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    expect(onPrepareStep.mock.calls).toEqual([[1, 1], [1, -1]])
     const range = view.querySelector<HTMLInputElement>('input[aria-label="Playback position"]')!
     expect(range.type).toBe('range')
     expect(range.disabled).toBe(false)

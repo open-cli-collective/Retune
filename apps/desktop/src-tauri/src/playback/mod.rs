@@ -481,6 +481,35 @@ enum LoadCause {
     Automatic,
 }
 
+pub(crate) enum PreloadHint<'a> {
+    Library(&'a str),
+    Step { current_id: u64, direction: i8 },
+}
+
+impl<'a> PreloadHint<'a> {
+    fn target(self, reducer: &'a EventReducer) -> Option<&'a str> {
+        match self {
+            Self::Library(uri) => Some(uri),
+            Self::Step {
+                current_id,
+                direction,
+            } => {
+                let snapshot = reducer.snapshot()?;
+                if snapshot.current().id != current_id {
+                    return None;
+                }
+                let next = step_index(
+                    snapshot.index,
+                    snapshot.len(),
+                    direction,
+                    direction > 0 && reducer.repeat().wraps(),
+                )?;
+                Some(&snapshot.track_at(next).uri)
+            }
+        }
+    }
+}
+
 enum PlayerBackend {
     Connect(ConnectBackend),
     Local(LocalBackend),
@@ -1090,7 +1119,7 @@ impl Playback {
         }
     }
 
-    pub(crate) fn hint_track(&self, uri: &str) {
+    pub(crate) fn hint(&self, hint: PreloadHint<'_>) {
         // Drop a late hint instead of waiting behind a real playback command.
         let Ok(backend) = self.backend.try_lock() else {
             return;
@@ -1101,7 +1130,11 @@ impl Playback {
         let Ok(state) = self.state.try_lock() else {
             return;
         };
-        if self.local_requested()
+        let Some(uri) = hint.target(&state.reducer) else {
+            return;
+        };
+        if uri.starts_with("spotify:track:")
+            && self.local_requested()
             && !local.session_is_invalid()
             && !local.player_is_invalid()
             && state.reducer.accepts_hint(uri)
@@ -2968,6 +3001,29 @@ mod tests {
     fn repeat_all_wraps_and_off_stops_at_queue_end() {
         assert_eq!(step_index(1, 2, 1, true), Some(0));
         assert_eq!(step_index(1, 2, 1, false), None);
+    }
+
+    #[test]
+    fn manual_step_hint_matches_active_order_and_checks_origin() {
+        let mut reducer = EventReducer::default();
+        let mut snapshot = Snapshot::new(file_tracks(3), 0);
+        snapshot.order = vec![0, 2, 1];
+        reducer.set_snapshot(Some(snapshot));
+        let target = |r: &EventReducer, current_id, direction| {
+            PreloadHint::Step {
+                current_id,
+                direction,
+            }
+            .target(r)
+            .map(str::to_owned)
+        };
+        assert_eq!(target(&reducer, 1, 1), Some(file_tracks(3)[2].uri.clone()));
+        assert_eq!(target(&reducer, 2, 1), None);
+        reducer.snapshot_mut().unwrap().index = 2;
+        assert_eq!(target(&reducer, 2, -1), Some(file_tracks(3)[2].uri.clone()));
+        assert_eq!(target(&reducer, 2, 1), None);
+        reducer.set_repeat(RepeatMode::All);
+        assert_eq!(target(&reducer, 2, 1), Some(file_tracks(3)[0].uri.clone()));
     }
 
     #[test]

@@ -54,6 +54,7 @@ permissions = [
   "allow-playlist-add-album",
   "allow-playlist-reorder",
   "allow-playlist-remove",
+  "allow-preload-player-step",
   "allow-preload-library-track",
   "allow-play-tracks",
   "allow-player-toggle",
