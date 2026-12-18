@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use retune_core::{
     browse::BrowseIndex,
@@ -78,7 +79,7 @@ pub(crate) fn resolve_cached(
     start_index: usize,
     library: &Library,
     playlists: &PlaylistCache,
-    catalog: &SpotifyCatalog,
+    catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<(Vec<Option<SnapshotTrack>>, Vec<bool>), String> {
     validate_request(resources, start_index)?;
     let requested = resources
@@ -139,12 +140,18 @@ pub(crate) fn resolve_cached(
                 art: track.art.clone(),
                 alb: track.alb.clone(),
                 duration_secs: track.duration / 1_000,
-            })
-            .or_else(|| {
-                catalog
-                    .complete_track(&resource.uri)
-                    .map(|track| from_spotify(resource, &track))
             });
+    }
+    // Finish the potentially large playlist scan before taking the catalog lock.
+    if tracks.iter().any(Option::is_none) {
+        let catalog = catalog.lock().expect("Spotify catalog mutex poisoned");
+        for (resource, slot) in resources.iter().zip(&mut tracks) {
+            if slot.is_none() {
+                *slot = catalog
+                    .complete_track(&resource.uri)
+                    .map(|track| from_spotify(resource, &track));
+            }
+        }
     }
     Ok((tracks, enabled))
 }
@@ -337,7 +344,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap()
         .0
@@ -353,7 +360,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
     }
@@ -372,7 +379,7 @@ mod tests {
                 1,
                 &library,
                 &PlaylistCache::default(),
-                &SpotifyCatalog::default(),
+                &Mutex::default(),
             )
             .unwrap()
             .0
@@ -384,7 +391,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap_err()
         .contains("Audiobook"));
@@ -393,7 +400,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
         assert_eq!(
@@ -402,7 +409,7 @@ mod tests {
                 0,
                 &library,
                 &PlaylistCache::default(),
-                &SpotifyCatalog::default(),
+                &Mutex::default(),
             )
             .unwrap()
             .0
@@ -414,7 +421,7 @@ mod tests {
             0,
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
         assert!(resolve_cached(
@@ -422,7 +429,7 @@ mod tests {
             resources.len(),
             &library,
             &PlaylistCache::default(),
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .is_err());
     }
@@ -459,7 +466,7 @@ mod tests {
             0,
             &Library::new(),
             &playlists,
-            &SpotifyCatalog::default(),
+            &Mutex::default(),
         )
         .unwrap()
         .0;
@@ -534,7 +541,7 @@ mod tests {
                 spotify_tracks: playlist_tracks,
             }],
         };
-        let catalog = SpotifyCatalog::default();
+        let catalog = Mutex::default();
         let cases = [
             (
                 "one-library-large-caches",

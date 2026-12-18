@@ -104,7 +104,9 @@ publish a replacement so in-flight readers can finish on their original data.
 Queue preparation runs on the blocking pool. It builds transient URI indexes
 only for requested resources, preserves the first cached-playlist match and
 duplicate queue entries, and carries an enabled flag beside each prepared row so
-filtering does not rescan the library. Provider misses are hydrated afterward
+filtering does not rescan the library. Only unresolved rows consult the Spotify
+catalog under its lock. The lock is released before any provider request.
+Provider misses are hydrated afterward
 through the shared Spotify client.
 
 Manual library merges resolve queued source URIs to the chosen recording when
