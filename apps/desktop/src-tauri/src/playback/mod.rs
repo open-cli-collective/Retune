@@ -475,6 +475,12 @@ impl NeutralEvent {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LoadCause {
+    Manual,
+    Automatic,
+}
+
 enum PlayerBackend {
     Connect(ConnectBackend),
     Local(LocalBackend),
@@ -490,10 +496,11 @@ impl PlayerBackend {
         client: Arc<LiveClient>,
         snapshot: Snapshot,
         repeat: RepeatMode,
+        cause: LoadCause,
     ) -> Result<(), String> {
         match self {
             Self::Connect(backend) => backend.play(client, snapshot, repeat).await,
-            Self::Local(backend) => backend.play(snapshot, true, 0),
+            Self::Local(backend) => backend.play(snapshot, true, 0, cause),
         }
     }
 
@@ -819,7 +826,7 @@ impl Playback {
             return Ok(PlayOutcome::Started);
         }
         self.state.lock().await.reducer.set_snapshot(Some(snapshot));
-        self.load_current_locked(&mut backend, client, true, 0, intent)
+        self.load_current_locked(&mut backend, client, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
     }
@@ -860,7 +867,7 @@ impl Playback {
 
     pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, 1, intent)
+        self.step_for_intent(client, 1, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -868,7 +875,7 @@ impl Playback {
 
     pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, -1, intent)
+        self.step_for_intent(client, -1, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -881,17 +888,19 @@ impl Playback {
         direction: i8,
     ) -> Result<(), PlaybackError> {
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, direction, intent).await
+        self.step_for_intent(client, direction, LoadCause::Manual, intent)
+            .await
     }
 
-    pub(crate) async fn step_for_intent(
+    async fn step_for_intent(
         &self,
         client: Option<Arc<LiveClient>>,
         direction: i8,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         let mut backend = self.backend.lock().await;
-        self.step_locked(&mut backend, client, direction, intent)
+        self.step_locked(&mut backend, client, direction, cause, intent)
             .await
     }
 
@@ -1188,7 +1197,7 @@ impl Playback {
         state.reducer.activate(generation);
         if let Some((snapshot, playing, position_ms)) = restore {
             state.reducer.queue_load(&snapshot.current().uri, playing);
-            local.play(snapshot, playing, position_ms)?;
+            local.play(snapshot, playing, position_ms, LoadCause::Automatic)?;
         }
         *backend = PlayerBackend::Local(local);
         self.local_active.store(true, Ordering::Release);
@@ -1255,6 +1264,7 @@ impl Playback {
         backend: &mut PlayerBackend,
         client: Option<Arc<LiveClient>>,
         direction: i8,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
@@ -1306,7 +1316,7 @@ impl Playback {
         }
         state.reducer.snapshot_mut().unwrap().index = next;
         drop(state);
-        self.load_current_locked(backend, client, true, 0, intent)
+        self.load_current_locked(backend, client, cause, intent)
             .await
     }
 
@@ -1314,8 +1324,7 @@ impl Playback {
         &self,
         backend: &mut PlayerBackend,
         client: Option<Arc<LiveClient>>,
-        playing: bool,
-        position_ms: u32,
+        cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
@@ -1341,9 +1350,9 @@ impl Playback {
             {
                 return Ok(());
             }
-            state.reducer.queue_load(&uri, playing);
+            state.reducer.queue_load(&uri, true);
             state.load_intent = intent;
-            return Ok(state.file.load(&uri, playing, position_ms)?);
+            return Ok(state.file.load(&uri, true, 0)?);
         }
 
         let snapshot = snapshot.clone();
@@ -1370,12 +1379,12 @@ impl Playback {
         {
             return Ok(());
         }
-        state.reducer.queue_load(&uri, playing);
+        state.reducer.queue_load(&uri, true);
         state.load_intent = intent;
         let repeat = state.reducer.repeat();
         drop(state);
         backend
-            .play(client, snapshot, repeat)
+            .play(client, snapshot, repeat, cause)
             .await
             .map_err(PlaybackError::from)
             .map_err(|error| error.with_target(target_track_id, &uri))
@@ -1453,7 +1462,7 @@ impl Playback {
             return true;
         };
         log::info!("Retrying interrupted Spotify load after session refresh: uri={uri}");
-        if let Err(error) = local.load(&uri, playing, position_ms) {
+        if let Err(error) = local.load(&uri, playing, position_ms, LoadCause::Automatic) {
             log::warn!("Unable to retry interrupted Spotify load: {error}");
             let _ = self.events.send(NeutralEvent::Error {
                 generation: state.generation,
@@ -1540,7 +1549,10 @@ impl Playback {
                 ReducerAction::Advance => {
                     let client = resolve_provider().ok();
                     let intent = self.current_play_intent();
-                    if let Err(error) = self.step_for_intent(client, 1, intent).await {
+                    if let Err(error) = self
+                        .step_for_intent(client, 1, LoadCause::Automatic, intent)
+                        .await
+                    {
                         match error {
                             error @ PlaybackError::AuthorizationRequired { .. } => {
                                 let prompt = error
@@ -1566,7 +1578,7 @@ impl Playback {
                     let intent = self.current_play_intent();
                     let mut backend = self.backend.lock().await;
                     let result = self
-                        .load_current_locked(&mut backend, client, true, 0, intent)
+                        .load_current_locked(&mut backend, client, LoadCause::Automatic, intent)
                         .await;
                     if let Err(error) = result {
                         match error {
@@ -2031,7 +2043,7 @@ mod tests {
             state.load_intent = intent;
         }
         local.interrupt_session_for_test();
-        local.play(snapshot, true, 0).unwrap();
+        local.play(snapshot, true, 0, LoadCause::Manual).unwrap();
         *playback.backend.lock().await = PlayerBackend::Local(local);
         let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
         let resolver: Arc<ProviderResolver> = Arc::new(move || Ok(client.clone()));
@@ -2648,7 +2660,7 @@ mod tests {
         drop(state);
         let mut backend = playback.backend.lock().await;
         playback
-            .load_current_locked(&mut backend, None, true, 0, intent)
+            .load_current_locked(&mut backend, None, LoadCause::Automatic, intent)
             .await
             .unwrap();
         drop(backend);
@@ -2717,7 +2729,7 @@ mod tests {
         let intent = playback.current_play_intent();
 
         playback
-            .load_current_locked(&mut backend, None, true, 0, intent)
+            .load_current_locked(&mut backend, None, LoadCause::Automatic, intent)
             .await
             .unwrap();
 

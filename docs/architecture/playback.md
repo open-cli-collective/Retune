@@ -215,6 +215,12 @@ cache. If the key request fails, librespot may still try an unencrypted
 file. Failure of that fallback preserves the cached bytes. Only a decoder
 failure with a key can evict a cache hit and retry the download.
 
+A direct track selection or manual Next/Previous uses a replacement load on
+the built-in Spotify player. The player discards queued rodio samples from the
+old track as it processes that command, reusing the output stream. Automatic
+advance, repeat, session retry and backend restoration use ordinary loads so
+the previous track can finish playing through a gapless boundary.
+
 Near the end of a track, librespot asks Retune to preload the next item. The
 controller rejects stale generation, request, or URI signals, then selects the
 next built-in Spotify track from the active queue order. Shuffle order is already

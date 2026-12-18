@@ -200,10 +200,11 @@ impl LocalBackend {
         snapshot: Snapshot,
         start_playing: bool,
         position_ms: u32,
+        cause: super::LoadCause,
     ) -> Result<(), String> {
         let uri = snapshot.current().uri.clone();
         self.snapshot = Some(snapshot);
-        self.load(&uri, start_playing, position_ms)
+        self.load(&uri, start_playing, position_ms, cause)
     }
 
     pub(super) fn load(
@@ -211,13 +212,21 @@ impl LocalBackend {
         uri: &str,
         start_playing: bool,
         position_ms: u32,
+        cause: super::LoadCause,
     ) -> Result<(), String> {
         let uri = SpotifyUri::from_uri(uri).map_err(|error| error.to_string())?;
         let runtime = self
             .runtime
             .as_ref()
             .ok_or("Local playback is unavailable")?;
-        runtime.player.load(uri, start_playing, position_ms);
+        match cause {
+            super::LoadCause::Manual => {
+                runtime
+                    .player
+                    .load_replacing(uri, start_playing, position_ms)
+            }
+            super::LoadCause::Automatic => runtime.player.load(uri, start_playing, position_ms),
+        }
         self.playing = start_playing;
         Ok(())
     }
