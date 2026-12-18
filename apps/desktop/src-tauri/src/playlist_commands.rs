@@ -171,6 +171,44 @@ pub(super) async fn playlist_tracks(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+pub(super) async fn preload_playlist_track(
+    app: tauri::AppHandle,
+    id: String,
+    index: usize,
+    uri: String,
+) {
+    let state = app.state::<AppState>();
+    let Ok(cache) = state.playlists.read_snapshot() else {
+        return;
+    };
+    let Some(playlist) = cache.playlists.iter().find(|p| p.id == id) else {
+        return;
+    };
+    // A sort changes the visual index. A concurrent edit can also invalidate
+    // the upstream index, in which case the hint should do nothing.
+    if playlist.tracks.get(index) != Some(&uri) || !uri.starts_with("spotify:track:") {
+        return;
+    }
+    if let Some(shadow) = &playlist.shadow {
+        let Ok(credentials) = shadow_credentials(&state).await else {
+            return;
+        };
+        if credentials.username != shadow.account {
+            return;
+        }
+    }
+    let library = state.library.read_snapshot();
+    let target = match library.get_by_uri(&uri) {
+        Some(track) if !track.enabled => return,
+        Some(track) => &track.uri,
+        None => &uri,
+    };
+    state
+        .playback
+        .hint(crate::playback::PreloadHint::Track(target));
+}
+
 pub(super) fn playlist_track_views_from_state(
     playlists: &crate::playlist_state::PlaylistState,
     library: &crate::library_state::LibraryState,

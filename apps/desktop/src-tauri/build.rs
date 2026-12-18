@@ -53,6 +53,7 @@ const APP_COMMANDS: &[&str] = &[
     "playlist_remove",
     "preload_player_step",
     "preload_library_track",
+    "preload_playlist_track",
     "play_tracks",
     "player_toggle",
     "player_next",

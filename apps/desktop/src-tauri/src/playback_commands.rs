@@ -112,7 +112,7 @@ pub(super) async fn preload_library_track(app: tauri::AppHandle, id: u64) {
     if track.id.0 == id && track.enabled && track.uri.starts_with("spotify:track:") {
         state
             .playback
-            .hint(crate::playback::PreloadHint::Library(&track.uri));
+            .hint(crate::playback::PreloadHint::Track(&track.uri));
     }
 }
 

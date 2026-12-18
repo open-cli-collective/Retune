@@ -108,6 +108,12 @@ export const clearedTrackRating = (inherited: number | null) =>
 
 export const nativePlaybackUri = (uri: string) => uri.startsWith('file:') || uri.startsWith('spotify:')
 
+// Use only the second press. Browsing and single selection must never fetch audio.
+export function shouldPreparePlay(event: React.MouseEvent, track: Pick<Track, 'enabled' | 'uri'>) {
+  return event.detail === 2 && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+    && track.enabled && track.uri.startsWith('spotify:track:') && !(event.target as Element).closest('input,button,[role="button"]')
+}
+
 export const playbackQueue = (tracks: readonly PlaybackTrack[], requestedId?: number) =>
   tracks.filter((track) => (track.enabled || track.id === requestedId) && nativePlaybackUri(track.uri))
 

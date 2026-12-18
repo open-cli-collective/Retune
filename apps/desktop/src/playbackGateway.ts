@@ -7,6 +7,7 @@ export const playbackEvents = { action: 'player-action' } as const
 export function createPlaybackGateway(invoke: Invoker) {
   return {
     preloadStep: (currentId: number, direction: -1 | 1) => invoke<void>('preload_player_step', { currentId, direction }).catch(() => undefined),
+    preloadPlaylistTrack: (id: string, index: number, uri: string) => invoke<void>('preload_playlist_track', { id, index, uri }).catch(() => undefined),
     preloadLibraryTrack: (id: number) => invoke<void>('preload_library_track', { id }).catch(() => undefined),
     play: (snapshot: readonly PlaybackTrack[], startIndex: number | null, libraryQueue?: LibraryQueue) => invoke<PlayOutcome>('play_tracks', {
       ...(libraryQueue ? { libraryQueue } : { resources: snapshot.map(({ id, uri }) => ({ id, uri })) }),

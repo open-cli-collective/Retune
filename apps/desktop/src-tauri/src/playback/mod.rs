@@ -482,14 +482,14 @@ enum LoadCause {
 }
 
 pub(crate) enum PreloadHint<'a> {
-    Library(&'a str),
+    Track(&'a str),
     Step { current_id: u64, direction: i8 },
 }
 
 impl<'a> PreloadHint<'a> {
     fn target(self, reducer: &'a EventReducer) -> Option<&'a str> {
         match self {
-            Self::Library(uri) => Some(uri),
+            Self::Track(uri) => Some(uri),
             Self::Step {
                 current_id,
                 direction,

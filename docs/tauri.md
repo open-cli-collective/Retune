@@ -55,6 +55,8 @@ payloads.
 The main window can send a library ID to `preload_library_track`. Rust
 resolves the enabled Spotify track from the current catalog. The command
 does not accept paths or URIs and cannot authorize or start playback.
+The main-only `preload_playlist_track` checks a playlist ID, upstream index
+and expected URI against an authoritative playlist snapshot before hinting.
 The main-only `preload_player_step` accepts a current ID and direction,
 leaving target resolution to the Rust queue.
 

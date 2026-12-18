@@ -1798,7 +1798,7 @@ describe('mounted native interaction boundaries', () => {
   })
 
   it('discovers and shadows personalized playlists without a URL, then refreshes without replacing playback', async () => {
-    const tracks = [track(1, 'Weekly song')]
+    const tracks = [{ ...track(1, 'Weekly song'), id: null }]
     let shadowed = false
     let refreshFailed = false
     invokeMock.mockImplementation(async (command, args) => {
@@ -1828,7 +1828,14 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => row.click())
     expect(view.textContent).toContain('Shadow · read-only')
     expect(view.querySelector('.playlist-track-row.reorderable')).toBeNull()
-    await act(async () => view.querySelector<HTMLElement>('.playlist-track-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    const song = view.querySelector<HTMLElement>('.playlist-track-row')!
+    const press = (init: MouseEventInit) => song.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2, ...init }))
+    await act(async () => { press({ detail: 1 }); press({ button: 2 }); press({ shiftKey: true }) })
+    expect(invokeMock.mock.calls.some(([command]) => command === 'preload_playlist_track')).toBe(false)
+    await act(async () => { press({}) })
+    expect(invokeMock).toHaveBeenCalledWith('preload_playlist_track', { id: 'weekly', index: 0, uri: tracks[0].uri })
+    expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
+    await act(async () => song.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     const plays = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks').length
     await act(async () => [...view.querySelectorAll('button')].find(b => b.textContent === 'Refresh shadow')!.click())
     await emitNativeEvent('playlists-changed', null)
