@@ -61,7 +61,7 @@ pub(crate) fn resolve_playlist(
     request: &PlaylistQueue,
     generation: u64,
     playlists: &PlaylistCache,
-    view: &crate::library_state::BrowseSnapshot,
+    view: &retune_app::library::BrowseSnapshot,
     start: Option<usize>,
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PlaylistResolution, String> {
@@ -552,7 +552,7 @@ mod tests {
             uri: uri.clone(),
             ..Default::default()
         });
-        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let view = retune_app::library::LibrarySession::new(library).browse_snapshot(None);
         let outside = "spotify:track:outside".to_string();
         let cache = PlaylistCache {
             playlists: vec![CachedPlaylist {
@@ -618,7 +618,7 @@ mod tests {
             ..Default::default()
         });
         library.set_track_enabled(id, false).unwrap();
-        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let view = retune_app::library::LibrarySession::new(library).browse_snapshot(None);
         let cache = PlaylistCache {
             playlists: vec![CachedPlaylist {
                 id: "list".into(),

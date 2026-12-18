@@ -93,7 +93,7 @@ impl BrowseRevision {
 
     fn take_initial(
         &mut self,
-        snapshot: &crate::library_state::BrowseSnapshot,
+        snapshot: &retune_app::library::BrowseSnapshot,
         source: SourceId,
         sel: &SelectionDto,
         query: Option<&str>,
@@ -851,7 +851,7 @@ fn changed_tracks(
 }
 
 fn browse_json(
-    snapshot: crate::library_state::BrowseSnapshot,
+    snapshot: retune_app::library::BrowseSnapshot,
     revisions: &Mutex<BrowseRevision>,
     source: SourceId,
     sel: SelectionDto,
@@ -873,7 +873,7 @@ fn browse_json(
     let reuse = known_revision == Some(revision) && snapshot.changed.is_some();
     let mut overlay = None;
     let play_updates = if reuse && known_stats != Some(stats_revision) {
-        use crate::library_state::RowChange;
+        use retune_app::library::RowChange;
         let mut plays = Vec::new();
         let mut edits = None;
         for change in snapshot.changed.unwrap_or_default() {

@@ -3,6 +3,11 @@
 `retune-core` is Retune's deterministic domain layer. It contains no filesystem,
 network, async, Tauri, or UI code. Callers provide data and persist the result.
 
+The host serializes writes and persists candidates before publication.
+`retune_app::library::LibrarySession` owns the published snapshot, overlay
+history and lazy URI index. Hosts can pin a browse snapshot before releasing
+their lock. Replacing the catalog starts a new metadata revision.
+
 ## Records and identity
 
 `TrackId` is a stable local integer. A track's provider URI is its deduplication

@@ -334,7 +334,7 @@ fn playlist_hint_target<'a>(
 
 pub(super) fn playlist_track_views(
     playlists: &playlists::PlaylistCache,
-    view: &crate::library_state::BrowseSnapshot,
+    view: &retune_app::library::BrowseSnapshot,
     id: &str,
     source: Option<SourceId>,
     preview: impl FnOnce(&[PlaylistRow]),
@@ -571,7 +571,7 @@ mod tests {
             }],
         };
 
-        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let view = retune_app::library::LibrarySession::new(library).browse_snapshot(None);
         let tracks =
             playlist_track_views(&playlists, &view, "playlist", Some(SourceId::Music), |_| {})
                 .unwrap();
@@ -583,8 +583,7 @@ mod tests {
         assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
         assert_eq!(track.release_date.as_deref(), Some("1999"));
 
-        let empty =
-            crate::library_state::PublishedLibrary::new(Library::new()).browse_snapshot(None);
+        let empty = retune_app::library::LibrarySession::new(Library::new()).browse_snapshot(None);
         let outside = playlist_track_views(&playlists, &empty, "playlist", None, |_| {}).unwrap();
         assert_eq!(
             serde_json::to_value(outside).unwrap(),

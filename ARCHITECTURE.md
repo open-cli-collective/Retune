@@ -12,7 +12,7 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        playback controller, reducer and Spotify/file backends
+   ├── retune-app        library session, playback controller, reducer and backends
    ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
    └── store             app-data persistence
 ```
@@ -30,7 +30,7 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-app` | Library session, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, playlists, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
