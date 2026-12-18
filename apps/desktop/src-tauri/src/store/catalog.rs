@@ -4,6 +4,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     path::PathBuf,
+    sync::atomic::Ordering,
 };
 
 use retune_core::{
@@ -197,6 +198,16 @@ fn header(bytes: &[u8]) -> io::Result<Option<u64>> {
 }
 
 impl FsOverlayStore {
+    // A failed rename barrier can leave a visible replacement. Reconciliation
+    // may publish it, but the next append must first make its name durable.
+    // The write gate serializes replacements and appends across store clones.
+    fn replace_active(&self, path: &std::path::Path, bytes: &[u8]) -> StoreResult<()> {
+        self.directory_synced.store(false, Ordering::Relaxed);
+        atomic_write(path, bytes, None)?;
+        self.directory_synced.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn slot(&self, generation: u64) -> PathBuf {
         self.path
             .with_file_name(format!("library-state-{}.json", generation % 2))
@@ -292,7 +303,7 @@ impl FsOverlayStore {
         if bytes.len() as u64 > MAX_LIBRARY_BYTES {
             return Err(invalid("Library exceeds checkpoint size limit").into());
         }
-        atomic_write(&self.path, &bytes, None)?;
+        self.replace_active(&self.path, &bytes)?;
         if let Some(old) = previous {
             let _ = std::fs::remove_file(self.slot(old));
         }
@@ -322,15 +333,23 @@ impl FsOverlayStore {
             if bytes.len() as u64 > MAX_STATE_BYTES {
                 return self.checkpoint(&edit.candidate(before));
             }
-            atomic_write(&path, &bytes, None)?;
-            return Ok(());
+            return self.replace_active(&path, &bytes);
         }
         let mut frame =
             format!("{:08x}", checksum(generation, journal.size, &payload)).into_bytes();
         frame.extend_from_slice(&payload);
         frame.push(b'\n');
-        // The checkpoint synced the directory entry before selecting this
-        // slot. Never create a missing slot or rename it on the append path.
+        // Also guard the first append after restart in case the previous
+        // process exited between a rename and the directory barrier.
+        if !self.directory_synced.load(Ordering::Relaxed) {
+            #[cfg(test)]
+            crate::persistence::check_append_failure(
+                &path,
+                crate::persistence::FailureStage::ParentSync,
+            )?;
+            crate::persistence::sync_parent(&path)?;
+            self.directory_synced.store(true, Ordering::Relaxed);
+        }
         let mut file = OpenOptions::new().append(true).open(&path)?;
         #[cfg(test)]
         crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Write)?;
@@ -513,6 +532,32 @@ mod tests {
         assert_eq!(store.load().unwrap().unwrap(), library);
         store.save(&Library::new()).unwrap();
         assert_eq!(store.load().unwrap().unwrap(), Library::new());
+    }
+
+    #[test]
+    fn failed_compaction_barrier_blocks_appends_until_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let uri = library.tracks()[0].uri.clone();
+        store.save(&library).unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let slot = store.slot(store.generation().unwrap().unwrap());
+        // Force compaction by leaving an incomplete tail.
+        OpenOptions::new()
+            .append(true)
+            .open(&slot)
+            .unwrap()
+            .write_all(b"short")
+            .unwrap();
+        crate::persistence::fail_atomic_writes(&slot, FailureStage::ParentSync, 2);
+        assert!(owner.record_play(&uri, 5).is_err());
+        let visible = fs::read(&slot).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        assert!(owner.record_play(&uri, 6).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), visible);
+        owner.record_play(&uri, 7).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
     }
 
     #[test]

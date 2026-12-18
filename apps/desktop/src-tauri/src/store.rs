@@ -2,12 +2,12 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{atomic::AtomicBool, Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(test)]
-use std::sync::{atomic::AtomicBool, atomic::AtomicUsize, Barrier};
+use std::sync::{atomic::AtomicUsize, Barrier};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -112,6 +112,7 @@ pub trait OverlayStore {
 
 #[derive(Clone)]
 pub struct FsOverlayStore {
+    directory_synced: Arc<AtomicBool>,
     path: PathBuf,
     #[cfg(test)]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
@@ -1636,6 +1637,7 @@ impl SettingsRestore<'_> {
 impl FsOverlayStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
+            directory_synced: Arc::default(),
             path: app_data_dir.as_ref().join("library.json"),
             #[cfg(test)]
             save_hook: Arc::new(Mutex::new(None)),
