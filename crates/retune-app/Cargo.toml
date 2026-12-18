@@ -8,7 +8,7 @@ license.workspace = true
 retune-audio = { path = "../retune-audio" }
 retune-core = { path = "../retune-core" }
 retune-spotify = { path = "../retune-spotify" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 log = "0.4"
 librespot-audio = { version = "0.8", default-features = false }

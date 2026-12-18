@@ -155,15 +155,14 @@ pub(super) async fn play_tracks(
             .map_err(|error| error.to_string())??
         }
         (None, Some(queue), None) => {
-            let (cache, generation) =
-                crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
+            let snapshot = crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
             let view = state.library.browse_snapshot(None);
             let catalog = Arc::clone(&state.spotify_catalog);
             let prepared = tauri::async_runtime::spawn_blocking(move || {
                 playback_resources::resolve_playlist(
                     &queue,
-                    generation,
-                    &cache,
+                    snapshot.generation(),
+                    snapshot.cache(),
                     &view,
                     start_index,
                     &catalog,

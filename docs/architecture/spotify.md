@@ -5,6 +5,11 @@ normalization, and the install-local Spotify music catalog. The desktop
 provider composes it into sync, search, follows, library membership, playlists,
 and playback activation.
 
+`retune_app::playlists::PlaylistSession` publishes immutable cache generations.
+Uncertain writes block fresh reads until a confirmed publication. Recovery can
+still inspect the local candidate. The desktop host owns account checks, mutation
+serialization and persistence. Readers pin the cache before scanning tracks.
+
 ## Authentication and tokens
 
 Web API authentication uses Authorization Code with PKCE (S256), a loopback

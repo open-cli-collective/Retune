@@ -14,26 +14,11 @@ use librespot_protocol::{
     playlist4_external::SelectedListContent,
 };
 use protobuf::Message;
+pub(crate) use retune_app::playlists::Shadow;
 use retune_spotify::tokens::PlaybackCredentials;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::playlists::{CachedPlaylist, CachedTrack, TRACK_METADATA_VERSION};
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Shadow {
-    pub account: String,
-    pub refreshed_at: u64,
-    pub attempted_at: u64,
-    pub error: Option<String>,
-}
-
-impl Shadow {
-    pub fn due(&self, now: u64) -> bool {
-        now.saturating_sub(self.refreshed_at) >= 6 * 60 * 60
-            && now.saturating_sub(self.attempted_at) >= 15 * 60
-    }
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

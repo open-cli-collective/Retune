@@ -1,3 +1,4 @@
+use retune_app::playlists::{plan_rows, PlaylistSnapshot, RowPlan};
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -176,40 +177,14 @@ pub(super) struct PlaylistTracksReply {
     rows: Option<Vec<PlaylistRow>>,
 }
 
-#[derive(Debug, PartialEq)]
-enum RowPlan {
-    Reuse,
-    Project(Option<SourceId>),
-}
-
-fn plan_rows(
-    id: &str,
-    generation: u64,
-    metadata: u64,
-    stats: u64,
-    known: Option<&str>,
-    catalog: Option<(u64, u64)>,
-    source_for: impl FnOnce(u64, u64) -> Option<SourceId>,
-) -> (String, RowPlan) {
-    let revision = format!("{id}:{generation}:{metadata}:{stats}");
-    let plan = if known == Some(&revision) {
-        RowPlan::Reuse
-    } else {
-        let source = catalog
-            .filter(|&(_, cursor)| cursor == stats)
-            .and_then(|(version, _)| source_for(version, metadata));
-        RowPlan::Project(source)
-    };
-    (revision, plan)
-}
-
 pub(super) async fn authorized_playlist(
     state: &AppState,
     id: &str,
-) -> Result<(std::sync::Arc<playlists::PlaylistCache>, u64), String> {
+) -> Result<PlaylistSnapshot, String> {
     playlists::validate_playlist_id(id)?;
-    let (cache, generation) = state.playlists.versioned_snapshot()?;
-    let playlist = cache
+    let snapshot = state.playlists.versioned_snapshot()?;
+    let playlist = snapshot
+        .cache()
         .playlists
         .iter()
         .find(|p| p.id == id)
@@ -219,7 +194,7 @@ pub(super) async fn authorized_playlist(
             return Err("This shadow belongs to another Spotify account.".into());
         }
     }
-    Ok((cache, generation))
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -234,7 +209,8 @@ pub(super) async fn playlist_tracks(
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
     let state = app.state::<AppState>();
-    let (cache, generation) = authorized_playlist(&state, &id).await?;
+    let snapshot = authorized_playlist(&state, &id).await?;
+    let generation = snapshot.generation();
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);
     let (revision, plan) = plan_rows(
@@ -261,7 +237,7 @@ pub(super) async fn playlist_tracks(
         RowPlan::Reuse => None,
         RowPlan::Project(source) => Some(
             tauri::async_runtime::spawn_blocking(move || {
-                playlist_track_views(&cache, &view, &id, source, |rows| {
+                playlist_track_views(snapshot.cache(), &view, &id, source, |rows| {
                     if let Some(channel) = preview {
                         let _ = channel.send(rows.to_vec());
                     }
@@ -497,44 +473,6 @@ mod tests {
             playlist_hint_target(&playlist, 0, source, me, &library),
             None
         );
-    }
-
-    #[test]
-    fn playlist_reuse_requires_current_rows_and_catalog_cursors() {
-        let source = |rev, metadata| (rev == 11 && metadata == 3).then_some(SourceId::Music);
-        let (token, _) = plan_rows("a", 2, 3, 4, None, None, source);
-        let plan = |id, generation, metadata, stats, catalog| {
-            plan_rows(
-                id,
-                generation,
-                metadata,
-                stats,
-                Some(&token),
-                catalog,
-                source,
-            )
-            .1
-        };
-        assert_eq!(plan("a", 2, 3, 4, None), RowPlan::Reuse);
-        for (id, generation, metadata, stats) in [
-            ("b", 2, 3, 4),
-            ("a", 5, 3, 4),
-            ("a", 2, 5, 4),
-            ("a", 2, 3, 5),
-        ] {
-            assert_eq!(
-                plan(id, generation, metadata, stats, None),
-                RowPlan::Project(None)
-            );
-        }
-        assert_eq!(
-            plan("a", 5, 3, 4, Some((11, 4))),
-            RowPlan::Project(Some(SourceId::Music))
-        );
-        for cursor in [(10, 4), (11, 3)] {
-            assert_eq!(plan("a", 5, 3, 4, Some(cursor)), RowPlan::Project(None));
-        }
-        assert_eq!(plan("a", 5, 6, 4, Some((11, 4))), RowPlan::Project(None));
     }
 
     #[test]
