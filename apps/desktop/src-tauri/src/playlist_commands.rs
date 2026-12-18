@@ -148,8 +148,23 @@ pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Resu
 #[serde(untagged)]
 pub(super) enum PlaylistRow {
     Catalog(u64),
+    External(Box<ExternalTrack>),
     Full(Box<PlaylistTrackView>),
 }
+
+// Playlist-only tracks have no library overlay. Keep this tuple aligned with
+// ExternalTrack in spotifyGateway.ts.
+#[derive(Serialize)]
+pub(super) struct ExternalTrack(
+    String,
+    String,
+    String,
+    String,
+    u64,
+    Option<u32>,
+    Option<u32>,
+    Option<String>,
+);
 
 #[derive(Serialize)]
 pub(super) struct PlaylistTracksReply {
@@ -281,7 +296,7 @@ pub(super) fn playlist_track_views(
         .iter()
         .map(|uri| {
             let cached = cached_by_uri.get(uri.as_str()).copied();
-            let row = if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
+            if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
                 let supplemental = cached.is_some_and(|extra| {
                     (track.disc_no.is_none() && extra.disc_no.is_some())
                         || (track.track_no.is_none() && extra.track_no.is_some())
@@ -290,7 +305,7 @@ pub(super) fn playlist_track_views(
                 if source == Some(track.source) && !supplemental && !uri.starts_with("file:") {
                     return PlaylistRow::Catalog(track.id.0);
                 }
-                PlaylistTrackView {
+                PlaylistRow::Full(Box::new(PlaylistTrackView {
                     id: Some(track.id.0),
                     uri: track.uri.clone(),
                     name: track.name.clone(),
@@ -320,31 +335,19 @@ pub(super) fn playlist_track_views(
                         .is_some_and(|original| original != &track.cat),
                     is_local: false,
                     rating: library.effective_rating(track).map(rating_view),
-                }
+                }))
             } else {
-                PlaylistTrackView {
-                    id: None,
-                    uri: uri.clone(),
-                    name: cached.map(|track| track.name.clone()).unwrap_or_default(),
-                    art: cached.map(|track| track.art.clone()).unwrap_or_default(),
-                    alb: cached.map(|track| track.alb.clone()).unwrap_or_default(),
-                    cat: String::new(),
-                    disc_no: cached.and_then(|track| track.disc_no),
-                    track_no: cached.and_then(|track| track.track_no),
-                    duration_secs: cached.map_or(0, |track| track.duration / 1000),
-                    enabled: true,
-                    play_count: 0,
-                    last_played_at: None,
-                    added_at: None,
-                    release_date: cached.and_then(|track| track.release_date.clone()),
-                    kind: None,
-                    bitrate_kbps: None,
-                    overridden: false,
-                    is_local: false,
-                    rating: None,
-                }
-            };
-            PlaylistRow::Full(Box::new(row))
+                PlaylistRow::External(Box::new(ExternalTrack(
+                    uri.clone(),
+                    cached.map(|track| track.name.clone()).unwrap_or_default(),
+                    cached.map(|track| track.art.clone()).unwrap_or_default(),
+                    cached.map(|track| track.alb.clone()).unwrap_or_default(),
+                    cached.map_or(0, |track| track.duration / 1000),
+                    cached.and_then(|track| track.disc_no),
+                    cached.and_then(|track| track.track_no),
+                    cached.and_then(|track| track.release_date.clone()),
+                )))
+            }
         })
         .collect())
 }
@@ -470,6 +473,21 @@ mod tests {
         assert_eq!(track.id, Some(id.0));
         assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
         assert_eq!(track.release_date.as_deref(), Some("1999"));
+
+        let outside = playlist_track_views(&playlists, &Library::new(), "playlist", None).unwrap();
+        assert_eq!(
+            serde_json::to_value(outside).unwrap(),
+            serde_json::json!([[
+                "spotify:track:one",
+                "Song",
+                "Artist",
+                "Album",
+                180,
+                2,
+                7,
+                "1999"
+            ]])
+        );
 
         playlists.playlists[0].spotify_tracks.clear();
         for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {

@@ -404,7 +404,9 @@ stats cursor. Rust checks both against the library snapshot and returns IDs
 for matching source rows that need no Spotify supplements. The gateway
 resolves them against the exact immutable snapshot offered before IPC,
 preserving duplicates and order even across concurrent browse changes.
-Other library rows retain their full playlist projection.
+Other library rows retain their full playlist projection. Tracks outside the
+library use an eight-field Spotify tuple. The gateway restores the default
+library fields for those tracks, including a null ID and no rating.
 
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,

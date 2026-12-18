@@ -13,6 +13,19 @@ export const spotifyEvents = {
   playlistsChanged: 'playlists-changed',
 } as const
 
+type ExternalTrack = [
+  uri: string, name: string, art: string, alb: string, durationSecs: number,
+  discNo: number | null, trackNo: number | null, releaseDate: string | null,
+]
+
+function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, releaseDate]: ExternalTrack): PlaylistTrack {
+  return {
+    id: null, uri, name, art, alb, cat: '', discNo, trackNo, durationSecs, enabled: true,
+    playCount: 0, lastPlayedAt: null, addedAt: null, releaseDate, kind: null,
+    bitrateKbps: null, overridden: false, isLocal: false, rating: null,
+  }
+}
+
 type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
 const maxPlaylists = 8
 const maxRows = 25_000
@@ -23,13 +36,14 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     const cached = recent.get(id)
     // Hold the exact offered snapshot across IPC, including any concurrent browse.
     const catalog = getCatalog()
-    const reply = await invoke<{ revision: string; rows: (PlaylistTrack | number)[] | null }>(
+    const reply = await invoke<{ revision: string; rows: (PlaylistTrack | ExternalTrack | number)[] | null }>(
       'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }) },
     )
     // A validation refers to the rows sent with this request, even if evicted in flight.
     const entry = reply.rows === null ? cached : {
       revision: reply.revision,
       rows: reply.rows.map(row => {
+        if (Array.isArray(row)) return externalTrack(row)
         if (typeof row !== 'number') return row
         if (!catalog) throw new Error('Missing playlist catalog')
         return catalog.track(row)

@@ -852,7 +852,7 @@ test('playlist IDs resolve against the offered catalog across a concurrent libra
     { revision: 7, matchingIds: null, statsRevision: 1, playUpdates: [[42, 30, 701]] }]
   const library = createLibraryGateway(async <T>() => replies.shift() as T)
   const initial = await library.browse('music', {})
-  const other = { ...initial.tracks[0], id: null, uri: 'spotify:track:two' }
+  const other = ['spotify:track:two', 'Song', 'Artist', 'Album', 180, 2, 7, '1999']
   const spotify = createSpotifyGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
     assert.deepEqual(args?.catalog, [7, 0])
     await library.browse('music', {})
@@ -860,7 +860,12 @@ test('playlist IDs resolve against the offered catalog across a concurrent libra
   }, library.playlistCatalog)
   const rows = await spotify.playlistTracks('mix')
   assert.equal(rows[0], initial.tracks[0])
-  assert.equal(rows[1], other)
+  assert.deepEqual(rows[1], {
+    id: null, uri: 'spotify:track:two', name: 'Song', art: 'Artist', alb: 'Album',
+    cat: '', discNo: 2, trackNo: 7, durationSecs: 180, enabled: true, playCount: 0,
+    lastPlayedAt: null, addedAt: null, releaseDate: '1999', kind: null,
+    bitrateKbps: null, overridden: false, isLocal: false, rating: null,
+  })
   assert.equal(rows[2], rows[0])
   assert.equal(library.playlistCatalog()?.track(42).playCount, 30)
 })
