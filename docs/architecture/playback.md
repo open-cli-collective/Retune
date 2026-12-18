@@ -182,8 +182,11 @@ usable while signed out of Last.fm or Spotify.
 - The local-file engine uses `retune-audio` and routes `file://` tracks there
   regardless of the selected Spotify backend. It decodes the source file through
   rodio and works while signed out; Spotify quality and cache settings do not
-  apply. Clean decoder exhaustion emits natural completion; a late demux or
-  decode failure emits `Unavailable` and never completion.
+  apply. The file worker waits for commands when idle or paused and checks
+  playback progress and completion every 100 ms while playing. An empty
+  output stream stays warm for three seconds between tracks. Paused tracks
+  retain the stream and decoder for resume and seek. Clean decoder exhaustion
+  emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be
 audible; transitions pause or stop the counterpart before starting the next.

@@ -218,7 +218,16 @@ fn run(
     let mut stream = None;
     let mut runtime: Option<Active> = None;
     loop {
-        match commands.recv_timeout(Duration::from_millis(100)) {
+        // Keep the output warm between tracks. A paused sink retains its
+        // decoder and stream so a resume or seek can continue immediately.
+        let command = match runtime.as_ref() {
+            Some(active) if !active.sink.is_paused() => {
+                commands.recv_timeout(Duration::from_millis(100))
+            }
+            None if stream.is_some() => commands.recv_timeout(Duration::from_secs(3)),
+            _ => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match command {
             Ok(Command::Load {
                 generation,
                 request_id,
@@ -322,6 +331,10 @@ fn run(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) if runtime.is_none() => {
+                stream = None;
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => {}
         }
 
@@ -390,8 +403,10 @@ fn load(
             .map_err(|error| error.to_string())?;
     }
     if stream.is_none() {
-        *stream =
-            Some(OutputStreamBuilder::open_default_stream().map_err(|error| error.to_string())?);
+        let mut output =
+            OutputStreamBuilder::open_default_stream().map_err(|error| error.to_string())?;
+        output.log_on_drop(false);
+        *stream = Some(output);
     }
     let sink = Sink::connect_new(stream.as_ref().expect("output stream initialized").mixer());
     sink.set_volume(sink_volume(volume));
@@ -439,6 +454,32 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn idle_worker_wakes_for_commands_and_exits_on_disconnect() {
+        let (events, mut updates) = tokio_mpsc::unbounded_channel();
+        let (commands, receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || run(receiver, events, 0));
+        commands
+            .send(Command::Stop(Some(Stopped {
+                generation: 7,
+                request_id: 3,
+                uri: "file:///idle.wav".into(),
+            })))
+            .unwrap();
+        assert!(matches!(
+            recv_until(&mut updates, Duration::from_secs(2), |event| {
+                matches!(event, NeutralEvent::Stopped { .. })
+            }),
+            NeutralEvent::Stopped {
+                generation: 7,
+                request_id: 3,
+                ..
+            }
+        ));
+        drop(commands);
+        worker.join().unwrap();
     }
 
     #[test]
