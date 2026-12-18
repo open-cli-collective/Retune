@@ -701,19 +701,27 @@ function App() {
 
   // Overlap the IPC round trip with mounting the new playlist. Only its first
   // layout effect can consume this request. Refreshes always revalidate.
-  const opening = useRef<{ id: string; request: Promise<PlaylistTrack[]> } | undefined>(undefined)
+  type Opening = { id: string; request: Promise<PlaylistTrack[]>; preview?: (rows: PlaylistTrack[]) => void }
+  const opening = useRef<Opening | undefined>(undefined)
   const openPlaylist = (playlist: PlaylistListView) => {
     if (playlist.itemsAvailable && state.selectedPlaylist !== playlist.id) {
-      const request = spotifyGateway.playlistTracks(playlist.id)
-      void request.catch(() => {}) // Navigation can be superseded before mount.
-      opening.current = { id: playlist.id, request }
+      const pending: Opening = {
+        id: playlist.id,
+        request: spotifyGateway.playlistTracks(playlist.id, playlist.trackCount >= 4096
+          ? rows => pending.preview?.(rows)
+          : undefined),
+      }
+      void pending.request.catch(() => {}) // Navigation can be superseded before mount.
+      opening.current = pending
     }
     dispatch({ type: 'playlist', id: playlist.id })
   }
-  const loadPlaylist = useCallback((id: string) => {
+  const loadPlaylist = useCallback((id: string, preview: (rows: PlaylistTrack[]) => void) => {
     const pending = opening.current
     opening.current = undefined
-    return pending?.id === id ? pending.request : spotifyGateway.playlistTracks(id)
+    if (pending?.id !== id) return spotifyGateway.playlistTracks(id)
+    pending.preview = preview
+    return pending.request
   }, [])
   useLayoutEffect(() => { opening.current = undefined })
 
@@ -1282,7 +1290,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
 
 function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, backLabel, revision, libraryRevision, playing, revealRequest, columnOrder, columnWidths, hiddenColumns, onBack, onPlay, onPreparePlay, onRate, onOpen, onPlaylist, onInfo, onReorder, onColumnWidths, onHiddenColumns, onError }: {
   playlist: PlaylistListView
-  loadPlaylist: (id: string) => Promise<PlaylistTrack[]>
+  loadPlaylist: (id: string, preview: (rows: PlaylistTrack[]) => void) => Promise<PlaylistTrack[]>
   ignoreLeadingThe: boolean
   onTotals: (totals: { playlistId: string; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null }) => void
   backLabel: string
@@ -1346,7 +1354,8 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   const columnDrag = useRef<{ column: ColumnKey; pointerId: number; startX: number; element: HTMLButtonElement } | undefined>(undefined)
   const resize = useRef<{ column: ColumnKey; pointerId: number; startX: number; startWidth: number; scale: number } | undefined>(undefined)
   onErrorRef.current = onError
-  const tracks = currentPlaylistRows(trackState, playlist.id)
+  const previewing = trackState.playlistId === playlist.id && trackState.status === 'loading' && trackState.rows.length > 0 && sortColumn === null
+  const tracks = previewing ? trackState.rows : currentPlaylistRows(trackState, playlist.id)
   useEffect(() => {
     onTotals({ playlistId: playlist.id, counts: playlistRowsReady(trackState, playlist.id) ? {
       tracks: trackState.rows.length, totalSecs: trackState.rows.reduce((total, track) => total + track.durationSecs, 0),
@@ -1367,7 +1376,11 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       return
     }
     let active = true
-    loadPlaylist(playlist.id)
+    loadPlaylist(playlist.id, rows => {
+      if (!active) return
+      flushSync(() => setTrackState(current => current.status === 'loading' && current.playlistId === playlist.id
+        ? { ...current, rows } : current))
+    })
       .then((rows) => {
         if (!active) return
         // Commit the validated rows before WebKit takes its next rendering opportunity.
@@ -1388,18 +1401,20 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const selectAll = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'a' || (event.target as Element | null)?.closest('input, textarea, select')) return
       event.preventDefault()
+      if (previewing) return
       setSelected(new Set(tracks.map((_, index) => index)))
       setSelectionAnchor(tracks.length ? 0 : undefined)
     }
     window.addEventListener('keydown', selectAll)
     return () => window.removeEventListener('keydown', selectAll)
-  }, [tracks])
+  }, [tracks, previewing])
   const rows = useMemo(() => playlistRows(tracks, sortColumn, sortDesc, ignoreLeadingThe), [tracks, sortColumn, sortDesc, ignoreLeadingThe])
   const rovingUpstreamIndex = rows.some((row) => row.upstreamIndex === focusedUpstreamIndex)
     ? focusedUpstreamIndex
     : rows.find((row) => selected.has(row.upstreamIndex))?.upstreamIndex ?? rows[0]?.upstreamIndex
   const queue = useMemo(() => rows.map(({ track, upstreamIndex }) => ({ ...track, id: track.id ?? SYNTHETIC_BASE + upstreamIndex })), [rows])
   const rowHeight = 20
+  const rowCount = previewing ? playlist.trackCount : rows.length
   const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(rows.length, rowHeight, rows.findIndex(row => row.upstreamIndex === rovingUpstreamIndex))
   useLayoutEffect(() => {
     if (pendingRowFocus.current === undefined) return
@@ -1597,13 +1612,13 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           event.stopPropagation()
         }} /></button>)}
       </div>
-      <div className="playlist-track-window" role="list" aria-label="Playlist tracks" style={{ height: rows.length * rowHeight }}>{rowIndices.map(rowIndex => {
+      <div className="playlist-track-window" role="list" aria-label="Playlist tracks" aria-busy={previewing} inert={previewing} style={{ height: rowCount * rowHeight }}>{rowIndices.map(rowIndex => {
         const { track, upstreamIndex } = rows[rowIndex]
         return <div
         key={`${track.uri}-${upstreamIndex}`}
         role="listitem"
         aria-posinset={rowIndex + 1}
-        aria-setsize={rows.length}
+        aria-setsize={rowCount}
         data-upstream-index={upstreamIndex}
         aria-label={`${track.name} by ${track.art}`}
         data-keyboard-row

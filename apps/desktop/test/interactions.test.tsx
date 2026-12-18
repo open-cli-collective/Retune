@@ -1883,6 +1883,36 @@ describe('mounted native interaction boundaries', () => {
     expect(title()).toContain('Second')
   })
 
+  it('keeps playlist previews noninteractive until the complete list arrives', async () => {
+    const full = deferred<Track[]>()
+    let preview!: { onmessage: (rows: Track[]) => void }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'large', name: 'Large', owned: true, itemsAvailable: true, trackCount: 10000 }]
+      if (command === 'playlist_tracks') {
+        preview = args?.preview as typeof preview
+        return { revision: 'large', rows: await full.promise }
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    await act(async () => preview.onmessage([track(1, 'First')]))
+    const list = view.querySelector('.playlist-track-window')!
+    expect(list.hasAttribute('inert')).toBe(true)
+    expect(list.querySelector('.playlist-track-row')?.getAttribute('aria-setsize')).toBe('10000')
+    expect(view.querySelector('.playlist-end-drop')).toBeNull()
+    await act(async () => full.resolve(Array(10000).fill(track(1, 'First'))))
+    expect(list.hasAttribute('inert')).toBe(false)
+    expect(view.querySelector('.playlist-end-drop')).not.toBeNull()
+    await act(async () => preview.onmessage([track(2, 'Late')]))
+    expect(list.querySelector('.playlist-track-row')?.getAttribute('aria-label')).toContain('First')
+  })
+
   it('ignores a late playlist start after a newer double-click', async () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {

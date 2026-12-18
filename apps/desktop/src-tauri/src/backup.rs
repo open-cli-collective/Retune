@@ -753,6 +753,7 @@ mod tests {
                     &library.browse_snapshot(None),
                     "playlist",
                     None,
+                    |_| {},
                 )
                 .unwrap();
                 done.send(()).unwrap();

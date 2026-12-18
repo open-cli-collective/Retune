@@ -26,29 +26,31 @@ function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, rele
   }
 }
 
+type PlaylistWireRow = PlaylistTrack | ExternalTrack | number
 type PlaylistRows = { revision: string; rows: PlaylistTrack[] }
 const maxPlaylists = 8
 const maxRows = 25_000
 
 export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof libraryGateway.playlistCatalog = () => undefined) {
   const recent = new Map<string, PlaylistRows>()
-  async function playlistTracks(id: string) {
+  async function playlistTracks(id: string, onPreview?: (tracks: PlaylistTrack[]) => void) {
     const cached = recent.get(id)
     // Hold the exact offered snapshot across IPC, including any concurrent browse.
     const catalog = getCatalog()
-    const reply = await invoke<{ revision: string; rows: (PlaylistTrack | ExternalTrack | number)[] | null }>(
-      'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }) },
-    )
-    // A validation refers to the rows sent with this request, even if evicted in flight.
-    const entry = reply.rows === null ? cached : {
-      revision: reply.revision,
-      rows: reply.rows.map(row => {
-        if (Array.isArray(row)) return externalTrack(row)
-        if (typeof row !== 'number') return row
-        if (!catalog) throw new Error('Missing playlist catalog')
-        return catalog.track(row)
-      }),
+    const decode = (row: PlaylistWireRow) => {
+      if (Array.isArray(row)) return externalTrack(row)
+      if (typeof row !== 'number') return row
+      if (!catalog) throw new Error('Missing playlist catalog')
+      return catalog.track(row)
     }
+    const preview = onPreview && !cached
+      ? createProgressChannel<PlaylistWireRow[]>(rows => onPreview(rows.map(decode)))
+      : undefined
+    const reply = await invoke<{ revision: string; rows: PlaylistWireRow[] | null }>(
+      'playlist_tracks', { id, ...(cached && { known: cached.revision }), ...(catalog && { catalog: catalog.version }), ...(preview && { preview }) },
+    )
+    // Only complete replies can enter the cache.
+    const entry = reply.rows === null ? cached : { revision: reply.revision, rows: reply.rows.map(decode) }
     if (!entry || entry.revision !== reply.revision) throw new Error('Invalid playlist revision')
     if (recent.get(id) === cached) {
       recent.delete(id)

@@ -408,6 +408,13 @@ Other library rows retain their full playlist projection. Tracks outside the
 library use an eight-field Spotify tuple. The gateway restores the default
 library fields for those tracks, including a null ID and no rating.
 
+For large sidebar opens (4,096 tracks or more), the gateway can request
+a 64-row preview. Rust emits it during the same authorized projection,
+then returns the complete list even if preview delivery fails. The preview
+reserves the playlist height and remains inert while loading. Sorting,
+playback, mutations, totals and the recent playlist cache require complete
+rows. Late previews cannot replace a completed or superseded request.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation
