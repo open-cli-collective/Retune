@@ -734,6 +734,8 @@ describe('mounted native interaction boundaries', () => {
 
   it('hints on primary transport presses and seeks with native range semantics', async () => {
     const onPrepareStep = vi.fn()
+    const onNext = vi.fn()
+    const onPrev = vi.fn()
     const onSeek = vi.fn()
     const view = await render(<TransportBar
       playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: null, shuffle: false, queue: [{ id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, enabled: true }] }}
@@ -745,8 +747,8 @@ describe('mounted native interaction boundaries', () => {
       onQuery={() => {}}
       onScope={() => {}}
       onPlay={() => {}}
-      onPrev={() => {}}
-      onNext={() => {}}
+      onPrev={onPrev}
+      onNext={onNext}
       onVolume={() => {}}
       onSeek={onSeek}
       onPrepareStep={onPrepareStep}
@@ -760,6 +762,14 @@ describe('mounted native interaction boundaries', () => {
     expect(onPrepareStep).not.toHaveBeenCalled()
     for (const button of [next, prev]) button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     expect(onPrepareStep.mock.calls).toEqual([[1, 1], [1, -1]])
+    expect(onNext).not.toHaveBeenCalled()
+    expect(onPrev).not.toHaveBeenCalled()
+    next.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(onNext).toHaveBeenCalledTimes(1)
+    expect(onPrev).not.toHaveBeenCalled()
+    prev.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(onNext).toHaveBeenCalledTimes(1)
+    expect(onPrev).toHaveBeenCalledTimes(1)
     const range = view.querySelector<HTMLInputElement>('input[aria-label="Playback position"]')!
     expect(range.type).toBe('range')
     expect(range.disabled).toBe(false)
@@ -1836,12 +1846,12 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock).toHaveBeenCalledWith('preload_playlist_track', { id: 'weekly', index: 0, uri: tracks[0].uri })
     expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
     await act(async () => song.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
-    const plays = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks').length
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(1)
     await act(async () => [...view.querySelectorAll('button')].find(b => b.textContent === 'Refresh shadow')!.click())
     await emitNativeEvent('playlists-changed', null)
     expect(view.textContent).toContain('Cached tracks kept')
     expect(view.textContent).toContain('Weekly song')
-    expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(plays)
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(1)
     expect(invokeMock.mock.calls.some(([command]) => ['playlist_add', 'playlist_remove', 'playlist_reorder'].includes(command))).toBe(false)
   })
 
