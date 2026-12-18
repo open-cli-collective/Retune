@@ -208,7 +208,7 @@ pub(super) async fn playlist_tracks(
             });
         Some(
             tauri::async_runtime::spawn_blocking(move || {
-                playlist_track_views(&cache, &view.library, &id, source)
+                playlist_track_views(&cache, &view, &id, source)
             })
             .await
             .map_err(|error| error.to_string())??,
@@ -273,7 +273,7 @@ fn playlist_hint_target<'a>(
 
 pub(super) fn playlist_track_views(
     playlists: &playlists::PlaylistCache,
-    library: &Library,
+    view: &crate::library_state::BrowseSnapshot,
     id: &str,
     source: Option<SourceId>,
 ) -> Result<Vec<PlaylistRow>, String> {
@@ -286,17 +286,12 @@ pub(super) fn playlist_track_views(
     for track in &playlist.spotify_tracks {
         cached_by_uri.entry(track.uri.as_str()).or_insert(track);
     }
-    let library_by_uri = library
-        .tracks()
-        .iter()
-        .map(|track| (track.uri.as_str(), track))
-        .collect::<HashMap<_, _>>();
     Ok(playlist
         .tracks
         .iter()
         .map(|uri| {
             let cached = cached_by_uri.get(uri.as_str()).copied();
-            if let Some(track) = library_by_uri.get(uri.as_str()).copied() {
+            if let Some(track) = view.track_at_uri(uri) {
                 let supplemental = cached.is_some_and(|extra| {
                     (track.disc_no.is_none() && extra.disc_no.is_some())
                         || (track.track_no.is_none() && extra.track_no.is_some())
@@ -334,7 +329,7 @@ pub(super) fn playlist_track_views(
                         .as_ref()
                         .is_some_and(|original| original != &track.cat),
                     is_local: false,
-                    rating: library.effective_rating(track).map(rating_view),
+                    rating: view.library.effective_rating(track).map(rating_view),
                 }))
             } else {
                 PlaylistRow::External(Box::new(ExternalTrack(
@@ -464,8 +459,9 @@ mod tests {
             }],
         };
 
+        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
         let tracks =
-            playlist_track_views(&playlists, &library, "playlist", Some(SourceId::Music)).unwrap();
+            playlist_track_views(&playlists, &view, "playlist", Some(SourceId::Music)).unwrap();
 
         let PlaylistRow::Full(track) = &tracks[0] else {
             panic!("missing Spotify fields")
@@ -474,7 +470,9 @@ mod tests {
         assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
         assert_eq!(track.release_date.as_deref(), Some("1999"));
 
-        let outside = playlist_track_views(&playlists, &Library::new(), "playlist", None).unwrap();
+        let empty =
+            crate::library_state::PublishedLibrary::new(Library::new()).browse_snapshot(None);
+        let outside = playlist_track_views(&playlists, &empty, "playlist", None).unwrap();
         assert_eq!(
             serde_json::to_value(outside).unwrap(),
             serde_json::json!([[
@@ -491,7 +489,7 @@ mod tests {
 
         playlists.playlists[0].spotify_tracks.clear();
         for source in [None, Some(SourceId::Podcasts), Some(SourceId::Music)] {
-            let rows = playlist_track_views(&playlists, &library, "playlist", source).unwrap();
+            let rows = playlist_track_views(&playlists, &view, "playlist", source).unwrap();
             if source == Some(SourceId::Music) {
                 assert_eq!(
                     serde_json::to_value(rows).unwrap(),

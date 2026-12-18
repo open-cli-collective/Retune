@@ -481,6 +481,12 @@ then uses a Spotify track from that group with the tracklist's destination
 resolver. It does not depend on the selected track or change the facet selection.
 Headers, All rows, and genre values offer only column visibility controls.
 
+Playlist projections lazily build a URI lookup on the first nonempty read.
+Each hash bucket links catalog positions. The index stores two machine words
+per track and verifies the full URI against the reading snapshot, so collisions
+cannot select another recording. Overlay and history writes share the index.
+Replacing the catalog creates an empty index slot for the new generation.
+
 ## Track sorting
 
 An explicit column sort uses that column as its primary key, followed by disc,

@@ -750,7 +750,7 @@ mod tests {
                 barrier.wait();
                 let views = crate::playlist_commands::playlist_track_views(
                     &playlists.read_snapshot().unwrap(),
-                    &library.read_snapshot(),
+                    &library.browse_snapshot(None),
                     "playlist",
                     None,
                 )

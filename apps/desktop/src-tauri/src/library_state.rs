@@ -1,9 +1,12 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
+    hash::{BuildHasher, RandomState},
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock},
 };
 
-use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
+use retune_core::model::{
+    AlbumKey, Library, Rating, TrackId, TrackRecord, TrackState, UnknownTrack,
+};
 
 use crate::{
     restore_latch::RestoreMutationState,
@@ -29,7 +32,51 @@ impl RowChange {
     }
 }
 
+// Store only row positions. URI strings stay in the catalog and comparisons
+// always use the caller's snapshot, including its current playback overlay.
+struct UriIndex {
+    hash: RandomState,
+    heads: Vec<usize>,
+    next: Vec<usize>,
+}
+
+impl UriIndex {
+    fn build(library: &Library) -> Self {
+        let tracks = library.tracks();
+        let end = tracks.len();
+        let mut index = Self {
+            hash: RandomState::new(),
+            heads: vec![end; end.max(1)],
+            next: Vec::with_capacity(end),
+        };
+        for (position, track) in tracks.iter().enumerate() {
+            let bucket = index.bucket(&track.uri);
+            index.next.push(index.heads[bucket]);
+            index.heads[bucket] = position;
+        }
+        index
+    }
+
+    fn bucket(&self, uri: &str) -> usize {
+        self.hash.hash_one(uri) as usize % self.heads.len()
+    }
+
+    fn find<'a>(&self, library: &'a Library, uri: &str) -> Option<&'a TrackRecord> {
+        let mut position = self.heads[self.bucket(uri)];
+        while let Some(track) = library.tracks().get(position) {
+            if track.uri == uri {
+                return Some(track);
+            }
+            position = self.next[position];
+        }
+        None
+    }
+}
+
+type UriPositions = Arc<OnceLock<UriIndex>>;
+
 pub(crate) struct PublishedLibrary {
+    positions: UriPositions,
     pub(crate) snapshot: Arc<Library>,
     metadata: u64,
     stats: u64,
@@ -37,6 +84,7 @@ pub(crate) struct PublishedLibrary {
 }
 
 pub(crate) struct BrowseSnapshot {
+    positions: UriPositions,
     pub(crate) library: Arc<Library>,
     pub(crate) metadata: u64,
     pub(crate) stats: u64,
@@ -44,9 +92,18 @@ pub(crate) struct BrowseSnapshot {
     pub(crate) changed: Option<Vec<RowChange>>,
 }
 
+impl BrowseSnapshot {
+    pub(crate) fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
+        self.positions
+            .get_or_init(|| UriIndex::build(&self.library))
+            .find(&self.library, uri)
+    }
+}
+
 impl PublishedLibrary {
     pub(crate) fn new(library: Library) -> Self {
         Self {
+            positions: Default::default(),
             snapshot: Arc::new(library),
             metadata: 0,
             stats: 0,
@@ -56,6 +113,7 @@ impl PublishedLibrary {
 
     fn replace(&mut self, library: Library) {
         self.snapshot = Arc::new(library);
+        self.positions = Default::default();
         self.metadata += 1;
         self.stats = 0;
         self.changes.clear();
@@ -81,13 +139,14 @@ impl PublishedLibrary {
         }
     }
 
-    fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
+    pub(crate) fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
         let changed = known_stats.and_then(|known| {
             let gap = usize::try_from(self.stats.checked_sub(known)?).ok()?;
             let start = self.changes.len().checked_sub(gap)?;
             Some(self.changes.range(start..).cloned().collect())
         });
         BrowseSnapshot {
+            positions: Arc::clone(&self.positions),
             library: Arc::clone(&self.snapshot),
             metadata: self.metadata,
             stats: self.stats,
@@ -725,6 +784,40 @@ mod tests {
         owner.set_track_enabled(id, false).unwrap();
         assert!(owner.set_track_enabled(TrackId(u64::MAX), true).is_err());
         assert_eq!(owner.browse_snapshot(Some(0)).stats, 4);
+    }
+
+    #[test]
+    fn uri_lookup_checks_the_full_key_through_collisions() {
+        let library = crate::fixture::library();
+        let end = library.tracks().len();
+        // Force every position into one chain, including the last partial page.
+        let index = UriIndex {
+            hash: RandomState::new(),
+            heads: vec![0],
+            next: (1..=end).collect(),
+        };
+        for track in library.tracks() {
+            assert_eq!(index.find(&library, &track.uri), Some(track));
+        }
+        assert!(index.find(&library, "missing").is_none());
+    }
+
+    #[test]
+    fn uri_positions_follow_the_catalog_but_read_the_current_overlay() {
+        let mut library = crate::fixture::library();
+        let id = library.tracks()[0].id;
+        let uri = library.tracks()[0].uri.clone();
+        let mut current = PublishedLibrary::new(library.clone());
+        let before = current.browse_snapshot(None);
+        assert!(before.track_at_uri(&uri).unwrap().enabled);
+        library.set_track_enabled(id, false).unwrap();
+        current.publish_change(library, RowChange::Overlay(Arc::from([0])));
+        let after = current.browse_snapshot(None);
+        assert!(Arc::ptr_eq(&before.positions, &after.positions));
+        assert!(!after.track_at_uri(&uri).unwrap().enabled);
+        current.replace(Library::new());
+        assert!(current.browse_snapshot(None).track_at_uri(&uri).is_none());
+        assert!(before.track_at_uri(&uri).unwrap().enabled);
     }
 
     #[test]
