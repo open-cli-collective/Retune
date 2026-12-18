@@ -58,7 +58,7 @@ index. The view owns locale-specific ordering. The pure `retune-core`
 playlist module checks for a complete permutation before resolving any
 occurrences. The shell checks playlist authority and shadow ownership
 again. A stale generation or catalog fails before queue replacement.
-Explicit retries retain their ordered resources.
+Playlist retries retain their handle and display order.
 
 The Rust resolver walks the immutable playlist in display order, using the
 current library overlay and URI position index. When every occurrence maps
@@ -69,8 +69,9 @@ same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
 and playlist starts share cached metadata lookup, hydration and enabled
 filtering. The core applies the same start policy to every queue. A direct
 start keeps the clicked occurrence even if disabled. A collection start
-skips all disabled tracks. React builds metadata for authorization retries
-only when starting playback, without preparing a second queue during render.
+skips all disabled tracks. For a native playlist React retains only the selected row
+and queue handle for authorization. It creates a full resource list only
+for the explicit fallback.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
@@ -193,7 +194,9 @@ authorization; Cancel leaves playback stopped. File URIs continue through the
 local-file engine without Spotify playback authorization.
 Authorization prompts carry both the target track ID and URI. React correlates
 the URI with its latest play-intent queue before offering authorization; the ID
-then identifies the matching row to retry. This avoids positional synthetic IDs
+then identifies the matching row to retry. For a native playlist, a
+different authorization target after shuffle or advancement triggers a
+revision-checked lookup. Newer requests invalidate that lookup. This avoids positional synthetic IDs
 from correlating a stale album or search request with a newer one.
 
 ## Built-in Spotify data path

@@ -1950,6 +1950,38 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
+  it.each([false, true])('retries the correct sorted playlist occurrence after authorization (advanced: %s)', async advanced => {
+    const queue = { id: 'list', generation: 3, metadata: 5 }
+    const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
+    let authorized = false
+    let channel: { onmessage: (event: MainEvent) => void }
+    const target = rows[advanced ? 1 : 2]
+    const prompt = { reason: 'missing' as const, message: 'Authorize playback', targetTrackId: target.id, targetTrackUri: target.uri }
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: authorized }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
+      if (command === 'playlist_tracks') return { revision: 'r', rows, queue }
+      if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
+    await act(async () => view.querySelector('[data-upstream-index="2"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    if (advanced) await act(async () => channel.onmessage({ type: 'playbackAuthorizationRequired', payload: prompt }))
+    await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
+    authorized = true
+    await emitNativeEvent('connection-changed', null)
+    const calls = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')
+    expect(calls).toHaveLength(2)
+    expect(calls[1][1]).toEqual({ playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: advanced ? 0 : 2 })
+  })
+
   it('ignores a late playlist start after a newer double-click', async () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {
