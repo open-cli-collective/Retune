@@ -16,6 +16,9 @@ the pinned snapshot and returns typed facets, rows or query matches together
 with any playback and overlay deltas. Full rows borrow selected records.
 Native readers can fetch individual rows with complete labels. Serialization
 formats one row at a time and suppresses adjacent duplicate labels.
+For a current source revision, the navigation index only materializes facet
+labels affected by broader selections. A direct album selection needs no
+replacement columns.
 
 ## Records and identity
 

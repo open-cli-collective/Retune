@@ -422,18 +422,24 @@ pub fn browse_view<'a>(
             .get_or_init(|| BrowseIndex::build(library, source, 32 * 1024 * 1024))
             .as_ref()
     });
+    let reuse = known_revision == Some(revision);
     let (facet_view, selected_tracks) = if let Some(index) = index {
         // Never build or wait for a library-wide text index just to search
         // a small selection. A warm index uses the same storage positions.
         let search = indexes
             .and_then(|slots| slots.search.get())
             .and_then(Option::as_ref);
-        let (facets, positions) = index.project(&selection, |i| {
+        let matches = |i: usize| {
             query.is_empty()
                 || search
                     .and_then(|text| text.matches(i, &query))
                     .unwrap_or_else(|| matches_query(&library.tracks()[i], &query))
-        });
+        };
+        let (facets, positions) = if reuse {
+            index.project_delta(&selection, matches)
+        } else {
+            index.project(&selection, matches)
+        };
         (
             facets,
             positions
@@ -453,7 +459,6 @@ pub fn browse_view<'a>(
         album_rating_view(library, &selection, &selected_tracks);
     // The complete source already holds global counts and unchanged columns.
     // Overlay deltas carry updated edit counts even for hidden tracks.
-    let reuse = known_revision == Some(revision);
     let counts = counts(&selected_tracks, (!reuse).then(|| library_totals(library)));
     let tracks = if reuse {
         BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
