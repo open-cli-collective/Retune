@@ -284,7 +284,18 @@ function App() {
   useEffect(() => {
     if (!displayRule || !view || !tracklistVisible) return
     const mutable = sortColumn === 'rating' || sortColumn === 'plays' || sortColumn === 'lastPlayed'
-    void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+    // Give WebKit a rendering opportunity before serializing the entire order.
+    // Immediate playback can already use the projection's explicit positions.
+    let timer: number | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+      }, 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
   }, [displayRule, projection, sortColumn, tracklistVisible, view])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)

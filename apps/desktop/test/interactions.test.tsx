@@ -29,6 +29,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: vi.fn(async () => () => {}), setTitle: vi.fn(async () => {}), close: closeWindowMock }) }))
 
 import App, { StatusBar, TransportBar } from '../src/App.tsx'
+import { libraryGateway } from '../src/libraryGateway.ts'
 import { defaultSettings } from '../src/appState.ts'
 import { LastFmSync } from '../src/LastFmSync.tsx'
 import LastFmImporter, { ImportQueueFilter } from '../src/LastFmImporter.tsx'
@@ -1490,6 +1491,42 @@ describe('mounted native interaction boundaries', () => {
     }
     await act(async () => root?.render(<TrackList {...props} columnOrder={[...props.columnOrder]} tracks={[tracks[0]]} />))
     expect(view.querySelector<HTMLElement>('[data-track-id="1"]')?.tabIndex).toBe(0)
+  })
+
+  it('renders header changes immediately and publishes only the latest order after a frame', async () => {
+    const tracks = [track(1, 'Beta'), track(2, 'Alpha')]
+    invokeMock.mockImplementation(async command => {
+      if (command === 'browse') return {
+        facets: { cats: [], arts: [], albs: [] }, tracks,
+        counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<App />)
+    const header = view.querySelector<HTMLButtonElement>('.track-header [data-column="name"]')!
+    const first = () => view.querySelector<HTMLElement>('.track-list [data-track-id]')?.dataset.trackId
+    const publish = vi.spyOn(libraryGateway, 'publishDisplay').mockResolvedValue(undefined)
+    vi.useFakeTimers()
+    try {
+      await act(async () => header.click())
+      expect(first()).toBe('2')
+      vi.advanceTimersToNextFrame()
+      expect(publish).not.toHaveBeenCalled()
+      await act(async () => header.click())
+      expect(first()).toBe('1')
+      expect(publish).not.toHaveBeenCalled()
+      await act(async () => { vi.advanceTimersByTime(32) })
+      expect(publish).toHaveBeenCalledTimes(1)
+      expect(publish.mock.calls[0][1].map(row => row.id)).toEqual([1, 2])
+    } finally {
+      publish.mockRestore()
+    }
   })
 
   it.each(['playlist', 'shadow', 'library', 'cat', 'art', 'alb'].flatMap(scope => [0.8, 1].map(zoom => ({ scope, zoom }))))('jumps to an offscreen title in $scope at zoom $zoom', async ({ scope, zoom }) => {

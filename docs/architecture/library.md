@@ -564,7 +564,9 @@ the locale collator considers them equivalent. Remaining ties use the normal
 comparator. The temporary keys are discarded after the rebuild.
 
 The host resolves locale-aware ties on the first sort. For a whole indexed
-source it publishes the resulting permutation after rendering. The portable
+source it schedules publication in a task after the next animation frame.
+Changing the view or rule cancels the pending task. Playback can use explicit
+positions immediately, before the Rust handle is available. The portable
 `BrowseSession` validates and pins one immutable order of 32-bit source rows.
 Changing the catalog or source drops it. Ratings, plays and last-played orders
 also require the same update cursor. A text search can project this order
