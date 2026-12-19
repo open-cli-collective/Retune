@@ -980,7 +980,7 @@ impl Service {
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
             let saved = tauri::async_runtime::spawn_blocking(move || {
-                transaction.commit(&files)?;
+                files.commit(&transaction)?;
                 Ok::<_, String>((
                     transaction.session.expect("transaction session"),
                     transaction.mappings,
@@ -1544,7 +1544,7 @@ impl Service {
                 let transaction = ReviewTransaction::new(session, mappings);
                 let result = tauri::async_runtime::spawn_blocking({
                     let files = files.clone();
-                    move || transaction.commit(&files)
+                    move || files.commit(&transaction)
                 })
                 .await;
                 match result {
@@ -1841,7 +1841,7 @@ impl Service {
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
             let saved = tauri::async_runtime::spawn_blocking(move || {
-                transaction.commit(&files)?;
+                files.commit(&transaction)?;
                 Ok::<_, String>(transaction)
             })
             .await;

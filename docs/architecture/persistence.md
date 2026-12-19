@@ -336,6 +336,10 @@ uses the same redo record for the session, incremental state, and mappings.
 `retune-app::lastfm::ReviewTransaction` orders all three write paths and
 recovery. The desktop supplies `ReviewFiles` for durable replacement. An
 omitted session or incremental state leaves its file and live owner untouched.
+Before writing a review journal, the desktop validates each component and
+encodes its JSON once. The journal streams those bytes into the atomic
+temporary file, checks its size before replacement, and reuses the same
+bytes for component writes. Mapping and sync writes enforce their read limits.
 ID migration checks the parked session owner before loading the historical
 rows. Only a matching session participates in the journal.
 Startup and the next serialized mutation roll any surviving record forward
