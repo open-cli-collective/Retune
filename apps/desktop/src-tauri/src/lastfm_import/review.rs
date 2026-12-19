@@ -1604,7 +1604,7 @@ mod tests {
         assert!(!is_actionable(&archived, "pending"));
         assert_eq!(mappings, persisted);
         let rows = archived.rows.iter().collect::<Vec<_>>();
-        let item = queue_item(&archived, &archived.batches[0], &rows, &[]).unwrap();
+        let item = queue_item(&archived, &archived.batches[0], &rows, None).unwrap();
         assert!(item.archived);
         assert!(!item.remaining);
         assert_eq!(item.imported_play_count, 1);
@@ -1617,7 +1617,7 @@ mod tests {
         );
         let rows = completed.rows.iter().collect::<Vec<_>>();
         assert!(
-            !queue_item(&completed, &completed.batches[0], &rows, &[])
+            !queue_item(&completed, &completed.batches[0], &rows, None)
                 .unwrap()
                 .archived
         );

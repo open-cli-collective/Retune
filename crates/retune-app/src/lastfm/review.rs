@@ -360,7 +360,13 @@ pub fn legacy_batch_is_protected(
         || session.collection_album_matches.contains_key(&batch.page)
         || apply_queue.iter().any(|job| {
             job.plan.session_id == session.cache_id
-                && job.plan.batch_id == batch.page
+                && (job.plan.batch_id == batch.page
+                    || job
+                        .plan
+                        .committed_ids
+                        .iter()
+                        .chain(&job.plan.batch_source_ids)
+                        .any(|id| batch.source_ids.contains(id)))
                 && matches!(
                     job.status,
                     ApplyJobStatus::Queued | ApplyJobStatus::Running | ApplyJobStatus::Failed

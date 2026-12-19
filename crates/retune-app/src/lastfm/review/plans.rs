@@ -3,9 +3,11 @@ fn apply_plan_to_effective_session(session: &mut LastFmImportSessionV2, plan: &A
     if plan.session_id != session.cache_id {
         return;
     }
-    session
-        .page_options
-        .insert(batch_options_key(plan.batch_id), plan.options.clone());
+    if let Some(batch) = decision_batch(session, plan) {
+        session
+            .page_options
+            .insert(batch_options_key(batch.page), plan.options.clone());
+    }
     let default_count_mode = session.default_count_mode;
     for id in &plan.committed_ids {
         session.decisions.insert(
@@ -457,7 +459,7 @@ pub fn decision_batch(
     session: &LastFmImportSessionV2,
     plan: &ApplyPlan,
 ) -> Option<super::ImportBatch> {
-    if plan.committed_ids.is_empty() {
+    if plan.session_id != session.cache_id || plan.committed_ids.is_empty() {
         return None;
     }
     let batches = super::review_batches_for_read(session);
@@ -597,20 +599,19 @@ pub fn prepare_apply(
     archive_remainder: bool,
     options: PageOptions,
 ) -> Result<ApplyPlan, String> {
-    let job_id = format!("{}:{batch_id}", session.cache_id);
-
     let spotify_account_id = session
         .spotify_account_id
         .clone()
         .ok_or_else(|| "Choose a supported Spotify match before accepting.".to_string())?;
-    let plan = if let Some(failed) = jobs
-        .iter()
-        .find(|job| job.id == job_id && job.status == ApplyJobStatus::Failed)
-    {
+    let plan = if let Some(failed) = jobs.iter().find(|job| {
+        job.status == ApplyJobStatus::Failed
+            && job.plan.session_id == session.cache_id
+            && decision_batch(session, &job.plan).is_some_and(|batch| batch.page == batch_id)
+    }) {
         if !retry_plan_matches_request(
             &failed.plan,
             &spotify_account_id,
-            batch_id,
+            failed.plan.batch_id,
             artist,
             album,
             selected_ids,

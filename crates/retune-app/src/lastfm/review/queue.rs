@@ -9,7 +9,7 @@ pub fn hidden_apply_batches(
             job.plan.session_id == session.cache_id
                 && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
         })
-        .map(|job| job.plan.batch_id)
+        .filter_map(|job| decision_batch(session, &job.plan).map(|batch| batch.page))
         .collect()
 }
 
@@ -51,12 +51,19 @@ pub fn queue_page_view(
         .filter(|row| requested_ids.contains(row.stable_id.as_str()))
         .map(|row| (row.stable_id.as_str(), row))
         .collect::<HashMap<_, _>>();
+    let failed = jobs
+        .iter()
+        .filter(|job| {
+            job.status == ApplyJobStatus::Failed && job.plan.session_id == session.cache_id
+        })
+        .filter_map(|job| decision_batch(session, &job.plan).map(|batch| (batch.page, job)))
+        .collect::<HashMap<_, _>>();
     let items = visible()
         .skip(cursor)
         .take(end - cursor)
         .filter_map(|batch| {
             let rows = batch_rows(batch, &rows_by_id);
-            queue_item(session, batch, &rows, jobs)
+            queue_item(session, batch, &rows, failed.get(&batch.page).copied())
         })
         .collect();
     Ok(ImportQueuePage {
@@ -71,7 +78,7 @@ pub fn queue_item(
     session: &LastFmImportSessionV2,
     batch: &ImportBatch,
     rows: &[&SourceRow],
-    apply_queue: &[ReviewApplyJob],
+    failed: Option<&ReviewApplyJob>,
 ) -> Option<ImportQueueItem> {
     rows.first()?;
     let projection = batch_projection(batch, rows);
@@ -148,11 +155,6 @@ pub fn queue_item(
             }
         }
     }
-    let failed = apply_queue.iter().find(|job| {
-        job.plan.session_id == session.cache_id
-            && job.plan.batch_id == batch.page
-            && job.status == ApplyJobStatus::Failed
-    });
     Some(ImportQueueItem {
         page: batch.page,
         name: resolved_batch_name(batch, &projection),

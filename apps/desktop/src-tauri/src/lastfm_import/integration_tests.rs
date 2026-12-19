@@ -718,7 +718,7 @@ fn converted_collection_activation_drops_release_candidates_and_album_targets() 
     let batch = session.batches[0].clone();
     let rows_by_id = source_row_map(&session);
     let queue_rows = batch_rows(&batch, &rows_by_id);
-    let queue = queue_item(&session, &batch, &queue_rows, &[]).unwrap();
+    let queue = queue_item(&session, &batch, &queue_rows, None).unwrap();
     assert_eq!(queue.album_entities, 0);
     assert_eq!(queue.track_entities, 0);
 }
@@ -12297,4 +12297,59 @@ fn stale_retry_cannot_recreate_a_finished_job() {
     jobs.remove(&id).unwrap();
     assert!(jobs.retry(&plan).is_err());
     assert!(jobs.apply_queue.is_empty());
+}
+
+#[tokio::test]
+async fn queue_failure_and_retry_follow_the_rows_when_identical_batches_swap_pages() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    session.batches[0].page = 2;
+    session.batches[1].page = 1;
+    service.save(session.clone()).await.unwrap();
+    service
+        .enqueue_apply_plan(plan.clone(), None)
+        .await
+        .unwrap();
+    let visible = service.queue_page(0, 10).await.unwrap();
+    assert_eq!(visible.total, 1);
+    assert_eq!(visible.items[0].page, 1);
+    let id = format!("{}:1", session.cache_id);
+    service.claim_apply_job(&id).await.unwrap();
+    service
+        .mark_apply_stage(&id, ApplyJobStage::Decision)
+        .await
+        .unwrap();
+    service.fail_apply_job(&id, "retry".into()).await.unwrap();
+    let queue = service.queue_page(0, 10).await.unwrap();
+    let failures = queue
+        .items
+        .iter()
+        .filter(|item| item.status == Some(QueueStatus::Failed))
+        .map(|item| item.page)
+        .collect::<Vec<_>>();
+    assert_eq!(failures, vec![2]);
+    assert!(service
+        .retry_failed_apply(
+            &session.cache_id,
+            1,
+            &session.lastfm_username,
+            "spotify-user"
+        )
+        .await
+        .is_err());
+    service
+        .retry_failed_apply(
+            &session.cache_id,
+            2,
+            &session.lastfm_username,
+            "spotify-user",
+        )
+        .await
+        .unwrap();
+    let retried = service.next_apply_job().await.unwrap();
+    assert_eq!(retried.stage, ApplyJobStage::Decision);
+    assert_eq!(retried.plan, plan);
 }

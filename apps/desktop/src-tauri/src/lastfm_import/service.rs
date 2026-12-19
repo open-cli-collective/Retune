@@ -2887,22 +2887,20 @@ impl Service {
         spotify_account_id: &str,
         batch_ids: &[u32],
     ) -> Result<(u32, String, String), String> {
-        let blocked = self
-            .sync_snapshot()
-            .await
-            .apply_queue
-            .into_iter()
-            .filter(|job| {
-                batch_ids.contains(&job.plan.batch_id)
-                    && matches!(
-                        job.status,
-                        ApplyJobStatus::Queued | ApplyJobStatus::Running | ApplyJobStatus::Failed
-                    )
+        let (_, _lease) = self
+            .with_review_jobs(|session, jobs| {
+                if jobs.iter().any(|job| {
+                    job.plan.session_id == session.cache_id
+                        && decision_batch(session, &job.plan).map_or_else(
+                            || batch_ids.contains(&job.plan.batch_id),
+                            |batch| batch_ids.contains(&batch.page),
+                        )
+                }) {
+                    return Err("A selected Last.fm batch has pending or failed apply work.".into());
+                }
+                Ok(())
             })
-            .count();
-        if blocked > 0 {
-            return Err("A selected Last.fm batch has pending or failed apply work.".into());
-        }
+            .await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
