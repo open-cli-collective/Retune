@@ -201,20 +201,23 @@ export const compareTracks = (left: SortableTrack, right: SortableTrack, column:
     || (column !== 'genre' ? compareMusicText(left.cat, right.cat, false) : 0))
 }
 
-function titleOrder(rows: readonly SortableTrack[], desc: boolean, ignoreLeadingThe: boolean) {
-  if (rows.length < 1024) return
-  // Let the built-in adaptive sort handle already ordered or reversed input.
-  const step = Math.floor(rows.length / 32)
+// Avoid allocating extra keys for inputs the adaptive sort can already
+// process in a single run. Sampling only affects the choice of algorithm.
+function hasInversions(rows: readonly SortableTrack[], column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
   let up = false
   let down = false
-  for (let i = step; i < rows.length; i += step) {
-    const comparison = compareMusicText(rows[i - step].name, rows[i].name, ignoreLeadingThe)
+  for (let sample = 1; sample <= 32; sample++) {
+    const i = Math.floor(sample * (rows.length - 1) / 32)
+    const comparison = compareTracks(rows[i - 1], rows[i], column, desc, ignoreLeadingThe)
     if (comparison > 0) down = true
     if (comparison < 0) up = true
-    if (up && down) break
+    if (up && down) return true
   }
-  if (!up || !down) return
+  return false
+}
 
+function titleOrder(rows: readonly SortableTrack[], desc: boolean, ignoreLeadingThe: boolean) {
+  if (rows.length < 1024 || !hasInversions(rows, 'name', desc, ignoreLeadingThe)) return
   const titles = rows.map(row => ignoreLeadingThe ? withoutArticle(row.name) : row.name)
   const order = prefixOrder(titles, desc)
   const direction = desc ? -1 : 1
@@ -224,10 +227,61 @@ function titleOrder(rows: readonly SortableTrack[], desc: boolean, ignoreLeading
     || compareTracks(rows[a], rows[b], 'name', desc, ignoreLeadingThe) || a - b)
 }
 
+// Many numeric keys tie. Collate repeated artists once, and keep the
+// resulting ranks and numeric keys local to this rebuild.
+function numericOrder(rows: readonly SortableTrack[], column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+  if (rows.length < 4096) return
+  if (column !== 'plays' && column !== 'rating' && column !== 'time' && column !== 'bitrate'
+    && column !== 'disc' && column !== 'track') return
+  if (!hasInversions(rows, column, desc, ignoreLeadingThe)) return
+
+  const labels: string[] = []
+  const index = new Map<string, number>()
+  const artists = new Uint32Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const name = rows[i].art
+    let id = index.get(name)
+    if (id === undefined) {
+      // A separate label sort costs too much for near-unique artists.
+      if (labels.length >= rows.length / 8 || (i === 512 && labels.length === i)) return
+      id = labels.length
+      labels.push(name)
+      index.set(name, id)
+    }
+    artists[i] = id
+  }
+  if (labels.length < 2) return
+  const compare = (a: number, b: number) => compareMusicText(labels[a], labels[b], ignoreLeadingThe)
+  const sorted = labels.map((_, i) => i).sort(compare)
+  const ranks = new Uint32Array(labels.length)
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1]
+    const b = sorted[i]
+    ranks[b] = ranks[a] + Number(compare(a, b) !== 0)
+  }
+
+  const direction = desc ? -1 : 1
+  const primary = new Float64Array(rows.length)
+  const discs = new Float64Array(rows.length)
+  const tracks = new Float64Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    const value = column === 'track' || column === 'disc' ? 0 : sortValue(row, column)
+    primary[i] = value === null ? Number.MAX_VALUE : Number(value) * direction
+    discs[i] = (row.discNo ?? 1) * direction
+    tracks[i] = row.trackNo === null ? Number.MAX_VALUE : row.trackNo * direction
+  }
+  return rows.map((_, i) => i).sort((a, b) => primary[a] - primary[b]
+    || discs[a] - discs[b] || tracks[a] - tracks[b]
+    || direction * (ranks[artists[a]] - ranks[artists[b]])
+    || compareTracks(rows[a], rows[b], column, desc, ignoreLeadingThe))
+}
+
 export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
   return createOrderedView<Track>(
     (a, b) => compareTracks(a, b, column, desc, ignoreLeadingThe),
-    column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe) : undefined,
+    column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe)
+      : rows => numericOrder(rows, column, desc, ignoreLeadingThe),
   )
 }
 

@@ -558,6 +558,11 @@ sort always uses the locale collator and source positions break exact ties.
 Short and already ordered inputs skip the prefix pass. Single edits still use
 the same comparator for binary insertion.
 
+For large numeric library sorts with repeated artists, temporary numeric keys
+include disc and track precedence. Distinct artist labels share a rank when
+the locale collator considers them equivalent. Remaining ties use the normal
+comparator. The temporary keys are discarded after the rebuild.
+
 The host resolves locale-aware ties on the first sort. For a whole indexed
 source it publishes the resulting permutation after rendering. The portable
 `BrowseSession` validates and pins one immutable order of 32-bit source rows.

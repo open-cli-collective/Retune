@@ -1424,3 +1424,20 @@ test('large playlist title sorts preserve the upstream position of every duplica
   assert.deepEqual(result.map(row => row.upstreamIndex), expected)
   assert.ok(result.every(row => row.track === tracks[row.upstreamIndex]))
 })
+
+test('ranked numeric sorts match the reference for missing values and collator-equivalent artists', () => {
+  const artists = ['The Beatles', 'Björk', 'BJORK', 'Björk', 'А', 'A', 'Å', 'The Cure']
+  const rows = Array.from({ length: 4207 }, (_, id) => ({
+    id, art: artists[(id * 19) % artists.length], alb: 'Album ' + (id % 23), cat: 'Genre ' + (id % 3),
+    rating: id % 3 ? { stars: id % 5 + 1, explicit: true } : null, playCount: id * 37 % 85,
+    discNo: id % 3 || null, trackNo: id % 7 || null, durationSecs: id * 31 % 500,
+    bitrateKbps: id % 3 ? 320 : null,
+  })) as BrowseView['tracks']
+  for (const column of ['rating', 'plays', 'track', 'disc', 'time', 'bitrate'] as const) {
+    for (const desc of [false, true]) {
+      const expected = rows.slice().sort((a, b) => compareTracks(a, b, column, desc, true))
+      const result = createTrackOrder(column, desc, true)(rows)
+      assert.deepEqual(result.map(row => row.id), expected.map(row => row.id))
+    }
+  }
+})
