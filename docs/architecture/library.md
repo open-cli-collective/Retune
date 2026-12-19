@@ -3,6 +3,25 @@
 `retune-core` is Retune's deterministic domain layer. It contains no filesystem,
 network, async, Tauri, or UI code. Callers provide data and persist the result.
 
+The host serializes writes and persists candidates before publication.
+`retune_app::library::LibrarySession` owns the published snapshot, overlay
+history and lazy URI index. Hosts can pin a browse snapshot before releasing
+their lock. The snapshot only lends the catalog or clones its shared handle.
+Replacing the catalog starts a new metadata revision.
+
+`retune_app::browse::BrowseSession` scopes navigation and search history to a
+source revision and catalog identity. Independent sessions can have equal
+revision numbers. The text index can survive a source switch. A late search
+cannot seed the next revision. The desktop owns its speculative startup worker
+and response serialization. `retune_app::library_view::project_browse` borrows
+the pinned snapshot and returns typed facets, rows or query matches together
+with any playback and overlay deltas. Full rows borrow selected records.
+Native readers can fetch individual rows with complete labels. Serialization
+formats one row at a time and suppresses adjacent duplicate labels.
+For a current source revision, the navigation index only materializes facet
+labels affected by broader selections. A direct album selection needs no
+replacement columns.
+
 ## Records and identity
 
 `TrackId` is a stable local integer. A track's provider URI is its deduplication

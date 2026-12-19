@@ -131,10 +131,11 @@ pub(super) async fn play_tracks(
         (Some(queue), None, None) => {
             let view = state.library.browse_snapshot(None);
             let slot = app
-                .state::<std::sync::Mutex<crate::library_commands::BrowseRevision>>()
+                .state::<crate::library_commands::BrowseRevision>()
+                .session
                 .lock()
                 .expect("browse revision mutex poisoned")
-                .playback_index(queue.revision, view.metadata)?;
+                .playback_index(queue.revision, &view)?;
             tauri::async_runtime::spawn_blocking(move || {
                 let index = slot
                     .get()
@@ -143,11 +144,11 @@ pub(super) async fn play_tracks(
                 let (positions, start) = playback_resources::resolve_library(
                     queue.order,
                     start_index,
-                    &view.library,
+                    view.library(),
                     index,
                 )?;
                 Ok::<_, String>((
-                    crate::playback::QueueTracks::indexed(view.library, positions),
+                    crate::playback::QueueTracks::indexed(view.shared_library(), positions)?,
                     start,
                 ))
             })
@@ -155,15 +156,13 @@ pub(super) async fn play_tracks(
             .map_err(|error| error.to_string())??
         }
         (None, Some(queue), None) => {
-            let (cache, generation) =
-                crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
+            let snapshot = crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
             let view = state.library.browse_snapshot(None);
             let catalog = Arc::clone(&state.spotify_catalog);
             let prepared = tauri::async_runtime::spawn_blocking(move || {
                 playback_resources::resolve_playlist(
                     &queue,
-                    generation,
-                    &cache,
+                    &snapshot,
                     &view,
                     start_index,
                     &catalog,

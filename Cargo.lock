@@ -4150,6 +4150,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "retune-app"
+version = "0.1.0"
+dependencies = [
+ "librespot-audio",
+ "librespot-core",
+ "librespot-playback",
+ "librespot-protocol",
+ "log",
+ "rand 0.9.5",
+ "retune-audio",
+ "retune-core",
+ "retune-spotify",
+ "rodio",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "retune-audio"
 version = "0.1.0"
 dependencies = [
@@ -4160,6 +4180,7 @@ dependencies = [
  "symphonia-adapter-libopus",
  "tempfile",
  "thiserror 2.0.19",
+ "url",
 ]
 
 [[package]]
@@ -4179,10 +4200,8 @@ dependencies = [
  "chrono",
  "flate2",
  "keyring",
- "librespot-audio",
  "librespot-core",
  "librespot-metadata",
- "librespot-playback",
  "librespot-protocol",
  "log",
  "md-5",
@@ -4190,10 +4209,10 @@ dependencies = [
  "protobuf",
  "rand 0.9.5",
  "reqwest 0.12.28",
+ "retune-app",
  "retune-audio",
  "retune-core",
  "retune-spotify",
- "rodio",
  "serde",
  "serde_json",
  "tauri",

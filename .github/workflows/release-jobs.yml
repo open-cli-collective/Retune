@@ -163,7 +163,7 @@ jobs:
         if: startsWith(matrix.os, 'windows-') || startsWith(matrix.os, 'ubuntu-')
         run: |
           cargo test -p retune-audio --release
-          cargo test -p retune-desktop --release local_files_remain_playable_without_playback_authorization
+          cargo test -p retune-app --release local_files_remain_playable_without_playback_authorization
 
       - name: Require Last.fm credentials
         env:

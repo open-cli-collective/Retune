@@ -12,14 +12,16 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── playback          controller + Spotify/file backends
+   ├── retune-app        library and playlist sessions, playback controller, reducer and backends
    ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
    └── store             app-data persistence
 ```
 
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
-shell owns orchestration and persistence. Domain crates do not depend on Tauri.
+shell owns the runtime, IPC, and persistence. Playback orchestration lives in
+`retune-app`, which depends on the domain and backend crates. None of these
+crates depends on Tauri.
 
 ## Package map
 
@@ -28,13 +30,15 @@ shell owns orchestration and persistence. Domain crates do not depend on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, playlists, playback, media keys, app lifecycle |
+| `crates/retune-app` | Library and playlist sessions, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, playlists, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
 ## State ownership
 
 - The core `Library` owns durable overlay records and pure projections.
-- The Tauri shell owns live application state and saves changes through stores.
+- `retune-app` owns published library and playlist generations and browse indexes.
+- The Tauri shell hosts the sessions, serializes writes and saves changes through stores.
 - Spotify owns remote library membership, follows, and owned-playlist content.
 - `retune-spotify` owns the install-local versioned Spotify music catalog;
   the desktop shell loads and atomically persists it, while account changes

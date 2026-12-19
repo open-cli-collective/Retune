@@ -1125,7 +1125,7 @@ test('playback start and result decisions keep OAuth outside the controller', ()
 })
 
 test('play outcome UI handling matches the shared Rust wire fixture', () => {
-  const fixture = JSON.parse(readFileSync(new URL('./fixtures/play-outcomes.json', import.meta.url), 'utf8')) as {
+  const fixture = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/play-outcomes.json', import.meta.url), 'utf8')) as {
     started: PlayOutcome
     playbackAuthorizationRequired: PlayOutcome
   }

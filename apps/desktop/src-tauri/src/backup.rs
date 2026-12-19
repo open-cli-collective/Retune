@@ -748,16 +748,17 @@ mod tests {
             let done = done_tx;
             std::thread::spawn(move || {
                 barrier.wait();
-                let views = crate::playlist_commands::playlist_track_views(
+                let empty = retune_app::playlist_view::playlist_track_views(
                     &playlists.read_snapshot().unwrap(),
                     &library.browse_snapshot(None),
                     "playlist",
                     None,
                     |_| {},
                 )
-                .unwrap();
+                .unwrap()
+                .is_empty();
                 done.send(()).unwrap();
-                views
+                empty
             })
         };
 
@@ -766,7 +767,7 @@ mod tests {
             done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         }
         export.join().unwrap();
-        assert!(projection.join().unwrap().is_empty());
+        assert!(projection.join().unwrap());
     }
 
     #[test]

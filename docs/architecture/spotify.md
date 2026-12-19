@@ -5,6 +5,18 @@ normalization, and the install-local Spotify music catalog. The desktop
 provider composes it into sync, search, follows, library membership, playlists,
 and playback activation.
 
+`retune_app::playlists::PlaylistSession` publishes immutable cache generations.
+Uncertain writes block fresh reads until a confirmed publication. Recovery can
+still inspect the local candidate. The desktop host owns account checks, mutation
+serialization and persistence. Readers pin the cache before scanning tracks.
+`retune_app::playlist_view` projects playlist membership and ordered rows,
+supplements catalog metadata, and offers a preview callback for large lists.
+Row tokens include process-local identities for both the playlist owner and
+the library catalog. Replacing either invalidates a token even when the
+revision counters coincide. The projected rows borrow text from both snapshots. The desktop serializes
+the preview and final rows on the projection worker while both are pinned.
+Only the encoded replies cross the desktop channel or command boundary.
+
 ## Authentication and tokens
 
 Web API authentication uses Authorization Code with PKCE (S256), a loopback
