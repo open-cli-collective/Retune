@@ -12522,3 +12522,24 @@ fn queue_hints_check_live_membership_and_decisions_before_each_read() {
     session.rows.clear();
     assert!(compare(&session).items.is_empty());
 }
+
+#[test]
+fn queue_hints_extend_across_pages_and_follow_changed_visibility() {
+    let session = apply_test_session_with_two_batches();
+    let mut hints = QueueRowHints::default();
+    let first = hints.page(Some(&session), &[], 0, 1).unwrap();
+    assert_eq!(first.next_cursor, Some(1));
+    let second = hints.page(Some(&session), &[], 1, 1).unwrap();
+    assert_eq!(second.items[0].page, 2);
+    let mut jobs = Vec::new();
+    ReviewJobs {
+        apply_queue: &mut jobs,
+        accept_all: &mut None,
+    }
+    .enqueue(apply_test_plan(&session), None)
+    .unwrap();
+    let visible = hints.page(Some(&session), &jobs, 0, 1).unwrap();
+    assert_eq!(visible.items, second.items);
+    assert_eq!(visible.total, 1);
+    assert_eq!(hints.page(Some(&session), &[], 0, 1).unwrap(), first);
+}

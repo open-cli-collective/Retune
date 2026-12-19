@@ -32,14 +32,28 @@ pub struct QueueRowHints {
 }
 impl QueueRowHints {
     fn rebuild(&mut self, session: &LastFmImportSessionV2, batches: &[ImportBatch]) {
-        let by_id = session
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.stable_id.as_str(), index))
-            .collect::<HashMap<_, _>>();
+        let by_id = if batches.len() < session.batches.len() {
+            // A single-page read needs no index for later pages.
+            let mut wanted = batches
+                .iter()
+                .flat_map(|batch| batch.source_ids.iter().map(|id| (id.as_str(), usize::MAX)))
+                .collect::<HashMap<_, _>>();
+            for (index, row) in session.rows.iter().enumerate() {
+                if let Some(position) = wanted.get_mut(row.stable_id.as_str()) {
+                    *position = index;
+                }
+            }
+            wanted
+        } else {
+            session
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.stable_id.as_str(), index))
+                .collect::<HashMap<_, _>>()
+        };
         self.offsets = Vec::with_capacity(batches.len() + 1);
-        self.positions = Vec::with_capacity(session.rows.len());
+        self.positions = Vec::with_capacity(by_id.len());
         self.offsets.push(0);
         for batch in batches {
             self.positions.extend(
@@ -106,6 +120,14 @@ impl QueueRowHints {
         }
         let end = cursor.saturating_add(limit).min(total);
         let mut rebuilt = false;
+        // Index only the visible prefix on first open. A second page signals a full refresh.
+        let prefix = if cursor == 0 && self.offsets.is_empty() && end < total {
+            visible()
+                .nth(end - 1)
+                .map_or(batches.len(), |(index, _)| index + 1)
+        } else {
+            batches.len()
+        };
         let failed = jobs
             .iter()
             .filter_map(|job| {
@@ -119,7 +141,7 @@ impl QueueRowHints {
             .filter_map(|(index, batch)| {
                 let rows = self.lookup(session, index, batch).unwrap_or_else(|| {
                     if !rebuilt {
-                        self.rebuild(session, &batches);
+                        self.rebuild(session, &batches[..prefix]);
                         rebuilt = true;
                     }
                     // Preserve legacy behavior for a batch containing missing rows.
