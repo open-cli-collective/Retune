@@ -11,7 +11,9 @@ their lock. Replacing the catalog starts a new metadata revision.
 `retune_app::browse::BrowseSession` scopes navigation and search history to a
 source revision. The text index can survive a source switch. A late search
 cannot seed the next revision. The desktop owns its speculative startup worker
-and response serialization.
+and response serialization. `retune_app::library_view::project_browse` borrows
+the pinned snapshot and returns typed facets, rows or query matches together
+with any playback and overlay deltas. Hosts can inspect the projection directly.
 
 ## Records and identity
 
