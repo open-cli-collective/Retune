@@ -146,7 +146,7 @@ async fn run_apply_job(
     if let Err(error) = emit_apply_finished(
         app,
         ImportApplyFinished::Succeeded {
-            batch_id: job.plan.batch_id,
+            batch_id: service.apply_event_page(&job.plan).await,
         },
     ) {
         log::warn!(
@@ -188,7 +188,10 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
             };
             if let Err(error) = run_apply_job(&app, std::sync::Arc::clone(&service), &job).await {
                 let _ = service.fail_apply_job_with(&job.id, error.clone()).await;
-                let _ = emit_apply_finished(&app, apply_failure_event(job.plan.batch_id, &error));
+                let _ = emit_apply_finished(
+                    &app,
+                    apply_failure_event(service.apply_event_page(&job.plan).await, &error),
+                );
                 restart_worker = false;
                 break;
             }

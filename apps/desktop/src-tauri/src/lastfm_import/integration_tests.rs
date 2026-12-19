@@ -12352,4 +12352,5 @@ async fn queue_failure_and_retry_follow_the_rows_when_identical_batches_swap_pag
     let retried = service.next_apply_job().await.unwrap();
     assert_eq!(retried.stage, ApplyJobStage::Decision);
     assert_eq!(retried.plan, plan);
+    assert_eq!(service.apply_event_page(&retried.plan).await, 2);
 }

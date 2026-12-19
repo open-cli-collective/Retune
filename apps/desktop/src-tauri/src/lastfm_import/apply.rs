@@ -109,9 +109,24 @@ impl Service {
                 )
             })
             .await?;
-        self.mutate_sync(|state| state.review_jobs().retry(&plan))
+        self.resume_failed_plan(&plan).await
+    }
+
+    async fn resume_failed_plan(&self, plan: &ApplyPlan) -> Result<ImportStateView, String> {
+        self.mutate_sync(|state| state.review_jobs().retry(plan))
             .await?;
         Ok(self.state().await)
+    }
+
+    // Events address the current view. The persisted ID and frozen plan stay unchanged.
+    pub(super) async fn apply_event_page(&self, plan: &ApplyPlan) -> u32 {
+        self.with_review_jobs(|session, _| {
+            Ok(super::decision_batch(session, plan).map(|batch| batch.page))
+        })
+        .await
+        .ok()
+        .and_then(|(page, _)| page)
+        .unwrap_or(plan.batch_id)
     }
 
     pub(super) async fn next_apply_job(&self) -> Option<ReviewApplyJob> {
@@ -202,13 +217,13 @@ pub(super) async fn apply_page(
             )
         })
         .await?;
-    let username = plan.lastfm_username.clone();
-    let view = service.enqueue_apply_plan(plan, None).await?;
+    let view = match plan {
+        super::PreparedApply::Enqueue(plan) => service.enqueue_apply_plan(plan, None).await?,
+        super::PreparedApply::Retry(plan) => service.resume_failed_plan(&plan).await?,
+    };
     log::info!(
         target: "lastfm_import",
-        "apply enqueued batch={} user={}",
-        batch_id,
-        username
+        "apply enqueued batch={}",batch_id
     );
     Ok(view)
 }

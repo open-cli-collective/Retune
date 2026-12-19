@@ -591,6 +591,12 @@ pub fn finish_decision(
     update_review_phase(&mut session);
     Ok(session)
 }
+
+pub enum PreparedApply {
+    Enqueue(ApplyPlan),
+    Retry(ApplyPlan),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_apply(
     session: &LastFmImportSessionV2,
@@ -601,7 +607,7 @@ pub fn prepare_apply(
     archive_batch: bool,
     archive_remainder: bool,
     options: PageOptions,
-) -> Result<ApplyPlan, String> {
+) -> Result<PreparedApply, String> {
     let spotify_account_id = session
         .spotify_account_id
         .clone()
@@ -611,22 +617,24 @@ pub fn prepare_apply(
             && job.plan.session_id == session.cache_id
             && decision_batch(session, &job.plan).is_some_and(|batch| batch.page == batch_id)
     }) {
-        if !retry_plan_matches_request(
-            &failed.plan,
-            &spotify_account_id,
-            failed.plan.batch_id,
-            artist,
-            album,
-            selected_ids,
-            archive_batch,
-            archive_remainder,
-            &options,
-        ) {
+        if failed.plan.lastfm_username != session.lastfm_username
+            || !retry_plan_matches_request(
+                &failed.plan,
+                &spotify_account_id,
+                failed.plan.batch_id,
+                artist,
+                album,
+                selected_ids,
+                archive_batch,
+                archive_remainder,
+                &options,
+            )
+        {
             return Err(
                 "Apply choices are frozen; retry the failed batch with the same choices.".into(),
             );
         }
-        failed.plan.clone()
+        PreparedApply::Retry(failed.plan.clone())
     } else {
         let effective_session = effective_apply_session(session, jobs);
         let mut plan = build_apply_plan(
@@ -640,7 +648,7 @@ pub fn prepare_apply(
             options,
         )?;
         plan.archive_remainder = archive_remainder;
-        plan
+        PreparedApply::Enqueue(plan)
     };
     Ok(plan)
 }
