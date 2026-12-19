@@ -474,6 +474,9 @@ The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized
 sort keys before owning their result strings. Choosing a broader facet clears invalid narrower selections.
+The browse index checks selected labels directly and tests artist and album
+membership against the selected parent groups. Scan projections use the same
+broadest-missing-facet rule. Search text never invalidates a selection.
 When a resolved projection proves a preserved value stale, the UI falls back
 hierarchically by clearing category, artist, and album for a missing category,
 or artist and album for a missing artist or album.
