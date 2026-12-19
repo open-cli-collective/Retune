@@ -1,0 +1,642 @@
+use super::*;
+fn apply_plan_to_effective_session(session: &mut LastFmImportSessionV2, plan: &ApplyPlan) {
+    if plan.session_id != session.cache_id {
+        return;
+    }
+    session
+        .page_options
+        .insert(batch_options_key(plan.batch_id), plan.options.clone());
+    let default_count_mode = session.default_count_mode;
+    for id in &plan.committed_ids {
+        session.decisions.insert(
+            id.clone(),
+            RowDecision {
+                status: RowStatus::Done,
+            },
+        );
+    }
+    for update in &plan.updates {
+        if update.play_count.is_some() {
+            session
+                .count_modes
+                .entry(update.uri.clone())
+                .or_insert(default_count_mode);
+        }
+    }
+}
+
+pub fn effective_apply_session<'a>(
+    session: &'a LastFmImportSessionV2,
+    queued_jobs: &[ReviewApplyJob],
+) -> Cow<'a, LastFmImportSessionV2> {
+    let mut effective = Cow::Borrowed(session);
+    for job in queued_jobs.iter().filter(|job| {
+        matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
+            && job.plan.session_id == session.cache_id
+    }) {
+        apply_plan_to_effective_session(effective.to_mut(), &job.plan);
+    }
+    effective
+}
+
+pub fn effective_apply_session_for_job<'a>(
+    session: &'a LastFmImportSessionV2,
+    queued_jobs: &[ReviewApplyJob],
+    job_id: &str,
+) -> Cow<'a, LastFmImportSessionV2> {
+    let prefix = queued_jobs
+        .iter()
+        .position(|job| job.id == job_id && job.status == ApplyJobStatus::Failed)
+        .map(|index| &queued_jobs[..index])
+        .unwrap_or(queued_jobs);
+    effective_apply_session(session, prefix)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn retry_plan_matches_request(
+    plan: &ApplyPlan,
+    spotify_account_id: &str,
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+    selected_ids: &[String],
+    archive_batch: bool,
+    archive_remainder: bool,
+    options: &PageOptions,
+) -> bool {
+    let selected = selected_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let committed = plan.committed_ids.iter().cloned().collect::<BTreeSet<_>>();
+    plan.spotify_account_id == spotify_account_id
+        && plan.batch_id == batch_id
+        && plan.artist == artist
+        && plan.album == album
+        && plan.archive_batch == archive_batch
+        && plan.archive_remainder == archive_remainder
+        && plan.options == *options
+        && if archive_batch {
+            selected.is_subset(&committed)
+        } else {
+            selected == committed
+        }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_apply_plan(
+    session: &LastFmImportSessionV2,
+    spotify_account_id: &str,
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+    selected_ids: &[String],
+    archive_batch: bool,
+    options: PageOptions,
+) -> Result<ApplyPlan, String> {
+    options.validate()?;
+    if session
+        .spotify_account_id
+        .as_deref()
+        .is_some_and(|bound| bound != spotify_account_id)
+    {
+        return Err("The Last.fm review belongs to another Spotify account.".into());
+    }
+    let Some(batch) = requested_batch(session, batch_id, artist, album) else {
+        return Err("Unknown Last.fm import review batch.".into());
+    };
+    let rows_by_id = source_row_map(session);
+    let all_batch_rows = batch_rows(&batch, &rows_by_id);
+    let collection_shaped = batch_is_collection_shaped(session, &batch, &all_batch_rows);
+    let converted_collection = is_converted_collection_batch(session, batch_id, album);
+    if converted_collection && options.whole_album {
+        return Err("Whole-album import is unavailable after switching to album matches.".into());
+    }
+    if collection_shaped
+        && options.whole_album
+        && !session.collection_album_matches.contains_key(&batch_id)
+    {
+        let row_refs = all_batch_rows.clone();
+        if !exact_album_match_for_rows(session, batch_id, &row_refs) {
+            return Err(
+                "Choose one supported Spotify album match before importing a collection as a whole album."
+                    .into(),
+            );
+        }
+    }
+    let selected = selected_ids.iter().cloned().collect::<BTreeSet<_>>();
+    if selected_ids
+        .iter()
+        .any(|id| !batch.source_ids.iter().any(|source_id| source_id == id))
+    {
+        return Err("A selected source row does not belong to this review batch.".into());
+    }
+    let rows = batch_rows(&batch, &rows_by_id)
+        .into_iter()
+        .filter(|row| selected.contains(&row.stable_id))
+        .filter(|row| is_actionable(session, &row.stable_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return Err("Select at least one actionable source row before accepting.".into());
+    }
+    if collection_shaped && options.whole_album {
+        let row_refs = rows.iter().collect::<Vec<_>>();
+        if !exact_album_match_for_rows(session, batch_id, &row_refs) {
+            return Err(
+                "Choose one coherent Spotify album before importing a collection as a whole album."
+                    .into(),
+            );
+        }
+    }
+
+    let mut target_by_source = BTreeMap::<String, String>::new();
+    for row in &rows {
+        if let Some(result) = session.matches.get(&row.stable_id) {
+            if let Some(uri) = matched_track_uri_for_row(result, row, collection_shaped) {
+                target_by_source.insert(row.stable_id.clone(), uri);
+            }
+        }
+    }
+    if (options.include_historical_play_counts || !options.whole_album)
+        && rows
+            .iter()
+            .any(|row| !target_by_source.contains_key(&row.stable_id))
+    {
+        return Err(
+            "Every selected source track needs a supported Spotify match before this batch can be accepted. Map it before accepting."
+                .into(),
+        );
+    }
+
+    let mut metadata_uris = target_by_source.values().cloned().collect::<BTreeSet<_>>();
+    let full_albums = if options.import_content {
+        collection_full_albums(session, batch_id)
+    } else {
+        Vec::new()
+    };
+    let membership = if options.import_content && collection_shaped && !full_albums.is_empty() {
+        let covered_tracks = full_albums
+            .iter()
+            .flat_map(|album| album.matching.track_uris.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        metadata_uris.extend(covered_tracks.iter().cloned());
+        ApplyMembership::AlbumsAndTracks {
+            albums: full_albums
+                .iter()
+                .map(|album| ApplyAlbum {
+                    uri: album.matching.uri.clone(),
+                    name: album.matching.name.clone(),
+                    artist: album.matching.artist.clone(),
+                })
+                .collect(),
+            tracks: target_by_source
+                .values()
+                .filter(|uri| !covered_tracks.contains(*uri))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        }
+    } else if options.import_content && options.whole_album {
+        if collection_shaped {
+            let row_refs = rows.iter().collect::<Vec<_>>();
+            let candidate = selected_collection_album_for_rows(session, batch_id, &row_refs)
+                .ok_or_else(|| {
+                    "Choose one supported Spotify album match before accepting.".to_string()
+                })?;
+            let album_uri =
+                membership_uris_for_import(true, true, Some(&candidate.matching.uri), &[])
+                    .and_then(|uris| uris.into_iter().next())
+                    .ok_or_else(|| "Expected a Spotify album URI for the import.".to_string())?;
+            metadata_uris.extend(candidate.matching.track_uris.iter().cloned());
+            ApplyMembership::Album {
+                uri: album_uri,
+                name: candidate.matching.name.clone(),
+                artist: candidate.matching.artist.clone(),
+            }
+        } else {
+            let (result, album_uri) = rows
+                .iter()
+                .filter_map(|row| session.matches.get(&row.stable_id))
+                .filter_map(|result| Some((result, result.selected_uri.as_deref()?)))
+                .find(|(_, uri)| uri.starts_with("spotify:album:"))
+                .ok_or_else(|| {
+                    "Choose a supported Spotify album match before accepting.".to_string()
+                })?;
+            let album_uri = membership_uris_for_import(true, true, Some(album_uri), &[])
+                .and_then(|uris| uris.into_iter().next())
+                .ok_or_else(|| "Expected a Spotify album URI for the import.".to_string())?;
+            if let Some(candidate) = result
+                .candidates
+                .iter()
+                .find(|candidate| candidate.uri == album_uri)
+            {
+                metadata_uris.extend(candidate.track_uris.iter().cloned());
+            }
+            ApplyMembership::Album {
+                uri: album_uri,
+                name: album.to_owned(),
+                artist: artist.to_owned(),
+            }
+        }
+    } else if options.import_content {
+        let requested = target_by_source.values().cloned().collect::<BTreeSet<_>>();
+        ApplyMembership::Tracks(
+            membership_uris_for_import(
+                true,
+                false,
+                None,
+                &requested.iter().cloned().collect::<Vec<_>>(),
+            )
+            .unwrap_or_default(),
+        )
+    } else {
+        ApplyMembership::None
+    };
+
+    let mut by_target = BTreeMap::<String, Vec<&SourceRow>>::new();
+    for row in &rows {
+        if !session.incremental_source_keys.contains_key(&row.stable_id) {
+            if let Some(uri) = target_by_source.get(&row.stable_id) {
+                by_target.entry(uri.clone()).or_default().push(row);
+            }
+        }
+    }
+    let historical_counts = options
+        .include_historical_play_counts
+        .then(|| historical_counts_for_targets(session, &by_target));
+    let updates = by_target
+        .iter()
+        .map(|(uri, rows)| {
+            let refs = rows.to_vec();
+            let (earliest, latest) = resolved_timestamps(&refs).unwrap_or_default();
+            HistoryUpdate {
+                uri: uri.clone(),
+                play_count: historical_counts
+                    .as_ref()
+                    .and_then(|counts| counts.get(uri).copied()),
+                earliest: (earliest > 0).then_some(earliest),
+                latest: options.include_historical_play_counts.then_some(latest),
+            }
+        })
+        .collect::<Vec<_>>();
+    let committed_ids = rows.iter().map(|row| row.stable_id.clone()).collect();
+    let mappings = rows
+        .iter()
+        .filter_map(|row| {
+            let target_uri = target_by_source.get(&row.stable_id)?.clone();
+            let result = session.matches.get(&row.stable_id);
+            let album_uri = if collection_shaped {
+                full_albums
+                    .iter()
+                    .find(|album| album.matching.track_uris.contains(&target_uri))
+                    .map(|album| album.matching.uri.clone())
+                    .or_else(|| {
+                        if options.whole_album {
+                            selected_collection_album_for_rows(
+                                session,
+                                batch_id,
+                                &rows.iter().collect::<Vec<_>>(),
+                            )
+                            .map(|album| album.matching.uri)
+                        } else {
+                            None
+                        }
+                    })
+            } else if converted_collection || (album.is_empty() && !options.whole_album) {
+                None
+            } else if album.is_empty() && options.whole_album {
+                selected_collection_album(session, batch_id)
+                    .map(|candidate| candidate.matching.uri.clone())
+                    .or_else(|| {
+                        result
+                            .and_then(|result| result.selected_uri.as_deref())
+                            .filter(|uri| uri.starts_with("spotify:album:"))
+                            .map(ToOwned::to_owned)
+                    })
+            } else {
+                result
+                    .and_then(|result| result.selected_uri.as_deref())
+                    .filter(|uri| uri.starts_with("spotify:album:"))
+                    .map(ToOwned::to_owned)
+            };
+            Some(ApplyMapping {
+                source_key: session
+                    .incremental_source_keys
+                    .get(&row.stable_id)
+                    .cloned()
+                    .unwrap_or_else(|| row.stable_id.clone()),
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                track: row.track.clone(),
+                target_uri,
+                album_uri,
+            })
+        })
+        .collect();
+
+    Ok(ApplyPlan {
+        session_id: session.cache_id.clone(),
+        lastfm_username: session.lastfm_username.clone(),
+        spotify_account_id: spotify_account_id.to_owned(),
+        batch_id,
+        artist: artist.to_owned(),
+        album: album.to_owned(),
+        batch_source_ids: batch.source_ids,
+        committed_ids,
+        archive_batch,
+        archive_remainder: false,
+        options,
+        membership,
+        updates,
+        metadata_uris: metadata_uris.into_iter().collect(),
+        mappings,
+    })
+}
+
+pub fn membership_uris_for_import(
+    import_content: bool,
+    whole_album: bool,
+    album_uri: Option<&str>,
+    track_uris: &[String],
+) -> Option<Vec<String>> {
+    if !import_content {
+        return None;
+    }
+    if whole_album {
+        return album_uri
+            .filter(|uri| uri.starts_with("spotify:album:"))
+            .map(|uri| vec![uri.to_owned()]);
+    }
+    let mut seen = BTreeSet::new();
+    Some(
+        track_uris
+            .iter()
+            .filter(|uri| uri.starts_with("spotify:track:") && seen.insert((*uri).clone()))
+            .cloned()
+            .collect(),
+    )
+}
+
+pub fn historical_counts_for_targets(
+    session: &LastFmImportSessionV2,
+    current_by_target: &BTreeMap<String, Vec<&SourceRow>>,
+) -> BTreeMap<String, u64> {
+    let current_ids = current_by_target
+        .values()
+        .flat_map(|rows| rows.iter().map(|row| row.stable_id.as_str()))
+        .collect::<BTreeSet<_>>();
+    let batches = review_batches_for_read(session);
+    let source_batches = batches
+        .iter()
+        .flat_map(|batch| {
+            batch
+                .source_ids
+                .iter()
+                .map(move |id| (id.as_str(), batch.page))
+        })
+        .collect::<HashMap<_, _>>();
+    let rows_by_id = source_row_map(session);
+    let collection_batches = batches
+        .iter()
+        .filter(|batch| batch_is_collection_shaped(session, batch, &batch_rows(batch, &rows_by_id)))
+        .map(|batch| batch.page)
+        .collect::<BTreeSet<_>>();
+    let mut relevant = BTreeMap::<String, Vec<&SourceRow>>::new();
+    for row in &session.rows {
+        let decision = default_decision(session, &row.stable_id);
+        let included = current_ids.contains(row.stable_id.as_str())
+            || (decision.status == RowStatus::Done
+                && source_batches
+                    .get(row.stable_id.as_str())
+                    .and_then(|batch_id| session.page_options.get(&batch_options_key(*batch_id)))
+                    .or_else(|| {
+                        session
+                            .page_options
+                            .get(&format!("{}\u{1f}{}", row.artist, row.album))
+                    })
+                    .is_some_and(|options| {
+                        options.include_historical_play_counts
+                            && options.selected_track_ids.contains(&row.stable_id)
+                    }));
+        if !included {
+            continue;
+        }
+        let Some(target) = session.matches.get(&row.stable_id).and_then(|result| {
+            matched_track_uri_for_row(
+                result,
+                row,
+                source_batches
+                    .get(row.stable_id.as_str())
+                    .is_some_and(|batch_id| collection_batches.contains(batch_id)),
+            )
+        }) else {
+            continue;
+        };
+        if current_by_target.contains_key(&target) {
+            relevant.entry(target).or_default().push(row);
+        }
+    }
+    current_by_target
+        .keys()
+        .map(|target| {
+            let count = resolved_play_count(
+                relevant.get(target).map(Vec::as_slice).unwrap_or_default(),
+                session
+                    .count_modes
+                    .get(target)
+                    .copied()
+                    .unwrap_or(session.default_count_mode),
+            );
+            (target.clone(), count)
+        })
+        .collect()
+}
+
+// Page numbers can be recycled by clustering. A moved legacy job only
+// identifies the selected rows, so never infer a larger archive scope.
+pub fn decision_batch(
+    session: &LastFmImportSessionV2,
+    plan: &ApplyPlan,
+) -> Option<super::ImportBatch> {
+    if plan.committed_ids.is_empty() {
+        return None;
+    }
+    let batches = super::review_batches_for_read(session);
+    let committed = plan.committed_ids.iter().collect::<BTreeSet<_>>();
+    let frozen = plan.batch_source_ids.iter().collect::<BTreeSet<_>>();
+    let mut candidates = batches.iter().filter(|batch| {
+        if batch.source_ids.len() < committed.len()
+            || !batch.source_ids.contains(&plan.committed_ids[0])
+        {
+            return false;
+        }
+        let ids = batch.source_ids.iter().collect::<BTreeSet<_>>();
+        committed.is_subset(&ids)
+            && if frozen.is_empty() {
+                batch.page == plan.batch_id || ids == committed
+            } else {
+                ids == frozen
+            }
+    });
+    let batch = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let rows = source_row_map(session);
+    let members = batch_rows(batch, &rows);
+    if members.len() != batch.source_ids.len() {
+        return None;
+    }
+    let projection = super::batch_projection(batch, &members);
+    (projection.representative_artist == plan.artist
+        && projection.representative_album == plan.album)
+        .then(|| batch.clone())
+}
+
+pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {
+    for mapping in &plan.mappings {
+        mappings
+            .track_mappings
+            .insert(mapping.source_key.clone(), mapping.target_uri.clone());
+        if let Some(album_uri) = mapping.album_uri.as_deref() {
+            let album = mappings
+                .album_mappings
+                .entry(source_album_key(&mapping.artist, &mapping.album))
+                .or_default();
+            album.spotify_album_uri = album_uri.to_owned();
+            album.track_uris_by_name.insert(
+                normalize_for_match(&mapping.track),
+                mapping.target_uri.clone(),
+            );
+        }
+    }
+}
+
+pub fn finish_decision(
+    current: Option<LastFmImportSessionV2>,
+    plan: &ApplyPlan,
+) -> Result<LastFmImportSessionV2, String> {
+    let Some(mut session) = current else {
+        return Err("No Last.fm import session is active.".into());
+    };
+    if session.cache_id != plan.session_id
+        || session.lastfm_username != plan.lastfm_username
+        || session
+            .spotify_account_id
+            .as_deref()
+            .is_some_and(|account| account != plan.spotify_account_id)
+        || !review_phase_allowed(session.phase)
+    {
+        return Err("The Last.fm import changed before its apply job completed.".into());
+    }
+    let batch = decision_batch(&session, plan)
+        .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
+    session.spotify_account_id = Some(plan.spotify_account_id.clone());
+    session
+        .page_options
+        .insert(batch_options_key(batch.page), plan.options.clone());
+    let committed_ids = plan.committed_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let deferred_ids = if plan.archive_batch {
+        let rows_by_id = source_row_map(&session);
+        batch_rows(&batch, &rows_by_id)
+            .into_iter()
+            .filter(|row| {
+                is_actionable(&session, &row.stable_id) && !committed_ids.contains(&row.stable_id)
+            })
+            .map(|row| row.stable_id.clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let default_count_mode = session.default_count_mode;
+    for id in &plan.committed_ids {
+        if plan.options.include_historical_play_counts
+            && plan.options.selected_track_ids.contains(id)
+        {
+            if let Some(target) = session
+                .matches
+                .get(id)
+                .and_then(|result| matched_track_uri(result, id))
+            {
+                session
+                    .count_modes
+                    .entry(target)
+                    .or_insert(default_count_mode);
+            }
+        }
+        session.decisions.insert(
+            id.clone(),
+            RowDecision {
+                status: RowStatus::Done,
+            },
+        );
+    }
+    for id in deferred_ids {
+        session.decisions.insert(
+            id,
+            RowDecision {
+                status: RowStatus::Skipped,
+            },
+        );
+    }
+    if plan.archive_remainder {
+        session
+            .archived_source_ids
+            .extend(batch.source_ids.iter().cloned());
+    }
+    update_review_phase(&mut session);
+    Ok(session)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_apply(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    batch_id: u32,
+    (artist, album): (&str, &str),
+    selected_ids: &[String],
+    archive_batch: bool,
+    archive_remainder: bool,
+    options: PageOptions,
+) -> Result<ApplyPlan, String> {
+    let job_id = format!("{}:{batch_id}", session.cache_id);
+
+    let spotify_account_id = session
+        .spotify_account_id
+        .clone()
+        .ok_or_else(|| "Choose a supported Spotify match before accepting.".to_string())?;
+    let plan = if let Some(failed) = jobs
+        .iter()
+        .find(|job| job.id == job_id && job.status == ApplyJobStatus::Failed)
+    {
+        if !retry_plan_matches_request(
+            &failed.plan,
+            &spotify_account_id,
+            batch_id,
+            artist,
+            album,
+            selected_ids,
+            archive_batch,
+            archive_remainder,
+            &options,
+        ) {
+            return Err(
+                "Apply choices are frozen; retry the failed batch with the same choices.".into(),
+            );
+        }
+        failed.plan.clone()
+    } else {
+        let effective_session = effective_apply_session(session, jobs);
+        let mut plan = build_apply_plan(
+            &effective_session,
+            &spotify_account_id,
+            batch_id,
+            artist,
+            album,
+            selected_ids,
+            archive_batch,
+            options,
+        )?;
+        plan.archive_remainder = archive_remainder;
+        plan
+    };
+    Ok(plan)
+}

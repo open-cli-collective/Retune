@@ -72,7 +72,7 @@ impl std::ops::Deref for SessionSnapshot {
     }
 }
 
-struct SessionLease {
+pub(super) struct SessionLease {
     service: std::sync::Weak<Service>,
 }
 
@@ -740,6 +740,24 @@ impl Service {
         }
     }
 
+    // Keep the session resident through durable enqueue. No lock crosses the write.
+    pub(super) async fn with_review_jobs<R>(
+        &self,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, String>,
+    ) -> Result<(R, SessionLease), String> {
+        let slot = self.lock_resident_session().await?;
+        let SessionResidency::Resident(Some(session)) = &*slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        let lease = self.session_lease();
+        let sync = self.sync_state.lock().await;
+        let result = read(session, &sync.apply_queue);
+        drop(sync);
+        drop(slot);
+        Ok((result?, lease))
+    }
+
+    #[cfg(test)]
     pub(super) async fn snapshot_with_sync_for_work(
         &self,
     ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), String> {

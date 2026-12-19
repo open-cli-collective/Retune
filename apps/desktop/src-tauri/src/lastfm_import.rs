@@ -48,11 +48,10 @@ mod review;
 mod service;
 mod source;
 mod store;
-use apply::build_apply_plan;
+
 #[cfg(test)]
 use apply::{
-    apply_failure_event, apply_work_pending, commit_apply_plan, effective_apply_session,
-    effective_apply_session_for_job, execute_apply_job, retry_plan_matches_request,
+    apply_failure_event, apply_work_pending, commit_apply_plan, execute_apply_job,
     run_apply_upstream_effect,
 };
 
@@ -102,7 +101,6 @@ use reconciliation::source_album_key;
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
 pub(crate) use reconciliation::{
     apply_incremental_updates, reconcile_incremental, recover_application_journal,
-    resolved_play_count,
 };
 use review::*;
 #[cfg(test)]

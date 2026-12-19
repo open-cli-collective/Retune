@@ -1,6 +1,4 @@
-pub(crate) use retune_app::lastfm::review::{
-    resolved_play_count, resolved_timestamps, source_album_key,
-};
+pub(crate) use retune_app::lastfm::review::{resolved_timestamps, source_album_key};
 use std::collections::{BTreeMap, BTreeSet};
 
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};

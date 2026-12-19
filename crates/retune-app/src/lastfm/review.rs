@@ -5,8 +5,10 @@ use std::{
 };
 mod actions;
 mod clustering;
+mod plans;
 mod queue;
 pub use actions::*;
+pub use plans::*;
 pub use queue::*;
 pub mod matching;
 pub mod model;

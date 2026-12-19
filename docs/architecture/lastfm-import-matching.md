@@ -26,6 +26,10 @@ queues and archive, restore, skip and ignore decisions. A stored batch
 can be read directly without copying the full list. Legacy sessions can
 still derive missing projections from the source rows.
 
+The portable planner freezes selections, memberships, history and mappings
+and validates final decisions. The host lends it a coherent session and job
+queue, retains a residency lease through enqueue, and executes durable effects.
+
 The desktop `lastfm_import` facade owns filesystem adapters in `store`, the
 serialized runtime in `service`, and Spotify search and page orchestration.
 The Rust service
