@@ -486,6 +486,11 @@ hierarchically by clearing category, artist, and album for a missing category,
 or artist and album for a missing artist or album. Interactive browse commands
 opt in with `navigate`. A current reply's `selectionReset` updates the saved
 selection and the matching view key together, avoiding a second IPC request.
+`NavigationHistory` pins one reconciled nonempty facet selection per source in
+Rust. The desktop keeps an optimistic copy for synchronous highlights and
+pending edits. Unchanged facet arrays can use a numeric handle in `sel` across
+source switches, searches and refreshes. Queries are never restored. A displaced
+handle retries with explicit labels so windows cannot adopt each other's filters.
 The gateway never retains the reset on cached rows. Context-menu lookups stay
 exact so a stale facet cannot open an unrelated Spotify destination.
 Alternate views should consume the same library rather than introduce another

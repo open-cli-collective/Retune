@@ -922,3 +922,22 @@ test('playlist IDs resolve against the offered catalog across a concurrent libra
   assert.equal(rows[2], rows[0])
   assert.equal(library.playlistCatalog()?.track(42).playCount, 30)
 })
+
+test('source returns reuse confirmed filters with explicit fallback on displacement', async () => {
+  const replies = [{ ...browseReply(1), historyRevision: 8 }, browseReply(2), browseReply(1),
+    { historyMiss: true }, { ...browseReply(1), historyRevision: 9 }, browseReply(1), browseReply(1)]
+  const filters: unknown[] = []
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    filters.push(args?.sel)
+    return replies.shift() as T
+  })
+  const art = ['Ella']
+  const explicit = { cat: [], art, alb: [] }
+  await library.browse('music', { art }, undefined, 'navigate')
+  await library.browse('podcasts', {}, undefined, 'navigate')
+  await library.browse('music', { art })
+  await library.browse('music', { art }, 'new', 'navigate')
+  await library.browse('music', { art }, undefined, 'navigate')
+  await library.browse('music', { art: ['Other'] }, undefined, 'navigate')
+  assert.deepEqual(filters, [explicit, { cat: [], art: [], alb: [] }, explicit, 8, explicit, 9, { ...explicit, art: ['Other'] }])
+})

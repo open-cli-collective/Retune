@@ -1,7 +1,10 @@
 pub(crate) use retune_app::library_view::{rating_view, RatingView};
 use retune_app::{
     browse::BrowseSession,
-    library_view::{browse_view, project_browse, BrowseReply, SelectionDto},
+    library_view::{
+        browse_view, project_browse, BrowseReply, LibraryNavigation, NavigationHistory,
+        SelectionDto,
+    },
 };
 use std::{
     collections::BTreeSet,
@@ -43,6 +46,7 @@ pub(super) fn project_library<T>(
 
 pub(super) struct BrowseRevision {
     pub(super) session: Mutex<BrowseSession>,
+    history: Mutex<NavigationHistory>,
     metadata: u64,
     initial: Mutex<Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>>,
 }
@@ -67,6 +71,7 @@ impl BrowseRevision {
             );
             serde_json::to_string(&BrowseReply {
                 selection_reset: None,
+                history_revision: None,
                 view,
                 stats_revision: snapshot.stats,
                 play_updates: None,
@@ -75,6 +80,7 @@ impl BrowseRevision {
         }));
         Self {
             session: Mutex::new(revisions),
+            history: Mutex::default(),
             metadata,
             initial: Mutex::new(initial),
         }
@@ -463,21 +469,37 @@ fn browse_json(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum BrowseSelection {
+    Explicit(SelectionDto),
+    Saved(u64),
+}
+
 #[tauri::command]
 pub(super) async fn browse(
     app: tauri::AppHandle,
     source: SourceId,
-    sel: SelectionDto,
+    sel: BrowseSelection,
     query: Option<String>,
     known_revision: Option<u64>,
     known_stats: Option<u64>,
     navigate: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
-    validate_browse_input(&sel, query.as_deref())?;
+    let explicit = match &sel {
+        BrowseSelection::Explicit(value) => Some(value),
+        BrowseSelection::Saved(_) if navigate == Some(true) => None,
+        BrowseSelection::Saved(_) => return Err("Expected explicit filters".into()),
+    };
+    validate_browse_input(
+        explicit.unwrap_or(&SelectionDto::default()),
+        query.as_deref(),
+    )?;
     let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
-    let initial =
+    let initial = explicit.and_then(|value| {
         app.state::<BrowseRevision>()
-            .take_initial(&snapshot, source, &sel, query.as_deref());
+            .take_initial(&snapshot, source, value, query.as_deref())
+    });
     if let Some(worker) = initial {
         if let Ok(Ok(json)) = worker.await {
             return Ok(tauri::ipc::Response::new(json));
@@ -486,15 +508,31 @@ pub(super) async fn browse(
     tauri::async_runtime::spawn_blocking(move || {
         let revisions = app.state::<BrowseRevision>();
         let json = if navigate.unwrap_or(false) {
-            let mut navigation =
-                retune_app::library_view::LibraryNavigation::new(source, sel, query);
-            serde_json::to_string(&navigation.project(
-                &snapshot,
-                &revisions.session,
-                known_revision,
-                known_stats,
-            ))
+            let history = || {
+                revisions
+                    .history
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            };
+            let mut navigation = match sel {
+                BrowseSelection::Explicit(value) => LibraryNavigation::new(source, value, query),
+                BrowseSelection::Saved(token) => {
+                    let Some(saved) = history().restore(source, token, query) else {
+                        return Ok(tauri::ipc::Response::new(
+                            r#"{"historyMiss":true}"#.to_owned(),
+                        ));
+                    };
+                    saved
+                }
+            };
+            let mut reply =
+                navigation.project(&snapshot, &revisions.session, known_revision, known_stats);
+            reply.history_revision = history().remember(&navigation);
+            serde_json::to_string(&reply)
         } else {
+            let BrowseSelection::Explicit(sel) = sel else {
+                unreachable!()
+            };
             browse_json(
                 snapshot,
                 &revisions.session,

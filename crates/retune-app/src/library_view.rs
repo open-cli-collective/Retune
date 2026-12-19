@@ -5,7 +5,10 @@ use retune_core::{
     model::{AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackRecord},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 #[derive(Default, Deserialize)]
 pub struct SelectionDto {
     #[serde(default)]
@@ -284,6 +287,8 @@ pub struct BrowseReply<T> {
     pub view: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_reset: Option<SelectionReset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_revision: Option<u64>,
     pub stats_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
@@ -335,7 +340,7 @@ pub fn project_browse<'a>(
 #[derive(Clone, Debug)]
 pub struct LibraryNavigation {
     pub source: SourceId,
-    pub selection: Selection,
+    pub selection: Arc<Selection>,
     pub query: Option<String>,
 }
 
@@ -367,11 +372,52 @@ fn navigation_index<'a>(
         .as_ref()
 }
 
+/// One bounded slot per source. A displaced handle must miss, even when a
+/// different window or a late reply has replaced that source's selection.
+#[derive(Default)]
+pub struct NavigationHistory {
+    next: u64,
+    slots: HashMap<SourceId, (u64, Arc<Selection>)>,
+}
+
+impl NavigationHistory {
+    pub fn remember(&mut self, navigation: &LibraryNavigation) -> Option<u64> {
+        let source = navigation.source;
+        if *navigation.selection == Selection::default() {
+            self.slots.remove(&source);
+            return None;
+        }
+        if let Some((revision, saved)) = self.slots.get(&source) {
+            if Arc::ptr_eq(saved, &navigation.selection) {
+                return Some(*revision);
+            }
+        }
+        self.next += 1;
+        self.slots
+            .insert(source, (self.next, navigation.selection.clone()));
+        Some(self.next)
+    }
+
+    pub fn restore(
+        &self,
+        source: SourceId,
+        revision: u64,
+        query: Option<String>,
+    ) -> Option<LibraryNavigation> {
+        let (saved, selection) = self.slots.get(&source)?;
+        (*saved == revision).then(|| LibraryNavigation {
+            source,
+            selection: selection.clone(),
+            query,
+        })
+    }
+}
+
 impl LibraryNavigation {
     pub fn new(source: SourceId, sel: SelectionDto, query: Option<String>) -> Self {
         Self {
             source,
-            selection: sel.into(),
+            selection: Arc::new(sel.into()),
             query,
         }
     }
@@ -382,7 +428,7 @@ impl LibraryNavigation {
         indexes: &BrowseIndexes,
     ) -> (Option<SelectionReset>, Option<browse::Facets>) {
         use browse::Facet;
-        if self.selection == Selection::default() {
+        if *self.selection == Selection::default() {
             return (None, None);
         }
         let missing = match navigation_index(indexes, library, self.source) {
@@ -400,11 +446,11 @@ impl LibraryNavigation {
         let reset = match missing {
             None => None,
             Some(Facet::Category) => {
-                self.selection.select_cat(Vec::new());
+                Arc::make_mut(&mut self.selection).select_cat(Vec::new());
                 Some(SelectionReset::Cat)
             }
             Some(Facet::Artist | Facet::Album) => {
-                self.selection.select_art(Vec::new());
+                Arc::make_mut(&mut self.selection).select_art(Vec::new());
                 Some(SelectionReset::Art)
             }
         };
@@ -484,7 +530,7 @@ impl LibraryNavigation {
         } else {
             None
         };
-        let view = if reuse && self.selection == Selection::default() {
+        let view = if reuse && *self.selection == Selection::default() {
             let view = query_matches(
                 library,
                 source,
@@ -506,6 +552,7 @@ impl LibraryNavigation {
         };
         BrowseReply {
             selection_reset,
+            history_revision: None,
             view,
             stats_revision,
             play_updates,
@@ -548,7 +595,7 @@ fn project_selection<'a>(
     indexes: Option<&BrowseIndexes>,
 ) -> BrowseView<'a> {
     let source = navigation.source;
-    let selection = &navigation.selection;
+    let selection = navigation.selection.as_ref();
     let query = navigation
         .query
         .as_deref()
@@ -627,6 +674,33 @@ fn project_selection<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_is_source_scoped_and_pins_saved_facets_only() {
+        let mut history = NavigationHistory::default();
+        let make = |source| {
+            LibraryNavigation::new(
+                source,
+                SelectionDto {
+                    art: vec!["Ella".into()],
+                    ..Default::default()
+                },
+                Some("old".into()),
+            )
+        };
+        let music = make(SourceId::Music);
+        let token = history.remember(&music).unwrap();
+        let podcast = history.remember(&make(SourceId::Podcasts)).unwrap();
+        assert!(history.restore(SourceId::Podcasts, token, None).is_none());
+        let mut restored = history.restore(SourceId::Music, token, None).unwrap();
+        assert!(restored.query.is_none());
+        assert!(Arc::ptr_eq(&music.selection, &restored.selection));
+        assert_eq!(history.remember(&restored), Some(token));
+        Arc::make_mut(&mut restored.selection).select_art(vec![]);
+        assert_eq!(history.remember(&restored), None);
+        assert!(history.restore(SourceId::Music, token, None).is_none());
+        assert!(history.restore(SourceId::Podcasts, podcast, None).is_some());
+    }
     use crate::library::{LibrarySession, RowChange};
     use retune_core::model::NewTrack;
     #[test]
@@ -672,16 +746,15 @@ mod tests {
                 panic!()
             };
             assert_eq!(view.counts.tracks, 1);
-            nav.selection.select_art(vec!["A".into()]);
+            Arc::make_mut(&mut nav.selection).select_art(vec!["A".into()]);
             nav.query = Some("no results".into());
             let empty = nav.project(&snapshot, &revisions, Some(version), Some(0));
             assert_eq!(empty.selection_reset, None);
             assert_eq!(nav.selection.art(), ["A"]);
             nav.query = None;
-            nav.selection
-                .select_cat(vec!["Rock".into(), "missing".into()]);
+            Arc::make_mut(&mut nav.selection).select_cat(vec!["Rock".into(), "missing".into()]);
             let restored = nav.project(&snapshot, &revisions, Some(version), Some(0));
-            assert_eq!(nav.selection, Selection::default());
+            assert_eq!(*nav.selection, Selection::default());
             let json = serde_json::to_value(restored).unwrap();
             assert_eq!(json["selectionReset"], "cat");
             assert_eq!(json.get("matchingIds"), Some(&serde_json::Value::Null));
