@@ -1,6 +1,9 @@
 //! Retune application services. Hosts supply a runtime, current provider
 //! and effect handlers. No window, IPC or UI framework is required.
 
+mod application;
+pub use application::{Application, BrowseRequest, HistoryMiss, InitialMusic, NavigationTarget};
+
 pub mod browse;
 pub mod library;
 pub mod library_view;

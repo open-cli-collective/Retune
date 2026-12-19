@@ -130,40 +130,13 @@ pub(super) async fn play_tracks(
     let (snapshot, resolved_index) = match (library_queue, playlist_queue, resources) {
         (Some(queue), None, None) => {
             let view = state.library.browse_snapshot(None);
-            let (slot, display) = {
-                let revisions = app.state::<crate::library_commands::BrowseRevision>();
-                let session = revisions
-                    .session
-                    .lock()
-                    .expect("browse revision mutex poisoned");
-                let slot = session.playback_index(queue.revision, &view)?;
-                let display = match &queue.order {
-                    playback_resources::LibraryOrder::Display(token) => {
-                        session.pinned_order(queue.revision, *token)
-                    }
-                    _ => None,
-                };
-                (slot, display)
-            };
-            tauri::async_runtime::spawn_blocking(move || {
-                let index = slot
-                    .get()
-                    .and_then(Option::as_ref)
-                    .ok_or("Library view unavailable.")?;
-                let (positions, start) = playback_resources::resolve_library_display(
-                    queue.order,
-                    start_index,
-                    view.library(),
-                    index,
-                    display.as_ref(),
-                )?;
-                Ok::<_, String>((
-                    crate::playback::QueueTracks::indexed(view.shared_library(), positions)?,
-                    start,
-                ))
-            })
-            .await
-            .map_err(|error| error.to_string())??
+            let resolve = app
+                .state::<crate::library_commands::BrowseRevision>()
+                .application
+                .pin_library_queue(view, queue, start_index)?;
+            tauri::async_runtime::spawn_blocking(resolve)
+                .await
+                .map_err(|error| error.to_string())??
         }
         (None, Some(queue), None) => {
             let snapshot = crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;

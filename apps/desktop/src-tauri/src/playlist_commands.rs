@@ -1,4 +1,4 @@
-use retune_app::playlists::{plan_rows, PlaylistSnapshot, RowPlan};
+use retune_app::playlists::{PlaylistSnapshot, RowPlan};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use retune_app::playlist_view::{
@@ -124,19 +124,12 @@ pub(super) async fn playlist_tracks(
     let generation = snapshot.generation();
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);
-    let (revision, plan) = plan_rows(
+    let (revision, plan) = app.state::<BrowseRevision>().application.plan_playlist(
         &id,
         &snapshot,
         &view,
         known.as_deref(),
         catalog,
-        |revision, _| {
-            app.state::<BrowseRevision>()
-                .session
-                .lock()
-                .expect("browse revision mutex poisoned")
-                .catalog_source(revision, &view)
-        },
     );
     let queue = crate::playback_resources::PlaylistQueue {
         positions: None,

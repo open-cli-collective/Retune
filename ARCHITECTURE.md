@@ -17,6 +17,11 @@ desktop application shell
    └── store             app-data persistence
 ```
 
+The desktop uses the Tauri-independent `retune_app::Application` facade for
+library navigation, display registration, playlist reuse and library queue
+preparation. Each host supplies immutable snapshots and chooses its worker
+and rendering model. Native callers can consume borrowed rows directly.
+
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
 shell owns the runtime, IPC, and persistence. Playback orchestration lives in

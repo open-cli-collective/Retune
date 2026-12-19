@@ -430,6 +430,16 @@ albums, both, or neither.
 
 ## Browse projection
 
+One `retune_app::Application` owns browse revisions, display orders and
+per-source navigation history. The host pins a library snapshot and supplies
+the same stats cursor when requesting a projection. Exact inspections leave
+history unchanged. Navigation can repair filters, restore a saved selection
+or report a typed history miss, and reconcile selected tracks. The desktop
+keeps input limits, IPC decoding, startup job scheduling and JSON encoding.
+Playlist reuse and playback resolve handles through the same facade. Queue
+preparation pins the clicked order and catalog before returning a job that
+can run after the user has switched sources, without holding a session lock.
+
 The search field owns its immediate edit buffer and coalesces updates to the
 applied query. Delayed query echoes never replace newer text or cancel its
 pending update. Only an explicit navigation reset clears the edit buffer.
