@@ -5,7 +5,7 @@ use retune_core::{
     model::{AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackRecord},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Mutex};
+use std::sync::Mutex;
 #[derive(Default, Deserialize)]
 pub struct SelectionDto {
     #[serde(default)]
@@ -211,14 +211,15 @@ pub fn album_rating_view(
     if selection.alb().len() != 1 {
         return (None, None, false);
     }
-    let albums = tracks
-        .iter()
-        .map(|track| AlbumKey::of(track))
-        .collect::<BTreeSet<_>>();
-    if albums.len() != 1 {
+    let Some((first, rest)) = tracks.split_first() else {
+        return (None, None, true);
+    };
+    if rest.iter().any(|track| {
+        track.source != first.source || track.art != first.art || track.alb != first.alb
+    }) {
         return (None, None, true);
     }
-    let album = albums.into_iter().next().expect("one album key");
+    let album = AlbumKey::of(first);
     (
         library.album_rating(&album).map(Rating::stars),
         Some(album.art),
@@ -495,6 +496,28 @@ mod tests {
     use super::*;
     use crate::library::{LibrarySession, RowChange};
     use retune_core::model::NewTrack;
+    #[test]
+    fn album_rating_requires_one_nonempty_identity() {
+        let mut library = Library::new();
+        let mut sel = Selection::default();
+        sel.select_alb(vec!["Live".into()]);
+        assert_eq!(album_rating_view(&library, &sel, &[]), (None, None, true));
+        for (i, artist) in ["A", "A", "B"].into_iter().enumerate() {
+            library.add(NewTrack {
+                uri: i.to_string(),
+                art: artist.into(),
+                alb: "Live".into(),
+                ..Default::default()
+            });
+        }
+        let rows = library.tracks().iter().collect::<Vec<_>>();
+        assert_eq!(
+            album_rating_view(&library, &sel, &rows[..2]),
+            (None, Some("A".into()), false)
+        );
+        assert_eq!(album_rating_view(&library, &sel, &rows), (None, None, true));
+    }
+
     #[test]
     fn random_access_keeps_labels_that_the_wire_omits() {
         let mut library = Library::new();
