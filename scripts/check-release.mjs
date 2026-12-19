@@ -220,12 +220,19 @@ for (const [runner, arch, bundle] of [
   required(workflow, `arch: ${arch}`)
   required(workflow, `bundle: ${bundle}`)
 }
-for (const [name, arch, target] of [
-  ['Windows x64', 'x64', 'x86_64-pc-windows-msvc'],
-  ['Windows ARM64', 'arm64', 'aarch64-pc-windows-msvc'],
-]) {
-  required(workflow, `name: ${name}\n            os: windows-2022\n            arch: ${arch}\n            runner-arch: x64\n            target: ${target}`, `${name} cross-build matrix contract`)
+// A cross build runs on the existing Windows x64 host. All native hosts must run the suite.
+const crossTargets = [...workflow.matchAll(/^ +cross-target: (.+)$/gm)].map(match => match[1])
+assert.deepEqual(crossTargets, ['aarch64-pc-windows-msvc'])
+for (const [name, arch] of [['Windows x64', 'x64'], ['Windows ARM64', 'arm64']]) {
+  const target = arch === 'arm64' ? '\n            cross-target: aarch64-pc-windows-msvc' : ''
+  required(workflow, `name: ${name}\n            os: windows-2022\n            arch: ${arch}\n            runner-arch: x64${target}\n            bundle: nsis`, `${name} build matrix`)
 }
+const workspaceTests = namedStep('Test release workspace on each native host')
+required(workspaceTests, 'if: ${{ !matrix.cross-target }}')
+required(workspaceTests, 'cargo test --workspace --release --locked')
+assert.equal(workflow.match(/\bcargo test\b/g)?.length, 1, 'run workspace tests once per native host')
+required(ci, 'shared-key: native-bundles', 'CI warms the native dependency cache')
+required(workflow, 'shared-key: native-bundles\n          save-if: "false"', 'release restores CI dependencies without tag-scoped writes')
 
 for (const asset of [
   'Retune-${VERSION}-aarch64.zip',
@@ -284,10 +291,12 @@ required(macVerifyStep, 'macOS designated requirement contains cdhash')
 required(macVerifyStep, 'macOS app has hardened-runtime flags')
 required(macVerifyStep, 'macOS app has a timestamp')
 assert.doesNotMatch(workflow, /Developer ID|xcrun stapler|spctl|APPLE_API_|MACOS_TEAM_ID|AZURE_|WINDOWS_SIGNING_SUBJECT|artifact-signing-cli|Authenticode|Get-AuthenticodeSignature|signtool/i, 'unprovisioned production signing contract remains')
-required(windowsTargetStep, 'rustup target add ${{ matrix.target }}', 'explicit Windows Rust target installation')
-required(windowsBuildStep, 'npx tauri build --target $env:WINDOWS_TARGET', 'target-specific Windows cross-build')
+required(windowsTargetStep, 'rustup target add ${{ matrix.cross-target }}', 'explicit Windows Rust target installation')
+for (const step of [windowsBuildStep, windowsRenameStep]) required(step, 'WINDOWS_TARGET: ${{ matrix.cross-target }}')
+required(windowsBuildStep, "if ($env:WINDOWS_TARGET) { $targetArgs = @('--target', $env:WINDOWS_TARGET) }")
+required(windowsBuildStep, 'npx tauri build @targetArgs', 'use the host dependency directory for native Windows builds')
 required(windowsBuildStep, '--bundles nsis', 'target-specific Windows bundling')
-required(workflow, 'target/${{ matrix.target }}/release/bundle/nsis/Retune-${{ needs.prepare.outputs.version }}-windows-${{ matrix.arch }}-setup.exe', 'target-specific Windows upload path')
+required(workflow, '${{ runner.temp }}/Retune-${{ needs.prepare.outputs.version }}-windows-${{ matrix.arch }}-setup.exe', 'target-specific Windows upload path')
 for (const value of [
   'EXPECTED_PE_MACHINE: ${{ matrix.pe-machine }}',
   "Start-Process -FilePath $installer -ArgumentList @('/S', \"/D=$installRoot\") -Wait -PassThru",
@@ -328,9 +337,12 @@ required(workflow, 'curl --fail-with-body')
 assert.doesNotMatch(workflow, /gh api --method POST .*dispatches/)
 required(workflow, '::warning::Linux package dispatch failed')
 for (const job of ['publish-homebrew', 'dispatch-linux', 'publish-winget'])
-  required(workflow, `${job}:\n    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')`, `${job} tag-only guard`)
+  required(workflow, `${job}:\n    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.aggregate.outputs.published == 'true'`, `${job} tag-only guard`)
 const releaseStep = workflow.slice(workflow.indexOf('- name: Create GitHub release'))
 required(releaseStep, "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", 'release tag-only guard')
+required(autoTagStep, "if: steps.freshness.outputs.current == 'true'")
+required(jobs, "needs.prepare.outputs.current == 'true'")
+required(releaseStep, "&& steps.freshness.outputs.current == 'true'")
 required(releaseStep, 'gh release view')
 required(releaseStep, 'gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber', 'rerun-safe release upload')
 

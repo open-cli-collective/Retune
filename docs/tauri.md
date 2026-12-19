@@ -267,8 +267,8 @@ timestamped, hardened, or Apple-notarized. CI creates the ZIP with Apple's
 `ditto -c -k --keepParent` contract, extracts it with `ditto`, and repeats
 code-signature verification against the extracted app.
 
-On Windows, supported x64 CI runners cross-build the explicit x64 and ARM64
-MSVC targets. The application payload, NSIS uninstaller, and outer installer
+Windows release runners build x64 natively and cross-compile ARM64 with
+MSVC. The application payload, NSIS uninstaller, and outer installer
 are unsigned. Native x64 and ARM64 runners still verify silent installation,
 the installed payload's PE machine type, and silent uninstallation.
 

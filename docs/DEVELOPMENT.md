@@ -59,13 +59,17 @@ Same-repository PRs and pushes prefer a fresh disposable macOS VM when
 the supervisor heartbeat is current. Forks and offline builds use hosted
 macOS. The job steps live under `.github/actions/mac-relay`.
 
-Native CI builds the Tauri app bundle on macOS arm64 and Ubuntu 22.04
-amd64/arm64. Supported x64 Windows runners cross-build explicit x64 and ARM64
-MSVC targets; native x64 and ARM64 runners then install and inspect the
-resulting packages. The Windows and Linux build jobs run release Rust tests,
-including local-file import/playback tests, before bundling; those jobs are the
-cross-platform proof that release builds select persistent native credential
-stores.
+Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64/arm64 and Windows
+x64/ARM64. Main CI populates the `native-bundles` Rust dependency cache.
+Releases restore it by host OS and architecture. A cache miss builds from
+source. Release tags do not write caches that later tags cannot reuse.
+
+Release builds run the locked release workspace suite once per native host,
+including credential storage, local import and playback tests. Both Windows
+builders use x64 hosts. The x64 job tests and bundles in the native Cargo
+directory. The ARM64 job cross-compiles in a separate target directory and
+does not repeat x64 tests. Both installers must pass native install checks
+before publication.
 
 ## Release automation
 
@@ -78,6 +82,12 @@ and unrelated paths skip the release gate. The automatic
 workflow derives `MAJOR.MINOR` from `apps/desktop/src-tauri/tauri.conf.json`
 and creates `v<major>.<minor>.<run-number>`. The automatic-release action owns
 the numeric suffix; do not predict or reuse it manually.
+
+Before tagging, building, and publishing, Retune skips a candidate when a
+higher stable version on `main` already contains its commit. A newer tag
+counts even while its build is running. Retry that newer run if it fails.
+Manual dry runs still build. A build already in progress can finish its tests,
+but a superseded version skips GitHub publication and all package channels.
 
 The release entrypoint pins the reusable `release-jobs.yml` implementation.
 When changing it, update the caller pin and the Mac Relay runner-group

@@ -12,6 +12,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       mac: ${{ steps.route.outputs.mac }}
+      current: ${{ steps.freshness.outputs.current }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -60,6 +61,11 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Check before building
+        id: freshness
+        if: github.event_name == 'push'
+        run: bash scripts/release-current.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
       - name: Select macOS runner
         id: route
         env:
@@ -74,6 +80,7 @@ jobs:
   build:
     needs: prepare
     environment: release
+    if: github.event_name == 'workflow_dispatch' || needs.prepare.outputs.current == 'true'
     runs-on: ${{ matrix.os == 'macos-15' && needs.prepare.outputs.mac == 'mac-relay-sequoia' && 'mac-relay-sequoia' || matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -89,13 +96,12 @@ jobs:
             os: windows-2022
             arch: x64
             runner-arch: x64
-            target: x86_64-pc-windows-msvc
             bundle: nsis
           - name: Windows ARM64
             os: windows-2022
             arch: arm64
             runner-arch: x64
-            target: aarch64-pc-windows-msvc
+            cross-target: aarch64-pc-windows-msvc
             bundle: nsis
           - name: Ubuntu 22.04 amd64
             os: ubuntu-22.04
@@ -147,23 +153,23 @@ jobs:
           toolchain: stable
 
       - name: Install Windows Rust target
-        if: startsWith(matrix.os, 'windows-')
-        run: rustup target add ${{ matrix.target }}
+        if: matrix.cross-target
+        run: rustup target add ${{ matrix.cross-target }}
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          # Read main CI's host dependencies. Tag-scoped writes cannot warm the next tag.
+          shared-key: native-bundles
+          save-if: "false"
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Release native credential-store tests
+      # Both Windows builders run on x64. The ARM64 installer is tested on ARM64 downstream.
+      - name: Test release workspace on each native host
+        if: ${{ !matrix.cross-target }}
         run: cargo test --workspace --release --locked
-
-      - name: Verify local-only import and playback on non-macOS
-        if: startsWith(matrix.os, 'windows-') || startsWith(matrix.os, 'ubuntu-')
-        run: |
-          cargo test -p retune-audio --release
-          cargo test -p retune-app --release local_files_remain_playable_without_playback_authorization
 
       - name: Require Last.fm credentials
         env:
@@ -201,11 +207,14 @@ jobs:
         shell: pwsh
         working-directory: apps/desktop
         env:
-          WINDOWS_TARGET: ${{ matrix.target }}
+          WINDOWS_TARGET: ${{ matrix.cross-target }}
           RETUNE_LASTFM_API_KEY: ${{ vars.LASTFM_API_KEY }}
           RETUNE_LASTFM_SHARED_SECRET: ${{ secrets.LASTFM_API_SECRET }}
           RETUNE_SUPPORT_EMAIL: ${{ vars.RETUNE_SUPPORT_EMAIL }}
-        run: npx tauri build --target $env:WINDOWS_TARGET --config src-tauri/tauri.release.conf.json --bundles nsis
+        run: |
+          $targetArgs = @()
+          if ($env:WINDOWS_TARGET) { $targetArgs = @('--target', $env:WINDOWS_TARGET) }
+          npx tauri build @targetArgs --config src-tauri/tauri.release.conf.json --bundles nsis
 
       - name: Configure stable macOS signing
         if: matrix.os == 'macos-15'
@@ -298,15 +307,17 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           ARCH: ${{ matrix.arch }}
-          WINDOWS_TARGET: ${{ matrix.target }}
+          WINDOWS_TARGET: ${{ matrix.cross-target }}
         run: |
-          $bundle = Resolve-Path "../../target/$env:WINDOWS_TARGET/release/bundle/nsis"
+          $root = "../../target"
+          if ($env:WINDOWS_TARGET) { $root = Join-Path $root $env:WINDOWS_TARGET }
+          $bundle = Resolve-Path "$root/release/bundle/nsis"
           $files = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
           if ($files.Count -ne 1) { throw "expected one NSIS setup.exe, found $($files.Count)" }
           if ($files[0].BaseName -notmatch [regex]::Escape($env:VERSION)) { throw "NSIS source filename does not contain version $env:VERSION: $($files[0].Name)" }
           $productVersion = (Get-Item -LiteralPath $files[0].FullName).VersionInfo.ProductVersion
           if ($productVersion -ne $env:VERSION) { throw "NSIS ProductVersion $productVersion does not match $env:VERSION" }
-          $destination = Join-Path $bundle "Retune-$env:VERSION-windows-$env:ARCH-setup.exe"
+          $destination = Join-Path $env:RUNNER_TEMP "Retune-$env:VERSION-windows-$env:ARCH-setup.exe"
           Move-Item -LiteralPath $files[0].FullName -Destination $destination
 
       - name: Rename Debian package
@@ -364,7 +375,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: retune-windows-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/release/bundle/nsis/Retune-${{ needs.prepare.outputs.version }}-windows-${{ matrix.arch }}-setup.exe
+          path: ${{ runner.temp }}/Retune-${{ needs.prepare.outputs.version }}-windows-${{ matrix.arch }}-setup.exe
           if-no-files-found: error
 
       - name: Upload Debian artifact
@@ -440,10 +451,14 @@ jobs:
     needs: [prepare, build, windows-install-smoke]
     environment: release
     runs-on: ubuntu-22.04
+    outputs:
+      published: ${{ steps.publish.outcome == 'success' }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -488,8 +503,16 @@ jobs:
           path: dist/assets
           if-no-files-found: error
 
+      - name: Recheck after builds and installer tests
+        id: freshness
+        if: github.event_name == 'push'
+        run: |
+          git fetch --tags origin main
+          bash scripts/release-current.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
       - name: Create GitHub release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        id: publish
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -524,7 +547,7 @@ jobs:
           fi
 
   publish-homebrew:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.aggregate.outputs.published == 'true'
     needs: [prepare, aggregate]
     environment: release
     runs-on: ubuntu-22.04
@@ -559,7 +582,7 @@ jobs:
           tap-token: ${{ secrets.TAP_GITHUB_TOKEN }}
 
   dispatch-linux:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.aggregate.outputs.published == 'true'
     needs: aggregate
     environment: release
     runs-on: ubuntu-22.04
@@ -593,7 +616,7 @@ jobs:
           fi
 
   publish-winget:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.aggregate.outputs.published == 'true'
     needs: [prepare, aggregate]
     environment: release
     runs-on: windows-2025
