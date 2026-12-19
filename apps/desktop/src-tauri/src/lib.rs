@@ -12,9 +12,9 @@ mod localfiles;
 mod main_events;
 mod media_keys;
 mod persistence;
-mod playback;
+use retune_app::playback;
 mod playback_commands;
-mod playback_resources;
+use retune_app::playback_resources;
 mod playlist_commands;
 mod playlist_state;
 mod playlists;
@@ -1143,9 +1143,7 @@ fn finish_startup(
     let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
     let library =
         LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
-    app.manage(Mutex::new(library_commands::BrowseRevision::startup(
-        &library,
-    )));
+    app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
@@ -1282,10 +1280,10 @@ fn finish_startup(
     });
     let provider_app = app.clone();
     let playback_effect_app = app.clone();
-    playback.listen(
+    tauri::async_runtime::spawn(playback.listen(
         move || provider_from(&provider_app.state::<AppState>()),
         move |effect| playback_commands::execute_effect(&playback_effect_app, effect),
-    );
+    ));
     {
         let handle = app.clone();
         let credential_dir = app_data_dir.clone();
@@ -1859,6 +1857,16 @@ mod tests {
     }
 
     #[test]
+    fn listener_starts_without_a_current_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let playback = Arc::new(Playback::default());
+        let listener =
+            tauri::async_runtime::spawn(playback.listen(|| Err("offline".into()), |_| {}));
+
+        listener.abort();
+    }
+
+    #[test]
     fn catalog_hydration_starts_without_a_current_tokio_runtime() {
         assert!(tokio::runtime::Handle::try_current().is_err());
         let hydration = spawn_catalog_hydration(
@@ -2126,7 +2134,7 @@ mod tests {
             "Album",
         ));
         library.merge_history_absolute("spotify:track:track", Some(3), None, None);
-        let library = Mutex::new(library_state::PublishedLibrary::new(library));
+        let library = Mutex::new(retune_app::library::LibrarySession::new(library));
         let store = RecordingOverlayStore::default();
         let write_gate = Mutex::new(());
         let transaction = LibraryTransactionState::default();
@@ -2154,12 +2162,12 @@ mod tests {
         .unwrap());
 
         let current = library.lock().unwrap();
-        let track = current.snapshot.get(id).unwrap();
+        let track = current.snapshot().get(id).unwrap();
         assert_eq!(track.play_count, 4);
         assert_eq!(track.last_played_at, Some(123));
         let saves = store.0.lock().unwrap();
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0], *current.snapshot);
+        assert_eq!(saves[0], **current.snapshot());
     }
 
     #[test]

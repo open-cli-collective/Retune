@@ -17,6 +17,20 @@ pub struct SnapshotTrack {
     pub duration_secs: u64,
 }
 
+impl SnapshotTrack {
+    /// A playlist alias may carry an occurrence ID distinct from the catalog ID.
+    pub fn from_library(id: u64, track: &crate::TrackRecord) -> SnapshotTrack {
+        SnapshotTrack {
+            id,
+            uri: track.uri.clone(),
+            name: track.name.clone(),
+            art: track.art.clone(),
+            alb: track.alb.clone(),
+            duration_secs: track.duration.as_secs(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {

@@ -10,7 +10,7 @@ pub use import::{
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -35,6 +35,23 @@ use symphonia::core::{
 };
 use symphonia_adapter_libopus::OpusDecoder;
 use thiserror::Error;
+
+use url::Url;
+
+/// Encode a canonical, absolute file path for the library and player.
+pub fn file_uri(canonical_path: &Path) -> String {
+    Url::from_file_path(canonical_path)
+        .expect("canonical file paths are absolute")
+        .to_string()
+}
+
+/// Resolve a local file URI using platform path conventions.
+pub fn path_from_file_uri(uri: &str) -> Result<PathBuf, String> {
+    Url::parse(uri)
+        .map_err(|error| error.to_string())?
+        .to_file_path()
+        .map_err(|()| format!("invalid file URI: {uri}"))
+}
 
 /// An error while reading an audio file.
 #[derive(Debug, Error)]
@@ -834,6 +851,15 @@ mod tests {
     use std::io::Write as _;
 
     use super::*;
+
+    #[test]
+    fn file_uri_round_trips_spaces_and_unicode() {
+        let path = std::env::temp_dir().join("Rétune song.mp3");
+        let uri = file_uri(&path);
+        assert_eq!(path_from_file_uri(&uri).unwrap(), path);
+        assert!(uri.contains("%20"));
+        assert!(uri.contains("%C3%A9"));
+    }
 
     #[test]
     fn recoverable_packet_error_keeps_later_pcm() {

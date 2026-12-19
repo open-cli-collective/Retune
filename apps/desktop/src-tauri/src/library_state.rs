@@ -1,167 +1,15 @@
-use std::{
-    collections::VecDeque,
-    hash::{BuildHasher, RandomState},
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock},
-};
-
-use retune_core::model::{
-    AlbumKey, Library, Rating, TrackId, TrackRecord, TrackState, UnknownTrack,
-};
+use retune_app::library::{BrowseSnapshot, LibrarySession, RowChange};
+use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
+use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 
 use crate::{
     restore_latch::RestoreMutationState,
     store::{FsOverlayStore, OverlayStore, UserEdit},
 };
 
-// These updates never change search inputs, source membership or storage order.
-const UPDATE_WINDOW: usize = 128;
-const MAX_CHANGED_ROWS: usize = 10_000;
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum RowChange {
-    Play(Option<usize>),
-    Overlay(Arc<[usize]>),
-}
-
-impl RowChange {
-    fn len(&self) -> usize {
-        match self {
-            Self::Play(_) => 1,
-            Self::Overlay(positions) => positions.len(),
-        }
-    }
-}
-
-// Store only row positions. URI strings stay in the catalog and comparisons
-// always use the caller's snapshot, including its current playback overlay.
-struct UriIndex {
-    hash: RandomState,
-    heads: Vec<usize>,
-    next: Vec<usize>,
-}
-
-impl UriIndex {
-    fn build(library: &Library) -> Self {
-        let tracks = library.tracks();
-        let end = tracks.len();
-        let mut index = Self {
-            hash: RandomState::new(),
-            heads: vec![end; end.max(1)],
-            next: Vec::with_capacity(end),
-        };
-        for (position, track) in tracks.iter().enumerate() {
-            let bucket = index.bucket(&track.uri);
-            index.next.push(index.heads[bucket]);
-            index.heads[bucket] = position;
-        }
-        index
-    }
-
-    fn bucket(&self, uri: &str) -> usize {
-        self.hash.hash_one(uri) as usize % self.heads.len()
-    }
-
-    fn find(&self, library: &Library, uri: &str) -> Option<usize> {
-        let mut position = self.heads[self.bucket(uri)];
-        while let Some(track) = library.tracks().get(position) {
-            if track.uri == uri {
-                return Some(position);
-            }
-            position = self.next[position];
-        }
-        None
-    }
-}
-
-type UriPositions = Arc<OnceLock<UriIndex>>;
-
-pub(crate) struct PublishedLibrary {
-    positions: UriPositions,
-    pub(crate) snapshot: Arc<Library>,
-    metadata: u64,
-    stats: u64,
-    changes: VecDeque<RowChange>,
-}
-
-pub(crate) struct BrowseSnapshot {
-    positions: UriPositions,
-    pub(crate) library: Arc<Library>,
-    pub(crate) metadata: u64,
-    pub(crate) stats: u64,
-    // None requires a full refresh. Removed recordings have no visible position.
-    pub(crate) changed: Option<Vec<RowChange>>,
-}
-
-impl BrowseSnapshot {
-    pub(crate) fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
-        self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
-    }
-
-    pub(crate) fn position_at_uri(&self, uri: &str) -> Option<usize> {
-        self.positions
-            .get_or_init(|| UriIndex::build(&self.library))
-            .find(&self.library, uri)
-    }
-}
-
-impl PublishedLibrary {
-    pub(crate) fn new(library: Library) -> Self {
-        Self {
-            positions: Default::default(),
-            snapshot: Arc::new(library),
-            metadata: 0,
-            stats: 0,
-            changes: VecDeque::new(),
-        }
-    }
-
-    fn replace(&mut self, library: Library) {
-        self.snapshot = Arc::new(library);
-        self.positions = Default::default();
-        self.metadata += 1;
-        self.stats = 0;
-        self.changes.clear();
-    }
-
-    fn publish_change(&mut self, library: Library, change: RowChange) {
-        self.snapshot = Arc::new(library);
-        self.note_change(change);
-    }
-
-    fn note_change(&mut self, change: RowChange) {
-        self.stats += 1;
-        self.changes.push_back(change);
-        // An oversized edit drops even its own entry. Only readers that
-        // missed it need full rows, and search candidates remain usable.
-        let mut rows: usize = self.changes.iter().map(RowChange::len).sum();
-        while self.changes.len() > UPDATE_WINDOW || rows > MAX_CHANGED_ROWS {
-            rows -= self
-                .changes
-                .pop_front()
-                .expect("nonempty update window")
-                .len();
-        }
-    }
-
-    pub(crate) fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
-        let changed = known_stats.and_then(|known| {
-            let gap = usize::try_from(self.stats.checked_sub(known)?).ok()?;
-            let start = self.changes.len().checked_sub(gap)?;
-            Some(self.changes.range(start..).cloned().collect())
-        });
-        BrowseSnapshot {
-            positions: Arc::clone(&self.positions),
-            library: Arc::clone(&self.snapshot),
-            metadata: self.metadata,
-            stats: self.stats,
-            changed,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct LibraryState {
-    current: Arc<Mutex<PublishedLibrary>>,
+    current: Arc<Mutex<LibrarySession>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -170,7 +18,7 @@ pub(crate) struct LibraryState {
 
 #[derive(Clone)]
 pub(crate) struct LibraryOwner {
-    library: Arc<Mutex<PublishedLibrary>>,
+    library: Arc<Mutex<LibrarySession>>,
     store: Arc<FsOverlayStore>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -214,18 +62,18 @@ pub(crate) struct LibraryRestore<'a> {
 }
 
 /// Legacy callers borrow the current library without being able to replace it.
-pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, PublishedLibrary>);
+pub(crate) struct LibraryReadGuard<'a>(MutexGuard<'a, LibrarySession>);
 
 impl std::ops::Deref for LibraryReadGuard<'_> {
     type Target = Library;
 
     fn deref(&self) -> &Library {
-        &self.0.snapshot
+        self.0.snapshot()
     }
 }
 
-fn published_library(current: &Mutex<PublishedLibrary>) -> Arc<Library> {
-    Arc::clone(&current.lock().expect("library mutex poisoned").snapshot)
+fn published_library(current: &Mutex<LibrarySession>) -> Arc<Library> {
+    Arc::clone(current.lock().expect("library mutex poisoned").snapshot())
 }
 
 impl LibraryState {
@@ -240,7 +88,7 @@ impl LibraryState {
         restore_mutations: Arc<RestoreMutationState>,
     ) -> Self {
         Self {
-            current: Arc::new(Mutex::new(PublishedLibrary::new(current))),
+            current: Arc::new(Mutex::new(LibrarySession::new(current))),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),
@@ -477,7 +325,7 @@ impl LibraryState {
 impl LibraryOwner {
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Library) -> T) -> Result<T, String> {
         let current = self.library.lock().expect("library mutex poisoned");
-        Ok(read(&current.snapshot))
+        Ok(read(current.snapshot()))
     }
 
     pub(crate) fn mutate<T>(
@@ -617,7 +465,7 @@ fn wait_for_transaction(state: &LibraryTransactionState) -> Result<MutexGuard<'_
 
 fn save_library_candidate(
     store: &impl OverlayStore,
-    current: &Mutex<PublishedLibrary>,
+    current: &Mutex<LibrarySession>,
     next: Library,
     restore_mutations: &RestoreMutationState,
 ) -> Result<(), String> {
@@ -626,16 +474,16 @@ fn save_library_candidate(
         current,
         next,
         restore_mutations,
-        PublishedLibrary::replace,
+        LibrarySession::replace,
     )
 }
 
 fn save_and_publish(
     store: &impl OverlayStore,
-    current: &Mutex<PublishedLibrary>,
+    current: &Mutex<LibrarySession>,
     next: Library,
     restore_mutations: &RestoreMutationState,
-    publish: impl FnOnce(&mut PublishedLibrary, Library),
+    publish: impl FnOnce(&mut LibrarySession, Library),
 ) -> Result<(), String> {
     commit(
         store,
@@ -652,7 +500,7 @@ fn save_and_publish(
 // With an outstanding reader the core detaches only the affected track page.
 fn save_edit(
     store: &impl OverlayStore,
-    current: &Mutex<PublishedLibrary>,
+    current: &Mutex<LibrarySession>,
     restore_mutations: &RestoreMutationState,
     before: Arc<Library>,
     edit: UserEdit,
@@ -667,14 +515,13 @@ fn save_edit(
     )?;
     drop(before);
     let mut published = current.lock().expect("library mutex poisoned");
-    edit.apply(Arc::make_mut(&mut published.snapshot));
-    published.note_change(change);
+    published.apply_edit(&edit, change);
     Ok(())
 }
 
 fn commit(
     store: &impl OverlayStore,
-    current: &Mutex<PublishedLibrary>,
+    current: &Mutex<LibrarySession>,
     restore_mutations: &RestoreMutationState,
     save: impl FnOnce() -> crate::store::StoreResult<()>,
     candidate: impl FnOnce() -> Library,
@@ -711,7 +558,7 @@ fn commit(
 
 pub(crate) fn record_play_with(
     store: &impl OverlayStore,
-    library: &Mutex<PublishedLibrary>,
+    library: &Mutex<LibrarySession>,
     write_gate: &Mutex<()>,
     transaction: &LibraryTransactionState,
     restore_mutations: &RestoreMutationState,
@@ -788,75 +635,6 @@ mod tests {
         owner.set_track_enabled(id, false).unwrap();
         assert!(owner.set_track_enabled(TrackId(u64::MAX), true).is_err());
         assert_eq!(owner.browse_snapshot(Some(0)).stats, 4);
-    }
-
-    #[test]
-    fn uri_lookup_checks_the_full_key_through_collisions() {
-        let library = crate::fixture::library();
-        let end = library.tracks().len();
-        // Force every position into one chain, including the last partial page.
-        let index = UriIndex {
-            hash: RandomState::new(),
-            heads: vec![0],
-            next: (1..=end).collect(),
-        };
-        for (i, track) in library.tracks().iter().enumerate() {
-            assert_eq!(index.find(&library, &track.uri), Some(i));
-        }
-        assert!(index.find(&library, "missing").is_none());
-    }
-
-    #[test]
-    fn uri_positions_follow_the_catalog_but_read_the_current_overlay() {
-        let mut library = crate::fixture::library();
-        let id = library.tracks()[0].id;
-        let uri = library.tracks()[0].uri.clone();
-        let mut current = PublishedLibrary::new(library.clone());
-        let before = current.browse_snapshot(None);
-        assert!(before.track_at_uri(&uri).unwrap().enabled);
-        library.set_track_enabled(id, false).unwrap();
-        current.publish_change(library, RowChange::Overlay(Arc::from([0])));
-        let after = current.browse_snapshot(None);
-        assert!(Arc::ptr_eq(&before.positions, &after.positions));
-        assert!(!after.track_at_uri(&uri).unwrap().enabled);
-        current.replace(Library::new());
-        assert!(current.browse_snapshot(None).track_at_uri(&uri).is_none());
-        assert!(before.track_at_uri(&uri).unwrap().enabled);
-    }
-
-    #[test]
-    fn playback_window_rolls_without_expiring_current_readers() {
-        let mut current = PublishedLibrary::new(Library::new());
-        for i in 0..UPDATE_WINDOW * 3 {
-            current.publish_change(Library::new(), RowChange::Play(Some(i)));
-            let fresh = current.browse_snapshot(Some(i as u64));
-            assert_eq!(fresh.changed, Some(vec![RowChange::Play(Some(i))]));
-            assert_eq!(fresh.metadata, 0);
-        }
-        assert!(current.browse_snapshot(Some(0)).changed.is_none());
-        let oldest = current.stats - UPDATE_WINDOW as u64;
-        assert_eq!(
-            current.browse_snapshot(Some(oldest)).changed.unwrap().len(),
-            UPDATE_WINDOW
-        );
-        assert!(current.browse_snapshot(Some(oldest - 1)).changed.is_none());
-        current.replace(Library::new());
-        assert_eq!(current.metadata, 1);
-        assert!(current.changes.is_empty());
-    }
-
-    #[test]
-    fn bulky_edits_expire_old_cursors_without_changing_search_metadata() {
-        let mut current = PublishedLibrary::new(Library::new());
-        current.publish_change(
-            Library::new(),
-            RowChange::Overlay(vec![0; MAX_CHANGED_ROWS + 1].into()),
-        );
-        assert!(current.browse_snapshot(Some(0)).changed.is_none());
-        assert!(current.changes.is_empty());
-        current.publish_change(Library::new(), RowChange::Play(Some(0)));
-        assert!(current.browse_snapshot(Some(1)).changed.is_some());
-        assert_eq!(current.metadata, 0);
     }
 
     #[tokio::test]
@@ -1073,7 +851,7 @@ mod tests {
             uri: "file:///song.mp3".into(),
             ..NewTrack::default()
         });
-        let library = Arc::new(Mutex::new(PublishedLibrary::new(current)));
+        let library = Arc::new(Mutex::new(LibrarySession::new(current)));
         let store = Arc::new(BlockingStore {
             state: Mutex::new((false, false)),
             changed: Condvar::new(),

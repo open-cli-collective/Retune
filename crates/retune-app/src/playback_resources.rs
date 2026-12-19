@@ -8,34 +8,37 @@ use retune_core::{
 use retune_spotify::{catalog::SpotifyCatalog, client::Track as SpotifyTrack};
 use serde::Deserialize;
 
-use crate::{playback::SnapshotTrack, playlists::PlaylistCache};
+use crate::{
+    playback::SnapshotTrack,
+    playlists::{PlaylistCache, PlaylistSnapshot},
+};
 
-pub(crate) const MAX_PLAYBACK_QUEUE: usize = 100_000;
+pub const MAX_PLAYBACK_QUEUE: usize = 100_000;
 const MAX_RESOURCE_URI_BYTES: usize = 2_048;
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct PlaybackResource {
+pub struct PlaybackResource {
     pub id: u64,
     pub uri: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum LibraryOrder {
+pub enum LibraryOrder {
     Source,
     Positions(Vec<usize>),
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LibraryQueue {
+pub struct LibraryQueue {
     pub revision: u64,
     pub order: LibraryOrder,
 }
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PlaylistQueue {
+pub struct PlaylistQueue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positions: Option<Vec<usize>>,
     pub metadata: u64,
@@ -44,63 +47,71 @@ pub(crate) struct PlaylistQueue {
 }
 
 #[derive(Debug)]
-pub(crate) struct PreparedRows {
+pub struct PreparedRows {
     pub tracks: Vec<Option<SnapshotTrack>>,
     pub enabled: Vec<bool>,
     pub missing: Vec<(usize, PlaybackResource)>,
 }
 
-pub(crate) enum PlaylistResolution {
+pub enum PlaylistResolution {
     Indexed(crate::playback::QueueTracks, usize),
     Mixed(PreparedRows),
 }
 
 // Resolve aliases for playback, but keep each original row's identity
 // even when the displayed order changes.
-pub(crate) fn resolve_playlist(
+pub fn resolve_playlist(
     request: &PlaylistQueue,
-    generation: u64,
-    playlists: &PlaylistCache,
-    view: &crate::library_state::BrowseSnapshot,
+    snapshot: &PlaylistSnapshot,
+    view: &crate::library::BrowseSnapshot,
     start: Option<usize>,
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PlaylistResolution, String> {
-    if request.generation != generation || request.metadata != view.metadata {
+    let playlists = snapshot.cache();
+    if request.generation != snapshot.generation() || request.metadata != view.metadata {
         return Err("Playlist changed before playback. Select the track again.".into());
     }
-    let playlist = playlists
+    let (list_index, playlist) = playlists
         .playlists
         .iter()
-        .find(|p| p.id == request.id)
+        .enumerate()
+        .find(|(_, p)| p.id == request.id)
         .ok_or("Unknown playlist.")?;
     validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
     const SYNTHETIC_BASE: u64 = 1 << 40;
-    for uri in playlist.tracks.iter() {
-        validate_uri(uri)?;
-    }
-    let order =
-        retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?
-            .map(|i| (i, &playlist.tracks[i]));
-    // Only exact catalog matches can use the library identity. Aliases and
-    // playlist-only entries retain their own per-occurrence IDs below.
-    let positions = order
-        .clone()
-        .map(|(_, uri)| {
-            if view.library.canonical_uri(uri) != uri {
-                return None;
+    let positions = view
+        .playlist_positions()
+        .resolve(snapshot, list_index, || {
+            // Validate the entire playlist, including rows after a missing match.
+            for uri in playlist.tracks.iter() {
+                validate_uri(uri)?;
             }
-            view.position_at_uri(uri)
-        })
-        .collect::<Option<Vec<_>>>();
-    if let Some(positions) = positions {
-        let (positions, resolved) = enabled_positions(positions, start, &view.library)?;
+            // Aliases and playlist-only entries need per-occurrence identities.
+            Ok(playlist
+                .tracks
+                .iter()
+                .map(|uri| {
+                    if view.library().canonical_uri(uri) != uri {
+                        return None;
+                    }
+                    view.position_at_uri(uri)
+                })
+                .collect())
+        })?;
+    // Validate every supplied permutation and read enabled flags on every play.
+    let order =
+        retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?;
+    if let Some(mapping) = positions {
+        let positions = order.map(|i| mapping[i]).collect();
+        let (positions, resolved) = enabled_positions(positions, start, view.library())?;
         return Ok(PlaylistResolution::Indexed(
-            crate::playback::QueueTracks::indexed(view.library.clone(), positions),
+            crate::playback::QueueTracks::indexed(view.shared_library(), positions)?,
             resolved,
         ));
     }
-    let rows = order.map(|(i, uri)| {
-        let canonical = view.library.canonical_uri(uri);
+    let rows = order.map(|i| {
+        let uri = &playlist.tracks[i];
+        let canonical = view.library().canonical_uri(uri);
         let track = view.track_at_uri(canonical);
         let id = if canonical == uri {
             track
@@ -115,7 +126,7 @@ pub(crate) fn resolve_playlist(
 
 // Positions refer to the complete browse projection, never to raw IDs or
 // filesystem paths. Resolve enabled state from the current library snapshot.
-pub(crate) fn resolve_library(
+pub fn resolve_library(
     order: LibraryOrder,
     start: Option<usize>,
     library: &Library,
@@ -186,7 +197,7 @@ fn first_matches<'a, T>(
     matches
 }
 
-pub(crate) fn resolve_cached(
+pub fn resolve_cached(
     resources: &[PlaybackResource],
     start_index: usize,
     library: &Library,
@@ -224,7 +235,7 @@ fn prepare_rows<'a>(
     let mut pending = Vec::new();
     for (id, uri, track) in rows {
         if let Some(track) = track {
-            tracks.push(Some(from_library(id, track)));
+            tracks.push(Some(SnapshotTrack::from_library(id, track)));
             enabled.push(track.enabled);
         } else if uri.starts_with("file://") {
             return Err("Local playback resource is not in the library.".into());
@@ -280,7 +291,7 @@ fn prepare_rows<'a>(
     })
 }
 
-pub(crate) fn finish(
+pub fn finish(
     tracks: Vec<SnapshotTrack>,
     start_index: Option<usize>,
     enabled: &[bool],
@@ -292,7 +303,7 @@ pub(crate) fn finish(
         .map_err(str::to_owned)
 }
 
-pub(crate) fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> SnapshotTrack {
+pub fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> SnapshotTrack {
     SnapshotTrack {
         id: resource.id,
         uri: track.uri.clone(),
@@ -341,26 +352,20 @@ fn validate_uri(uri: &str) -> Result<(), String> {
     if uri.starts_with("file://") {
         return Ok(());
     }
-    let mut parts = uri.split(':');
+    // Check the common fixed prefixes directly. The alphanumeric check also
+    // rejects any extra fields, including a trailing colon.
     let valid_id = |id: &str| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric());
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some("spotify"), Some("track" | "episode"), Some(id), None) if valid_id(id) => Ok(()),
-        (Some("spotify"), Some("chapter"), Some(id), None) if valid_id(id) => {
-            Err("Audiobook playback isn't supported yet.".into())
-        }
-        _ => Err("Playback resource URI is invalid or unsupported.".into()),
+    if uri
+        .strip_prefix("spotify:track:")
+        .or_else(|| uri.strip_prefix("spotify:episode:"))
+        .is_some_and(valid_id)
+    {
+        return Ok(());
     }
-}
-
-pub(crate) fn from_library(id: u64, track: &TrackRecord) -> SnapshotTrack {
-    SnapshotTrack {
-        id,
-        uri: track.uri.clone(),
-        name: track.name.clone(),
-        art: track.art.clone(),
-        alb: track.alb.clone(),
-        duration_secs: track.duration.as_secs(),
+    if uri.strip_prefix("spotify:chapter:").is_some_and(valid_id) {
+        return Err("Audiobook playback isn't supported yet.".into());
     }
+    Err("Playback resource URI is invalid or unsupported.".into())
 }
 
 #[cfg(test)]
@@ -370,7 +375,7 @@ mod tests {
     use retune_core::model::{NewTrack, SourceId};
 
     use super::*;
-    use crate::playlists::{CachedPlaylist, CachedTrack, TRACK_METADATA_VERSION};
+    use crate::playlists::{CachedPlaylist, CachedTrack, PlaylistSession, TRACK_METADATA_VERSION};
 
     fn add(library: &mut Library, uri: &str, name: &str) -> u64 {
         library
@@ -425,7 +430,7 @@ mod tests {
                     .into_iter()
                     .map(|i| {
                         let t = &library.tracks()[i];
-                        from_library(t.id.0, t)
+                        SnapshotTrack::from_library(t.id.0, t)
                     })
                     .collect::<Vec<_>>(),
                 start,
@@ -484,6 +489,28 @@ mod tests {
             &Mutex::default(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn spotify_uris_require_exact_kinds_and_one_ascii_id() {
+        for kind in ["track", "episode"] {
+            let prefix = format!("spotify:{kind}:");
+            assert!(validate_uri(&format!("{prefix}a09Z")).is_ok());
+            for bad in ["", "a:", "a:b", "é", "a-b", "a ", "a\0"] {
+                assert!(validate_uri(&format!("{prefix}{bad}")).is_err());
+            }
+        }
+        for uri in [
+            "spotify:tracks:a",
+            "Spotify:track:a",
+            "spotify:album:a",
+            "spotify:chapter:a:",
+        ] {
+            assert_eq!(
+                validate_uri(uri).unwrap_err(),
+                "Playback resource URI is invalid or unsupported."
+            );
+        }
     }
 
     #[test]
@@ -563,7 +590,7 @@ mod tests {
             uri: uri.clone(),
             ..Default::default()
         });
-        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let view = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let outside = "spotify:track:outside".to_string();
         let cache = PlaylistCache {
             playlists: vec![CachedPlaylist {
@@ -582,37 +609,33 @@ mod tests {
         let mut request = PlaylistQueue {
             positions: None,
             id: "list".into(),
-            generation: 7,
+            generation: 0,
             metadata: view.metadata,
         };
-        let resolve = |req: &PlaylistQueue, generation, index| {
-            resolve_playlist(
-                req,
-                generation,
-                &cache,
-                &view,
-                Some(index),
-                &Mutex::default(),
-            )
+        let snapshot = PlaylistSession::new(cache).snapshot().unwrap();
+        let resolve = |req: &PlaylistQueue, index| {
+            resolve_playlist(req, &snapshot, &view, Some(index), &Mutex::default())
         };
-        let PlaylistResolution::Mixed(rows) = resolve(&request, 7, 3).unwrap() else {
+        let PlaylistResolution::Mixed(rows) = resolve(&request, 3).unwrap() else {
             panic!()
         };
         assert_eq!(rows.tracks[1].as_ref().unwrap().id, id.0);
         assert_eq!(rows.tracks[3].as_ref().unwrap().id, id.0);
         assert_eq!(rows.missing[0].1.id, 1 << 40);
         assert_eq!(rows.missing[1].1.id, (1 << 40) + 2);
-        assert!(resolve(&request, 7, 4).is_err());
-        assert!(resolve(&request, 8, 3).is_err());
+        assert!(resolve(&request, 4).is_err());
+        request.generation += 1;
+        assert!(resolve(&request, 3).is_err());
+        request.generation -= 1;
         request.positions = Some(vec![2, 0, 3, 1]);
-        let PlaylistResolution::Mixed(sorted) = resolve(&request, 7, 1).unwrap() else {
+        let PlaylistResolution::Mixed(sorted) = resolve(&request, 1).unwrap() else {
             panic!()
         };
         assert_eq!(sorted.missing[0].1.id, (1 << 40) + 2);
         assert_eq!(sorted.missing[1].1.id, 1 << 40);
         assert_eq!(sorted.tracks[2].as_ref().unwrap().id, id.0);
         request.metadata += 1;
-        assert!(resolve(&request, 7, 3).is_err());
+        assert!(resolve(&request, 3).is_err());
     }
 
     #[test]
@@ -629,7 +652,7 @@ mod tests {
             ..Default::default()
         });
         library.set_track_enabled(id, false).unwrap();
-        let view = crate::library_state::PublishedLibrary::new(library).browse_snapshot(None);
+        let view = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let cache = PlaylistCache {
             playlists: vec![CachedPlaylist {
                 id: "list".into(),
@@ -647,21 +670,17 @@ mod tests {
         let request = PlaylistQueue {
             positions: Some(vec![0, 3, 1, 2]),
             id: "list".into(),
-            generation: 7,
+            generation: 0,
             metadata: view.metadata,
         };
+        let snapshot = PlaylistSession::new(cache).snapshot().unwrap();
         let plan = |start| {
-            let PlaylistResolution::Indexed(
-                crate::playback::QueueTracks::Library {
-                    positions, loaded, ..
-                },
-                index,
-            ) = resolve_playlist(&request, 7, &cache, &view, start, &Mutex::default()).unwrap()
+            let PlaylistResolution::Indexed(queue, index) =
+                resolve_playlist(&request, &snapshot, &view, start, &Mutex::default()).unwrap()
             else {
                 panic!("expected a lazy catalog queue")
             };
-            assert!(loaded.iter().all(|slot| slot.get().is_none()));
-            (positions, index)
+            (queue.library_positions().unwrap().to_vec(), index)
         };
         assert_eq!(plan(Some(2)), (vec![1, 0, 1], 1));
         assert_eq!(plan(None), (vec![1, 1], 0));
@@ -832,5 +851,69 @@ mod tests {
                 samples[3], samples[0], samples[6]
             );
         }
+    }
+    #[test]
+    #[ignore = "release session timing"]
+    fn audit_session_paths() {
+        fn measure<T>(label: &str, n: u32, mut run: impl FnMut() -> T) {
+            use std::{hint::black_box, time::Instant};
+            black_box(run());
+            let mut samples = (0..21)
+                .map(|_| {
+                    let now = Instant::now();
+                    for _ in 0..n {
+                        black_box(run());
+                    }
+                    now.elapsed() / n
+                })
+                .collect::<Vec<_>>();
+            samples.sort();
+            eprintln!("{label} median {:?}", samples[10]);
+        }
+        let mut library = Library::new();
+        library.add_all((0..50000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i:022}"),
+            name: format!("Song {i}"),
+            ..Default::default()
+        }));
+        let uris = library
+            .tracks()
+            .iter()
+            .take(10000)
+            .map(|t| t.uri.clone())
+            .collect::<Vec<_>>();
+        let cache: PlaylistCache = serde_json::from_value(serde_json::json!({
+            "playlists": [{
+                "id": "list", "name": "Mix", "owned": true,
+                "snapshot_id": "s", "tracks": uris
+            }]
+        }))
+        .unwrap();
+        let session = crate::library::LibrarySession::new(library);
+        let view = session.browse_snapshot(None);
+        let index = BrowseIndex::build(view.library(), SourceId::Music, usize::MAX).unwrap();
+        let snapshot = PlaylistSession::new(cache).snapshot().unwrap();
+        let mut request = PlaylistQueue {
+            positions: None,
+            id: "list".into(),
+            generation: snapshot.generation(),
+            metadata: view.metadata,
+        };
+        let catalog = Mutex::default();
+        measure("snapshot", 50000, || session.browse_snapshot(Some(0)));
+        measure("library", 20, || {
+            resolve_library(LibraryOrder::Source, Some(50), view.library(), &index).unwrap()
+        });
+        measure("uncached mapping", 20, || {
+            view.playlist_positions().clear();
+            resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
+        });
+        measure("playlist", 20, || {
+            resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
+        });
+        request.positions = Some((0..10000).rev().collect());
+        measure("reverse", 20, || {
+            resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
+        });
     }
 }

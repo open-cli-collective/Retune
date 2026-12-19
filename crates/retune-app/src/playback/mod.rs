@@ -3,7 +3,7 @@ mod file;
 mod local;
 mod queue;
 mod reducer;
-pub(crate) use queue::QueueTracks;
+pub use queue::QueueTracks;
 use retune_core::playback::PlaybackOrder;
 pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
 
@@ -84,7 +84,7 @@ pub enum PlayOutcome {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum PlaybackEffect {
+pub enum PlaybackEffect {
     PlayerState(PlayerStateEvent),
     OperationError(String),
     OperationRecovered,
@@ -211,7 +211,7 @@ pub struct AudioSettings {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum ListeningFact {
+pub enum ListeningFact {
     Started {
         generation: u64,
         track: SnapshotTrack,
@@ -241,10 +241,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     #[cfg(test)]
     fn explicit_mut(&mut self) -> &mut Vec<SnapshotTrack> {
-        let QueueTracks::Explicit(rows) = Arc::get_mut(&mut self.tracks).unwrap() else {
-            unreachable!()
-        };
-        rows
+        Arc::get_mut(&mut self.tracks).unwrap().explicit_mut()
     }
 
     #[cfg(test)]
@@ -474,7 +471,7 @@ enum LoadCause {
     Automatic,
 }
 
-pub(crate) enum PreloadHint<'a> {
+pub enum PreloadHint<'a> {
     Track(&'a str),
     Step { current_id: u64, direction: i8 },
 }
@@ -697,7 +694,7 @@ impl Playback {
             .wrapping_add(1)
     }
 
-    pub(crate) fn begin_play_intent(&self) -> u64 {
+    pub fn begin_play_intent(&self) -> u64 {
         self.play_intent
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1)
@@ -749,11 +746,13 @@ impl Playback {
         backend.set_shuffle_snapshot(snapshot, repeat).await;
     }
 
+    /// Take the single event receiver synchronously. The host chooses the
+    /// executor and owns the task handle, even during synchronous startup.
     pub fn listen(
         self: &Arc<Self>,
         resolve_provider: impl Fn() -> Result<Arc<LiveClient>, String> + Send + Sync + 'static,
         on_effect: impl Fn(PlaybackEffect) + Send + Sync + 'static,
-    ) -> tauri::async_runtime::JoinHandle<()> {
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut receiver = self
             .receiver
             .lock()
@@ -763,13 +762,13 @@ impl Playback {
         let playback = Arc::clone(self);
         let resolve_provider: Arc<ProviderResolver> = Arc::new(resolve_provider);
         let on_effect: Arc<EffectSink> = Arc::new(on_effect);
-        tauri::async_runtime::spawn(async move {
+        async move {
             while let Some(event) = receiver.recv().await {
                 playback
                     .handle_event(event, &resolve_provider, &on_effect)
                     .await;
             }
-        })
+        }
     }
 
     #[cfg(test)]
@@ -784,7 +783,7 @@ impl Playback {
             .await
     }
 
-    pub(crate) async fn play_for_intent(
+    pub async fn play_for_intent(
         &self,
         client: Option<Arc<LiveClient>>,
         tracks: impl Into<QueueTracks>,
@@ -1017,7 +1016,7 @@ impl Playback {
         Ok(())
     }
 
-    pub(crate) async fn stop_for_authorization(
+    pub async fn stop_for_authorization(
         &self,
         client: Option<&LiveClient>,
         prompt: PlaybackAuthorizationPrompt,
@@ -1118,7 +1117,7 @@ impl Playback {
         }
     }
 
-    pub(crate) fn hint(&self, hint: PreloadHint<'_>) {
+    pub fn hint(&self, hint: PreloadHint<'_>) {
         // Drop a late hint instead of waiting behind a real playback command.
         let Ok(backend) = self.backend.try_lock() else {
             return;
@@ -1829,15 +1828,6 @@ mod tests {
     use super::*;
     use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, TokenStore};
 
-    #[test]
-    fn listener_starts_without_a_current_tokio_runtime() {
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let playback = Arc::new(Playback::default());
-        let listener = playback.listen(|| Err("offline".into()), |_| {});
-
-        listener.abort();
-    }
-
     async fn delayed_backend_effect(
         playback: Arc<Playback>,
         id: u8,
@@ -2483,8 +2473,7 @@ mod tests {
     #[test]
     fn play_outcome_wire_shape_matches_the_shared_frontend_fixture() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../test/fixtures/play-outcomes.json"))
-                .unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/play-outcomes.json")).unwrap();
         assert_eq!(
             serde_json::to_value(PlayOutcome::Started).unwrap(),
             fixture["started"]

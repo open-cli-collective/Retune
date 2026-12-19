@@ -252,6 +252,26 @@ mod tests {
                             let (columns, positions) =
                                 index.project(&sel, |i| library.tracks()[i].name.contains(query));
                             assert_eq!(columns, facets(&library, source, &sel));
+                            let (delta, delta_positions) = index
+                                .project_delta(&sel, |i| library.tracks()[i].name.contains(query));
+                            assert_eq!(delta_positions, positions);
+                            assert!(delta.cats.is_empty());
+                            assert_eq!(
+                                delta.arts,
+                                if cats.is_empty() {
+                                    vec![]
+                                } else {
+                                    columns.arts
+                                }
+                            );
+                            assert_eq!(
+                                delta.albs,
+                                if cats.is_empty() && arts.is_empty() {
+                                    vec![]
+                                } else {
+                                    columns.albs
+                                }
+                            );
                             let actual: Vec<_> =
                                 positions.iter().map(|&i| &library.tracks()[i]).collect();
                             assert_eq!(

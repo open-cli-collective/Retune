@@ -1,10 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use retune_audio::{audio_kind, import_file, scan_paths, ImportedFile, MAX_SCAN_FAILURE_DETAILS};
+pub(crate) use retune_audio::{file_uri, path_from_file_uri};
 use retune_core::model::{Library, NewTrack, SourceId, TrackRecord};
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::Serialize;
-use url::Url;
 
 use crate::unix_now;
 
@@ -174,19 +174,6 @@ pub(crate) fn backfill_metadata(library: &mut Library) -> bool {
         .expect("metadata targets came from this library")
 }
 
-pub(crate) fn file_uri(canonical_path: &Path) -> String {
-    Url::from_file_path(canonical_path)
-        .expect("canonical file paths are absolute")
-        .to_string()
-}
-
-pub(crate) fn path_from_file_uri(uri: &str) -> Result<PathBuf, String> {
-    Url::parse(uri)
-        .map_err(|error| error.to_string())?
-        .to_file_path()
-        .map_err(|()| format!("invalid file URI: {uri}"))
-}
-
 fn nonempty(value: Option<String>, fallback: &str) -> String {
     value
         .filter(|value| !value.trim().is_empty())
@@ -214,15 +201,6 @@ mod tests {
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> ImportSummary {
         commit_prepared(library, prepare_paths(paths))
-    }
-
-    #[test]
-    fn file_uri_round_trips_spaces_and_unicode() {
-        let path = std::env::temp_dir().join("Rétune song.mp3");
-        let uri = file_uri(&path);
-        assert_eq!(path_from_file_uri(&uri).unwrap(), path);
-        assert!(uri.contains("%20"));
-        assert!(uri.contains("%C3%A9"));
     }
 
     #[test]
