@@ -12226,3 +12226,52 @@ async fn mappings_only_replay_preserves_the_live_import_session() {
     assert_eq!(service.snapshot().await.unwrap(), session);
     assert_eq!(service.export_mappings().await, mappings);
 }
+
+#[test]
+#[ignore = "release benchmark with copied session JSON"]
+fn audit_review_queue() {
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let sync = LastFmSyncState::default();
+    let batch = &session.batches[session.batches.len() / 2];
+    let projection = batch_projection_for_session(&session, batch.page).unwrap();
+    for op in ["page", "identity", "all"] {
+        let mut times = Vec::new();
+        let mut digest = 0;
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            if op == "identity" {
+                std::hint::black_box(
+                    requested_batch(
+                        &session,
+                        batch.page,
+                        &projection.representative_artist,
+                        &projection.representative_album,
+                    )
+                    .unwrap(),
+                );
+                times.push(start.elapsed());
+            } else {
+                let mut pages = Vec::new();
+                let mut cursor = 0;
+                loop {
+                    let page = queue_page_view(Some(&session), &sync, cursor, 1000).unwrap();
+                    let next = page.next_cursor;
+                    pages.push(page);
+                    if op == "page" || next.is_none() {
+                        break;
+                    }
+                    cursor = next.unwrap();
+                }
+                times.push(start.elapsed());
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                serde_json::to_vec(&pages).unwrap().hash(&mut hash);
+                digest = hash.finish();
+            }
+        }
+        times.sort();
+        eprintln!("QUEUE_{op} {:?} digest={digest}", times[5]);
+    }
+}

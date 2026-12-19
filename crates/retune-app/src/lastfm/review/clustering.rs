@@ -1,14 +1,14 @@
 use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SourceGroup {
-    pub(super) artist: String,
-    pub(super) album: String,
-    pub(super) row_indices: Vec<usize>,
+pub struct SourceGroup {
+    pub artist: String,
+    pub album: String,
+    pub row_indices: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SourceCluster {
+pub struct SourceCluster {
     group_indices: Vec<usize>,
     row_indices: Vec<usize>,
     collection_shaped: bool,
@@ -17,7 +17,7 @@ pub(super) struct SourceCluster {
     album_labels: Vec<String>,
 }
 
-pub(super) fn source_album_support(left: &str, right: &str) -> bool {
+pub fn source_album_support(left: &str, right: &str) -> bool {
     let left_compact = normalize_for_match(left);
     let right_compact = normalize_for_match(right);
     if left_compact.is_empty() || right_compact.is_empty() {
@@ -104,7 +104,7 @@ fn small_roman_numeral(word: &str) -> Option<u8> {
     .map(|index| index as u8 + 1)
 }
 
-pub(super) fn source_artists_compatible(left: &str, right: &str) -> bool {
+pub fn source_artists_compatible(left: &str, right: &str) -> bool {
     let left_compact = normalize_catalog_text(left);
     let right_compact = normalize_catalog_text(right);
     !left_compact.is_empty()
@@ -112,7 +112,7 @@ pub(super) fn source_artists_compatible(left: &str, right: &str) -> bool {
         && (left_compact == right_compact || titles_share_contained_words(left, right))
 }
 
-pub(super) fn source_track_match_count(
+pub fn source_track_match_count(
     left: &SourceGroup,
     right: &SourceGroup,
     rows: &[SourceRow],
@@ -679,14 +679,12 @@ fn source_clusters(rows: &[SourceRow]) -> Vec<SourceCluster> {
     source_clusters_with_comparison_count(rows).0
 }
 
-pub(super) fn source_clusters_with_comparison_count(
-    rows: &[SourceRow],
-) -> (Vec<SourceCluster>, usize) {
+pub fn source_clusters_with_comparison_count(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize) {
     let (clusters, comparisons, _) = source_clusters_with_stats(rows);
     (clusters, comparisons)
 }
 
-pub(super) fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize, usize) {
+pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize, usize) {
     let mut grouped = BTreeMap::<(String, String), Vec<usize>>::new();
     for (index, row) in rows.iter().enumerate() {
         grouped
@@ -899,7 +897,7 @@ pub(super) fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceClust
     (clusters, comparisons, candidate_bucket_visits)
 }
 
-pub(super) fn build_review_batches(rows: &[SourceRow]) -> Vec<ImportBatch> {
+pub fn build_review_batches(rows: &[SourceRow]) -> Vec<ImportBatch> {
     source_clusters(rows)
         .into_iter()
         .enumerate()

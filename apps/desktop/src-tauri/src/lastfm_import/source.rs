@@ -1,3 +1,6 @@
+pub(crate) use retune_app::lastfm::review::{
+    add_variant, aggregate_scrobbles, normalize_for_match, snapshot_cache_id, source_id,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
@@ -10,9 +13,7 @@ use super::model::{
     ExternalScrobble, ImportPhase, LastFmImportSessionV2, ParsedRecentTracksPage, ParsedScrobble,
     RetryableError, SourceRow,
 };
-use super::{
-    incremental_cache_session, set_sync_problem, Service, SourceVariant, LASTFM_PAGE_WINDOW_SIZE,
-};
+use super::{incremental_cache_session, set_sync_problem, Service, LASTFM_PAGE_WINDOW_SIZE};
 
 pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
     let recent = value
@@ -128,62 +129,6 @@ fn is_now_playing(value: &Value) -> bool {
     )
 }
 
-pub(crate) fn normalize_for_match(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-pub(super) fn source_id(artist: &str, album: &str, track: &str) -> String {
-    format!(
-        "{}\u{1f}{}\u{1f}{}",
-        normalize_for_match(artist),
-        normalize_for_match(album),
-        normalize_for_match(track)
-    )
-}
-
-pub(super) fn snapshot_cache_id(username: &str, history_to: u64) -> String {
-    format!(
-        "{}-{history_to}",
-        username
-            .as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
-}
-
-pub(crate) fn aggregate_scrobbles(rows: &mut Vec<SourceRow>, scrobbles: &[ParsedScrobble]) {
-    let mut row_indices = HashMap::with_capacity(rows.len());
-    for (index, row) in rows.iter().enumerate() {
-        row_indices.entry(row.stable_id.clone()).or_insert(index);
-    }
-    for scrobble in scrobbles {
-        let id = source_id(&scrobble.artist, &scrobble.album, &scrobble.track);
-        let index = if let Some(index) = row_indices.get(&id).copied() {
-            index
-        } else {
-            let index = rows.len();
-            rows.push(SourceRow {
-                stable_id: id.clone(),
-                artist: scrobble.artist.clone(),
-                album: scrobble.album.clone(),
-                track: scrobble.track.clone(),
-                variants: Vec::new(),
-                play_count: 0,
-                earliest: scrobble.timestamp,
-                latest: scrobble.timestamp,
-            });
-            row_indices.insert(id, index);
-            index
-        };
-        add_variant(&mut rows[index], scrobble);
-    }
-}
-
 fn incremental_source_id(source_key: &str) -> String {
     format!("incremental:{source_key}")
 }
@@ -233,30 +178,6 @@ pub(super) fn aggregate_incremental_scrobbles(
             },
         );
     }
-}
-
-fn add_variant(row: &mut SourceRow, scrobble: &ParsedScrobble) {
-    row.play_count = row.play_count.saturating_add(1);
-    row.earliest = row.earliest.min(scrobble.timestamp);
-    row.latest = row.latest.max(scrobble.timestamp);
-    if let Some(variant) = row.variants.iter_mut().find(|variant| {
-        variant.artist == scrobble.artist
-            && variant.album == scrobble.album
-            && variant.track == scrobble.track
-    }) {
-        variant.play_count = variant.play_count.saturating_add(1);
-        variant.earliest = variant.earliest.min(scrobble.timestamp);
-        variant.latest = variant.latest.max(scrobble.timestamp);
-        return;
-    }
-    row.variants.push(SourceVariant {
-        artist: scrobble.artist.clone(),
-        album: scrobble.album.clone(),
-        track: scrobble.track.clone(),
-        play_count: 1,
-        earliest: scrobble.timestamp,
-        latest: scrobble.timestamp,
-    });
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

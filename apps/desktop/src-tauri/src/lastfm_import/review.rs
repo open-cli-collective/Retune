@@ -1,3 +1,7 @@
+pub(crate) use retune_app::lastfm::review::{
+    collection_full_albums, collection_selected_albums, default_decision, is_actionable,
+    is_reviewable, review_phase_allowed, update_review_phase,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::matching::{
@@ -26,10 +30,6 @@ use super::{
     review_batches, review_batches_for_read, select_match_in_session, source_row_map, state_view,
     LASTFM_MAPPINGS_VERSION, LASTFM_QUEUE_PAGE_LIMIT,
 };
-
-pub(crate) fn default_decision(session: &LastFmImportSessionV2, id: &str) -> RowDecision {
-    session.decisions.get(id).cloned().unwrap_or_default()
-}
 
 fn hidden_apply_batches(session: &LastFmImportSessionV2, sync: &LastFmSyncState) -> BTreeSet<u32> {
     sync.apply_queue
@@ -1056,80 +1056,6 @@ pub(super) fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) 
     changed
 }
 
-pub(super) fn collection_selected_albums(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Vec<&CollectionAlbumCandidate> {
-    let Some(state) = session.collection_album_matches.get(&batch_id) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    state
-        .selected_album_uris
-        .iter()
-        .filter(|uri| seen.insert((*uri).clone()))
-        .filter_map(|uri| {
-            state
-                .cached_candidates
-                .iter()
-                .find(|candidate| candidate.matching.uri == *uri)
-        })
-        .collect()
-}
-
-pub(super) fn collection_full_albums(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Vec<&CollectionAlbumCandidate> {
-    let Some(state) = session.collection_album_matches.get(&batch_id) else {
-        return Vec::new();
-    };
-    collection_selected_albums(session, batch_id)
-        .into_iter()
-        .filter(|album| {
-            state
-                .full_album_choices
-                .get(&album.matching.uri)
-                .copied()
-                .unwrap_or(album.matching.in_library)
-        })
-        .collect()
-}
-
-pub(super) fn selected_collection_album(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Option<&CollectionAlbumCandidate> {
-    let selected = collection_selected_albums(session, batch_id);
-    (selected.len() == 1).then(|| selected[0])
-}
-
-pub(super) fn selected_collection_album_for_rows(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    rows: &[&SourceRow],
-) -> Option<CollectionAlbumCandidate> {
-    if let Some(candidate) = selected_collection_album(session, batch_id) {
-        return Some(candidate.clone());
-    }
-    let selected_uri = rows.iter().find_map(|row| {
-        session
-            .matches
-            .get(&row.stable_id)
-            .and_then(|result| result.selected_uri.as_deref())
-            .filter(|uri| uri.starts_with("spotify:album:"))
-    })?;
-    let candidate = rows.iter().find_map(|row| {
-        session.matches.get(&row.stable_id).and_then(|result| {
-            result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == selected_uri)
-        })
-    })?;
-    Some(collection_album_candidate_from_release(candidate.clone()))
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CollectionRowStatus {
     Matched,
@@ -1859,34 +1785,11 @@ pub(super) fn queue_status(
     })
 }
 
-pub(super) fn update_review_phase(session: &mut LastFmImportSessionV2) {
-    if session.remaining() == 0 {
-        session.phase = ImportPhase::Done;
-    } else if session.phase == ImportPhase::Done {
-        session.phase = ImportPhase::Review;
-    }
-}
-
-pub(super) fn review_phase_allowed(phase: ImportPhase) -> bool {
-    matches!(phase, ImportPhase::Review | ImportPhase::Done)
-}
-
-pub(super) fn is_reviewable(session: &LastFmImportSessionV2, id: &str) -> bool {
-    matches!(
-        default_decision(session, id).status,
-        RowStatus::Pending | RowStatus::Skipped
-    )
-}
-
 fn has_archived_review_work(session: &LastFmImportSessionV2, rows: &[&SourceRow]) -> bool {
     rows.iter().any(|row| {
         session.archived_source_ids.contains(&row.stable_id)
             && is_reviewable(session, &row.stable_id)
     })
-}
-
-pub(super) fn is_actionable(session: &LastFmImportSessionV2, id: &str) -> bool {
-    is_reviewable(session, id) && !session.archived_source_ids.contains(id)
 }
 
 pub(super) fn required_import_match_ids(

@@ -20,13 +20,14 @@ stay queued for explicit recovery. This never resends requests or play counts.
 
 ## Ownership and invariants
 
-Matching is exposed by the `apps/desktop/src-tauri/src/lastfm_import` facade;
-persisted and boundary types live in `model`, filesystem formats in `store`,
-and the serialized runtime owner in `service`. `source` and `clustering` prepare
-source rows and batches; `matching`, `collection`, and `review` own deterministic
-candidate and page projection; `apply`, `incremental`, and `reconciliation` own
-durable execution; `coordinator` owns shared workflows; and `commands` is the
-Tauri adapter. The Rust service
+`retune-app::lastfm::review` owns the portable session model, source identity,
+clustering, batch lookup and deterministic candidate ranking. A stored batch
+can be read directly without copying the full list. Legacy sessions can
+still derive missing projections from the source rows.
+
+The desktop `lastfm_import` facade owns filesystem adapters in `store`, the
+serialized runtime in `service`, and Spotify search and page orchestration.
+The Rust service
 receives compact Last.fm `SourceRow` values, searches through the shared Spotify
 client, persists candidates and choices in the import session, and projects an
 `ImportPageView` to React. `retune-core` receives only resolved library mutations
