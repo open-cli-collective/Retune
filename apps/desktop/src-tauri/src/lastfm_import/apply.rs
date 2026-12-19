@@ -410,6 +410,7 @@ pub(super) fn build_apply_plan(
         batch_id,
         artist: artist.to_owned(),
         album: album.to_owned(),
+        batch_source_ids: batch.source_ids,
         committed_ids,
         archive_batch,
         archive_remainder: false,
@@ -723,6 +724,93 @@ pub(super) async fn apply_page(
     Ok(view)
 }
 
+// Page numbers can be recycled by clustering. A moved legacy job only
+// identifies the selected rows, so never infer a larger archive scope.
+fn decision_batch(session: &LastFmImportSessionV2, plan: &ApplyPlan) -> Option<super::ImportBatch> {
+    if plan.committed_ids.is_empty() {
+        return None;
+    }
+    let batches = super::review_batches_for_read(session);
+    let committed = plan.committed_ids.iter().collect::<BTreeSet<_>>();
+    let frozen = plan.batch_source_ids.iter().collect::<BTreeSet<_>>();
+    let mut candidates = batches.iter().filter(|batch| {
+        if batch.source_ids.len() < committed.len()
+            || !batch.source_ids.contains(&plan.committed_ids[0])
+        {
+            return false;
+        }
+        let ids = batch.source_ids.iter().collect::<BTreeSet<_>>();
+        committed.is_subset(&ids)
+            && if frozen.is_empty() {
+                batch.page == plan.batch_id || ids == committed
+            } else {
+                ids == frozen
+            }
+    });
+    let batch = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let rows = source_row_map(session);
+    let members = batch_rows(batch, &rows);
+    if members.len() != batch.source_ids.len() {
+        return None;
+    }
+    let projection = super::batch_projection(batch, &members);
+    (projection.representative_artist == plan.artist
+        && projection.representative_album == plan.album)
+        .then(|| batch.clone())
+}
+
+/// A failed final checkpoint can outlive a successful decision. Only retire
+/// displaced, fully accounted-for jobs. Earlier effects must never be replayed.
+pub(super) fn retire_displaced_decisions(
+    session: &LastFmImportSessionV2,
+    sync: &mut super::LastFmSyncState,
+) -> bool {
+    if !review_phase_allowed(session.phase) || sync.accept_all.is_some() {
+        return false;
+    }
+    let before = sync.apply_queue.len();
+    sync.apply_queue.retain(|job| {
+        let plan = &job.plan;
+        if job.status != ApplyJobStatus::Failed
+            || job.stage != ApplyJobStage::Decision
+            || job.bulk_index.is_some()
+            || plan.session_id != session.cache_id
+            || session.lastfm_username != plan.lastfm_username
+            || session.spotify_account_id.as_deref() != Some(plan.spotify_account_id.as_str())
+            || sync
+                .lastfm_username
+                .as_ref()
+                .is_some_and(|name| name != &plan.lastfm_username)
+            || sync
+                .spotify_account_id
+                .as_ref()
+                .is_some_and(|id| id != &plan.spotify_account_id)
+            || !plan.committed_ids.iter().all(|id| {
+                session
+                    .decisions
+                    .get(id)
+                    .is_some_and(|d| d.status == RowStatus::Done)
+            })
+        {
+            return true;
+        }
+        let Some(batch) = decision_batch(session, plan) else {
+            return true;
+        };
+        batch.page == plan.batch_id
+            || batch.source_ids.len() != plan.committed_ids.len()
+            || (plan.archive_remainder
+                && !batch
+                    .source_ids
+                    .iter()
+                    .all(|id| session.archived_source_ids.contains(id)))
+    });
+    sync.apply_queue.len() != before
+}
+
 pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Result<(), String> {
     service
         .mutate_session(|current| {
@@ -739,14 +827,14 @@ pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Re
             {
                 return Err("The Last.fm import changed before its apply job completed.".into());
             }
+            let batch = decision_batch(&session, plan)
+                .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
             session.spotify_account_id = Some(plan.spotify_account_id.clone());
             session
                 .page_options
-                .insert(batch_options_key(plan.batch_id), plan.options.clone());
+                .insert(batch_options_key(batch.page), plan.options.clone());
             let committed_ids = plan.committed_ids.iter().cloned().collect::<BTreeSet<_>>();
             let deferred_ids = if plan.archive_batch {
-                let batch = requested_batch(&session, plan.batch_id, &plan.artist, &plan.album)
-                    .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
                 let rows_by_id = source_row_map(&session);
                 batch_rows(&batch, &rows_by_id)
                     .into_iter()
@@ -791,8 +879,6 @@ pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Re
                 );
             }
             if plan.archive_remainder {
-                let batch = requested_batch(&session, plan.batch_id, &plan.artist, &plan.album)
-                    .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
                 session
                     .archived_source_ids
                     .extend(batch.source_ids.iter().cloned());

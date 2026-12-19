@@ -10490,6 +10490,7 @@ fn apply_test_plan_for(
         batch_id,
         artist: "Artist".into(),
         album: "Album".into(),
+        batch_source_ids: Vec::new(),
         committed_ids: vec![source_id.into()],
         archive_batch: false,
         archive_remainder: false,
@@ -12139,4 +12140,72 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
     assert_eq!(status.sync_problem.as_deref(), Some(error.as_str()));
     assert_eq!(changes, 2);
     assert!(service.claim_sync_runner().is_some());
+}
+
+#[tokio::test]
+async fn displaced_decision_cannot_archive_a_reused_page_even_with_identical_labels() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    session.batches[0].page = 2;
+    session.batches[1].page = 1;
+    service.save(session).await.unwrap();
+    super::apply::commit_apply_plan(&service, &plan)
+        .await
+        .unwrap();
+    let result = service.snapshot().await.unwrap();
+    assert_eq!(result.decisions["source"].status, RowStatus::Done);
+    assert!(!result.decisions.contains_key("source-two"));
+    assert!(result.page_options.contains_key(&batch_options_key(2)));
+    assert!(!result.page_options.contains_key(&batch_options_key(1)));
+}
+
+#[tokio::test]
+async fn only_displaced_complete_decisions_are_retired_on_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session();
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    session.batches[0].page = 3;
+    service.save(session.clone()).await.unwrap();
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let mut sync = service.sync_snapshot().await;
+    sync.apply_queue[0].status = ApplyJobStatus::Failed;
+    sync.apply_queue[0].stage = ApplyJobStage::Decision;
+    assert!(!super::apply::retire_displaced_decisions(
+        &session, &mut sync
+    ));
+    session.decisions.insert(
+        "source".into(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    for case in 0..3 {
+        let mut unsafe_sync = sync.clone();
+        match case {
+            0 => unsafe_sync.apply_queue[0].stage = ApplyJobStage::Mappings,
+            1 => unsafe_sync.apply_queue[0].plan.spotify_account_id = "other".into(),
+            _ => unsafe_sync.apply_queue[0].bulk_index = Some(2),
+        }
+        assert!(!super::apply::retire_displaced_decisions(
+            &session,
+            &mut unsafe_sync
+        ));
+    }
+    service.store.save(&session).unwrap();
+    service.incremental_store.save(&sync).unwrap();
+    let reloaded = Service::new_unhydrated_with_restore_state(directory.path(), Default::default());
+    reloaded.hydrate().await.unwrap();
+    assert!(reloaded.sync_snapshot().await.apply_queue.is_empty());
+    assert!(service
+        .incremental_store
+        .load()
+        .unwrap()
+        .apply_queue
+        .is_empty());
 }

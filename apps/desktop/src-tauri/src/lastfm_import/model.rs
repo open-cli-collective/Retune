@@ -754,6 +754,9 @@ pub(super) struct ApplyPlan {
     pub(super) batch_id: u32,
     pub(super) artist: String,
     pub(super) album: String,
+    /// Full source membership at enqueue, including any deferred rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) batch_source_ids: Vec<String>,
     pub(super) committed_ids: Vec<String>,
     #[serde(default)]
     pub(super) archive_batch: bool,

@@ -6,6 +6,18 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Review decisions after regrouping
+
+Queued plans freeze batch membership alongside the selected stable source IDs.
+The final decision must match one batch with the same membership and labels.
+After regrouping, a legacy plan can move only to a batch consisting exactly
+of its selected rows. Options and archive effects follow that verified batch.
+
+Startup retires a displaced failed final decision only when the matching
+session already records all its rows as done and any requested archiving is
+complete. Earlier stages, bulk jobs, ambiguous matches and account conflicts
+stay queued for explicit recovery. This never resends requests or play counts.
+
 ## Ownership and invariants
 
 Matching is exposed by the `apps/desktop/src-tauri/src/lastfm_import` facade;

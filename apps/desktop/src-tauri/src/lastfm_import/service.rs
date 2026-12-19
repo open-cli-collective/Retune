@@ -230,6 +230,11 @@ impl Service {
             }
         };
         if let Some(session) = session.as_mut() {
+            if super::apply::retire_displaced_decisions(session, &mut sync_state) {
+                incremental_store
+                    .save(&sync_state)
+                    .expect("Last.fm decision recovery failed");
+            }
             if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
                 if let Err(error) = store.save(session) {
                     log::warn!("Could not persist upgraded Last.fm review batches: {error}");
@@ -588,6 +593,9 @@ impl Service {
                 }
             };
             if let Some(session) = session.as_mut() {
+                if super::apply::retire_displaced_decisions(session, &mut sync_state) {
+                    incremental_store.save(&sync_state)?;
+                }
                 if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
                     if let Err(error) = store.save(session) {
                         log::warn!("Could not persist upgraded Last.fm review batches: {error}");
