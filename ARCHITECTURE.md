@@ -23,8 +23,10 @@ preparation. Each host supplies immutable snapshots and chooses its worker
 and rendering model. Native callers can consume borrowed rows directly.
 
 Settings and library mutation sessions in `retune-app` coordinate writes,
-publication and recovery through host-provided stores. The desktop still
-owns filesystem formats, atomic replacement and cross-file journals.
+publication and recovery through host-provided stores. The same crate owns
+cross-file commit and recovery decisions for Spotify library sync and backup
+restore. The desktop acquires the component gates, handles journal formats
+and durable I/O, and publishes the committed snapshots while holding the gates.
 
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application

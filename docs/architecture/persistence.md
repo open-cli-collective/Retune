@@ -221,7 +221,8 @@ and settings values before changing any of those files. Each current value must
 match its recorded before or after value during recovery; a valid mixture rolls
 forward to all-after before normal startup loads. Runtime holds the membership,
 library-transaction, and settings gates until the journal is complete, then
-publishes all three live snapshots together. Caller cancellation cannot cancel
+moves the three committed snapshots directly from the journal into their
+live owners. Caller cancellation cannot cancel
 that owned commit. If immediate recovery cannot restore coherence, the shared
 mutation latch rejects later writes until restart recovery succeeds.
 

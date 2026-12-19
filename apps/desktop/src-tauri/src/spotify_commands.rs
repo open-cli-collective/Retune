@@ -835,35 +835,42 @@ async fn commit_sync_state(
         let journal = crate::spotify_sync_commit::Journal::applying(
             crate::spotify_sync_commit::Change {
                 before: before_membership,
-                after: next_membership.clone(),
+                after: next_membership,
             },
             crate::spotify_sync_commit::Change {
                 before: before_library,
-                after: next_library.clone(),
+                after: next_library,
             },
             crate::spotify_sync_commit::Change {
                 before: before_settings,
-                after: next_settings.clone(),
+                after: next_settings,
             },
         );
-        let commit_dir = app_data_dir.clone();
+        let commit_dir = app_data_dir;
         let policy = Arc::clone(&restore_mutations);
-        tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            let store = if let Some((boundary, hook)) = commit_hook {
-                crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
-            } else {
-                crate::spotify_sync_commit::Store::new(&commit_dir)
-            };
-            #[cfg(not(test))]
-            let store = crate::spotify_sync_commit::Store::new(&commit_dir);
-            store.commit(journal, policy.as_ref())
-        })
-        .await
-        .map_err(|error| {
-            restore_mutations.mark_recovery_required();
-            error.to_string()
-        })??;
+        let (next_membership, next_library, next_settings) =
+            tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(test)]
+                let store = if let Some((boundary, hook)) = commit_hook {
+                    crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
+                } else {
+                    crate::spotify_sync_commit::Store::new(&commit_dir)
+                };
+                #[cfg(not(test))]
+                let store = crate::spotify_sync_commit::Store::new(&commit_dir);
+                store.commit(journal, policy.as_ref()).map(|committed| {
+                    (
+                        committed.membership.after,
+                        committed.library.after,
+                        committed.settings.after,
+                    )
+                })
+            })
+            .await
+            .map_err(|error| {
+                restore_mutations.mark_recovery_required();
+                error.to_string()
+            })??;
         membership.install(next_membership);
         library.install_in_transaction(&library_transaction, next_library);
         settings_guard.install(next_settings);
