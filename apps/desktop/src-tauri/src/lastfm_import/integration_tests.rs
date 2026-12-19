@@ -4296,6 +4296,29 @@ async fn large_queue_follows_every_cursor_in_order_without_materializing_prior_s
 }
 
 #[test]
+fn archived_collection_retains_choice_without_inflating_bulk_preview() {
+    let row = collection_test_row("One");
+    let rows = std::slice::from_ref(&row);
+    let mut session = collection_session(rows);
+    let page = session.batches[0].page;
+    let album = collection_album_for_rows("spotify:album:one", rows, &[0]);
+    let uri = album.matching.uri.clone();
+    session.collection_album_matches.insert(
+        page,
+        CollectionAlbumMatchState {
+            selected_album_uris: vec![uri.clone()],
+            cached_candidates: vec![album],
+            full_album_choices: BTreeMap::from([(uri.clone(), true)]),
+            ..CollectionAlbumMatchState::default()
+        },
+    );
+    session.archived_source_ids.insert(row.stable_id);
+    assert_eq!(collection_full_albums(&session, page).len(), 1);
+    let (albums, tracks) = accept_all_entity_uris(&session);
+    assert!(albums.is_empty() && tracks.is_empty());
+}
+
+#[test]
 fn accept_all_entity_counts_are_unique_across_batches() {
     let mut session =
         LastFmImportSessionV2::new_with_defaults("user".into(), 100, ImportDefaults::default());

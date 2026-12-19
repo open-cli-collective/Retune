@@ -73,7 +73,7 @@ pub fn accept_all_entity_uris(
                     && is_actionable(session, &row.stable_id)
             })
             .collect::<Vec<_>>();
-        if !options.import_content {
+        if !options.import_content || selected.is_empty() {
             continue;
         }
         if collection_shaped {
