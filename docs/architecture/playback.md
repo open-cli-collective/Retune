@@ -55,6 +55,10 @@ positions for filtered, reordered or partially disabled views. Only identical
 cached row objects qualify. The gateway counts excluded rows while building
 the ID index and updates that count with enabled edits. An exact, fully
 playable source can reuse both the array and the clicked row position.
+For a complete sorted source the gateway can send the confirmed display
+handle and the display-relative start index. Before confirmation it reuses
+the local permutation. Rust pins the clicked order before starting the
+worker, so later statistics changes cannot shift the target.
 Rust checks the revision against both the current
 source and catalog metadata before interpreting any positions. Stale handles
 fail before replacing the queue. The resolver enforces the same size and URI

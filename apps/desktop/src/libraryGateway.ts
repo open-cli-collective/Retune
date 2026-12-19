@@ -26,7 +26,7 @@ type RowUpdates = NavigationUpdate & {
   statsRevision?: number
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
-export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
+export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } | { display: number } }
 type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: { get(id: number): number | undefined } }
 
 function indexTracks(tracks: Track[]) {
@@ -121,6 +121,7 @@ export const libraryEvents = {
 export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
+  let publishing = Promise.resolve()
   const displays = new WeakMap<Track[], { rule: string; rows: Track[] }>()
   let display: { revision: number; rule: string; stats?: number; token?: number } | undefined
   const history = new Map<Source, { selection: Selection; revision: number }>()
@@ -137,13 +138,19 @@ export function createLibraryGateway(invoke: Invoker) {
       if (display?.revision === revision && display.rule === rule && display.stats === stats) return
       const pending = { revision, rule, stats }
       display = pending
-      try {
-        const token = await invoke<number | null>('set_library_display_order', { revision, stats, positions })
-        if (display === pending) display = token == null ? undefined : { ...pending, token }
-      } catch {
-        // A missing optimization must leave synchronous sorting usable.
-        if (display === pending) display = undefined
-      }
+      // Rust holds one slot. Serialize publication so a late sort cannot
+      // displace the handle already offered to playback by a newer sort.
+      publishing = publishing.then(async () => {
+        if (display !== pending) return
+        try {
+          const token = await invoke<number | null>('set_library_display_order', { revision, stats, positions })
+          if (display === pending) display = token == null ? undefined : { ...pending, token }
+        } catch {
+          // An unavailable handle leaves explicit positions usable.
+          if (display === pending) display = undefined
+        }
+      })
+      await publishing
     },
     displayRows(input: Track[], rule: string) {
       const entry = displays.get(input)
@@ -159,11 +166,24 @@ export function createLibraryGateway(invoke: Invoker) {
     },
     // Only an unchanged, fully playable source can skip filtering and ID scans.
     sourcePlaybackIndex(tracks: readonly PlaybackTrack[], id: number) {
-      if (cache?.indexed && !cache.excluded && tracks === cache.view.tracks) return cache.positions.get(id)
+      if (!cache?.indexed || cache.excluded) return
+      const position = cache.positions.get(id)
+      if (position === undefined || tracks === cache.view.tracks) return position
+      const index = displayPositions<PlaybackTrack>(cache.view.tracks, tracks)?.indexOf(position)
+      if (index !== undefined && index >= 0) return index
     },
     playbackOrder(tracks: readonly PlaybackTrack[]): LibraryQueue | undefined {
       if (!cache?.indexed || !tracks.length) return
       const { revision, view, positions } = cache
+      const sorted = displayPositions<PlaybackTrack>(view.tracks, tracks)
+      if (sorted) {
+        const current = displays.get(view.tracks)
+        if (display?.token && display.revision === revision && current?.rows === tracks
+          && display.rule === current.rule && (display.stats === undefined || display.stats === cache.statsRevision)) {
+          return { revision, order: { display: display.token } }
+        }
+        return { revision, order: { positions: sorted } }
+      }
       // Only immutable rows from this exact source may use its row numbers.
       if (tracks === view.tracks || (tracks.length === view.tracks.length && tracks.every((track, i) => track === view.tracks[i]))) {
         return { revision, order: 'source' }

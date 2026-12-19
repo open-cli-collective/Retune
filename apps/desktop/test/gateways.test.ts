@@ -991,3 +991,47 @@ test('a confirmed display order projects search rows without changing canonical 
   assert.equal(gateway.displayRows((await search('name')).tracks, 'name'), undefined)
   assert.equal(gateway.displayRows((await search('plays')).tracks, 'plays'), undefined)
 })
+
+test('clicking a fully playable sort reuses the exact permutation before and after confirmation', async () => {
+  const rows = [42, 43, 44].map(id => {
+    const row = [...browseRow]
+    row[0] = id
+    row[9] = true
+    return row
+  })
+  const replies = [{ ...browseReply(7, rows), queueRevision: 7 }, 21, { ...browseReply(8, rows), queueRevision: 8 }]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const { tracks } = await library.browse('music', {})
+  const sorted = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
+  assert.equal(library.sourcePlaybackIndex(sorted, 42), 2)
+  assert.deepEqual(library.playbackOrder(sorted), { revision: 7, order: { positions: [2, 1, 0] } })
+  await library.publishDisplay(tracks, sorted, 'name', false)
+  assert.deepEqual(library.playbackOrder(sorted), { revision: 7, order: { display: 21 } })
+  await library.browse('music', {})
+  assert.equal(library.sourcePlaybackIndex(sorted, 42), undefined)
+  assert.equal(library.playbackOrder(sorted), undefined)
+})
+
+test('new display orders supersede queued publications without racing playback handles', async () => {
+  let finish!: (token: number) => void
+  const pending = new Promise<number>(resolve => { finish = resolve })
+  const published: unknown[] = []
+  const library = createLibraryGateway(async <T>(command: string, args?: Record<string, unknown>) => {
+    if (command === 'browse') return { ...browseReply(7, [browseRow, [43, ...browseRow.slice(1)]]), queueRevision: 7 } as T
+    published.push(args?.positions)
+    return (published.length === 1 ? await pending : 2) as T
+  })
+  const { tracks } = await library.browse('music', {})
+  const first = createOrderedView<typeof tracks[number]>((a, b) => a.id - b.id)(tracks)
+  const last = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
+  const a = library.publishDisplay(tracks, first, 'first', false)
+  await Promise.resolve()
+  const b = library.publishDisplay(tracks, first, 'middle', false)
+  const c = library.publishDisplay(tracks, last, 'last', false)
+  assert.deepEqual(library.playbackOrder(last)?.order, { positions: [1, 0] })
+  finish(1)
+  await Promise.all([a, b, c])
+  assert.deepEqual(published, [[0, 1], [1, 0]])
+  assert.deepEqual(library.playbackOrder(last)?.order, { display: 2 })
+  assert.deepEqual(library.playbackOrder(first)?.order, { positions: [0, 1] })
+})

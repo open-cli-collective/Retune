@@ -95,13 +95,16 @@ impl BrowseSession {
     }
 
     pub fn display_order(&self, revision: u64, token: u64, stats: u64) -> Option<DisplayOrder> {
+        self.pinned_order(revision, token)
+            .filter(|order| order.stats.is_none_or(|expected| expected == stats))
+    }
+
+    /// Playback follows the order the user clicked, even if a play count
+    /// changed between rendering and dispatch. Enabled state is checked live.
+    pub fn pinned_order(&self, revision: u64, token: u64) -> Option<DisplayOrder> {
         self.display
             .as_ref()
-            .filter(|order| {
-                self.version == revision
-                    && order.revision == token
-                    && order.stats.is_none_or(|expected| expected == stats)
-            })
+            .filter(|order| self.version == revision && order.revision == token)
             .cloned()
     }
 
