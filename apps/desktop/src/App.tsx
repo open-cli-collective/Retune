@@ -1,5 +1,5 @@
 import { projectTracks, type LibraryData } from './libraryData.ts'
-import { createTrackSelection } from './trackSelection.ts'
+import { createTrackSelection, positionOf } from './trackSelection.ts'
 import { createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
@@ -672,7 +672,7 @@ function App() {
       setZoom(event.key === '0' ? 1 : state.settings.zoom + (event.key === '-' ? -0.1 : 0.1))
     } else if (command && event.key.toLowerCase() === 'a' && activePane === 'track' && tracklistVisible && !(event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) {
       event.preventDefault()
-      trackSelection.all(projection.getSnapshot())
+      trackSelection.all(projection.getLayout())
     } else if (command && event.key.toLowerCase() === 'i') {
       event.preventDefault()
       openInfo()
@@ -700,10 +700,10 @@ function App() {
       event.preventDefault()
       const direction = event.key === 'ArrowUp' ? -1 : 1
       if (activePane === 'track') {
-        const displayedTracks = projection.getSnapshot()
+        const displayedTracks = projection.getLayout()
         if (!displayedTracks.length) return
         const { anchor } = trackSelection.getSnapshot()
-        const current = displayedTracks.findIndex((track) => track.id === anchor)
+        const current = anchor === undefined ? -1 : positionOf(displayedTracks, anchor) ?? -1
         const index = current < 0 ? 0 : Math.max(0, Math.min(displayedTracks.length - 1, current + direction))
         trackSelection.single(displayedTracks[index].id)
         window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${displayedTracks[index].id}"]`)?.scrollIntoView({ block: 'nearest' }))

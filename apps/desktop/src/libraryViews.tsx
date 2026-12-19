@@ -1,5 +1,5 @@
 import type { TrackProjection } from './libraryData.ts'
-import type { TrackSelection } from './trackSelection.ts'
+import { positionOf, type TrackSelection } from './trackSelection.ts'
 import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
@@ -223,13 +223,13 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
   const [menu, setMenu] = useState<{ x: number; y: number; trackId?: number }>()
   const [focusedTrackId, setFocusedTrackId] = useState<number>()
   const rowHeight = 18
-  let rovingIndex = focusedTrackId === undefined ? -1 : tracks.findIndex(track => track.id === focusedTrackId)
+  let rovingIndex = focusedTrackId === undefined ? -1 : positionOf(tracks, focusedTrackId) ?? -1
   if (rovingIndex < 0 && selectedIds.size) rovingIndex = tracks.findIndex(track => selectedIds.has(track.id))
   if (rovingIndex < 0 && tracks.length) rovingIndex = 0
   const rovingTrackId = tracks[rovingIndex]?.id
   const { scroll, readViewport, reveal, indices: rowIndices } = useTrackWindow(tracks.length, rowHeight, rovingIndex)
   const revealSelection = useEffectEvent((id: number) => {
-    const index = tracks.findIndex((track) => track.id === id)
+    const index = positionOf(tracks, id) ?? -1
     if (index >= 0) { reveal(index); setFocusedTrackId(id) }
   })
   useLayoutEffect(() => {
@@ -289,7 +289,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
     setLiveWidths(columnWidths)
   }
   const currentTracks = () => projection?.getSnapshot() ?? tracks
-  const menuIndex = menu?.trackId === undefined ? -1 : tracks.findIndex(track => track.id === menu.trackId)
+  const menuIndex = menu?.trackId === undefined ? -1 : positionOf(tracks, menu.trackId) ?? -1
   const menuTrack = tracks[menuIndex]
   return <div className="track-list" style={{ '--track-row-height': `${rowHeight}px` } as React.CSSProperties} onMouseDown={onActivate}>
     <div ref={scroll} onScroll={readViewport} className={`track-scroll ${empty ? 'empty-library' : ''}`} aria-label="Library tracks" onClick={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('track-window')) onClearSelection() }}><div className="track-table"><div className="track-row track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => {
@@ -333,7 +333,6 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
           }
           if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
           event.preventDefault()
-          const index = tracks.findIndex((candidate) => candidate.id === track.id)
           const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tracks.length - 1 : Math.max(0, Math.min(tracks.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1)))
           const next = tracks[nextIndex]
           if (!next) return

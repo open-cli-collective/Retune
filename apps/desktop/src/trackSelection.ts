@@ -33,6 +33,7 @@ const hints = new WeakMap<Rows, number>()
 export function positionOf(rows: Rows, id: number) {
   const order = orders.get(rows)
   if (order) return order.positions.get(id)
+  if (!rows.length) return
   const hint = hints.get(rows) ?? 0
   for (let left = hint, right = hint + 1; left >= 0 || right < rows.length; left--, right++) {
     if (left >= 0 && rows[left].id === id) {
