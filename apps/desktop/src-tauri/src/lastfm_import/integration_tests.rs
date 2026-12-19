@@ -12911,3 +12911,69 @@ async fn cached_rerank_rejects_a_replacement_session_reusing_the_page() {
         .is_err());
     assert_eq!(service.snapshot().await.unwrap(), session);
 }
+
+#[tokio::test]
+async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), library_with_count(100));
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        ..SpotifyLibraryState::default()
+    });
+    service
+        .save_mappings_for(
+            "user",
+            Some("spotify"),
+            LastFmMappings {
+                track_mappings: BTreeMap::from([(
+                    source_id("Artist", "Album", "Song"),
+                    "spotify:track:one".into(),
+                )]),
+                ..LastFmMappings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let from = crate::unix_now() - 3600;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.synced_through = Some(from);
+            sync.backlog = vec![event("Different", "Release", "Unresolved", from - 10)];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let before = service.snapshot().await.unwrap();
+    let entries = [900u64, 600, 300].map(|offset| {
+        serde_json::json!({
+            "artist":{"#text":"Artist"}, "album":{"#text":"Album"}, "name":"Song",
+            "date":{"uts":(from+offset).to_string()}
+        })
+    });
+    executor.queue_json(recent_tracks_response(1, 1, serde_json::json!(entries)));
+    run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(executor.requests().len(), 1);
+    let snapshot = state.library.read_snapshot();
+    assert_eq!(snapshot.tracks()[0].play_count, 103);
+    assert_eq!(snapshot.tracks()[0].last_played_at, Some(from + 900));
+    assert_eq!(service.snapshot().await.unwrap(), before);
+    assert_eq!(
+        service.sync_snapshot().await.backlog,
+        vec![event("Different", "Release", "Unresolved", from - 10)]
+    );
+}
