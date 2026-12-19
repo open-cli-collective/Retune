@@ -27,6 +27,9 @@ pub trait JournalStore {
     type Error: Display;
     const NAME: &'static str;
 
+    /// A previous completed sync cannot prove a new sync began.
+    const ACCEPT_COMPLETE_ON_BEGIN_ERROR: bool = false;
+
     fn phase(record: &mut Self::Record) -> &mut Phase;
     fn conflict() -> Self::Error;
     fn load(&self) -> Result<Option<Self::Record>, Self::Error>;
@@ -74,8 +77,11 @@ pub fn recover_exact<S: JournalStore>(
     };
     let phase = std::mem::replace(S::phase(&mut actual), Phase::Applying);
     if phase == Phase::Complete {
-        if !accept_complete || actual != *expected {
+        if actual != *expected {
             return Ok(false);
+        }
+        if !accept_complete {
+            return Err(S::conflict());
         }
     } else if actual != *expected {
         return Err(S::conflict());
@@ -83,4 +89,46 @@ pub fn recover_exact<S: JournalStore>(
     *S::phase(&mut actual) = phase;
     finish(store, actual)?;
     Ok(true)
+}
+
+/// The caller owns the component gates and publishes the returned snapshots
+/// before releasing them. Only an exact match can resolve an uncertain write.
+pub fn commit<S: JournalStore>(
+    store: &S,
+    policy: &impl crate::persistence::WritePolicy,
+    mut record: S::Record,
+    apply: impl FnOnce(&S::Record) -> Result<(), String>,
+) -> Result<S::Record, String> {
+    policy.ensure_allowed()?;
+    *S::phase(&mut record) = Phase::Applying;
+    let (began, primary) = match store.save(&record) {
+        Err(error) => (false, error.to_string()),
+        Ok(()) => {
+            let result = apply(&record).and_then(|()| {
+                *S::phase(&mut record) = Phase::Complete;
+                store.save(&record).map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => {
+                    cleanup(store);
+                    return Ok(record);
+                }
+                Err(error) => (true, error),
+            }
+        }
+    };
+
+    *S::phase(&mut record) = Phase::Applying;
+    let reason = match recover_exact(store, &record, began || S::ACCEPT_COMPLETE_ON_BEGIN_ERROR) {
+        Ok(true) => {
+            log::warn!("{} recovered after a write failure: {primary}", S::NAME);
+            *S::phase(&mut record) = Phase::Complete;
+            return Ok(record);
+        }
+        Ok(false) if !began => return Err(primary),
+        Ok(false) => "journal missing or unrelated".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    policy.mark_recovery_required();
+    Err(format!("{} failed ({primary}) and immediate recovery failed ({reason}). Restart Retune to recover before making more changes.", S::NAME))
 }

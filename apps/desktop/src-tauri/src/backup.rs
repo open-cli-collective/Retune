@@ -541,8 +541,8 @@ pub(super) fn commit_restore(
         playlists: imported_playlists.is_some(),
     };
     let restore_store = restore::RestoreStore::new(app_data_dir);
-    let primary = match restore_store.begin(&journal) {
-        Ok(()) => (|| {
+    let journal =
+        retune_app::transaction::commit(&restore_store, restore_mutations, journal, |_| {
             library_restore.replace(imported)?;
             if let Some(settings) = after_settings.as_ref() {
                 settings_restore.replace(settings.clone())?;
@@ -553,60 +553,8 @@ pub(super) fn commit_restore(
             if let Some(mappings) = after_mappings.as_ref() {
                 mappings_restore.replace(mappings.clone())?;
             }
-            restore_store
-                .complete(&journal)
-                .map_err(|error| error.to_string())
-        })(),
-        Err(begin_error) => match restore_store.recover_exact(&journal) {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(begin_error.to_string());
-            }
-            Err(recovery_error) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore journal could not be started ({begin_error}) and immediate recovery failed ({recovery_error}). Restart Retune to recover before making more changes."
-                ));
-            }
-        },
-    };
-    if let Err(primary_error) = primary {
-        match restore_store.recover_exact(&journal) {
-            Ok(true) => {
-                log::warn!(
-                    "Restore write failed but was rolled forward immediately: {primary_error}"
-                );
-            }
-            Ok(false) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore failed ({primary_error}) and its journal could not be matched for immediate recovery. Restart Retune to recover before making more changes."
-                ));
-            }
-            Err(recovery_error) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore failed ({primary_error}) and immediate recovery failed ({recovery_error}). Restart Retune to recover before making more changes."
-                ));
-            }
-        }
-    }
+            Ok(())
+        })?;
     library_restore.install_recovered(journal.library.after.clone());
     if let Some(change) = &journal.settings {
         settings_restore.install(change.after.clone());
@@ -622,9 +570,6 @@ pub(super) fn commit_restore(
     drop(settings_restore);
     drop(library_restore);
     after_complete(refresh);
-    if let Err(error) = restore_store.cleanup() {
-        log::warn!("{error}");
-    }
     Ok(())
 }
 

@@ -3525,11 +3525,8 @@ mod tests {
             Some(restored_playlists.clone()),
             Some(restored_mappings.clone()),
             |refresh| {
-                let journal: serde_json::Value = serde_json::from_slice(
-                    &fs::read(directory.path().join("restore-journal.json")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(journal["phase"], "complete");
+                // Cleanup must finish under the gates before a callback can begin another restore.
+                assert!(!directory.path().join("restore-journal.json").exists());
                 assert_eq!(library_events.load(Ordering::SeqCst), 0);
                 assert_eq!(playlist_events.load(Ordering::SeqCst), 0);
                 assert_eq!(settings_events.load(Ordering::SeqCst), 0);

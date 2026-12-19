@@ -168,7 +168,10 @@ unrelated Complete record leaves the original failure in place.
 
 `backup.rs` owns the portable envelope, native file dialogs, and multi-owner
 runtime coordination. The portable `retune-app::transaction` module coordinates
-startup and immediate recovery for restore and Spotify sync. Exact recovery
+commit, startup and immediate recovery for restore and Spotify sync. After a
+successful begin, a missing or mismatched journal blocks further mutations.
+Cleanup runs under the transaction gates before refresh callbacks can start
+another restore. Exact recovery
 matches and replays one decoded record. The desktop adapters in `restore.rs`
 and `spotify_sync_commit.rs` own versioned JSON, component checks and file I/O.
 

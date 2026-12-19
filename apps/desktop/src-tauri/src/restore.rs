@@ -87,42 +87,16 @@ impl RestoreStore {
         }
     }
 
-    pub(crate) fn begin(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        self.save(journal)
-    }
-
-    pub(crate) fn complete(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        #[cfg(test)]
-        if fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok() {
-            return Err(RestoreError::Persistence(
-                "injected restore completion failure".into(),
-            ));
-        }
-        let mut complete = journal.clone();
-        complete.phase = Phase::Complete;
-        self.save(&complete)
-    }
-
     #[cfg(test)]
     pub(crate) fn fail_next_complete(&self) {
         fs::write(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE), b"fail").unwrap();
     }
 
-    pub(crate) fn cleanup(&self) -> Result<(), RestoreError> {
-        durable_remove(&self.path).map_err(|error| {
-            RestoreError::Persistence(format!(
-                "Could not remove completed restore journal: {error}"
-            ))
-        })
-    }
-
-    pub(crate) fn recover_exact(&self, expected: &RestoreJournal) -> Result<bool, RestoreError> {
-        transaction::recover_exact(self, expected, true)
-    }
     pub(crate) fn recover(&self) -> Result<(), RestoreError> {
         transaction::recover(self)
     }
 }
+
 impl JournalStore for RestoreStore {
     type Record = RestoreJournal;
     type Error = RestoreError;
@@ -133,10 +107,19 @@ impl JournalStore for RestoreStore {
     fn conflict() -> RestoreError {
         RestoreError::Conflict("restore journal")
     }
+    const ACCEPT_COMPLETE_ON_BEGIN_ERROR: bool = true;
     fn cleanup(&self) -> Result<(), RestoreError> {
-        self.cleanup()
+        durable_remove(&self.path).map_err(|error| RestoreError::Persistence(error.to_string()))
     }
     fn save(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
+        #[cfg(test)]
+        if journal.phase == Phase::Complete
+            && fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok()
+        {
+            return Err(RestoreError::Persistence(
+                "injected restore completion failure".into(),
+            ));
+        }
         let bytes = encode_journal(journal, MAX_RESTORE_JOURNAL_BYTES)?;
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|error| {
             RestoreError::Persistence(format!("Could not save restore journal: {error}"))
@@ -266,7 +249,7 @@ mod tests {
                 .unwrap();
             store.save(&journal).unwrap();
             let start = std::time::Instant::now();
-            assert!(store.recover_exact(&journal).unwrap());
+            assert!(transaction::recover_exact(&store, &journal, true).unwrap());
             times.push(start.elapsed());
             assert!(!store.path.exists());
         }
@@ -383,7 +366,7 @@ mod tests {
             )
             .unwrap();
             let store = RestoreStore::new(dir.path());
-            store.begin(&journal).unwrap();
+            store.save(&journal).unwrap();
             #[cfg(unix)]
             assert_eq!(
                 std::os::unix::fs::PermissionsExt::mode(
@@ -435,7 +418,7 @@ mod tests {
         FsOverlayStore::new(dir.path()).save(&third).unwrap();
         let store = RestoreStore::new(dir.path());
         store
-            .begin(&RestoreJournal::applying(library, None, None, None))
+            .save(&RestoreJournal::applying(library, None, None, None))
             .unwrap();
 
         assert!(matches!(
@@ -465,7 +448,9 @@ mod tests {
         let library = libraries();
         let store = RestoreStore::new(dir.path());
         let journal = RestoreJournal::applying(library.clone(), None, None, None);
-        store.complete(&journal).unwrap();
+        let mut complete = journal.clone();
+        complete.phase = Phase::Complete;
+        store.save(&complete).unwrap();
         FsOverlayStore::new(dir.path())
             .save(&library.before)
             .unwrap();
@@ -485,16 +470,18 @@ mod tests {
         let journal = RestoreJournal::applying(libraries(), None, None, None);
         let store = RestoreStore::new(dir.path());
         let path = dir.path().join(RESTORE_JOURNAL_FILE);
-        store.complete(&journal).unwrap();
+        let mut complete = journal.clone();
+        complete.phase = Phase::Complete;
+        store.save(&complete).unwrap();
 
         crate::persistence::fail_next_atomic_write(
             &path,
             crate::persistence::FailureStage::ParentSync,
         );
-        assert!(store.recover_exact(&journal).is_err());
+        assert!(transaction::recover_exact(&store, &journal, true).is_err());
         assert!(path.exists());
 
-        assert!(store.recover_exact(&journal).unwrap());
+        assert!(transaction::recover_exact(&store, &journal, true).unwrap());
         assert!(!path.exists());
     }
 
@@ -512,7 +499,7 @@ mod tests {
         FsSettingsStore::new(dir.path()).save(&settings).unwrap();
         let store = RestoreStore::new(dir.path());
         store
-            .begin(&RestoreJournal::applying(library, None, None, None))
+            .save(&RestoreJournal::applying(library, None, None, None))
             .unwrap();
 
         store.recover().unwrap();

@@ -847,29 +847,23 @@ async fn commit_sync_state(
             },
         );
         let commit_dir = app_data_dir.clone();
-        let (commit_result, journal_needs_recovery) =
-            tauri::async_runtime::spawn_blocking(move || {
-                #[cfg(test)]
-                let store = if let Some((boundary, hook)) = commit_hook {
-                    crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
-                } else {
-                    crate::spotify_sync_commit::Store::new(&commit_dir)
-                };
-                #[cfg(not(test))]
-                let store = crate::spotify_sync_commit::Store::new(&commit_dir);
-                let result = store.commit(&journal);
-                let needs_recovery =
-                    result.is_err() && store.needs_recovery_after_error(&journal).unwrap_or(true);
-                (result, needs_recovery)
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = commit_result {
-            if journal_needs_recovery {
-                restore_mutations.mark_recovery_required();
-            }
-            return Err(error);
-        }
+        let policy = Arc::clone(&restore_mutations);
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            let store = if let Some((boundary, hook)) = commit_hook {
+                crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
+            } else {
+                crate::spotify_sync_commit::Store::new(&commit_dir)
+            };
+            #[cfg(not(test))]
+            let store = crate::spotify_sync_commit::Store::new(&commit_dir);
+            store.commit(journal, policy.as_ref())
+        })
+        .await
+        .map_err(|error| {
+            restore_mutations.mark_recovery_required();
+            error.to_string()
+        })??;
         membership.install(next_membership);
         library.install_in_transaction(&library_transaction, next_library);
         settings_guard.install(next_settings);
