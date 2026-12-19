@@ -470,6 +470,12 @@ For a complete source, the gateway indexes a dense
 range of safe integer IDs with one-based 32-bit positions. Zero denotes a
 missing ID. Sparse ranges use a map, and duplicate or unsafe IDs prevent reuse.
 
+For broad text matches, `retune-app` walks the indexed source order against a
+temporary membership mask and marks the reply `sourceOrdered`. Search history
+keeps storage order for locality. The gateway resolves these IDs directly and
+checks monotonic positions. Sparse hits and unindexed sources keep the local
+ordering fallback.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized

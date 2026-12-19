@@ -16,7 +16,7 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
+type QueryMatches = { revision: number; sourceOrdered?: boolean } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type NavigationUpdate = { trackSelection?: SelectionUpdate; selectionReset?: 'cat' | 'art' }
 type RowUpdates = NavigationUpdate & {
   historyRevision?: number
@@ -180,7 +180,13 @@ export function createLibraryGateway(invoke: Invoker) {
         if ('matchingIds' in view) {
           result = updated.view
           if (view.matchingIds !== null) {
-            const tracks = orderedMatches(updated, view.matchingIds)
+            let previous = -1
+            const tracks = view.sourceOrdered ? view.matchingIds.map(id => {
+              const index = positionOf(updated, id)
+              if (index <= previous) throw new Error('Invalid library source order')
+              previous = index
+              return updated.view.tracks[index]
+            }) : orderedMatches(updated, view.matchingIds)
             result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
           }
         } else {

@@ -108,6 +108,8 @@ pub struct QueryMatches {
     pub revision: u64,
     // None means the complete cached source still matches.
     pub matching_ids: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub source_ordered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_secs: Option<u64>,
 }
@@ -131,6 +133,7 @@ pub fn query_matches(
     let complete = QueryMatches {
         revision,
         matching_ids: None,
+        source_ordered: false,
         total_secs: None,
     };
     if query.is_empty() {
@@ -138,11 +141,13 @@ pub fn query_matches(
     }
     // Build only on demand, outside the revision lock. A late query may
     // finish using its own index but cannot populate a newer generation.
-    let (previous, slot) = {
+    let (previous, slot, navigation) = {
         let state = revisions.lock().expect("browse revision mutex poisoned");
         let slot = (state.version == revision && !query.contains('\0'))
             .then(|| Arc::clone(&state.indexes.search));
-        (state.candidates(revision, &query), slot)
+        let navigation = (state.version == revision && state.source == Some(source))
+            .then(|| Arc::clone(&state.indexes.navigation));
+        (state.candidates(revision, &query), slot, navigation)
     };
     let index = slot.as_ref().and_then(|slot| {
         slot.get_or_init(|| SearchIndex::build(library, 32 * 1024 * 1024))
@@ -178,9 +183,32 @@ pub fn query_matches(
     }
     let mut total_secs = 0;
     let mut ids = Vec::with_capacity(positions.len());
-    for &index in &positions {
-        total_secs += tracks[index].duration.as_secs();
-        ids.push(tracks[index].id.0);
+    // Keep candidates in storage order for locality on the next keystroke.
+    // Broad matches can reuse the source order without a host-side hash set.
+    let order = navigation
+        .as_ref()
+        .and_then(|slot| slot.get()?.as_ref())
+        .filter(|index| {
+            positions.len() >= index.source_len().div_ceil(16)
+                && tracks.len() <= index.source_len().saturating_mul(8)
+        });
+    let mut emit = |i: usize| {
+        total_secs += tracks[i].duration.as_secs();
+        ids.push(tracks[i].id.0);
+    };
+    if let Some(index) = order {
+        let mut selected = vec![false; tracks.len()];
+        for &i in &positions {
+            selected[i] = true;
+        }
+        for row in 0..index.source_len() {
+            let i = index.storage_position(row).expect("indexed source row");
+            if selected[i] {
+                emit(i);
+            }
+        }
+    } else {
+        positions.iter().copied().for_each(emit);
     }
     revisions
         .lock()
@@ -189,6 +217,7 @@ pub fn query_matches(
     QueryMatches {
         revision,
         matching_ids: Some(ids),
+        source_ordered: order.is_some(),
         total_secs: Some(total_secs),
     }
 }
@@ -312,6 +341,45 @@ mod tests {
         state.remember(version, "late".into(), vec![0], 10);
         assert!(state.searches.is_empty());
         assert!(state.candidates(next, "eagles").is_none());
+    }
+
+    #[test]
+    fn broad_hits_use_source_order_without_reordering_the_candidate_cache() {
+        let mut library = Library::new();
+        for (artist, name) in [("Z", "hit"), ("B", "miss"), ("A", "hit again")] {
+            library.add(NewTrack {
+                uri: artist.into(),
+                art: artist.into(),
+                name: name.into(),
+                ..Default::default()
+            });
+        }
+        let snapshot = crate::library::LibrarySession::new(library).browse_snapshot(Some(0));
+        let library = snapshot.library();
+        let mut state = BrowseSession::default();
+        let source = SourceId::Music;
+        let rev = state.version_for(&snapshot, source);
+        state
+            .indexes
+            .navigation
+            .get_or_init(|| BrowseIndex::build(library, source, 1 << 20));
+        let state = Mutex::new(state);
+        let hits = query_matches(library, source, "hit", rev, &state);
+        assert!(hits.source_ordered);
+        assert_eq!(
+            hits.matching_ids.unwrap(),
+            [library.tracks()[2].id.0, library.tracks()[0].id.0]
+        );
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .candidates(rev, "hit")
+                .unwrap()
+                .as_slice(),
+            [0, 2]
+        );
+        assert!(!query_matches(library, source, "hit", rev + 1, &state).source_ordered);
     }
 
     #[test]

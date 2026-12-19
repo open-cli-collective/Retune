@@ -956,3 +956,13 @@ test('track corrections travel on refresh and never stick to the cached source',
   assert.equal((await library.browse('music', {}, undefined, 'navigate')).trackSelection, undefined)
   assert.deepEqual(calls, [selected, true])
 })
+
+test('source-ordered matches share rows and reject invalid order', async () => {
+  const matches = (matchingIds: number[]) => ({ revision: 1, sourceOrdered: true, matchingIds, totalSecs: 462 })
+  const replies = [browseReply(1, [[43, ...browseRow.slice(1)], browseRow]), matches([43, 42]), matches([42, 43])]
+  const library = createLibraryGateway(async <T>() => replies.shift() as T)
+  const all = await library.browse('music', {})
+  const hits = await library.browse('music', {}, 'song')
+  assert.equal(hits.tracks[0], all.tracks[0])
+  await assert.rejects(library.browse('music', {}, 'song'), /Invalid library source order/)
+})
