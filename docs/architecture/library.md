@@ -579,6 +579,10 @@ Each library navigation has an independent selection of track IDs and a range
 anchor. The track list subscribes to this snapshot. Keyboard shortcuts and
 commands read the current selection on demand. Refreshes preserve the session,
 while changing source, playlist, facet, query or playback origin replaces it.
+Large ranges and Select All pin only the ordered IDs and their dense or sparse
+position index. Membership checks use bounds and toggle exceptions, so sorting
+cannot change a prior selection. Short ranges can skip index construction.
+Commands filter the current rows in display order.
 Ordering and selection have no React or Tauri dependencies. Focus, scrolling
 and modifier key handling belong to the UI.
 

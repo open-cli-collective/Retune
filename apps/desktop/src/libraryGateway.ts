@@ -1,3 +1,4 @@
+import { indexPositions } from './trackPositions.ts'
 import { nativePlaybackUri } from './ui.ts'
 import { replaceRow } from './rowPatch.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
@@ -26,9 +27,7 @@ type RowUpdates = NavigationUpdate & {
 export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
 type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: { get(id: number): number | undefined } }
 
-// Local IDs normally occupy a narrow range even when browse order is shuffled.
-// Store one-based positions so zero marks a hole. Sparse imports keep a Map.
-function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded'> | undefined {
+function indexTracks(tracks: Track[]) {
   let excluded = 0
   let min = Infinity
   let max = -Infinity
@@ -39,24 +38,8 @@ function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded
     min = Math.min(min, id)
     max = Math.max(max, id)
   }
-  if (tracks.length && max - min < Math.min(tracks.length * 2, 0xffff_ffff)) {
-    const slots = new Uint32Array(max - min + 1)
-    for (let i = 0; i < tracks.length; i++) {
-      const key = tracks[i].id - min
-      if (slots[key]) return
-      slots[key] = i + 1
-    }
-    const positions = {
-      get(id: number) {
-        const slot = Number.isSafeInteger(id) && slots[id - min]
-        return slot ? slot - 1 : undefined
-      },
-    }
-    return { positions, excluded }
-  }
-  const positions = new Map<number, number>()
-  tracks.forEach(({ id }, i) => positions.set(id, i))
-  if (positions.size === tracks.length) return { positions, excluded }
+  const positions = indexPositions(tracks, min, max)
+  if (positions) return { positions, excluded }
 }
 
 function positionOf(cache: SourceCache, id: number): number {

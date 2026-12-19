@@ -209,7 +209,7 @@ export function LibraryTrackList({ selection, projection, ...props }: LibraryTra
 export function TrackList({ tracks, projection, label, selectedIds, selectionAnchor, playing, columnOrder, columnWidths, hiddenColumns, sortColumn, sortDesc, empty, onActivate, onSetup, onSelect, onClearSelection, onPlay, onPreparePlay, onEnabled, onRate, onInfo, onPlaylist, onGoToAlbum, onGoToArtist, onReorder, onColumnWidths, onHiddenColumns, onSort, onPrefix, onMerge, onRemoveRetune, onRemoveSpotify }: {
   projection?: TrackProjection
   onPreparePlay?: (id: number) => void
-  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: ReadonlySet<number>; selectionAnchor?: number; playing: Playing | null
+  tracks: Track[]; label: (typeof labels)[Source]; selectedIds: Pick<ReadonlySet<number>, 'size' | 'has'>; selectionAnchor?: number; playing: Playing | null
   columnOrder: ColumnKey[]; columnWidths: Partial<Record<ColumnKey, number>>; hiddenColumns: ColumnKey[]; sortColumn: ColumnKey | null; sortDesc: boolean; empty: boolean; onSelect: (id: number, event: Pick<React.MouseEvent | React.KeyboardEvent, 'shiftKey' | 'metaKey' | 'ctrlKey'>) => void; onPlay: (id: number) => void; onEnabled: (id: number, enabled: boolean) => void
   onRate: (id: number, stars: number) => void; onInfo: (id: number) => void; onReorder: (order: ColumnKey[]) => void
   onColumnWidths: (widths: Partial<Record<ColumnKey, number>>) => void

@@ -1350,3 +1350,24 @@ test('ignoring leading The sorts music labels without changing names or playlist
   assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, {})).map(track => track.index), [1, 0, 3, 4, 2])
   assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, { art: ['Queen', 'The Beatles'] })).filter(track => ['Queen', 'The Beatles'].includes(track.art)).map(track => track.index), [4, 0])
 })
+
+test('large range snapshots retain display order across reorders and sparse exceptions', () => {
+  const selection = reducer(initialState, { type: 'query', query: 'test' }).trackSelection
+  for (const stride of [1, 100_000_000]) {
+    const rows = Array.from({ length: 500 }, (_, i) => ({ id: i * stride }))
+    selection.single(rows[480].id)
+    selection.select(rows, rows[10].id, true, false)
+    const range = selection.getSnapshot()
+    const expected = rows.slice(10, 481).map(row => row.id)
+    assert.equal(range.ids.size, expected.length)
+    const sorted = rows.toReversed()
+    for (const i of [40, 11, 40, 0, 0]) selection.select(sorted, rows[i].id, false, true)
+    const next = selection.getSnapshot()
+    assert.equal(next.ids.has(rows[11].id), false)
+    assert.equal(next.ids.size, expected.length - 1)
+    assert.deepEqual([...next.ids], [...expected.filter(id => id !== rows[40].id && id !== rows[11].id), rows[40].id])
+    assert.deepEqual([...range.ids], expected)
+    selection.select(sorted, rows[2].id, true, false)
+    assert.deepEqual([...selection.getSnapshot().ids], [2 * stride, stride, 0])
+  }
+})
