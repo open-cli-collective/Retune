@@ -18,6 +18,15 @@ The [listening journal](#recovery-and-portability) commits one checksummed
 record at a time in an existing state slot. Recovery ignores a short final
 write and rejects a corrupt complete record.
 
+The portable `retune_app::persistence::LibraryState` serializes library
+mutations, pins the previous snapshot for readers, and publishes verified
+checkpoints or incremental edits. Its restricted `LibraryOwner` lets
+integrations mutate data without controlling restore. The host implements
+`OverlayStore` for checkpoint and journal I/O and supplies the same
+`WritePolicy` to settings and library sessions. Both check that policy after
+waiting for exclusive access. Failed writes that reached disk reconcile
+memory to the verified candidate and still report the original error.
+
 ## Files
 
 | File | Contents |

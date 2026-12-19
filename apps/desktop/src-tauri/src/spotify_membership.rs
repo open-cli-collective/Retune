@@ -877,10 +877,23 @@ mod tests {
         assert_eq!(control.load().unwrap(), membership.snapshot());
     }
 
+    fn attach_library_store(
+        state: &mut crate::AppState,
+        path: &std::path::Path,
+    ) -> crate::store::FsOverlayStore {
+        let store = crate::store::FsOverlayStore::new(path);
+        state.library = crate::library_state::LibraryState::new_with_restore_state(
+            state.library.snapshot(),
+            store.clone(),
+            Arc::clone(&state.restore_mutations),
+        );
+        store
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn saved_track_library_commit_is_nonblocking_and_keeps_membership_owned() {
         let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(crate::test_app_state(
+        let mut state = crate::test_app_state(
             directory.path(),
             Library::new(),
             SpotifyLibraryState {
@@ -890,9 +903,11 @@ mod tests {
             },
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
             crate::lastfm_import::Service::new(directory.path()),
-        ));
+        );
+        let store = attach_library_store(&mut state, directory.path());
+        let state = Arc::new(state);
         let hook = crate::store::SaveHook::new(false);
-        state.library.arm_save(Arc::clone(&hook));
+        store.arm_save(Arc::clone(&hook));
         let client = Arc::new(fake_client(
             [Response::json(204, serde_json::Value::Null)],
             "user-library-modify",
@@ -943,7 +958,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let lastfm = crate::lastfm::Service::new_for_test(directory.path(), true, false);
         let importer = crate::lastfm_import::Service::new(directory.path());
-        let state = Arc::new(crate::test_app_state(
+        let mut state = crate::test_app_state(
             directory.path(),
             Library::new(),
             SpotifyLibraryState {
@@ -953,7 +968,9 @@ mod tests {
             },
             lastfm,
             importer,
-        ));
+        );
+        let store = attach_library_store(&mut state, directory.path());
+        let state = Arc::new(state);
         let client = Arc::new(fake_client(
             [
                 Response::json(204, serde_json::Value::Null),
@@ -971,7 +988,7 @@ mod tests {
         let gate = state.spotify_membership.lock().await;
         let library_path = directory.path().join("library.json");
         let hook = crate::store::SaveHook::new(true);
-        state.library.arm_save(Arc::clone(&hook));
+        store.arm_save(Arc::clone(&hook));
         let blocked = tokio::spawn({
             let state = Arc::clone(&state);
             let client = Arc::clone(&client);
@@ -1113,14 +1130,8 @@ mod tests {
         });
 
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        let transaction = state.library.begin_transaction().unwrap();
-        state
-            .library
-            .mutate_in_transaction(|library| {
-                *library = Library::new();
-                Ok(())
-            })
-            .unwrap();
+        let transaction = state.library.begin_restore().unwrap();
+        transaction.replace(Library::new()).unwrap();
         release_tx.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         while !state

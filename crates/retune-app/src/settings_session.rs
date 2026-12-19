@@ -11,10 +11,7 @@ pub trait SettingsStore: Send + Sync + 'static {
     fn save(&self, candidate: &Settings) -> Result<(), String>;
 }
 
-pub trait WritePolicy: Send + Sync + 'static {
-    fn ensure_allowed(&self) -> Result<(), String>;
-    fn mark_recovery_required(&self);
-}
+use crate::persistence::WritePolicy;
 
 pub struct SettingsSession<S, P>(Arc<Inner<S, P>>);
 

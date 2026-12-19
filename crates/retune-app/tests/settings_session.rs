@@ -1,7 +1,8 @@
 //! Exercise the settings port without a filesystem, Tauri or a window.
 use retune_app::{
+    persistence::WritePolicy,
     settings::{Settings, SettingsPatch},
-    settings_session::{SettingsSession, SettingsStore, WritePolicy},
+    settings_session::{SettingsSession, SettingsStore},
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},

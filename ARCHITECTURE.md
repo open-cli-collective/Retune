@@ -12,7 +12,7 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        library and playlist sessions, playback controller, reducer and backends
+   ├── retune-app        settings, library and playlist sessions, playback controller, reducer and backends
    ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
    └── store             app-data persistence
 ```
@@ -22,9 +22,13 @@ library navigation, display registration, playlist reuse and library queue
 preparation. Each host supplies immutable snapshots and chooses its worker
 and rendering model. Native callers can consume borrowed rows directly.
 
+Settings and library mutation sessions in `retune-app` coordinate writes,
+publication and recovery through host-provided stores. The desktop still
+owns filesystem formats, atomic replacement and cross-file journals.
+
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
-shell owns the runtime, IPC, and persistence. Playback orchestration lives in
+shell owns the runtime, IPC and filesystem adapters. Playback orchestration lives in
 `retune-app`, which depends on the domain and backend crates. None of these
 crates depends on Tauri.
 
@@ -35,7 +39,7 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Library and playlist sessions, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-app` | Settings, library and playlist sessions, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, playlists, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

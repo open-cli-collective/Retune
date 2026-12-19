@@ -102,18 +102,7 @@ impl From<std::time::SystemTimeError> for StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-pub trait OverlayStore {
-    fn load(&self) -> StoreResult<Option<Library>>;
-    fn save(&self, library: &Library) -> StoreResult<()>;
-
-    fn save_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
-        self.save(&edit.candidate(before))
-    }
-
-    fn exists(&self) -> StoreResult<bool> {
-        Ok(true)
-    }
-}
+pub use retune_app::persistence::OverlayStore;
 
 #[derive(Clone)]
 pub struct FsOverlayStore {
@@ -891,6 +880,11 @@ impl FsOverlayStore {
 }
 
 impl OverlayStore for FsOverlayStore {
+    type Error = StoreError;
+    fn replacement_impossible(error: &StoreError) -> bool {
+        matches!(error, StoreError::Io(e) if e.kind() == std::io::ErrorKind::IsADirectory)
+    }
+
     fn exists(&self) -> StoreResult<bool> {
         FsOverlayStore::exists(self).map_err(Into::into)
     }
