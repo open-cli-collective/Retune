@@ -2808,6 +2808,28 @@ impl Service {
         result
     }
 
+    pub(super) async fn classify_detail(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+        let slot = self.lock_resident_session().await?;
+        let lease = self.session_lease();
+        let work = if let SessionResidency::Resident(Some(session)) = &*slot {
+            let sync = self.sync_state.lock().await;
+            detail_work(
+                session,
+                &sync.apply_queue,
+                key.batch_id,
+                &key.artist,
+                &key.album,
+            )
+        } else {
+            None
+        };
+        drop(slot);
+        Ok(work.map(|work| (work, lease)))
+    }
+
     pub(crate) async fn page_for_work(
         &self,
         batch_id: u32,

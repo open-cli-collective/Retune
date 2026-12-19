@@ -502,31 +502,17 @@ where
     let batch_id = key.batch_id;
     let artist = key.artist.as_str();
     let album = key.album.as_str();
-    let Some(initial_page) = service.page_for_work(batch_id, artist, album).await? else {
+    let Some((
+        DetailWork {
+            seed,
+            needs_match,
+            collection_owner,
+        },
+        _lease,
+    )) = service.classify_detail(&key).await?
+    else {
         return Ok((None, false, false));
     };
-    let initial_collection_shaped = initial_page.collection_shaped;
-    drop(initial_page);
-    // Borrow only long enough to classify the request. Neither the provider
-    // nor membership reconciliation runs with the review lock held.
-    let ((seed, needs_match, collection_owner), _lease) = service
-        .read_review(|session| {
-            let seed = initial_collection_shaped
-                && collection_album_seed_rows(session, batch_id, artist, album).is_some();
-            let needs_match = !seed
-                && !initial_collection_shaped
-                && !batch_match_plan(session, Some((batch_id, artist, album))).is_empty();
-            let owner = if initial_collection_shaped {
-                session
-                    .spotify_account_id
-                    .clone()
-                    .map(|account| (session.lastfm_username.clone(), account))
-            } else {
-                None
-            };
-            (seed, needs_match, owner)
-        })
-        .await?;
     if seed {
         let (page, network_search) = lazy_seed_collection_page(
             service,
@@ -594,14 +580,7 @@ where
         &key,
         |rows| async move {
             let provider = provider()?;
-            match_batch_with_source(
-                provider.as_ref(),
-                artist,
-                album,
-                initial_collection_shaped,
-                &rows,
-            )
-            .await
+            match_batch_with_source(provider.as_ref(), artist, album, false, &rows).await
         },
     )
     .await?;

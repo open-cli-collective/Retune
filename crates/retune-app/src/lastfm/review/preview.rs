@@ -124,3 +124,78 @@ pub fn accept_all_entity_uris(
     }
     (album_uris, track_uris)
 }
+
+/// Validate the complete stable identity without building display items.
+pub fn detail_rows<'a>(
+    session: &'a LastFmImportSessionV2,
+    batch: &ImportBatch,
+    artist: &str,
+    album: &str,
+) -> Option<(Vec<&'a SourceRow>, BatchProjection)> {
+    use std::collections::HashSet;
+    let requested_ids = batch
+        .source_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let rows_by_id = session
+        .rows
+        .iter()
+        .filter(|row| requested_ids.contains(row.stable_id.as_str()))
+        .map(|row| (row.stable_id.as_str(), row))
+        .collect::<HashMap<_, _>>();
+    let rows = batch_rows(batch, &rows_by_id);
+    if rows.len() != batch.source_ids.len() {
+        return None;
+    }
+    let projection = batch_projection(batch, &rows);
+    if projection.representative_artist != artist || projection.representative_album != album {
+        return None;
+    }
+
+    Some((rows, projection))
+}
+
+pub struct DetailWork {
+    pub seed: bool,
+    pub needs_match: bool,
+    pub collection_owner: Option<(String, String)>,
+}
+
+pub fn detail_work(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+) -> Option<DetailWork> {
+    if session.phase == ImportPhase::Suspended
+        || hidden_apply_batches(session, jobs).contains(&batch_id)
+    {
+        return None;
+    }
+    let batches = review_batches_for_read(session);
+    let batch = batches.iter().find(|batch| batch.page == batch_id)?;
+    let (rows, _) = detail_rows(session, batch, artist, album)?;
+    let collection = batch_is_collection_shaped(session, batch, &rows);
+    Some(DetailWork {
+        seed: collection
+            && !album.is_empty()
+            && !session.collection_album_matches.contains_key(&batch_id)
+            && rows
+                .iter()
+                .any(|row| is_actionable(session, &row.stable_id))
+            && rows
+                .iter()
+                .any(|row| row.artist == artist && row.album == album),
+        needs_match: !collection
+            && rows
+                .iter()
+                .any(|row| row_needs_match(row, session.matches.get(&row.stable_id))),
+        collection_owner: session
+            .spotify_account_id
+            .as_ref()
+            .filter(|_| collection)
+            .map(|id| (session.lastfm_username.clone(), id.clone())),
+    })
+}
