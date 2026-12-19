@@ -516,3 +516,10 @@ When matching behavior changes:
 `retune-app` validates the visible batch and classifies matching work on borrowed
 rows. Desktop keeps a residency lease across account checks and projects the
 current page only when returning it. No session lock spans provider work.
+
+### Incremental plays
+
+`retune-app::lastfm::reconciliation` consumes accepted local receipts once each,
+honors ignores, resolves exact track mappings before album mappings, adds each
+remaining mapped play, and groups unresolved events for review. Desktop owns
+account binding, download checkpoints, storage, recovery and notifications.

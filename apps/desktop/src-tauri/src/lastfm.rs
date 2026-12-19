@@ -26,8 +26,10 @@ pub(crate) use api::FakeRequestExecutor;
 use api::{collect_response_body_with_limit, error_code, signature, RESPONSE_BODY_LIMIT};
 pub(crate) use api::{credentials_from, Credentials};
 use api::{response_text, Failure, HttpRequestExecutor, RequestExecutor};
+pub(crate) use listening::AcceptedScrobbleReceipt;
+#[cfg(test)]
+pub(crate) use listening::ScrobbleMetadata;
 use listening::*;
-pub(crate) use listening::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 use store::*;
 
 const AUTH_URL: &str = "https://www.last.fm/api/auth";
