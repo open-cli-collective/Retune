@@ -1,3 +1,4 @@
+import { createOrderedView, prefixOrder } from './orderedView.ts'
 import type { BrowseView, ColumnKey, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -151,11 +152,13 @@ const sortValue = (track: SortableTrack, column: Exclude<ColumnKey, 'disc' | 'tr
 
 const musicCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
 
+const withoutArticle = (value: string) => value.replace(/^the\s+(?=\S)/i, '')
+
 export const compareMusicText = (left: string, right: string, ignoreLeadingThe: boolean) => {
   if (left === right) return 0
   if (ignoreLeadingThe) {
-    const a = left.replace(/^the\s+(?=\S)/i, '')
-    const b = right.replace(/^the\s+(?=\S)/i, '')
+    const a = withoutArticle(left)
+    const b = withoutArticle(right)
     if (a !== left || b !== right) return musicCollator.compare(a, b) || musicCollator.compare(left, right)
   }
   return musicCollator.compare(left, right)
@@ -196,6 +199,36 @@ export const compareTracks = (left: SortableTrack, right: SortableTrack, column:
   return direction * ((column !== 'artist' && compareMusicText(left.art, right.art, ignoreLeadingThe))
     || (column !== 'album' && compareMusicText(left.alb, right.alb, ignoreLeadingThe))
     || (column !== 'genre' ? compareMusicText(left.cat, right.cat, false) : 0))
+}
+
+function titleOrder(rows: readonly SortableTrack[], desc: boolean, ignoreLeadingThe: boolean) {
+  if (rows.length < 1024) return
+  // Let the built-in adaptive sort handle already ordered or reversed input.
+  const step = Math.floor(rows.length / 32)
+  let up = false
+  let down = false
+  for (let i = step; i < rows.length; i += step) {
+    const comparison = compareMusicText(rows[i - step].name, rows[i].name, ignoreLeadingThe)
+    if (comparison > 0) down = true
+    if (comparison < 0) up = true
+    if (up && down) break
+  }
+  if (!up || !down) return
+
+  const titles = rows.map(row => ignoreLeadingThe ? withoutArticle(row.name) : row.name)
+  const order = prefixOrder(titles, desc)
+  const direction = desc ? -1 : 1
+  // The collator remains authoritative. Source positions restore stable
+  // ties even when the prefix pass split equivalent Unicode spellings.
+  return order.sort((a, b) => direction * musicCollator.compare(titles[a], titles[b])
+    || compareTracks(rows[a], rows[b], 'name', desc, ignoreLeadingThe) || a - b)
+}
+
+export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+  return createOrderedView<Track>(
+    (a, b) => compareTracks(a, b, column, desc, ignoreLeadingThe),
+    column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe) : undefined,
+  )
 }
 
 export const playlistRows = <T extends SortableTrack>(tracks: readonly T[], column: ColumnKey | null, desc: boolean, ignoreLeadingThe = false) => {

@@ -7,9 +7,49 @@ export function displayPositions<T>(input: readonly T[], sorted: readonly T[]) {
   return entry?.input === input ? entry.positions : undefined
 }
 
+// Seed the adaptive sort with similar prefixes together. These buckets are
+// hints only: even a collision or a locale with a different alphabet is safe.
+export function prefixOrder(rows: readonly string[], desc: boolean) {
+  const keys = new Array<string>(rows.length)
+  let order = new Array<number>(rows.length)
+  let other = new Array<number>(rows.length)
+  let width = 0
+  for (let i = 0; i < rows.length; i++) {
+    order[i] = i
+    keys[i] = rows[i].slice(0, 32).toLowerCase()
+    width = Math.max(width, keys[i].length)
+  }
+  const counts = new Uint32Array(256)
+  const mask = desc ? 255 : 0
+  const bytes = new Uint8Array(rows.length)
+  for (let k = width - 1; k >= 0; k--) {
+    counts.fill(0)
+    for (let i = 0; i < keys.length; i++) {
+      // Out-of-range charCodeAt converts to zero and sorts before extensions.
+      bytes[i] = keys[i].charCodeAt(k) ^ mask
+      counts[bytes[i]]++
+    }
+    if (counts[bytes[0]] === rows.length) continue
+    let offset = 0
+    for (let i = 0; i < counts.length; i++) {
+      const count = counts[i]
+      counts[i] = offset
+      offset += count
+    }
+    for (const i of order) other[counts[bytes[i]]++] = i
+    const swap = order
+    order = other
+    other = swap
+  }
+  return order
+}
+
 // One projector per ordering. Input snapshots and their rows are immutable.
 // Positions preserve the input order of ties, including duplicate records.
-export function createOrderedView<T>(compare: (left: T, right: T) => number) {
+export function createOrderedView<T>(
+  compare: (left: T, right: T) => number,
+  rebuildOrder?: (rows: readonly T[]) => number[] | undefined,
+) {
   let previous: readonly T[] = []
   let order: number[] = []
   let sorted: T[] = []
@@ -35,7 +75,7 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
       }
     }
     if (rebuild) {
-      order = rows.map((_, i) => i).sort((a, b) => compare(rows[a], rows[b]))
+      order = rebuildOrder?.(rows) ?? rows.map((_, i) => i).sort((a, b) => compare(rows[a], rows[b]))
     } else if (changed !== undefined) {
       // A single changed key leaves every other pair in sorted order.
       // Break equal keys by source position, just like a fresh stable sort.

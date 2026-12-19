@@ -552,6 +552,12 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
+For large, unsorted title lists the host groups similar prefixes with a
+bounded radix pass. Its temporary buckets are ordering hints only. The final
+sort always uses the locale collator and source positions break exact ties.
+Short and already ordered inputs skip the prefix pass. Single edits still use
+the same comparator for binary insertion.
+
 The host resolves locale-aware ties on the first sort. For a whole indexed
 source it publishes the resulting permutation after rendering. The portable
 `BrowseSession` validates and pins one immutable order of 32-bit source rows.
