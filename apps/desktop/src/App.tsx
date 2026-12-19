@@ -1,6 +1,6 @@
 import { projectTracks, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, positionOf } from './trackSelection.ts'
-import { createOrderedView } from './orderedView.ts'
+import { createOrderCache, createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { ShadowDiscovery } from './ShadowDiscovery'
@@ -9,7 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -270,21 +270,64 @@ function App() {
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
   const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
   const displayRule = sortColumn || ignoreLeadingThe ? JSON.stringify([sortColumn, sortDesc, ignoreLeadingThe]) : undefined
+  const recentOrders = useMemo(createOrderCache, [])
   const orderTracks = useMemo(() => {
     if (!displayRule) return
     const local = sortColumn
-      ? createTrackOrder(sortColumn, sortDesc, ignoreLeadingThe)
+      ? createTrackOrder(sortColumn, sortDesc, ignoreLeadingThe, recentOrders)
       : createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
     return (rows: Track[]) => libraryGateway.displayRows(rows, displayRule) ?? local(rows)
-  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel, displayRule])
+  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel, displayRule, recentOrders])
   const projection = useMemo(() => projectTracks(view, orderTracks), [view, orderTracks])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
   useEffect(() => {
     if (!displayRule || !view || !tracklistVisible) return
     const mutable = sortColumn === 'rating' || sortColumn === 'plays' || sortColumn === 'lastPlayed'
-    void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+    // Give WebKit a rendering opportunity before serializing the entire order.
+    // Immediate playback can already use the projection's explicit positions.
+    let timer: number | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+      }, 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
   }, [displayRule, projection, sortColumn, tracklistVisible, view])
+  const { hiddenColumns } = state.settings
+  useEffect(() => {
+    if (!tracklistVisible || !view || view.counts.tracks !== view.counts.perSource[state.source]) return
+    const rows = view.getSnapshot().tracks
+    if (rows.length < 4096 || rows.length > 65536) return
+    const common = ['name', 'artist', 'album'] as const
+    const work = prepareTrackOrders(rows, common.filter(key => !hiddenColumns.includes(key)), ignoreLeadingThe, recentOrders)
+    // WKWebView lacks requestIdleCallback. Wait for a quiet interval and
+    // yield frequently so a header click never waits for a whole sort.
+    let timer: number
+    const inputs = ['keydown', 'pointerdown', 'wheel', 'visibilitychange']
+    function postpone() {
+      window.clearTimeout(timer)
+      if (documentVisible()) timer = window.setTimeout(step, 500)
+    }
+    function stop() {
+      window.clearTimeout(timer)
+      for (const event of inputs) document.removeEventListener(event, postpone, true)
+    }
+    function step() {
+      if (view?.getSnapshot().tracks !== rows) return stop()
+      const until = performance.now() + 2
+      do {
+        if (work.next().done) return stop()
+      } while (performance.now() < until)
+      timer = window.setTimeout(step, 4)
+    }
+    for (const event of inputs) document.addEventListener(event, postpone, { passive: true, capture: true })
+    postpone()
+    return stop
+  }, [view, tracklistVisible, state.source, hiddenColumns, ignoreLeadingThe, recentOrders])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)
 

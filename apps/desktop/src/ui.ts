@@ -1,4 +1,4 @@
-import { createOrderedView, prefixOrder } from './orderedView.ts'
+import { createOrderedView, prefixOrder, prepareOrder, type createOrderCache } from './orderedView.ts'
 import type { BrowseView, ColumnKey, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -277,11 +277,30 @@ function numericOrder(rows: readonly SortableTrack[], column: ColumnKey, desc: b
     || compareTracks(rows[a], rows[b], column, desc, ignoreLeadingThe))
 }
 
-export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+export function* prepareTrackOrders(rows: readonly Track[], columns: readonly ('name' | 'artist' | 'album')[], ignoreLeadingThe: boolean, cache: ReturnType<typeof createOrderCache>) {
+  for (const column of columns) {
+    const rule = JSON.stringify([column, false, ignoreLeadingThe])
+    if (cache.has(rows, rule)) continue
+    const field = column === 'name' ? 'name' : column === 'artist' ? 'art' : 'alb'
+    const work = prepareOrder(rows, (a, b) => compareMusicText(a[field], b[field], ignoreLeadingThe)
+      || compareTracks(a, b, column, false, ignoreLeadingThe))
+    while (!cache.has(rows, rule)) {
+      const result = work.next()
+      if (result.done) {
+        cache.store(rows, rule, result.value)
+        break
+      }
+      yield
+    }
+  }
+}
+
+export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean, cache?: ReturnType<typeof createOrderCache>) {
   return createOrderedView<Track>(
     (a, b) => compareTracks(a, b, column, desc, ignoreLeadingThe),
     column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe)
       : rows => numericOrder(rows, column, desc, ignoreLeadingThe),
+    cache && { cache, rule: JSON.stringify([column, desc, ignoreLeadingThe]) },
   )
 }
 

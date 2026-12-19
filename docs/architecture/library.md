@@ -564,7 +564,9 @@ the locale collator considers them equivalent. Remaining ties use the normal
 comparator. The temporary keys are discarded after the rebuild.
 
 The host resolves locale-aware ties on the first sort. For a whole indexed
-source it publishes the resulting permutation after rendering. The portable
+source it schedules publication in a task after the next animation frame.
+Changing the view or rule cancels the pending task. Playback can use explicit
+positions immediately, before the Rust handle is available. The portable
 `BrowseSession` validates and pins one immutable order of 32-bit source rows.
 Changing the catalog or source drops it. Ratings, plays and last-played orders
 also require the same update cursor. A text search can project this order
@@ -573,7 +575,26 @@ the exact canonical array and sort rule, preserving source ties when the user
 switches columns. Small results, facet-specific orders and unavailable handles
 continue to use the local comparator.
 
-The desktop ordered view caches source positions for one comparison rule.
+A settings confirmation matching the optimistic header click preserves the
+active projection. Hydration still reconciles any selections in hidden panes.
+
+When revisiting an explicit library sort, the desktop can reuse up to eight
+recent permutations for the exact same immutable row array. The key includes
+column, direction and leading-article handling. The cache weakly keys one
+input, skips results below 1,024 rows and caps offset storage at 1 MiB using
+16-bit or 32-bit positions. A miss uses the usual local sort.
+
+For a visible full source of 4,096 through 65,536 tracks, the desktop waits
+for 500 ms without keyboard, pointer-down or wheel input before preparing
+ascending Name, Artist and Album positions for visible columns. Stable runs
+and merges yield in short batches targeting 2 ms per task. Already sorted
+runs skip sorting and ordered neighbors need only a boundary comparison.
+Two 16-bit offset buffers alternate as input and output. Only complete
+permutations enter the same cache. A click can sort immediately and supersede
+unfinished work. Changing views or replacing the rows abandons stale work.
+Idle preparation never registers a display order with Rust.
+
+Each active desktop ordered view tracks positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary
 search, breaking ties by original position. Multiple changed keys or a new

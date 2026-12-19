@@ -174,6 +174,11 @@ export function reducer(state: State, action: Action): State {
             playing: { ...action.player, origin: action.origin },
           }
     case 'hydrateSettings': {
+      // A persisted sort echoes the optimistic settings. Preserve the active
+      // projection, unless a hidden pane still needs its selection cleared.
+      const panes = action.settings.browserPanes
+      if (state.settingsHydrated && (panes.cat || !state.sel.cat) && (panes.art || !state.sel.art)
+        && (panes.alb || !state.sel.alb) && JSON.stringify(state.settings) === JSON.stringify(action.settings)) return state
       const next = reducer(state, { type: 'browserPanes', browserPanes: action.settings.browserPanes })
       return { ...next, settings: action.settings, settingsHydrated: true }
     }
