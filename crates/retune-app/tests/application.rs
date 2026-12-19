@@ -176,3 +176,73 @@ fn measure_navigation() {
         eprintln!("{label} {:?}", samples[10]);
     }
 }
+
+#[test]
+fn subscribing_after_the_last_reader_leaves_starts_at_the_current_revision() {
+    let mut session = catalog();
+    drop(session.subscribe());
+    session.replace(Library::new());
+    session.replace(Library::new());
+    assert_eq!(session.subscribe().current().metadata, 2);
+}
+
+#[tokio::test]
+async fn subscribers_can_lag_without_pinning_old_catalogs_or_losing_overlay_updates() {
+    use retune_app::library::{LibraryRevision, RowChange};
+    use std::sync::Arc;
+
+    let mut session = catalog();
+    let mut first = session.subscribe();
+    let mut second = session.subscribe();
+    let before = first.current();
+    let app = Application::default();
+    let snapshot = session.browse_snapshot(None);
+    let Projection::Browse(view) = app
+        .inspect(&snapshot, request(), SelectionDto::default())
+        .view
+    else {
+        panic!("expected full rows")
+    };
+    let revision = view.revision;
+    drop(snapshot);
+    let old = Arc::downgrade(session.snapshot());
+    for index in 0..2 {
+        let mut next = session.snapshot().as_ref().clone();
+        let id = next.tracks()[index].id;
+        next.set_track_enabled(id, false).unwrap();
+        session.publish_change(next, RowChange::Overlay(Arc::from([index])));
+        assert_eq!(first.changed().await.unwrap().stats, index as u64 + 1);
+    }
+    assert!(old.upgrade().is_none());
+    let latest = second.changed().await.unwrap();
+    assert_eq!(
+        latest,
+        LibraryRevision {
+            metadata: before.metadata,
+            stats: before.stats + 2
+        }
+    );
+    let snapshot = session.browse_snapshot(Some(before.stats));
+    let delta = app.inspect(
+        &snapshot,
+        BrowseRequest {
+            known_revision: Some(revision),
+            known_stats: Some(before.stats),
+            ..request()
+        },
+        SelectionDto::default(),
+    );
+    let updates = delta.overlay.unwrap().tracks;
+    assert_eq!(updates.len(), 2);
+    assert!(updates.iter().all(|(_, enabled, _)| !enabled));
+    session.replace(Library::new());
+    assert_eq!(
+        second.changed().await,
+        Some(LibraryRevision {
+            metadata: latest.metadata + 1,
+            stats: 0
+        })
+    );
+    drop(session);
+    assert_eq!(second.changed().await, None);
+}

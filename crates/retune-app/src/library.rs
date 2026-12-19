@@ -95,12 +95,38 @@ struct CatalogIndexes {
 }
 type UriPositions = Arc<CatalogIndexes>;
 
+/// A wakeup carries only versions, never a reference to the catalog.
+/// Metadata changes reset the stats cursor. Neither value is a display handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryRevision {
+    pub metadata: u64,
+    pub stats: u64,
+}
+
+/// Each subscriber observes the latest publication independently. Keep the
+/// watch guard private so a host cannot hold it across a library write.
+pub struct LibraryChanges(tokio::sync::watch::Receiver<LibraryRevision>);
+
+impl LibraryChanges {
+    /// Read the latest versions and mark them seen before pulling a snapshot.
+    pub fn current(&mut self) -> LibraryRevision {
+        *self.0.borrow_and_update()
+    }
+
+    /// Multiple writes may coalesce. None means the session was dropped.
+    pub async fn changed(&mut self) -> Option<LibraryRevision> {
+        self.0.changed().await.ok()?;
+        Some(self.current())
+    }
+}
+
 pub struct LibrarySession {
     positions: UriPositions,
     snapshot: Arc<Library>,
     metadata: u64,
     stats: u64,
     changes: VecDeque<RowChange>,
+    revisions: OnceLock<tokio::sync::watch::Sender<LibraryRevision>>,
 }
 
 pub struct BrowseSnapshot {
@@ -148,6 +174,33 @@ impl LibrarySession {
             metadata: 0,
             stats: 0,
             changes: VecDeque::new(),
+            revisions: OnceLock::new(),
+        }
+    }
+
+    fn revision(&self) -> LibraryRevision {
+        LibraryRevision {
+            metadata: self.metadata,
+            stats: self.stats,
+        }
+    }
+
+    /// Subscribe before taking the first snapshot to avoid a missed update.
+    /// The existing bounded row history supplies deltas to slow subscribers.
+    pub fn subscribe(&self) -> LibraryChanges {
+        let sender = self
+            .revisions
+            .get_or_init(|| tokio::sync::watch::channel(self.revision()).0);
+        LibraryChanges(sender.subscribe())
+    }
+
+    fn notify(&mut self) {
+        if let Some(sender) = self.revisions.get() {
+            // The last observer left. A future subscription starts from
+            // the then-current revision, so retire this channel.
+            if sender.send(self.revision()).is_err() {
+                self.revisions.take();
+            }
         }
     }
 
@@ -162,6 +215,7 @@ impl LibrarySession {
         self.metadata += 1;
         self.stats = 0;
         self.changes.clear();
+        self.notify();
     }
 
     /// Apply a persisted edit prepared against this snapshot under the host write gate.
@@ -190,6 +244,7 @@ impl LibrarySession {
                 .expect("nonempty update window")
                 .len();
         }
+        self.notify();
     }
 
     pub fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {

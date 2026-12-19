@@ -440,6 +440,13 @@ Playlist reuse and playback resolve handles through the same facade. Queue
 preparation pins the clicked order and catalog before returning a job that
 can run after the user has switched sources, without holding a session lock.
 
+Native hosts can subscribe to a `LibrarySession` before reading the initial
+snapshot. The subscription coalesces publications and reports only metadata
+and stats versions. The host uses its last applied cursor to pull changes
+through the existing bounded row history. A replaced catalog requires a fresh
+projection. No receiver retains old library rows. The desktop still delivers
+its existing invalidations to React.
+
 The search field owns its immediate edit buffer and coalesces updates to the
 applied query. Delayed query echoes never replace newer text or cancel its
 pending update. Only an explicit navigation reset clears the edit buffer.
