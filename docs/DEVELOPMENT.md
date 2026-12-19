@@ -65,8 +65,8 @@ stores.
 ## Release automation
 
 Merging a pull request to `main` releases automatically only when the squash
-commit's title passes the pinned conventional-commit check, has the `feat` or
-`fix` conventional type (including scoped forms such as `feat(scope):`), and
+commit's title passes the pinned conventional-commit check, uses `feat`, `fix`,
+or `perf` (including scoped forms such as `perf(playback):`), and
 changes a release-worthy path (`apps/**`, `crates/**`, root Cargo files,
 `packaging/**`, `scripts/**`, or a release workflow). Other conventional types
 and unrelated paths skip the release gate. The automatic
