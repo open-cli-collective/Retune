@@ -12370,3 +12370,33 @@ fn legacy_batch_effects_cannot_expand_to_new_members_on_the_same_page() {
     plan.batch_source_ids = session.batches[0].source_ids.clone();
     assert!(finish_decision(Some(session), &plan).is_ok());
 }
+
+#[test]
+fn split_jobs_protect_each_member_and_release_the_recycled_page() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = vec!["source".into(), "source-two".into()];
+    session.batches[0].page = 3;
+    let mut other = session.batches[0].clone();
+    other.page = 1;
+    other.source_ids = vec!["replacement".into()];
+    session.batches.push(other);
+    let mut jobs = Vec::new();
+    ReviewJobs {
+        apply_queue: &mut jobs,
+        accept_all: &mut None,
+    }
+    .enqueue(plan, None)
+    .unwrap();
+    for status in [
+        ApplyJobStatus::Queued,
+        ApplyJobStatus::Running,
+        ApplyJobStatus::Failed,
+    ] {
+        jobs[0].status = status;
+        assert!(check_combine(&session, &jobs, &[1]).is_ok());
+        for page in [2, 3] {
+            assert!(check_combine(&session, &jobs, &[page]).is_err());
+        }
+    }
+}

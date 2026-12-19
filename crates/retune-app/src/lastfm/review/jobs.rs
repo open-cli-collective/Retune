@@ -5,6 +5,38 @@ pub struct ReviewJobs<'a> {
     pub apply_queue: &'a mut Vec<ReviewApplyJob>,
     pub accept_all: &'a mut Option<AcceptAllCursor>,
 }
+fn affected_sources(plan: &ApplyPlan) -> impl Iterator<Item = &str> {
+    plan.batch_source_ids
+        .iter()
+        .chain(&plan.committed_ids)
+        .map(String::as_str)
+}
+
+/// Even a split, currently unresolvable job still owns each of its frozen rows.
+pub fn check_combine(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    pages: &[u32],
+) -> Result<(), String> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let selected = pages.iter().copied().collect::<BTreeSet<_>>();
+    let batches = review_batches_for_read(session);
+    let sources = batches
+        .iter()
+        .filter(|batch| selected.contains(&batch.page))
+        .flat_map(|batch| batch.source_ids.iter().map(String::as_str))
+        .collect::<HashSet<_>>();
+    if jobs.iter().any(|job| {
+        job.plan.session_id == session.cache_id
+            && affected_sources(&job.plan).any(|id| sources.contains(id))
+    }) {
+        return Err("A selected Last.fm batch has pending or failed apply work.".into());
+    }
+    Ok(())
+}
+
 pub fn next_job(jobs: &[ReviewApplyJob]) -> Option<&ReviewApplyJob> {
     jobs.first()
         .filter(|job| job.status != ApplyJobStatus::Failed)

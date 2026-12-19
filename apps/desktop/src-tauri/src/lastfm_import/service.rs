@@ -2888,18 +2888,7 @@ impl Service {
         batch_ids: &[u32],
     ) -> Result<(u32, String, String), String> {
         let (_, _lease) = self
-            .with_review_jobs(|session, jobs| {
-                if jobs.iter().any(|job| {
-                    job.plan.session_id == session.cache_id
-                        && decision_batch(session, &job.plan).map_or_else(
-                            || batch_ids.contains(&job.plan.batch_id),
-                            |batch| batch_ids.contains(&batch.page),
-                        )
-                }) {
-                    return Err("A selected Last.fm batch has pending or failed apply work.".into());
-                }
-                Ok(())
-            })
+            .with_review_jobs(|session, jobs| check_combine(session, jobs, batch_ids))
             .await?;
         self.mutate_owned_session(
             username,
