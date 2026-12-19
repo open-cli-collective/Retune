@@ -477,7 +477,10 @@ sort keys before owning their result strings. Choosing a broader facet clears in
 The browse index checks selected labels directly and tests artist and album
 membership against the selected parent groups. Scan projections use the same
 broadest-missing-facet rule. Search text never invalidates a selection.
-When a resolved projection proves a preserved value stale, the UI falls back
+Each view can hold a `LibraryNavigation` in `retune-app`. Its source, selection,
+and query belong to that view. It reconciles and projects against one snapshot
+and reports any reset alongside the corrected rows. Exact lookups through
+`project_browse` preserve the requested filters. Interactive navigation falls back
 hierarchically by clearing category, artist, and album for a missing category,
 or artist and album for a missing artist or album.
 Alternate views should consume the same library rather than introduce another

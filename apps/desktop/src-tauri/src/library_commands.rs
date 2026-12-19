@@ -66,6 +66,7 @@ impl BrowseRevision {
                 Some(&indexes),
             );
             serde_json::to_string(&BrowseReply {
+                selection_reset: None,
                 view,
                 stats_revision: snapshot.stats,
                 play_updates: None,
