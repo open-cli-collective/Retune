@@ -21,7 +21,8 @@ stay queued for explicit recovery. This never resends requests or play counts.
 ## Ownership and invariants
 
 `retune-app::lastfm::review` owns the portable session model, source identity,
-clustering, batch lookup and deterministic candidate ranking. A stored batch
+clustering, batch lookup, deterministic candidate ranking, paginated review
+queues and archive, restore, skip and ignore decisions. A stored batch
 can be read directly without copying the full list. Legacy sessions can
 still derive missing projections from the source rows.
 

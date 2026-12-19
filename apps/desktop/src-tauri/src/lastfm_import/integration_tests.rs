@@ -50,7 +50,7 @@ async fn audit_apply_acceptance_cost() {
     let path = std::env::var("RETUNE_APPLY_FIXTURE").expect("copied session JSON path");
     let session: LastFmImportSessionV2 = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let sync = LastFmSyncState::default();
-    let queue = queue_page_view(Some(&session), &sync, 0, 1000).unwrap();
+    let queue = queue_page_view(Some(&session), &sync.apply_queue, 0, 1000).unwrap();
     let page = queue
         .items
         .iter()
@@ -12256,7 +12256,8 @@ fn audit_review_queue() {
                 let mut pages = Vec::new();
                 let mut cursor = 0;
                 loop {
-                    let page = queue_page_view(Some(&session), &sync, cursor, 1000).unwrap();
+                    let page =
+                        queue_page_view(Some(&session), &sync.apply_queue, cursor, 1000).unwrap();
                     let next = page.next_cursor;
                     pages.push(page);
                     if op == "page" || next.is_none() {

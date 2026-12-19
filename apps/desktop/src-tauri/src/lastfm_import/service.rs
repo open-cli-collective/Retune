@@ -2748,10 +2748,10 @@ impl Service {
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
-                queue_page_view(Some(session), &sync, cursor, limit)
+                queue_page_view(Some(session), &sync.apply_queue, cursor, limit)
             }
             SessionResidency::Resident(Some(_)) | SessionResidency::Resident(None) => {
-                queue_page_view(None, &LastFmSyncState::default(), cursor, limit)
+                queue_page_view(None, &[], cursor, limit)
             }
             SessionResidency::Parked { .. } => {
                 Err("Last.fm import session remained parked after reload.".into())

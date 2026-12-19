@@ -3,7 +3,11 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
+mod actions;
 mod clustering;
+mod queue;
+pub use actions::*;
+pub use queue::*;
 pub mod matching;
 pub mod model;
 pub use clustering::{build_review_batches, source_artists_compatible};
@@ -120,23 +124,17 @@ impl LastFmImportSessionV2 {
         album: &str,
         rows: &[&SourceRow],
     ) -> PageOptions {
-        let batch_options = self
+        let mut options = self
             .page_options
             .get(&batch_options_key(batch.page))
-            .cloned();
-        let legacy_options = self
-            .page_options
-            .get(&format!("{artist}\u{1f}{album}"))
-            .cloned();
-        let customized = batch_options.is_some() || legacy_options.is_some();
-        let mut options = batch_options
-            .clone()
-            .or(legacy_options.clone())
-            .unwrap_or_else(|| PageOptions::from_defaults(&self.defaults));
-        if !customized {
-            options.whole_album =
-                options.import_content && exact_album_match_for_rows(self, batch.page, rows);
-        }
+            .or_else(|| self.page_options.get(&format!("{artist}\u{1f}{album}")))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut options = PageOptions::from_defaults(&self.defaults);
+                options.whole_album =
+                    options.import_content && exact_album_match_for_rows(self, batch.page, rows);
+                options
+            });
         let collection_shaped = batch_is_collection_shaped(self, batch, rows);
         // Saved IDs retain completed history participation; unfinished rows follow mappings.
         options.selected_track_ids = rows

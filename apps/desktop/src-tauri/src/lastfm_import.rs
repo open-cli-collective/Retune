@@ -19,7 +19,6 @@ use tokio::sync::Mutex;
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
 const LASTFM_PAGE_WINDOW_SIZE: u32 = 4;
-const LASTFM_QUEUE_PAGE_LIMIT: usize = 1000;
 pub(crate) const MAX_SERIALIZED_SESSION_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RAW_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 const LASTFM_SYNC_VERSION: u8 = 1;
@@ -431,30 +430,6 @@ fn matched_scrobbles(session: &LastFmImportSessionV2) -> u64 {
         .filter(|row| default_decision(session, &row.stable_id).status == RowStatus::Done)
         .map(|row| row.play_count)
         .sum()
-}
-
-fn remaining_with_apply_queue(
-    session: &LastFmImportSessionV2,
-    apply_queue: &[ReviewApplyJob],
-) -> usize {
-    let archived = apply_queue
-        .iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
-        .flat_map(|job| job.plan.committed_ids.iter())
-        .collect::<BTreeSet<_>>();
-    session
-        .rows
-        .iter()
-        .filter(|row| !archived.contains(&row.stable_id))
-        .filter(|row| !session.archived_source_ids.contains(&row.stable_id))
-        .filter(|row| {
-            let decision = default_decision(session, &row.stable_id);
-            matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-        })
-        .count()
 }
 
 fn suspended_state_view(session: &LastFmImportSessionV2) -> ImportStateView {
