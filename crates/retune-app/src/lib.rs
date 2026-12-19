@@ -6,4 +6,5 @@ pub mod library;
 pub mod library_view;
 pub mod playback;
 pub mod playback_resources;
+pub mod playlist_view;
 pub mod playlists;

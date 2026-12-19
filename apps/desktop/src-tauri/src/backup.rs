@@ -748,7 +748,7 @@ mod tests {
             let done = done_tx;
             std::thread::spawn(move || {
                 barrier.wait();
-                let views = crate::playlist_commands::playlist_track_views(
+                let views = retune_app::playlist_view::playlist_track_views(
                     &playlists.read_snapshot().unwrap(),
                     &library.browse_snapshot(None),
                     "playlist",

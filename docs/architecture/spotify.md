@@ -9,6 +9,9 @@ and playback activation.
 Uncertain writes block fresh reads until a confirmed publication. Recovery can
 still inspect the local candidate. The desktop host owns account checks, mutation
 serialization and persistence. Readers pin the cache before scanning tracks.
+`retune_app::playlist_view` projects playlist membership and ordered rows,
+supplements catalog metadata, and offers a preview callback for large lists.
+The host owns channel delivery and serialization.
 
 ## Authentication and tokens
 
