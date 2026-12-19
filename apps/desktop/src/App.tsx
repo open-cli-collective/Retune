@@ -302,7 +302,7 @@ function App() {
     if (!tracklistVisible || !view || view.counts.tracks !== view.counts.perSource[state.source]) return
     const rows = view.getSnapshot().tracks
     if (rows.length < 4096 || rows.length > 65536) return
-    const common: ColumnKey[] = ['name', 'artist', 'album']
+    const common = ['name', 'artist', 'album'] as const
     const work = prepareTrackOrders(rows, common.filter(key => !hiddenColumns.includes(key)), ignoreLeadingThe, recentOrders)
     // WKWebView lacks requestIdleCallback. Wait for a quiet interval and
     // yield frequently so a header click never waits for a whole sort.

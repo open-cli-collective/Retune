@@ -587,7 +587,9 @@ input, skips results below 1,024 rows and caps offset storage at 1 MiB using
 For a visible full source of 4,096 through 65,536 tracks, the desktop waits
 for 500 ms without keyboard, pointer-down or wheel input before preparing
 ascending Name, Artist and Album positions for visible columns. Stable runs
-and merges yield in short batches targeting 2 ms per task. Only complete
+and merges yield in short batches targeting 2 ms per task. Already sorted
+runs skip sorting and ordered neighbors need only a boundary comparison.
+Two 16-bit offset buffers alternate as input and output. Only complete
 permutations enter the same cache. A click can sort immediately and supersede
 unfinished work. Changing views or replacing the rows abandons stale work.
 Idle preparation never registers a display order with Rust.

@@ -49,19 +49,32 @@ export function prefixOrder(rows: readonly string[], desc: boolean) {
 export function* prepareOrder<T>(rows: readonly T[], compare: (a: T, b: T) => number) {
   const size = 512
   const n = rows.length
-  let input = new Array<number>(n)
-  let output = new Array<number>(n)
+  const Positions = n <= 65536 ? Uint16Array : Uint32Array
+  let input = new Positions(n)
+  let output = new Positions(n)
   const compareAt = (a: number, b: number) => compare(rows[a], rows[b])
   for (let start = 0; start < n; start += size) {
-    const run = Array.from({ length: Math.min(size, n - start) }, (_, i) => start + i)
-    run.sort(compareAt)
-    for (let i = 0; i < run.length; i++) input[start + i] = run[i]
+    const end = Math.min(start + size, n)
+    let sorted = true
+    for (let i = start; i < end; i++) {
+      input[i] = i
+      if (sorted && i > start && compareAt(i - 1, i) > 0) sorted = false
+    }
+    if (!sorted) {
+      input.subarray(start, end).sort(compareAt)
+    }
     yield
   }
   for (let width = size; width < n; width *= 2) {
     for (let start = 0; start < n; start += 2 * width) {
       const mid = Math.min(start + width, n)
       const end = Math.min(mid + width, n)
+      // Canonical library rows often already follow the artist order.
+      if (mid === end || compareAt(input[mid - 1], input[mid]) <= 0) {
+        output.set(input.subarray(start, end), start)
+        yield
+        continue
+      }
       let left = start
       let right = mid
       for (let i = start; i < end; i++) {
@@ -81,18 +94,23 @@ export function* prepareOrder<T>(rows: readonly T[], compare: (a: T, b: T) => nu
 // latest immutable input, up to eight orders or 1 MiB, whichever comes first.
 export function createOrderCache() {
   let entries = new WeakMap<readonly unknown[], Map<string, Uint16Array | Uint32Array>>()
-  function read(rows: readonly unknown[], rule: string, build: () => number[]) {
-    if (rows.length < 1024) return build()
-    const Positions = rows.length <= 65536 ? Uint16Array : Uint32Array
-    const limit = Math.min(8, Math.floor(1048576 / (Positions.BYTES_PER_ELEMENT * rows.length)))
-    if (!limit) return build()
+  function store(rows: readonly unknown[], rule: string, positions: Uint16Array | Uint32Array) {
+    const limit = Math.min(8, Math.floor(1048576 / positions.byteLength))
+    if (!limit) return
     let orders = entries.get(rows)
     if (!orders) {
       orders = new Map()
       entries = new WeakMap([[rows, orders]])
     }
-    const hit = orders.get(rule)
-    if (hit) {
+    if (orders.size === limit) orders.delete(orders.keys().next().value!)
+    orders.set(rule, positions)
+  }
+  function read(rows: readonly unknown[], rule: string, build: () => number[]) {
+    if (rows.length < 1024) return build()
+    const Positions = rows.length <= 65536 ? Uint16Array : Uint32Array
+    const orders = entries.get(rows)
+    const hit = orders?.get(rule)
+    if (orders && hit) {
       orders.delete(rule)
       orders.set(rule, hit)
       // Playback and display registration require a plain JSON array.
@@ -101,10 +119,10 @@ export function createOrderCache() {
       return order
     }
     const order = build()
-    if (orders.size === limit) orders.delete(orders.keys().next().value!)
-    orders.set(rule, new Positions(order))
+    if (rows.length * Positions.BYTES_PER_ELEMENT <= 1048576) store(rows, rule, new Positions(order))
     return order
   }
+  read.store = store
   read.has = (rows: readonly unknown[], rule: string) => entries.get(rows)?.has(rule) ?? false
   return read
 }

@@ -277,15 +277,17 @@ function numericOrder(rows: readonly SortableTrack[], column: ColumnKey, desc: b
     || compareTracks(rows[a], rows[b], column, desc, ignoreLeadingThe))
 }
 
-export function* prepareTrackOrders(rows: readonly Track[], columns: ColumnKey[], ignoreLeadingThe: boolean, cache: ReturnType<typeof createOrderCache>) {
+export function* prepareTrackOrders(rows: readonly Track[], columns: readonly ('name' | 'artist' | 'album')[], ignoreLeadingThe: boolean, cache: ReturnType<typeof createOrderCache>) {
   for (const column of columns) {
     const rule = JSON.stringify([column, false, ignoreLeadingThe])
     if (cache.has(rows, rule)) continue
-    const work = prepareOrder(rows, (a, b) => compareTracks(a, b, column, false, ignoreLeadingThe))
+    const field = column === 'name' ? 'name' : column === 'artist' ? 'art' : 'alb'
+    const work = prepareOrder(rows, (a, b) => compareMusicText(a[field], b[field], ignoreLeadingThe)
+      || compareTracks(a, b, column, false, ignoreLeadingThe))
     while (!cache.has(rows, rule)) {
       const result = work.next()
       if (result.done) {
-        cache(rows, rule, () => result.value)
+        cache.store(rows, rule, result.value)
         break
       }
       yield

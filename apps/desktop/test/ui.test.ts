@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
-import { createOrderCache, createOrderedView, displayPositions } from '../src/orderedView.ts'
+import { createOrderCache, createOrderedView, displayPositions, prepareOrder } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
@@ -1439,6 +1439,17 @@ test('descending ties keep missing track numbers last and preserve equivalent so
     assert.deepEqual(tracks.slice().sort((a, b) => compareTracks(a as never, b as never, column, true)),
       [tracks[3], tracks[1], tracks[2], tracks[0]])
   }
+})
+
+test('preparing canonical source order skips comparisons within already ordered merges', () => {
+  const rows = Array.from({ length: 65536 }, (_, id) => id)
+  let comparisons = 0
+  const work = prepareOrder(rows, (a, b) => { comparisons++; return a - b })
+  let result = work.next()
+  while (!result.done) result = work.next()
+  assert.equal(comparisons, rows.length - 1)
+  assert.ok(result.value instanceof Uint16Array)
+  assert.deepEqual(Array.from(result.value), rows)
 })
 
 test('idle permutations become visible only after a complete stable sort of the same snapshot', () => {
