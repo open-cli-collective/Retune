@@ -54,13 +54,17 @@ trusted native bundle step and fail there if either value is missing. Hosted
 release builds map the repository variable `LASTFM_API_KEY` and repository
 secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
-Native CI builds the Tauri app bundle on macOS arm64 and Ubuntu 22.04
-amd64/arm64. Supported x64 Windows runners cross-build explicit x64 and ARM64
-MSVC targets; native x64 and ARM64 runners then install and inspect the
-resulting packages. The Windows and Linux build jobs run release Rust tests,
-including local-file import/playback tests, before bundling; those jobs are the
-cross-platform proof that release builds select persistent native credential
-stores.
+Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64/arm64 and Windows
+x64/ARM64. Main CI populates the `native-bundles` Rust dependency cache.
+Releases restore it by host OS and architecture. A cache miss builds from
+source. Release tags do not write caches that later tags cannot reuse.
+
+Release builds run the locked release workspace suite once per native host,
+including credential storage, local import and playback tests. Both Windows
+builders use x64 hosts. The x64 job tests and bundles in the native Cargo
+directory. The ARM64 job cross-compiles in a separate target directory and
+does not repeat x64 tests. Both installers must pass native install checks
+before publication.
 
 ## Release automation
 
