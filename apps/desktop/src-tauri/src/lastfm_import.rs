@@ -77,8 +77,8 @@ use matching::{
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
 use model::{
-    AcceptAllCursor, ApplyJobStatus, IncrementalRange, LastFmSyncState, ReviewAction,
-    ReviewApplyJob,
+    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, IncrementalRange, LastFmSyncState,
+    ReviewAction, ReviewApplyJob,
 };
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, AlbumRelation, CollectionAlbumCandidate,
@@ -95,9 +95,7 @@ pub(crate) use model::{
     ParsedScrobble, ReconciliationResult,
 };
 #[cfg(test)]
-use model::{
-    ApplyJobStage, CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest,
-};
+use model::{CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest};
 use reconciliation::source_album_key;
 #[allow(unused_imports)]
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
