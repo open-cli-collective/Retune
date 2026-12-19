@@ -3035,17 +3035,27 @@ async fn backlog_rehydration_rebuilds_incremental_rows_without_double_counting()
         .unwrap();
 
     service
-        .sync_backlog_into_review("user", Some("spotify"))
+        .sync_backlog_into_review("user", None)
         .await
         .unwrap();
     let first = service.snapshot().await.unwrap();
     assert_eq!(first.rows[0].play_count, 2);
+    assert!(first.spotify_account_id.is_none());
+    service
+        .mutate_sync(|sync| {
+            sync.spotify_account_id = Some("spotify".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
     service
         .sync_backlog_into_review("user", Some("spotify"))
         .await
         .unwrap();
     let second = service.snapshot().await.unwrap();
     assert_eq!(second.rows[0].play_count, 2);
+    assert_eq!(second.spotify_account_id.as_deref(), Some("spotify"));
+    assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), second);
     service
         .mutate_sync(|state| {
             state.backlog[1].timestamp = 99;
@@ -12800,10 +12810,27 @@ async fn audit_unchanged_backlog() {
         })
         .await
         .unwrap();
-    service
-        .sync_backlog_into_review("user", Some("spotify"))
-        .await
-        .unwrap();
+    let start = std::time::Instant::now();
+    let mut ticks = 0usize;
+    let mut longest = std::time::Duration::ZERO;
+    let mut previous = start;
+    let rebuild = service.sync_backlog_into_review("user", Some("spotify"));
+    tokio::pin!(rebuild);
+    loop {
+        tokio::select! {
+            result = &mut rebuild => { result.unwrap(); break; }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                ticks += 1;
+                longest = longest.max(previous.elapsed());
+                previous = std::time::Instant::now();
+            }
+        }
+    }
+    eprintln!(
+        "BACKLOG changed {:?} ticks={ticks} longest={:?}",
+        start.elapsed(),
+        longest.max(previous.elapsed())
+    );
     for _ in 0..5 {
         let start = std::time::Instant::now();
         service

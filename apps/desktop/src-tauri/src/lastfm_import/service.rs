@@ -1226,31 +1226,77 @@ impl Service {
         username: &str,
         spotify_account_id: Option<&str>,
     ) -> Result<(), String> {
-        let backlog = self.sync_state.lock().await.backlog.clone();
-        let needed = |current: Option<&LastFmImportSessionV2>| {
-            let Some(session) = current else {
-                return !backlog.is_empty();
-            };
-            session.lastfm_username == username
-                && review_phase_allowed(session.phase)
-                && (session.spotify_account_id.is_none()
-                    || session.spotify_account_id.as_deref() == spotify_account_id)
-                && !retune_app::lastfm::reconciliation::backlog_matches_review(session, &backlog)
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let backlog = {
+            let sync = self.sync_state.lock().await;
+            if sync
+                .lastfm_username
+                .as_deref()
+                .is_some_and(|owner| owner != username)
+                || sync
+                    .spotify_account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != spotify_account_id)
+            {
+                return Ok(());
+            }
+            sync.backlog.clone()
         };
-        self.mutate_session_if(needed, |current| {
-            let mut session = current.unwrap_or_else(|| {
-                LastFmImportSessionV2::new_with_defaults(
-                    username.to_owned(),
-                    crate::unix_now(),
-                    ImportDefaults::default(),
-                )
-            });
-            session.spotify_account_id = spotify_account_id.map(ToOwned::to_owned);
-            retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, &backlog);
-            Ok((Some(session), ()))
+        self.ensure_session_resident_under_gate().await?;
+        let _lease = self.session_lease();
+        let slot = Arc::clone(&self.session);
+        let username = username.to_owned();
+        let account = spotify_account_id.map(str::to_owned);
+        // Keep the persistence gate through publication. Drop the session
+        // lock before clustering so readers can use the previous projection.
+        let next = tauri::async_runtime::spawn_blocking(move || {
+            let (mut session, rebuild) = {
+                let guard = slot.blocking_lock();
+                let SessionResidency::Resident(current) = &*guard else {
+                    unreachable!("review is resident under the persistence gate");
+                };
+                if let Some(session) = current {
+                    if session.lastfm_username != username
+                        || !review_phase_allowed(session.phase)
+                        || (session.spotify_account_id.is_some()
+                            && session.spotify_account_id != account)
+                    {
+                        return None;
+                    }
+                    let rebuild = !retune_app::lastfm::reconciliation::backlog_matches_review(
+                        session, &backlog,
+                    );
+                    if !rebuild && session.spotify_account_id == account {
+                        return None;
+                    }
+                    (session.clone(), rebuild)
+                } else if backlog.is_empty() {
+                    return None;
+                } else {
+                    (
+                        LastFmImportSessionV2::new_with_defaults(
+                            username,
+                            crate::unix_now(),
+                            ImportDefaults::default(),
+                        ),
+                        true,
+                    )
+                }
+            };
+            session.spotify_account_id = account;
+            if rebuild {
+                retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, &backlog);
+            }
+            Some(session)
         })
         .await
-        .map(|_| ())
+        .map_err(|error| error.to_string())?;
+        if let Some(next) = next {
+            self.publish_session(gate, Some(next), ()).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn sweep_backlog_with_mappings(
@@ -1516,22 +1562,6 @@ impl Service {
         ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
         R: Send + 'static,
     {
-        self.mutate_session_if(|_| true, mutation)
-            .await
-            .map(|value| value.expect("unconditional mutation"))
-    }
-
-    async fn mutate_session_if<R, F>(
-        &self,
-        needed: impl FnOnce(Option<&LastFmImportSessionV2>) -> bool,
-        mutation: F,
-    ) -> Result<Option<R>, String>
-    where
-        F: FnOnce(
-            Option<LastFmImportSessionV2>,
-        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
-        R: Send + 'static,
-    {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -1540,12 +1570,7 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => {
-                if !needed(session.as_ref()) {
-                    return Ok(None);
-                }
-                session.clone()
-            }
+            SessionResidency::Resident(session) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let (next, result) = mutation(previous)?;
@@ -1553,41 +1578,48 @@ impl Service {
             &*self.session.lock().await,
             SessionResidency::Resident(current) if current == &next
         );
-        if !unchanged {
-            let store = self.store.clone();
-            let current = Arc::clone(&self.session);
-            let restore_mutations = Arc::clone(&self.restore_mutations);
-            return tauri::async_runtime::spawn(async move {
-                let next = if let Some(session) = next {
-                    let saved = match tauri::async_runtime::spawn_blocking(move || {
-                        store.save(&session).map(|()| session)
-                    })
-                    .await
-                    {
-                        Ok(Ok(saved)) => saved,
-                        Ok(Err(error)) => {
-                            restore_mutations.mark_recovery_required();
-                            return Err(error);
-                        }
-                        Err(error) => {
-                            restore_mutations.mark_recovery_required();
-                            return Err(format!(
-                                "Last.fm import persistence task stopped: {error}"
-                            ));
-                        }
-                    };
-                    Some(saved)
-                } else {
-                    None
-                };
-                *current.lock().await = SessionResidency::Resident(next);
-                drop(persistence_gate);
-                Ok::<_, String>(Some(result))
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+        if unchanged {
+            return Ok(result);
         }
-        Ok(Some(result))
+        self.publish_session(persistence_gate, next, result).await
+    }
+
+    async fn publish_session<R: Send + 'static>(
+        &self,
+        persistence_gate: tokio::sync::OwnedMutexGuard<()>,
+        next: Option<LastFmImportSessionV2>,
+        result: R,
+    ) -> Result<R, String> {
+        let store = self.store.clone();
+        let current = Arc::clone(&self.session);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        tauri::async_runtime::spawn(async move {
+            let next = if let Some(session) = next {
+                let saved = match tauri::async_runtime::spawn_blocking(move || {
+                    store.save(&session).map(|()| session)
+                })
+                .await
+                {
+                    Ok(Ok(saved)) => saved,
+                    Ok(Err(error)) => {
+                        restore_mutations.mark_recovery_required();
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        restore_mutations.mark_recovery_required();
+                        return Err(format!("Last.fm import persistence task stopped: {error}"));
+                    }
+                };
+                Some(saved)
+            } else {
+                None
+            };
+            *current.lock().await = SessionResidency::Resident(next);
+            drop(persistence_gate);
+            Ok::<_, String>(result)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     async fn mutate_session_queued<R, F>(&self, mutation: F) -> Result<R, String>
