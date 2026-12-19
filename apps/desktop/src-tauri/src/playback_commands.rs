@@ -144,11 +144,11 @@ pub(super) async fn play_tracks(
                 let (positions, start) = playback_resources::resolve_library(
                     queue.order,
                     start_index,
-                    &view.library,
+                    view.library(),
                     index,
                 )?;
                 Ok::<_, String>((
-                    crate::playback::QueueTracks::indexed(view.library, positions)?,
+                    crate::playback::QueueTracks::indexed(view.shared_library(), positions)?,
                     start,
                 ))
             })

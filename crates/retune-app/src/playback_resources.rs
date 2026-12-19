@@ -91,7 +91,7 @@ pub fn resolve_playlist(
                 .tracks
                 .iter()
                 .map(|uri| {
-                    if view.library.canonical_uri(uri) != uri {
+                    if view.library().canonical_uri(uri) != uri {
                         return None;
                     }
                     view.position_at_uri(uri)
@@ -103,15 +103,15 @@ pub fn resolve_playlist(
         retune_core::playlist::positions(playlist.tracks.len(), request.positions.as_deref())?;
     if let Some(mapping) = positions {
         let positions = order.map(|i| mapping[i]).collect();
-        let (positions, resolved) = enabled_positions(positions, start, &view.library)?;
+        let (positions, resolved) = enabled_positions(positions, start, view.library())?;
         return Ok(PlaylistResolution::Indexed(
-            crate::playback::QueueTracks::indexed(view.library.clone(), positions)?,
+            crate::playback::QueueTracks::indexed(view.shared_library(), positions)?,
             resolved,
         ));
     }
     let rows = order.map(|i| {
         let uri = &playlist.tracks[i];
-        let canonical = view.library.canonical_uri(uri);
+        let canonical = view.library().canonical_uri(uri);
         let track = view.track_at_uri(canonical);
         let id = if canonical == uri {
             track
@@ -891,7 +891,7 @@ mod tests {
         .unwrap();
         let session = crate::library::LibrarySession::new(library);
         let view = session.browse_snapshot(None);
-        let index = BrowseIndex::build(&view.library, SourceId::Music, usize::MAX).unwrap();
+        let index = BrowseIndex::build(view.library(), SourceId::Music, usize::MAX).unwrap();
         let snapshot = PlaylistSession::new(cache).snapshot().unwrap();
         let mut request = PlaylistQueue {
             positions: None,
@@ -902,7 +902,7 @@ mod tests {
         let catalog = Mutex::default();
         measure("snapshot", 50000, || session.browse_snapshot(Some(0)));
         measure("library", 20, || {
-            resolve_library(LibraryOrder::Source, Some(50), &view.library, &index).unwrap()
+            resolve_library(LibraryOrder::Source, Some(50), view.library(), &index).unwrap()
         });
         measure("uncached mapping", 20, || {
             view.playlist_positions().clear();

@@ -104,7 +104,7 @@ pub struct LibrarySession {
 
 pub struct BrowseSnapshot {
     positions: UriPositions,
-    pub library: Arc<Library>,
+    library: Arc<Library>,
     pub metadata: u64,
     pub stats: u64,
     // None requires a full refresh. Removed recordings have no visible position.
@@ -112,6 +112,13 @@ pub struct BrowseSnapshot {
 }
 
 impl BrowseSnapshot {
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+    pub fn shared_library(&self) -> Arc<Library> {
+        Arc::clone(&self.library)
+    }
+
     pub(crate) fn playlist_positions(&self) -> &crate::playlists::PlaylistPositions {
         &self.positions.playlist
     }
@@ -207,6 +214,17 @@ mod tests {
         }));
         library
     }
+    #[test]
+    fn detached_library_cannot_replace_a_snapshots_catalog() {
+        let session = LibrarySession::new(fixture());
+        let snapshot = session.browse_snapshot(None);
+        let mut detached = snapshot.shared_library();
+        *Arc::make_mut(&mut detached) = Library::new();
+        let uri = &snapshot.library().tracks()[0].uri;
+        assert_eq!(snapshot.position_at_uri(uri), Some(0));
+        assert_eq!(session.browse_snapshot(None).position_at_uri(uri), Some(0));
+    }
+
     #[test]
     fn uri_lookup_checks_the_full_key_through_collisions() {
         let library = fixture();

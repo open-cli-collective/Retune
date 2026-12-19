@@ -168,7 +168,7 @@ pub fn playlist_track_views<'a>(
                     .as_ref()
                     .is_some_and(|original| original != &track.cat),
                 is_local: false,
-                rating: view.library.effective_rating(track).map(rating_view),
+                rating: view.library().effective_rating(track).map(rating_view),
             }))
         } else {
             PlaylistRow::External(Box::new(ExternalTrack(

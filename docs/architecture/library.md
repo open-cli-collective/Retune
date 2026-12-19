@@ -6,7 +6,8 @@ network, async, Tauri, or UI code. Callers provide data and persist the result.
 The host serializes writes and persists candidates before publication.
 `retune_app::library::LibrarySession` owns the published snapshot, overlay
 history and lazy URI index. Hosts can pin a browse snapshot before releasing
-their lock. Replacing the catalog starts a new metadata revision.
+their lock. The snapshot only lends the catalog or clones its shared handle.
+Replacing the catalog starts a new metadata revision.
 
 `retune_app::browse::BrowseSession` scopes navigation and search history to a
 source revision. The text index can survive a source switch. A late search

@@ -326,7 +326,7 @@ pub fn project_browse<'a>(
         let revision = state.version_for(snapshot.metadata, source);
         (revision, state.indexes().clone())
     };
-    let library = &snapshot.library;
+    let library = snapshot.library();
     let stats_revision = snapshot.stats;
     // The client needs a complete bridge from its own cursor. If the history
     // expired, even a matching metadata revision must receive fresh rows.

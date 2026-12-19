@@ -46,7 +46,7 @@ fn audit_projection_paths() {
     let indexes = BrowseIndexes::default();
     let full = |sel, known| {
         serde_json::to_string(&browse_view(
-            &view.library,
+            view.library(),
             SourceId::Music,
             sel,
             None,
@@ -77,7 +77,7 @@ fn audit_projection_paths() {
     });
     let mut cache:PlaylistCache=serde_json::from_value(serde_json::json!({"playlists":[{"id":"p","name":"Mix","owned":true,"snapshot_id":"s","tracks":[]}]})).unwrap();
     let rows: Arc<[CachedTrack]> = view
-        .library
+        .library()
         .tracks()
         .iter()
         .take(10000)

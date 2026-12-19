@@ -57,7 +57,7 @@ impl BrowseRevision {
         let metadata = snapshot.metadata;
         let initial = Some(tauri::async_runtime::spawn_blocking(move || {
             let view = browse_view(
-                &snapshot.library,
+                snapshot.library(),
                 SourceId::Music,
                 SelectionDto::default(),
                 None,
