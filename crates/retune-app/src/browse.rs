@@ -166,8 +166,8 @@ pub struct QueryMatches {
     pub matching_ids: Option<Vec<u64>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub source_ordered: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_positions: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_ordered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_secs: Option<u64>,
 }
@@ -203,7 +203,7 @@ pub(crate) fn ordered_matches(
         revision,
         matching_ids: None,
         source_ordered: false,
-        display_positions: None,
+        display_ordered: false,
         total_secs: None,
     };
     if query.is_empty() {
@@ -269,29 +269,24 @@ pub(crate) fn ordered_matches(
         total_secs += tracks[i].duration.as_secs();
         ids.push(tracks[i].id.0);
     };
-    let mut display_positions = None;
+    let display_ordered = order.is_some() && display.is_some();
     if let Some(index) = order {
         let mut selected = vec![false; tracks.len()];
         for &i in &positions {
             selected[i] = true;
         }
-        if let Some(display) = display {
-            let mut rows = Vec::with_capacity(positions.len());
-            for &row in display.positions() {
-                let i = index
-                    .storage_position(row as usize)
-                    .expect("validated display row");
-                if selected[i] {
-                    rows.push(row);
-                }
-            }
-            display_positions = Some(rows);
-        }
-        for row in 0..index.source_len() {
-            let i = index.storage_position(row).expect("indexed source row");
+        let mut visit = |row| {
+            let i = index.storage_position(row).expect("validated source row");
             if selected[i] {
                 emit(i);
             }
+        };
+        if let Some(display) = display {
+            for &row in display.positions() {
+                visit(row as usize);
+            }
+        } else {
+            (0..index.source_len()).for_each(visit);
         }
     } else {
         positions.iter().copied().for_each(emit);
@@ -303,8 +298,8 @@ pub(crate) fn ordered_matches(
     QueryMatches {
         revision,
         matching_ids: Some(ids),
-        source_ordered: order.is_some(),
-        display_positions,
+        source_ordered: order.is_some() && !display_ordered,
+        display_ordered,
         total_secs: Some(total_secs),
     }
 }
@@ -495,10 +490,10 @@ mod tests {
         let display = state.display_order(revision, next, 4).unwrap();
         let session = Mutex::new(state);
         let result = ordered_matches(library, source, "eag", revision, &session, Some(&display));
-        assert_eq!(result.display_positions.unwrap(), [1, 0]);
+        assert!(result.display_ordered && !result.source_ordered);
         assert_eq!(
             result.matching_ids.unwrap(),
-            [library.tracks()[0].id.0, library.tracks()[1].id.0]
+            [library.tracks()[1].id.0, library.tracks()[0].id.0]
         );
         let mut state = session.lock().unwrap();
         state.version_for(&snapshot, SourceId::Podcasts);

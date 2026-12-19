@@ -141,8 +141,9 @@ order for storage-order fallback replies.
 The main window may call `set_library_display_order` with a complete permutation
 of source row numbers, the source revision and an optional statistics cursor.
 A validated order returns a handle for interactive searches. The matching
-reply can include `displayPositions` alongside canonical IDs. This optional
-projection never changes the source catalog or exact lookups. A null ID
+reply marks IDs in that order with `displayOrdered`. The gateway reconstructs
+canonical membership with a temporary byte per source row, preserving stable
+ties across subsequent column changes. Exact lookups remain independent. A null ID
 list means every track matches. An empty list means none match.
 
 Rust keeps up to eight recent partial searches for the current revision,

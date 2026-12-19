@@ -17,7 +17,7 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number; sourceOrdered?: boolean; displayPositions?: number[] } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
+type QueryMatches = { revision: number; sourceOrdered?: boolean; displayOrdered?: boolean } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type NavigationUpdate = { trackSelection?: SelectionUpdate; selectionReset?: 'cat' | 'art' }
 type RowUpdates = NavigationUpdate & {
   historyRevision?: number
@@ -209,17 +209,29 @@ export function createLibraryGateway(invoke: Invoker) {
         if ('matchingIds' in view) {
           result = updated.view
           if (view.matchingIds !== null) {
-            let previous = -1
-            const tracks = view.sourceOrdered ? view.matchingIds.map(id => {
-              const index = positionOf(updated, id)
-              if (index <= previous) throw new Error('Invalid library source order')
-              previous = index
-              return updated.view.tracks[index]
-            }) : orderedMatches(updated, view.matchingIds)
-            if (ordered && view.displayPositions && view.displayPositions.length === tracks.length
-              && (ordered.stats === undefined || statsRevision === ordered.stats)) {
-              const rows = view.displayPositions.map(i => updated.view.tracks[i])
-              if (rows.every(Boolean)) displays.set(tracks, { rule: ordered.rule, rows })
+            let tracks: Track[]
+            if (ordered && view.displayOrdered && (ordered.stats === undefined || statsRevision === ordered.stats)) {
+              // One ID sequence carries both the visible order and membership.
+              // Preserve canonical input for ties if the sort changes mid-search.
+              const source = updated.view.tracks
+              const selected = new Uint8Array(source.length)
+              const rows = view.matchingIds.map(id => {
+                const i = positionOf(updated, id)
+                if (selected[i]) throw new Error('Duplicate library track')
+                selected[i] = 1
+                return source[i]
+              })
+              tracks = new Array(rows.length)
+              for (let i = 0, j = 0; i < selected.length; i++) if (selected[i]) tracks[j++] = source[i]
+              displays.set(tracks, { rule: ordered.rule, rows })
+            } else {
+              let previous = -1
+              tracks = view.sourceOrdered ? view.matchingIds.map(id => {
+                const index = positionOf(updated, id)
+                if (index <= previous) throw new Error('Invalid library source order')
+                previous = index
+                return updated.view.tracks[index]
+              }) : orderedMatches(updated, view.matchingIds)
             }
             result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
           }

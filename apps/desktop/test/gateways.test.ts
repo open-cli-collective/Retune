@@ -971,7 +971,7 @@ test('source-ordered matches share rows and reject invalid order', async () => {
 test('a confirmed display order projects search rows without changing canonical ties', async () => {
   const calls: unknown[] = []
   const full = { ...browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]), queueRevision: 1 }
-  const hit = { revision: 1, matchingIds: [42, 44], totalSecs: 462, sourceOrdered: true, displayPositions: [2, 0] }
+  const hit = { revision: 1, matchingIds: [44, 42], totalSecs: 462, displayOrdered: true }
   const replies = [full, 7, hit, hit, { ...hit, statsRevision: 1, playUpdates: [[42, 30, 701]] }]
   const gateway = createLibraryGateway(async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
