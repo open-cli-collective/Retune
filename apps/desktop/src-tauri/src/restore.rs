@@ -107,7 +107,6 @@ impl JournalStore for RestoreStore {
     fn conflict() -> RestoreError {
         RestoreError::Conflict("restore journal")
     }
-    const ACCEPT_COMPLETE_ON_BEGIN_ERROR: bool = true;
     fn cleanup(&self) -> Result<(), RestoreError> {
         durable_remove(&self.path).map_err(|error| RestoreError::Persistence(error.to_string()))
     }
@@ -440,6 +439,29 @@ mod tests {
         );
         let error = encode_journal(&journal, encoded.len() as u64 - 1).unwrap_err();
         assert!(error.to_string().contains("no restore writes were made"));
+    }
+
+    #[test]
+    fn failed_begin_cannot_publish_an_identical_but_stale_complete_record() {
+        let dir = tempdir().unwrap();
+        let store = RestoreStore::new(dir.path());
+        let library = libraries();
+        let expected = RestoreJournal::applying(library.clone(), None, None, None);
+        let mut old = expected.clone();
+        old.phase = Phase::Complete;
+        store.save(&old).unwrap();
+        // A subsequent edit has returned the library to its original state.
+        let overlay = FsOverlayStore::new(dir.path());
+        overlay.save(&library.before).unwrap();
+        crate::persistence::fail_next_atomic_write(
+            &store.path,
+            crate::persistence::FailureStage::Rename,
+        );
+        let policy = crate::restore_latch::RestoreMutationState::default();
+        let result = transaction::commit(&store, &policy, expected, |_| panic!("begin failed"));
+        assert!(result.is_err());
+        assert_eq!(overlay.load().unwrap(), Some(library.before));
+        assert_eq!(store.load().unwrap(), Some(old));
     }
 
     #[test]

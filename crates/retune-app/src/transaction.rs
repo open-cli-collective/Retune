@@ -27,9 +27,6 @@ pub trait JournalStore {
     type Error: Display;
     const NAME: &'static str;
 
-    /// A previous completed sync cannot prove a new sync began.
-    const ACCEPT_COMPLETE_ON_BEGIN_ERROR: bool = false;
-
     fn phase(record: &mut Self::Record) -> &mut Phase;
     fn conflict() -> Self::Error;
     fn load(&self) -> Result<Option<Self::Record>, Self::Error>;
@@ -77,11 +74,10 @@ pub fn recover_exact<S: JournalStore>(
     };
     let phase = std::mem::replace(S::phase(&mut actual), Phase::Applying);
     if phase == Phase::Complete {
-        if actual != *expected {
+        // Even an identical Complete record can predate a failed begin.
+        // Only a transaction that began can have reached its own completion.
+        if !accept_complete || actual != *expected {
             return Ok(false);
-        }
-        if !accept_complete {
-            return Err(S::conflict());
         }
     } else if actual != *expected {
         return Err(S::conflict());
@@ -119,7 +115,7 @@ pub fn commit<S: JournalStore>(
     };
 
     *S::phase(&mut record) = Phase::Applying;
-    let reason = match recover_exact(store, &record, began || S::ACCEPT_COMPLETE_ON_BEGIN_ERROR) {
+    let reason = match recover_exact(store, &record, began) {
         Ok(true) => {
             log::warn!("{} recovered after a write failure: {primary}", S::NAME);
             *S::phase(&mut record) = Phase::Complete;

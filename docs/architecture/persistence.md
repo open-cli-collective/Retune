@@ -163,8 +163,8 @@ and library refreshes are then attempted independently, so one shell-side
 notification failure cannot suppress the others or reclassify the durable
 restore as failed.
 A failed journal begin is accepted for recovery only when an existing Applying
-or Complete record exactly matches the intended transaction; an absent or
-unrelated Complete record leaves the original failure in place.
+record exactly matches the intended transaction. Even an identical Complete
+record may belong to an earlier restore followed by intervening edits.
 
 `backup.rs` owns the portable envelope, native file dialogs, and multi-owner
 runtime coordination. The portable `retune-app::transaction` module coordinates
