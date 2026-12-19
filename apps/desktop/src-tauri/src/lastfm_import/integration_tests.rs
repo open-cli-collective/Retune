@@ -12236,10 +12236,14 @@ fn audit_review_queue() {
     let sync = LastFmSyncState::default();
     let batch = &session.batches[session.batches.len() / 2];
     let projection = batch_projection_for_session(&session, batch.page).unwrap();
-    for op in ["page", "identity", "all"] {
+    let mut hints = QueueRowHints::default();
+    for op in ["cold_page", "page", "identity", "cold_all", "all"] {
         let mut times = Vec::new();
         let mut digest = 0;
         for _ in 0..11 {
+            if op.starts_with("cold_") {
+                hints = QueueRowHints::default();
+            }
             let start = std::time::Instant::now();
             if op == "identity" {
                 std::hint::black_box(
@@ -12256,11 +12260,12 @@ fn audit_review_queue() {
                 let mut pages = Vec::new();
                 let mut cursor = 0;
                 loop {
-                    let page =
-                        queue_page_view(Some(&session), &sync.apply_queue, cursor, 1000).unwrap();
+                    let page = hints
+                        .page(Some(&session), &sync.apply_queue, cursor, 1000)
+                        .unwrap();
                     let next = page.next_cursor;
                     pages.push(page);
-                    if op == "page" || next.is_none() {
+                    if op.ends_with("page") || next.is_none() {
                         break;
                     }
                     cursor = next.unwrap();
@@ -12494,4 +12499,26 @@ async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_a
     assert_eq!(result.decisions["source"].status, RowStatus::Done);
     assert!(is_actionable(&result, "source-two"));
     assert!(result.archived_source_ids.is_empty());
+}
+
+#[test]
+fn queue_hints_check_live_membership_and_decisions_before_each_read() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut hints = QueueRowHints::default();
+    let mut compare = |session: &LastFmImportSessionV2| {
+        let current = queue_page_view(Some(session), &[], 0, 10).unwrap();
+        assert_eq!(hints.page(Some(session), &[], 0, 10).unwrap(), current);
+        current
+    };
+    let initial = compare(&session);
+    session.rows.swap(0, 1);
+    assert_eq!(compare(&session), initial);
+    session.batches.swap(0, 1);
+    assert_eq!(compare(&session).items[0], initial.items[1]);
+    session.rows[0].play_count = 999;
+    assert_eq!(compare(&session).items[0].play_count, 999);
+    session.batches[0].source_ids.push("missing".into());
+    compare(&session);
+    session.rows.clear();
+    assert!(compare(&session).items.is_empty());
 }

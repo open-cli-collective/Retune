@@ -83,6 +83,7 @@ pub(crate) struct Service {
     pub(super) mappings_store: MappingsStore,
     pub(super) review_transaction_store: ReviewTransactionStore,
     session: Arc<Mutex<SessionResidency>>,
+    queue_hints: std::sync::Mutex<QueueRowHints>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
     sync_mutation_gate: Arc<Mutex<()>>,
     review_transition: Mutex<()>,
@@ -255,6 +256,7 @@ impl Service {
             incremental_store,
             mappings_store,
             review_transaction_store,
+            queue_hints: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
             sync_state: Arc::new(Mutex::new(sync_state)),
             sync_mutation_gate: Arc::new(Mutex::new(())),
@@ -286,6 +288,7 @@ impl Service {
             incremental_store: IncrementalStore::new(app_data_dir),
             mappings_store: MappingsStore::new(app_data_dir),
             review_transaction_store: ReviewTransactionStore::new(app_data_dir),
+            queue_hints: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
             sync_state: Arc::new(Mutex::new(LastFmSyncState {
                 version: LASTFM_SYNC_VERSION,
@@ -445,6 +448,7 @@ impl Service {
                 });
             view.applying_all = sync.accept_all.is_some();
             drop(sync);
+            *self.queue_hints.lock().expect("queue hints poisoned") = QueueRowHints::default();
             let previous = std::mem::replace(&mut *slot, SessionResidency::Parked { owner, view });
             match previous {
                 SessionResidency::Resident(Some(session)) => session,
@@ -2769,7 +2773,12 @@ impl Service {
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
-                queue_page_view(Some(session), &sync.apply_queue, cursor, limit)
+                self.queue_hints.lock().expect("queue hints poisoned").page(
+                    Some(session),
+                    &sync.apply_queue,
+                    cursor,
+                    limit,
+                )
             }
             SessionResidency::Resident(Some(_)) | SessionResidency::Resident(None) => {
                 queue_page_view(None, &[], cursor, limit)
