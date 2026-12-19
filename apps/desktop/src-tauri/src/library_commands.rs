@@ -483,6 +483,26 @@ pub(super) enum BrowseSelection {
 pub(super) enum NavigationRequest {
     Enabled(bool),
     Refresh(TrackSelection),
+    #[serde(rename_all = "camelCase")]
+    Ordered {
+        display_revision: u64,
+        selection: Option<TrackSelection>,
+    },
+}
+
+#[tauri::command]
+pub(super) async fn set_library_display_order(
+    app: tauri::AppHandle,
+    revision: u64,
+    stats: Option<u64>,
+    positions: Vec<u32>,
+) -> Option<u64> {
+    let revisions = app.state::<BrowseRevision>();
+    let mut session = revisions
+        .session
+        .lock()
+        .expect("browse revision mutex poisoned");
+    session.set_display_order(revision, stats, positions)
 }
 
 #[tauri::command]
@@ -495,16 +515,21 @@ pub(super) async fn browse(
     known_stats: Option<u64>,
     navigate: Option<NavigationRequest>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (navigate, tracks) = match navigate {
-        Some(NavigationRequest::Refresh(selection)) => {
-            if selection.ids.len() > 256 {
-                return Err("Too many selected rows for refresh".into());
-            }
-            (true, Some(selection))
-        }
-        Some(NavigationRequest::Enabled(value)) => (value, None),
-        None => (false, None),
+    let (navigate, tracks, display_revision) = match navigate {
+        Some(NavigationRequest::Ordered {
+            display_revision,
+            selection,
+        }) => (true, selection, Some(display_revision)),
+        Some(NavigationRequest::Refresh(selection)) => (true, Some(selection), None),
+        Some(NavigationRequest::Enabled(value)) => (value, None, None),
+        None => (false, None, None),
     };
+    if tracks
+        .as_ref()
+        .is_some_and(|selection| selection.ids.len() > 256)
+    {
+        return Err("Too many selected rows for refresh".into());
+    }
     let explicit = match &sel {
         BrowseSelection::Explicit(value) => Some(value),
         BrowseSelection::Saved(_) if navigate => None,
@@ -544,6 +569,7 @@ pub(super) async fn browse(
                     saved
                 }
             };
+            navigation.display_revision = display_revision;
             let mut reply =
                 navigation.project(&snapshot, &revisions.session, known_revision, known_stats);
             reply.history_revision = history().remember(&navigation);

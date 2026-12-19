@@ -552,6 +552,16 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
+The host resolves locale-aware ties on the first sort. For a whole indexed
+source it publishes the resulting permutation after rendering. The portable
+`BrowseSession` validates and pins one immutable order of 32-bit source rows.
+Changing the catalog or source drops it. Ratings, plays and last-played orders
+also require the same update cursor. A text search can project this order
+directly without repeating comparisons. The gateway keys display rows by
+the exact canonical array and sort rule, preserving source ties when the user
+switches columns. Small results, facet-specific orders and unavailable handles
+continue to use the local comparator.
+
 The desktop ordered view caches source positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary

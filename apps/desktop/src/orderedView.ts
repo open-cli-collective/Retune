@@ -1,5 +1,12 @@
 import { replaceRow, replacementIndex } from './rowPatch.ts'
 
+// Only a result of the exact input can supply its permutation.
+const permutations = new WeakMap<readonly unknown[], { input: readonly unknown[]; positions: number[] }>()
+export function displayPositions<T>(input: readonly T[], sorted: readonly T[]) {
+  const entry = permutations.get(sorted)
+  return entry?.input === input ? entry.positions : undefined
+}
+
 // One projector per ordering. Input snapshots and their rows are immutable.
 // Positions preserve the input order of ties, including duplicate records.
 export function createOrderedView<T>(compare: (left: T, right: T) => number) {
@@ -7,6 +14,7 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
   let order: number[] = []
   let sorted: T[] = []
   return (rows: readonly T[]): T[] => {
+    if (rows === previous) return sorted
     let changed: number | undefined
     const hint = replacementIndex(previous, rows)
     let replacement: number | undefined
@@ -50,6 +58,7 @@ export function createOrderedView<T>(compare: (left: T, right: T) => number) {
     } else {
       sorted = order.map(i => rows[i])
     }
+    permutations.set(sorted, { input: rows, positions: order })
     previous = rows
     return sorted
   }

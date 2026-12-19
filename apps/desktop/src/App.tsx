@@ -262,20 +262,29 @@ function App() {
   const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: number; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; rule?: string; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
   const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
+  const displayRule = sortColumn || ignoreLeadingThe ? JSON.stringify([sortColumn, sortDesc, ignoreLeadingThe]) : undefined
   const orderTracks = useMemo(() => {
-    if (sortColumn) return createOrderedView<Track>((a, b) => compareTracks(a, b, sortColumn, sortDesc, ignoreLeadingThe))
-    if (ignoreLeadingThe) return createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
-  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel])
+    if (!displayRule) return
+    const local = createOrderedView<Track>((a, b) => sortColumn
+      ? compareTracks(a, b, sortColumn, sortDesc, ignoreLeadingThe)
+      : compareBrowseTracks(a, b, state.sel))
+    return (rows: Track[]) => libraryGateway.displayRows(rows, displayRule) ?? local(rows)
+  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel, displayRule])
   const projection = useMemo(() => projectTracks(view, orderTracks), [view, orderTracks])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
+  useEffect(() => {
+    if (!displayRule || !view || !tracklistVisible) return
+    const mutable = sortColumn === 'rating' || sortColumn === 'plays' || sortColumn === 'lastPlayed'
+    void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+  }, [displayRule, projection, sortColumn, tracklistVisible, view])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)
 
@@ -367,7 +376,7 @@ function App() {
     browsePendingRequest.current = undefined
     browseInFlight.current = true
     const refresh = request.selection?.refresh()
-    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request).then((next) => {
+    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request, request.rule).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       const reset = next.selectionReset
       if (!reset) refresh?.apply(next.tracks, next.trackSelection)
@@ -397,9 +406,9 @@ function App() {
   }, [commitFacet])
   const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, rule: displayRule, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
     drainBrowse()
-  }, [state.source, state.scope, state.query, trackSelection, drainBrowse])
+  }, [state.source, state.scope, state.query, trackSelection, displayRule, drainBrowse])
   const requestBrowse = useCallback((key: string, sel: Selection, trigger: 'facet' | 'effect') => {
     if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
     lastBrowse.current = { key, revision: state.revision }

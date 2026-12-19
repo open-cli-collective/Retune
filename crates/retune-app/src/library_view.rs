@@ -1,5 +1,5 @@
 //! Library browse projections shared by native and serialized hosts.
-use crate::browse::{matches_query, query_matches, BrowseIndexes, BrowseSession, QueryMatches};
+use crate::browse::{matches_query, ordered_matches, BrowseIndexes, BrowseSession, QueryMatches};
 use crate::track_selection::TrackSelection;
 use retune_core::{
     browse::{self, BrowseIndex, Selection},
@@ -344,6 +344,7 @@ pub fn project_browse<'a>(
 pub struct LibraryNavigation {
     pub source: SourceId,
     pub selection: Arc<Selection>,
+    pub display_revision: Option<u64>,
     pub query: Option<String>,
 }
 
@@ -411,6 +412,7 @@ impl NavigationHistory {
         (*saved == revision).then(|| LibraryNavigation {
             source,
             selection: selection.clone(),
+            display_revision: None,
             query,
         })
     }
@@ -421,6 +423,7 @@ impl LibraryNavigation {
         Self {
             source,
             selection: Arc::new(sel.into()),
+            display_revision: None,
             query,
         }
     }
@@ -483,10 +486,13 @@ impl LibraryNavigation {
         let source = self.source;
         // Capture the slot under the same lock as its revision. A late build
         // cannot install positions in another source or metadata generation.
-        let (revision, indexes) = {
+        let (revision, indexes, display) = {
             let mut state = revisions.lock().expect("browse revision mutex poisoned");
             let revision = state.version_for(snapshot, source);
-            (revision, state.indexes().clone())
+            let display = self
+                .display_revision
+                .and_then(|token| state.display_order(revision, token, snapshot.stats));
+            (revision, state.indexes().clone(), display)
         };
         let library = snapshot.library();
         let (selection_reset, scanned) = if repair {
@@ -534,12 +540,13 @@ impl LibraryNavigation {
             None
         };
         let view = if reuse && *self.selection == Selection::default() {
-            let view = query_matches(
+            let view = ordered_matches(
                 library,
                 source,
                 self.query.as_deref().unwrap_or_default(),
                 revision,
                 revisions,
+                display.as_ref(),
             );
             Projection::Matches(view)
         } else {

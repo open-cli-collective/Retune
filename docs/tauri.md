@@ -134,10 +134,15 @@ update list. Missing, future or expired cursors require fresh rows. Active
 readers can keep advancing indefinitely within the same generation.
 
 Only an unfiltered, complete source can seed that index. When the revision
-matches and no facets are selected, Rust sends the matching IDs in storage
-order and the visible duration. The gateway sorts sparse hits by cached browse
-position and filters the source for broad hits. Both paths preserve the
-original order, facets and global counts. A null ID
+matches and no facets are selected, Rust sends matching IDs and the visible
+duration. Broad indexed results use source order. The gateway restores source
+order for storage-order fallback replies.
+
+The main window may call `set_library_display_order` with a complete permutation
+of source row numbers, the source revision and an optional statistics cursor.
+A validated order returns a handle for interactive searches. The matching
+reply can include `displayPositions` alongside canonical IDs. This optional
+projection never changes the source catalog or exact lookups. A null ID
 list means every track matches. An empty list means none match.
 
 Rust keeps up to eight recent partial searches for the current revision,

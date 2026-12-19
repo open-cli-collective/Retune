@@ -14,6 +14,8 @@ pub struct BrowseSession {
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
+    display: Option<DisplayOrder>,
+    display_version: u64,
     indexes: BrowseIndexes,
 }
 
@@ -21,6 +23,21 @@ pub struct BrowseSession {
 pub struct BrowseIndexes {
     pub navigation: Arc<OnceLock<Option<BrowseIndex>>>,
     pub search: Arc<OnceLock<Option<SearchIndex>>>,
+}
+
+/// Source row numbers in host collation order. A native host may supply
+/// its own locale ordering without coupling the session to a window toolkit.
+#[derive(Clone)]
+pub struct DisplayOrder {
+    pub revision: u64,
+    positions: Arc<[u32]>,
+    stats: Option<u64>,
+}
+
+impl DisplayOrder {
+    pub fn positions(&self) -> &[u32] {
+        &self.positions
+    }
 }
 
 struct SearchCandidates {
@@ -42,11 +59,50 @@ impl BrowseSession {
             }
             self.indexes.navigation = Arc::default();
             self.searches.clear();
+            self.display = None;
             self.version += 1;
             self.metadata = metadata;
             self.source = Some(source);
         }
         self.version
+    }
+
+    /// Accept only a complete permutation of this indexed source. A changed
+    /// playback or rating cursor invalidates only orders using those fields.
+    pub fn set_display_order(
+        &mut self,
+        revision: u64,
+        stats: Option<u64>,
+        positions: Vec<u32>,
+    ) -> Option<u64> {
+        let index = self.indexes.navigation.get()?.as_ref()?;
+        if self.version != revision || positions.len() != index.source_len() {
+            return None;
+        }
+        let mut seen = vec![false; positions.len()];
+        for &row in &positions {
+            if std::mem::replace(seen.get_mut(row as usize)?, true) {
+                return None;
+            }
+        }
+        self.display_version += 1;
+        self.display = Some(DisplayOrder {
+            revision: self.display_version,
+            positions: positions.into(),
+            stats,
+        });
+        Some(self.display_version)
+    }
+
+    pub fn display_order(&self, revision: u64, token: u64, stats: u64) -> Option<DisplayOrder> {
+        self.display
+            .as_ref()
+            .filter(|order| {
+                self.version == revision
+                    && order.revision == token
+                    && order.stats.is_none_or(|expected| expected == stats)
+            })
+            .cloned()
     }
 
     pub fn catalog_source(&self, revision: u64, snapshot: &BrowseSnapshot) -> Option<SourceId> {
@@ -111,6 +167,8 @@ pub struct QueryMatches {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub source_ordered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_positions: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total_secs: Option<u64>,
 }
 
@@ -128,12 +186,24 @@ pub fn query_matches(
     revision: u64,
     revisions: &Mutex<BrowseSession>,
 ) -> QueryMatches {
+    ordered_matches(library, source, query, revision, revisions, None)
+}
+
+pub(crate) fn ordered_matches(
+    library: &Library,
+    source: SourceId,
+    query: &str,
+    revision: u64,
+    revisions: &Mutex<BrowseSession>,
+    display: Option<&DisplayOrder>,
+) -> QueryMatches {
     let query = query.trim().to_lowercase();
     // An unchanged complete source already carries its duration.
     let complete = QueryMatches {
         revision,
         matching_ids: None,
         source_ordered: false,
+        display_positions: None,
         total_secs: None,
     };
     if query.is_empty() {
@@ -189,17 +259,33 @@ pub fn query_matches(
         .as_ref()
         .and_then(|slot| slot.get()?.as_ref())
         .filter(|index| {
-            positions.len() >= index.source_len().div_ceil(16)
+            positions.len()
+                >= index
+                    .source_len()
+                    .div_ceil(if display.is_some() { 128 } else { 16 })
                 && tracks.len() <= index.source_len().saturating_mul(8)
         });
     let mut emit = |i: usize| {
         total_secs += tracks[i].duration.as_secs();
         ids.push(tracks[i].id.0);
     };
+    let mut display_positions = None;
     if let Some(index) = order {
         let mut selected = vec![false; tracks.len()];
         for &i in &positions {
             selected[i] = true;
+        }
+        if let Some(display) = display {
+            let mut rows = Vec::with_capacity(positions.len());
+            for &row in display.positions() {
+                let i = index
+                    .storage_position(row as usize)
+                    .expect("validated display row");
+                if selected[i] {
+                    rows.push(row);
+                }
+            }
+            display_positions = Some(rows);
         }
         for row in 0..index.source_len() {
             let i = index.storage_position(row).expect("indexed source row");
@@ -218,6 +304,7 @@ pub fn query_matches(
         revision,
         matching_ids: Some(ids),
         source_ordered: order.is_some(),
+        display_positions,
         total_secs: Some(total_secs),
     }
 }
@@ -380,6 +467,43 @@ mod tests {
             [0, 2]
         );
         assert!(!query_matches(library, source, "hit", rev + 1, &state).source_ordered);
+    }
+
+    #[test]
+    fn display_order_is_complete_revision_bound_and_independent_of_storage_order() {
+        let snapshot = fixture_snapshot();
+        let source = SourceId::Music;
+        let mut state = BrowseSession::default();
+        let revision = state.version_for(&snapshot, source);
+        let library = snapshot.library();
+        let install =
+            |state: &mut BrowseSession, rows| state.set_display_order(revision, Some(3), rows);
+        assert!(install(&mut state, vec![3, 2, 1, 0]).is_none());
+        state
+            .indexes
+            .navigation
+            .get_or_init(|| BrowseIndex::build(library, source, 1 << 20));
+        for invalid in [vec![0, 1], vec![0, 1, 1, 3], vec![0, 1, 2, 4]] {
+            assert!(install(&mut state, invalid).is_none());
+        }
+        let token = install(&mut state, vec![3, 2, 1, 0]).unwrap();
+        assert!(state.display_order(revision, token, 4).is_none());
+        let next = state
+            .set_display_order(revision, None, vec![2, 1, 3, 0])
+            .unwrap();
+        assert!(state.display_order(revision, token, 3).is_none());
+        let display = state.display_order(revision, next, 4).unwrap();
+        let session = Mutex::new(state);
+        let result = ordered_matches(library, source, "eag", revision, &session, Some(&display));
+        assert_eq!(result.display_positions.unwrap(), [1, 0]);
+        assert_eq!(
+            result.matching_ids.unwrap(),
+            [library.tracks()[0].id.0, library.tracks()[1].id.0]
+        );
+        let mut state = session.lock().unwrap();
+        state.version_for(&snapshot, SourceId::Podcasts);
+        assert!(state.display_order(revision, next, 4).is_none());
+        assert!(install(&mut state, vec![3, 2, 1, 0]).is_none());
     }
 
     #[test]

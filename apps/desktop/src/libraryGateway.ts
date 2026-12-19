@@ -1,3 +1,4 @@
+import { displayPositions } from './orderedView.ts'
 import type { SelectionUpdate } from './trackSelection.ts'
 import { indexPositions } from './trackPositions.ts'
 import { nativePlaybackUri } from './ui.ts'
@@ -16,7 +17,7 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number; sourceOrdered?: boolean } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
+type QueryMatches = { revision: number; sourceOrdered?: boolean; displayPositions?: number[] } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
 type NavigationUpdate = { trackSelection?: SelectionUpdate; selectionReset?: 'cat' | 'art' }
 type RowUpdates = NavigationUpdate & {
   historyRevision?: number
@@ -120,8 +121,34 @@ export const libraryEvents = {
 export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
+  const displays = new WeakMap<Track[], { rule: string; rows: Track[] }>()
+  let display: { revision: number; rule: string; stats?: number; token?: number } | undefined
   const history = new Map<Source, { selection: Selection; revision: number }>()
   return {
+    // The host owns locale collation. Only a whole indexed source can
+    // establish a stable order for every future text refinement.
+    async publishDisplay(input: Track[], sorted: Track[], rule: string, mutable: boolean) {
+      if (!cache?.indexed || input !== cache.view.tracks || !input.length) return
+      const { revision, statsRevision } = cache
+      const stats = mutable ? statsRevision : undefined
+      const positions = displayPositions(input, sorted)
+      if (!positions) return
+      displays.set(input, { rule, rows: sorted })
+      if (display?.revision === revision && display.rule === rule && display.stats === stats) return
+      const pending = { revision, rule, stats }
+      display = pending
+      try {
+        const token = await invoke<number | null>('set_library_display_order', { revision, stats, positions })
+        if (display === pending) display = token == null ? undefined : { ...pending, token }
+      } catch {
+        // A missing optimization must leave synchronous sorting usable.
+        if (display === pending) display = undefined
+      }
+    },
+    displayRows(input: Track[], rule: string) {
+      const entry = displays.get(input)
+      return entry?.rule === rule ? entry.rows : undefined
+    },
     playlistCatalog() {
       const snapshot = cache
       if (!snapshot) return
@@ -149,7 +176,7 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       return { revision, order: { positions: order } }
     },
-    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact', selection?: SelectionUpdate): Promise<BrowseView & NavigationUpdate> {
+    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact', selection?: SelectionUpdate, rule?: string): Promise<BrowseView & NavigationUpdate> {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
@@ -157,11 +184,13 @@ export function createLibraryGateway(invoke: Invoker) {
       const saved = mode === 'navigate' && history.get(source)
       const token = saved && saved.selection.cat === sel.cat && saved.selection.art === sel.art
         && saved.selection.alb === sel.alb ? saved.revision : undefined
+      const ordered = query && offered && display?.rule === rule && display?.revision === offered.revision
+        && display.token && (display.stats === undefined || display.stats === offered.statsRevision) ? display : undefined
       const load = (revision?: number) => invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView | { historyMiss: true }>('browse', {
         source,
         sel: revision ?? { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
-        ...(mode === 'navigate' && { navigate: selection ?? true }),
+        ...(mode === 'navigate' && { navigate: ordered ? { displayRevision: ordered.token, selection } : selection ?? true }),
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
       let response = await load(token)
@@ -187,6 +216,11 @@ export function createLibraryGateway(invoke: Invoker) {
               previous = index
               return updated.view.tracks[index]
             }) : orderedMatches(updated, view.matchingIds)
+            if (ordered && view.displayPositions && view.displayPositions.length === tracks.length
+              && (ordered.stats === undefined || statsRevision === ordered.stats)) {
+              const rows = view.displayPositions.map(i => updated.view.tracks[i])
+              if (rows.every(Boolean)) displays.set(tracks, { rule: ordered.rule, rows })
+            }
             result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
           }
         } else {

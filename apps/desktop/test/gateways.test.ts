@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
+import { createOrderedView } from '../src/orderedView.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
 import { createLastFmGateway, type ImportPageOptions } from '../src/lastfmGateway.ts'
 import { createPlaybackGateway } from '../src/playbackGateway.ts'
@@ -965,4 +966,28 @@ test('source-ordered matches share rows and reject invalid order', async () => {
   const hits = await library.browse('music', {}, 'song')
   assert.equal(hits.tracks[0], all.tracks[0])
   await assert.rejects(library.browse('music', {}, 'song'), /Invalid library source order/)
+})
+
+test('a confirmed display order projects search rows without changing canonical ties', async () => {
+  const calls: unknown[] = []
+  const full = { ...browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]), queueRevision: 1 }
+  const hit = { revision: 1, matchingIds: [42, 44], totalSecs: 462, sourceOrdered: true, displayPositions: [2, 0] }
+  const replies = [full, 7, hit, hit, { ...hit, statsRevision: 1, playUpdates: [[42, 30, 701]] }]
+  const gateway = createLibraryGateway(async <T>(command: string, args?: Record<string, unknown>) => {
+    calls.push([command, args])
+    return replies.shift() as T
+  })
+  const { tracks } = await gateway.browse('music', {})
+  const sorted = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
+  await gateway.publishDisplay(tracks.slice(), sorted, 'plays', true)
+  await gateway.publishDisplay(tracks, sorted, 'plays', true)
+  await gateway.publishDisplay(tracks, sorted, 'plays', true)
+  assert.deepEqual(calls[1], ['set_library_display_order', { revision: 1, stats: 0, positions: [2, 1, 0] }])
+  const search = (rule: string) => gateway.browse('music', {}, 'song', 'navigate', undefined, rule)
+  const result = await search('plays')
+  assert.deepEqual(result.tracks, [tracks[0], tracks[2]])
+  assert.deepEqual(gateway.displayRows(result.tracks, 'plays'), [tracks[2], tracks[0]])
+  assert.equal(gateway.displayRows(result.tracks, 'name'), undefined)
+  assert.equal(gateway.displayRows((await search('name')).tracks, 'name'), undefined)
+  assert.equal(gateway.displayRows((await search('plays')).tracks, 'plays'), undefined)
 })
