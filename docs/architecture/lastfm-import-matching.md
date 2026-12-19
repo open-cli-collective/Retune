@@ -6,16 +6,46 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Review decisions after regrouping
+
+Queued plans freeze batch membership alongside the selected stable source IDs.
+The final decision must match one batch with the same membership and labels.
+After regrouping, a legacy plan can move only to a batch consisting exactly
+of its selected rows. Legacy batch-wide effects require that exact match
+even on the original page. Queue visibility, failures, retry, options
+and archive effects follow that verified batch. Persisted job IDs remain
+unchanged through retry so the worker resumes its checkpoint. New work
+on a reused page receives a distinct worker ID. Combining batches checks
+all frozen and committed rows, including split batches. A shared desktop
+transition lock spans validation through publication for Combine, Accept,
+Retry and each Accept All step. It precedes the persistence writer lock.
+
+A failed legacy partial batch with matching labels and selected rows on
+its original page offers a selected-only retry. The queue explains the
+reduced scope. Explicit retry clears both batch-wide flags while retaining
+the worker checkpoint, so no completed provider work is replayed.
+
+Startup retires a displaced failed final decision only when the matching
+session already records all its rows as done and any requested archiving is
+complete. Earlier stages, bulk jobs, ambiguous matches and account conflicts
+stay queued for explicit recovery. This never resends requests or play counts.
+
 ## Ownership and invariants
 
-Matching is exposed by the `apps/desktop/src-tauri/src/lastfm_import` facade;
-persisted and boundary types live in `model`, filesystem formats in `store`,
-and the serialized runtime owner in `service`. `source` and `clustering` prepare
-source rows and batches; `matching`, `collection`, and `review` own deterministic
-candidate and page projection; `apply`, `incremental`, and `reconciliation` own
-durable execution; `coordinator` owns shared workflows; and `commands` is the
-Tauri adapter. The Rust service
-receives compact Last.fm `SourceRow` values, searches through the shared Spotify
+`retune-app::lastfm::review` owns the portable session model, source identity,
+clustering, batch lookup, deterministic candidate ranking, paginated review
+queues and archive, restore, skip and ignore decisions. A stored batch
+can be read directly without copying the full list. Legacy sessions can
+still derive missing projections from the source rows.
+
+The portable FIFO owns enqueue, claim, checkpoint, failure, retry and bulk
+cursor transitions. The planner freezes selections, memberships, history
+and mappings and validates final decisions. The host lends it a coherent session and job
+queue, retains a residency lease through enqueue, and executes durable effects.
+
+The desktop `lastfm_import` facade owns filesystem adapters in `store`, the
+serialized runtime in `service`, and Spotify search and page orchestration.
+The Rust service receives compact Last.fm `SourceRow` values, searches through the shared Spotify
 client, persists candidates and choices in the import session, and projects an
 `ImportPageView` to React. `retune-core` receives only resolved library mutations
 and remains free of network, async, filesystem, Tauri, and matching concerns.

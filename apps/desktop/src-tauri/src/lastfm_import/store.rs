@@ -20,7 +20,6 @@ use crate::persistence::{durable_remove, read_limited, sync_parent};
 const MAX_INCREMENTAL_STATE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MAPPINGS_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_REVIEW_TRANSACTION_BYTES: u64 = 256 * 1024 * 1024;
-const REVIEW_TRANSACTION_VERSION: u32 = 1;
 
 fn validate_session_size(size: usize) -> Result<(), String> {
     if size > MAX_SERIALIZED_SESSION_BYTES {
@@ -29,39 +28,57 @@ fn validate_session_size(size: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(super) struct ReviewTransaction {
-    version: u32,
-    pub(super) session: Option<LastFmImportSessionV2>,
-    #[serde(default)]
-    pub(super) sync_state: Option<LastFmSyncState>,
-    pub(super) mappings: PersistedLastFmMappings,
+pub(super) type ReviewTransaction = retune_app::lastfm::ReviewTransaction<
+    LastFmImportSessionV2,
+    LastFmSyncState,
+    PersistedLastFmMappings,
+>;
+
+#[derive(Clone)]
+pub(super) struct ReviewFiles {
+    pub journal: ReviewTransactionStore,
+    pub sessions: ImportSessionStore,
+    pub sync: IncrementalStore,
+    pub mappings: MappingsStore,
 }
 
-impl ReviewTransaction {
-    pub(super) fn new(
-        session: Option<LastFmImportSessionV2>,
-        mappings: PersistedLastFmMappings,
-    ) -> Self {
-        Self {
-            version: REVIEW_TRANSACTION_VERSION,
-            session,
-            sync_state: None,
-            mappings,
-        }
-    }
+type Json = Box<serde_json::value::RawValue>;
+type EncodedReview = retune_app::lastfm::ReviewTransaction<Json, Json, Json>;
 
-    pub(super) fn migration(
-        session: Option<LastFmImportSessionV2>,
-        sync_state: LastFmSyncState,
-        mappings: PersistedLastFmMappings,
-    ) -> Self {
-        Self {
-            version: REVIEW_TRANSACTION_VERSION,
-            session,
-            sync_state: Some(sync_state),
-            mappings,
-        }
+fn encode_review(record: &ReviewTransaction) -> Result<EncodedReview, String> {
+    let session = record
+        .session
+        .as_ref()
+        .map(ImportSessionStore::encode)
+        .transpose()?;
+    let mappings = MappingsStore::encode(&record.mappings)?;
+    Ok(match &record.sync_state {
+        Some(sync) => EncodedReview::migration(session, IncrementalStore::encode(sync)?, mappings),
+        None => EncodedReview::new(session, mappings),
+    })
+}
+
+impl ReviewFiles {
+    pub fn commit(&self, transaction: &ReviewTransaction) -> Result<(), String> {
+        encode_review(transaction)?.commit(self)
+    }
+}
+
+impl retune_app::lastfm::ReviewStore<Json, Json, Json> for ReviewFiles {
+    fn begin(&self, transaction: &EncodedReview) -> Result<(), String> {
+        self.journal.save_encoded(transaction)
+    }
+    fn save_session(&self, session: &Json) -> Result<(), String> {
+        self.sessions.write_encoded(session.get().as_bytes())
+    }
+    fn save_sync(&self, sync: &Json) -> Result<(), String> {
+        self.sync.write_encoded(sync.get().as_bytes())
+    }
+    fn save_mappings(&self, mappings: &Json) -> Result<(), String> {
+        self.mappings.write_encoded(mappings.get().as_bytes())
+    }
+    fn clear(&self) -> Result<(), String> {
+        self.journal.clear()
     }
 }
 
@@ -111,14 +128,36 @@ impl ReviewTransactionStore {
         *self.recovery_hook.lock().unwrap() = Some(hook);
     }
 
+    #[cfg(test)]
     pub(super) fn save(&self, transaction: &ReviewTransaction) -> Result<(), String> {
-        let bytes = serde_json::to_vec(transaction)
-            .map_err(|_| "Could not serialize the Last.fm review transaction.".to_string())?;
-        if bytes.len() as u64 > MAX_REVIEW_TRANSACTION_BYTES {
-            return Err("The Last.fm review transaction exceeds its safety limit.".into());
-        }
-        crate::persistence::atomic_write(&self.path, &bytes, Some(0o600))
-            .map_err(|_| "Could not save the Last.fm review transaction.".to_string())
+        self.save_encoded(&encode_review(transaction)?)
+    }
+
+    fn save_encoded(&self, transaction: &EncodedReview) -> Result<(), String> {
+        self.save_encoded_with_limit(transaction, MAX_REVIEW_TRANSACTION_BYTES)
+    }
+
+    fn save_encoded_with_limit(
+        &self,
+        transaction: &EncodedReview,
+        limit: u64,
+    ) -> Result<(), String> {
+        use std::io::{BufWriter, Write};
+        // Stream the envelope around the already serialized components. Never
+        // allocate a second session-sized buffer or publish an unreadable record.
+        crate::persistence::atomic_write_stream(&self.path, Some(0o600), |file| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, transaction)?;
+            writer.flush()?;
+            if writer.get_ref().metadata()?.len() > limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "The Last.fm review transaction exceeds its safety limit.",
+                ));
+            }
+            Ok(())
+        })
+        .map_err(|error| format!("Could not save the Last.fm review transaction: {error}"))
     }
 
     fn load(&self) -> Result<Option<ReviewTransaction>, String> {
@@ -129,7 +168,7 @@ impl ReviewTransactionStore {
         };
         let transaction: ReviewTransaction = serde_json::from_slice(&bytes)
             .map_err(|_| "Could not read the Last.fm review transaction.".to_string())?;
-        if transaction.version != REVIEW_TRANSACTION_VERSION {
+        if !transaction.supported() {
             return Err("The Last.fm review transaction version is unsupported.".into());
         }
         Ok(Some(transaction))
@@ -157,14 +196,12 @@ impl ReviewTransactionStore {
         let Some(transaction) = self.load()? else {
             return Ok(None);
         };
-        if let Some(session) = transaction.session.as_ref() {
-            sessions.save(session)?;
-        }
-        if let Some(sync_state) = transaction.sync_state.as_ref() {
-            sync.save(sync_state)?;
-        }
-        mappings.save(&transaction.mappings)?;
-        self.clear()?;
+        encode_review(&transaction)?.replay(&ReviewFiles {
+            journal: self.clone(),
+            sessions: sessions.clone(),
+            sync: sync.clone(),
+            mappings: mappings.clone(),
+        })?;
         #[cfg(test)]
         if let Some(hook) = self.recovery_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
@@ -275,15 +312,26 @@ impl IncrementalStore {
         Ok(state)
     }
 
+    fn encode(state: &LastFmSyncState) -> Result<Json, String> {
+        validate_incremental_cache_id(state)?;
+        let bytes = serde_json::value::to_raw_value(state)
+            .map_err(|_| "Could not serialize Last.fm incremental sync state.".to_string())?;
+        if bytes.get().len() as u64 > MAX_INCREMENTAL_STATE_BYTES {
+            return Err("The Last.fm incremental sync state exceeds its safety limit.".into());
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn save(&self, state: &LastFmSyncState) -> Result<(), String> {
+        self.write_encoded(Self::encode(state)?.get().as_bytes())
+    }
+    fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        validate_incremental_cache_id(state)?;
-        let bytes = serde_json::to_vec(state)
-            .map_err(|_| "Could not serialize Last.fm incremental sync state.".to_string())?;
-        crate::persistence::atomic_write(&self.path, &bytes, Some(0o600))
+
+        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
             .map_err(|_| "Could not save Last.fm incremental sync state.".to_string())
     }
 }
@@ -334,14 +382,24 @@ impl MappingsStore {
         Ok(mappings)
     }
 
+    fn encode(mappings: &PersistedLastFmMappings) -> Result<Json, String> {
+        let bytes = serde_json::value::to_raw_value(mappings)
+            .map_err(|_| "Could not serialize Last.fm mappings.".to_string())?;
+        if bytes.get().len() as u64 > MAX_MAPPINGS_BYTES {
+            return Err("The Last.fm mappings exceed its safety limit.".into());
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn save(&self, mappings: &PersistedLastFmMappings) -> Result<(), String> {
+        self.write_encoded(Self::encode(mappings)?.get().as_bytes())
+    }
+    fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        let bytes = serde_json::to_vec(mappings)
-            .map_err(|_| "Could not serialize Last.fm mappings.".to_string())?;
-        crate::persistence::atomic_write(&self.path, &bytes, Some(0o600))
+        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
             .map_err(|_| "Could not save Last.fm mappings.".to_string())
     }
 }
@@ -352,13 +410,15 @@ pub(crate) fn normalize_restored_mappings(
     if imported.version != LASTFM_MAPPINGS_VERSION {
         return Err("The Last.fm mappings version is unsupported.".into());
     }
-    Ok(PersistedLastFmMappings {
+    let normalized = PersistedLastFmMappings {
         version: LASTFM_MAPPINGS_VERSION,
         lastfm_username: imported.lastfm_username,
         spotify_account_id: imported.spotify_account_id,
         dormant: true,
         mappings: imported.mappings,
-    })
+    };
+    MappingsStore::encode(&normalized)?;
+    Ok(normalized)
 }
 
 pub(crate) fn load_mappings_for_recovery(
@@ -498,16 +558,24 @@ impl ImportSessionStore {
         Ok(Some(session))
     }
 
+    fn encode(session: &LastFmImportSessionV2) -> Result<Json, String> {
+        validate_snapshot_cache_id(session)?;
+        let bytes = serde_json::value::to_raw_value(session)
+            .map_err(|_| "Could not serialize the Last.fm import session.".to_string())?;
+        validate_session_size(bytes.get().len())?;
+        Ok(bytes)
+    }
+
     pub(super) fn save(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+        self.write_encoded(Self::encode(session)?.get().as_bytes())
+    }
+    fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        validate_snapshot_cache_id(session)?;
-        let bytes = serde_json::to_vec(session)
-            .map_err(|_| "Could not serialize the Last.fm import session.".to_string())?;
-        validate_session_size(bytes.len())?;
-        crate::persistence::atomic_write(&self.path, &bytes, Some(0o600))
+
+        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm import session.".to_string())
     }
 
@@ -819,6 +887,53 @@ pub(super) fn suspended_source_phase(session: &LastFmImportSessionV2) -> bool {
 mod tests {
     use super::*;
     use crate::lastfm_import::model::IncrementalRange;
+
+    #[test]
+    fn review_wire_format_and_limit_preserve_previous_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReviewTransactionStore::new(dir.path());
+        let session = LastFmImportSessionV2::new("a\"b".into(), "spotify".into(), 42);
+        let mappings = PersistedLastFmMappings {
+            version: LASTFM_MAPPINGS_VERSION,
+            ..Default::default()
+        };
+        let transaction = ReviewTransaction::migration(
+            Some(session),
+            incremental_state("user", 1, 2),
+            mappings.clone(),
+        );
+        let expected = serde_json::to_vec(&transaction).unwrap();
+        let encoded = encode_review(&transaction).unwrap();
+        store.save(&ReviewTransaction::new(None, mappings)).unwrap();
+        let previous = fs::read(&store.path).unwrap();
+        assert!(store
+            .save_encoded_with_limit(&encoded, expected.len() as u64 - 1)
+            .is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), previous);
+        store
+            .save_encoded_with_limit(&encoded, expected.len() as u64)
+            .unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), expected);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn invalid_late_component_cannot_leave_an_unreplayable_review_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReviewTransactionStore::new(dir.path());
+        let mut sync = incremental_state("user", 1, 2);
+        sync.active.as_mut().unwrap().cache_id = "wrong".into();
+        let record = ReviewTransaction::migration(
+            None,
+            sync,
+            PersistedLastFmMappings {
+                version: LASTFM_MAPPINGS_VERSION,
+                ..Default::default()
+            },
+        );
+        assert!(store.save(&record).is_err());
+        assert!(!store.path.exists());
+    }
 
     fn write_json(path: &Path, value: &impl serde::Serialize) {
         fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();

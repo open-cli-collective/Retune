@@ -78,7 +78,7 @@ pub(super) async fn apply_completed_incremental_range(
         after_library: after_library.clone(),
         checkpoint_before: sync_before.synced_through,
         checkpoint_after: Some(range.to),
-        backlog_before: sync_before.backlog.clone(),
+        backlog_before: sync_before.backlog,
         backlog_after: result.unresolved.clone(),
         consumed_receipts: result.consumed_receipts.clone(),
     };
@@ -87,7 +87,12 @@ pub(super) async fn apply_completed_incremental_range(
             if state.active.as_ref().map(|active| &active.cache_id) != Some(&range.cache_id) {
                 return Err("Last.fm incremental range changed before applying.".into());
             }
-            state.journal = Some(journal.clone());
+            if state.journal.is_some()
+                || !journal.matches_checkpoint(state.synced_through, &state.backlog)
+            {
+                return Err("Last.fm incremental state changed before applying.".into());
+            }
+            state.journal = Some(journal);
             Ok(())
         })
         .await?;
@@ -104,7 +109,7 @@ pub(super) async fn apply_completed_incremental_range(
             state.lastfm_username = Some(username.to_owned());
             state.synced_through = Some(range.to);
             state.last_synced_at = Some(crate::unix_now());
-            state.backlog = result.unresolved.clone();
+            state.backlog = result.unresolved;
             state.active = None;
             state.journal = None;
             state.sync_problem = None;
@@ -131,25 +136,26 @@ pub(super) async fn recover_pending_incremental_journal(
     service: &Service,
 ) -> Result<(), String> {
     let _reconciliation_guard = service.reconciliation_lock.lock().await;
-    let state_before = service.sync_snapshot().await;
-    let Some(journal) = state_before.journal.clone() else {
-        return Ok(());
+    let (mut journal, username, account) = {
+        let state = service.sync_state.lock().await;
+        let Some(journal) = state.journal.as_ref() else {
+            return Ok(());
+        };
+        if !journal.matches_checkpoint(state.synced_through, &state.backlog) {
+            return Err("Last.fm application journal conflicts with the saved sync state.".into());
+        }
+        (
+            journal.clone(),
+            state.lastfm_username.clone(),
+            state.spotify_account_id.clone(),
+        )
     };
-    if state_before.synced_through != journal.checkpoint_before
-        || state_before.backlog != journal.backlog_before
-    {
-        return Err("Last.fm application journal conflicts with the saved sync state.".into());
-    }
-    if lastfm.state().await.username.as_deref() != state_before.lastfm_username.as_deref() {
+    if lastfm.state().await.username != username {
         return Err("The Last.fm account changed before journal recovery.".into());
     }
-    if state_before
-        .spotify_account_id
-        .as_deref()
-        .is_some_and(|expected| {
-            cached_spotify_account(spotify_membership).as_deref() != Some(expected)
-        })
-    {
+    if account.as_deref().is_some_and(|expected| {
+        cached_spotify_account(spotify_membership).as_deref() != Some(expected)
+    }) {
         return Err("The Spotify account changed before journal recovery.".into());
     }
     lastfm.settle_before_import().await;
@@ -168,9 +174,16 @@ pub(super) async fn recover_pending_incremental_journal(
     };
     service
         .mutate_sync(|sync| {
+            if sync.journal.as_ref() != Some(&journal)
+                || !journal.matches_checkpoint(sync.synced_through, &sync.backlog)
+                || sync.lastfm_username != username
+                || sync.spotify_account_id != account
+            {
+                return Err("Last.fm sync state changed during journal recovery.".into());
+            }
             sync.synced_through = journal.checkpoint_after;
             sync.last_synced_at = Some(crate::unix_now());
-            sync.backlog = journal.backlog_after.clone();
+            sync.backlog = std::mem::take(&mut journal.backlog_after);
             sync.active = None;
             sync.journal = None;
             sync.sync_problem = None;

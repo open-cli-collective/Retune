@@ -1,36 +1,14 @@
+pub(crate) use retune_app::lastfm::review::{resolved_timestamps, source_album_key};
 use std::collections::{BTreeMap, BTreeSet};
 
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
-use super::model::{
-    CountMode, ExternalScrobble, HistoryUpdate, JournalRecovery, JournalRecoveryError,
-    LastFmApplicationJournal, LastFmMappings, ReconciliationResult, SourceRow,
-};
+use super::model::{ExternalScrobble, HistoryUpdate, LastFmMappings, ReconciliationResult};
+#[cfg(test)]
+use super::model::{JournalRecovery, JournalRecoveryError, LastFmApplicationJournal};
 use super::source::{normalize_for_match, source_id};
-
-pub(crate) fn resolved_play_count(rows: &[&SourceRow], mode: CountMode) -> u64 {
-    match mode {
-        CountMode::Sum => rows
-            .iter()
-            .map(|row| row.play_count)
-            .fold(0, u64::saturating_add),
-        CountMode::Overwrite => rows
-            .iter()
-            .flat_map(|row| row.variants.iter())
-            .map(|variant| variant.play_count)
-            .max()
-            .unwrap_or(0),
-        CountMode::Zero => 0,
-    }
-}
-
-pub(crate) fn resolved_timestamps(rows: &[&SourceRow]) -> Option<(u64, u64)> {
-    let earliest = rows.iter().map(|row| row.earliest).min()?;
-    let latest = rows.iter().map(|row| row.latest).max()?;
-    Some((earliest, latest))
-}
 
 fn metadata_matches_event(metadata: &ScrobbleMetadata, event: &ExternalScrobble) -> bool {
     let matches = |candidate: &ScrobbleMetadata| {
@@ -43,14 +21,6 @@ fn metadata_matches_event(metadata: &ScrobbleMetadata, event: &ExternalScrobble)
         album: event.album.clone(),
         track: event.track.clone(),
     }) || event.submitted.as_ref().is_some_and(matches)
-}
-
-pub(super) fn source_album_key(artist: &str, album: &str) -> String {
-    format!(
-        "{}\u{1f}{}",
-        normalize_for_match(artist),
-        normalize_for_match(album)
-    )
 }
 
 fn mapped_target(event: &ExternalScrobble, mappings: &LastFmMappings) -> Option<Option<String>> {
@@ -139,19 +109,7 @@ pub(crate) fn apply_incremental_updates(
     }
 }
 
-pub(crate) fn recover_application_journal(
-    library: &mut Library,
-    journal: &LastFmApplicationJournal,
-) -> Result<JournalRecovery, JournalRecoveryError> {
-    if *library == journal.before_library {
-        *library = journal.after_library.clone();
-        return Ok(JournalRecovery::AppliedBefore);
-    }
-    if *library == journal.after_library {
-        return Ok(JournalRecovery::AlreadyApplied);
-    }
-    Err(JournalRecoveryError::Conflict)
-}
+pub(crate) use retune_app::lastfm::recover_application_journal;
 
 pub(crate) fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
     for update in updates {

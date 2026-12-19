@@ -50,7 +50,7 @@ async fn audit_apply_acceptance_cost() {
     let path = std::env::var("RETUNE_APPLY_FIXTURE").expect("copied session JSON path");
     let session: LastFmImportSessionV2 = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let sync = LastFmSyncState::default();
-    let queue = queue_page_view(Some(&session), &sync, 0, 1000).unwrap();
+    let queue = queue_page_view(Some(&session), &sync.apply_queue, 0, 1000).unwrap();
     let page = queue
         .items
         .iter()
@@ -718,7 +718,7 @@ fn converted_collection_activation_drops_release_candidates_and_album_targets() 
     let batch = session.batches[0].clone();
     let rows_by_id = source_row_map(&session);
     let queue_rows = batch_rows(&batch, &rows_by_id);
-    let queue = queue_item(&session, &batch, &queue_rows, &[]).unwrap();
+    let queue = queue_item(&session, &batch, &queue_rows, None).unwrap();
     assert_eq!(queue.album_entities, 0);
     assert_eq!(queue.track_entities, 0);
 }
@@ -10490,6 +10490,7 @@ fn apply_test_plan_for(
         batch_id,
         artist: "Artist".into(),
         album: "Album".into(),
+        batch_source_ids: Vec::new(),
         committed_ids: vec![source_id.into()],
         archive_batch: false,
         archive_remainder: false,
@@ -12139,4 +12140,358 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
     assert_eq!(status.sync_problem.as_deref(), Some(error.as_str()));
     assert_eq!(changes, 2);
     assert!(service.claim_sync_runner().is_some());
+}
+
+#[tokio::test]
+async fn displaced_decision_cannot_archive_a_reused_page_even_with_identical_labels() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    session.batches[0].page = 2;
+    session.batches[1].page = 1;
+    service.save(session).await.unwrap();
+    super::apply::commit_apply_plan(&service, &plan)
+        .await
+        .unwrap();
+    let result = service.snapshot().await.unwrap();
+    assert_eq!(result.decisions["source"].status, RowStatus::Done);
+    assert!(!result.decisions.contains_key("source-two"));
+    assert!(result.page_options.contains_key(&batch_options_key(2)));
+    assert!(!result.page_options.contains_key(&batch_options_key(1)));
+}
+
+#[tokio::test]
+async fn only_displaced_complete_decisions_are_retired_on_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session();
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    session.batches[0].page = 3;
+    service.save(session.clone()).await.unwrap();
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let mut sync = service.sync_snapshot().await;
+    sync.apply_queue[0].status = ApplyJobStatus::Failed;
+    sync.apply_queue[0].stage = ApplyJobStage::Decision;
+    assert!(!super::apply::retire_displaced_decisions(
+        &session, &mut sync
+    ));
+    session.decisions.insert(
+        "source".into(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    for case in 0..3 {
+        let mut unsafe_sync = sync.clone();
+        match case {
+            0 => unsafe_sync.apply_queue[0].stage = ApplyJobStage::Mappings,
+            1 => unsafe_sync.apply_queue[0].plan.spotify_account_id = "other".into(),
+            _ => unsafe_sync.apply_queue[0].bulk_index = Some(2),
+        }
+        assert!(!super::apply::retire_displaced_decisions(
+            &session,
+            &mut unsafe_sync
+        ));
+    }
+    service.store.save(&session).unwrap();
+    service.incremental_store.save(&sync).unwrap();
+    let reloaded = Service::new_unhydrated_with_restore_state(directory.path(), Default::default());
+    reloaded.hydrate().await.unwrap();
+    assert!(reloaded.sync_snapshot().await.apply_queue.is_empty());
+    assert!(service
+        .incremental_store
+        .load()
+        .unwrap()
+        .apply_queue
+        .is_empty());
+}
+
+#[tokio::test]
+async fn mappings_only_replay_preserves_the_live_import_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let session = apply_test_session();
+    service.save(session.clone()).await.unwrap();
+    let mut mappings = service.export_mappings().await;
+    mappings.mappings.default_count_mode = CountMode::Zero;
+    service
+        .review_transaction_store
+        .save(&ReviewTransaction::new(None, mappings.clone()))
+        .unwrap();
+    drop(service.begin_mappings_restore().await.unwrap());
+    assert_eq!(service.snapshot().await.unwrap(), session);
+    assert_eq!(service.export_mappings().await, mappings);
+}
+
+#[test]
+#[ignore = "release benchmark with copied session JSON"]
+fn audit_review_queue() {
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let sync = LastFmSyncState::default();
+    let batch = &session.batches[session.batches.len() / 2];
+    let projection = batch_projection_for_session(&session, batch.page).unwrap();
+    for op in ["page", "identity", "all"] {
+        let mut times = Vec::new();
+        let mut digest = 0;
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            if op == "identity" {
+                std::hint::black_box(
+                    requested_batch(
+                        &session,
+                        batch.page,
+                        &projection.representative_artist,
+                        &projection.representative_album,
+                    )
+                    .unwrap(),
+                );
+                times.push(start.elapsed());
+            } else {
+                let mut pages = Vec::new();
+                let mut cursor = 0;
+                loop {
+                    let page =
+                        queue_page_view(Some(&session), &sync.apply_queue, cursor, 1000).unwrap();
+                    let next = page.next_cursor;
+                    pages.push(page);
+                    if op == "page" || next.is_none() {
+                        break;
+                    }
+                    cursor = next.unwrap();
+                }
+                times.push(start.elapsed());
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                serde_json::to_vec(&pages).unwrap().hash(&mut hash);
+                digest = hash.finish();
+            }
+        }
+        times.sort();
+        eprintln!("QUEUE_{op} {:?} digest={digest}", times[5]);
+    }
+}
+
+#[test]
+fn stale_retry_cannot_recreate_a_finished_job() {
+    let session = apply_test_session();
+    let plan = apply_test_plan(&session);
+    let mut queue = Vec::new();
+    let mut cursor = None;
+    let mut jobs = ReviewJobs {
+        apply_queue: &mut queue,
+        accept_all: &mut cursor,
+    };
+    jobs.enqueue(plan.clone(), None).unwrap();
+    let id = jobs.apply_queue[0].id.clone();
+    jobs.claim(&id).unwrap();
+    jobs.checkpoint(&id, ApplyJobStage::Decision).unwrap();
+    jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None);
+    jobs.retry(&plan).unwrap();
+    assert_eq!(jobs.claim(&id).unwrap().stage, ApplyJobStage::Decision);
+    jobs.remove(&id).unwrap();
+    assert!(jobs.retry(&plan).is_err());
+    assert!(jobs.apply_queue.is_empty());
+}
+
+#[tokio::test]
+async fn queue_failure_and_retry_follow_the_rows_when_identical_batches_swap_pages() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    session.batches[0].page = 2;
+    session.batches[1].page = 1;
+    service.save(session.clone()).await.unwrap();
+    service
+        .enqueue_apply_plan(plan.clone(), None)
+        .await
+        .unwrap();
+    let visible = service.queue_page(0, 10).await.unwrap();
+    assert_eq!(visible.total, 1);
+    assert_eq!(visible.items[0].page, 1);
+    let id = format!("{}:1", session.cache_id);
+    service.claim_apply_job(&id).await.unwrap();
+    service
+        .mark_apply_stage(&id, ApplyJobStage::Decision)
+        .await
+        .unwrap();
+    service.fail_apply_job(&id, "retry".into()).await.unwrap();
+    let queue = service.queue_page(0, 10).await.unwrap();
+    let failures = queue
+        .items
+        .iter()
+        .filter(|item| item.status == Some(QueueStatus::Failed))
+        .map(|item| item.page)
+        .collect::<Vec<_>>();
+    assert_eq!(failures, vec![2]);
+    assert!(service
+        .retry_failed_apply(
+            &session.cache_id,
+            1,
+            &session.lastfm_username,
+            "spotify-user"
+        )
+        .await
+        .is_err());
+    service
+        .retry_failed_apply(
+            &session.cache_id,
+            2,
+            &session.lastfm_username,
+            "spotify-user",
+        )
+        .await
+        .unwrap();
+    let retried = service.next_apply_job().await.unwrap();
+    assert_eq!(retried.stage, ApplyJobStage::Decision);
+    assert_eq!(retried.plan, plan);
+    assert_eq!(service.apply_event_page(&retried.plan).await, 2);
+    let mut other = apply_test_plan_for(&session, 1, "source-two", "spotify:track:two");
+    other.batch_source_ids = vec!["source-two".into()];
+    service
+        .enqueue_apply_plan(other.clone(), None)
+        .await
+        .unwrap();
+    assert!(service
+        .enqueue_apply_plan(other.clone(), None)
+        .await
+        .is_err());
+    let sync = service.sync_snapshot().await;
+    assert_eq!(sync.apply_queue.len(), 2);
+    assert_eq!(sync.apply_queue[0], retried);
+    let second = &sync.apply_queue[1];
+    assert_ne!(second.id, retried.id);
+    assert_eq!(second.plan, other);
+    assert_eq!(second.stage, ApplyJobStage::Upstream);
+    service.remove_apply_job(&retried.id).await.unwrap();
+    assert_eq!(service.next_apply_job().await.as_ref(), Some(second));
+}
+
+#[test]
+fn legacy_batch_effects_cannot_expand_to_new_members_on_the_same_page() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    session.batches.pop();
+    session.batches[0].source_ids.push("source-two".into());
+    assert!(decision_batch(&session, &plan).is_some());
+    for (archive, remainder) in [(true, false), (false, true), (true, true)] {
+        plan.archive_batch = archive;
+        plan.archive_remainder = remainder;
+        assert!(finish_decision(Some(session.clone()), &plan).is_err());
+    }
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    assert!(finish_decision(Some(session), &plan).is_ok());
+}
+
+#[test]
+fn split_jobs_protect_each_member_and_release_the_recycled_page() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = vec!["source".into(), "source-two".into()];
+    session.batches[0].page = 3;
+    let mut other = session.batches[0].clone();
+    other.page = 1;
+    other.source_ids = vec!["replacement".into()];
+    session.batches.push(other);
+    let mut jobs = Vec::new();
+    ReviewJobs {
+        apply_queue: &mut jobs,
+        accept_all: &mut None,
+    }
+    .enqueue(plan, None)
+    .unwrap();
+    for status in [
+        ApplyJobStatus::Queued,
+        ApplyJobStatus::Running,
+        ApplyJobStatus::Failed,
+    ] {
+        jobs[0].status = status;
+        assert!(check_combine(&session, &jobs, &[1]).is_ok());
+        for page in [2, 3] {
+            assert!(check_combine(&session, &jobs, &[page]).is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn combine_waits_for_an_inflight_accept_and_rechecks_the_published_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = apply_test_session_with_two_batches();
+    service.save(session.clone()).await.unwrap();
+    let transition = service.begin_review_transition().await.unwrap();
+    let pages = [1, 2];
+    let combine = service.combine_batches(&session.lastfm_username, "spotify-user", &pages);
+    tokio::pin!(combine);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut combine)
+            .await
+            .is_err()
+    );
+    service
+        .enqueue_apply_plan(apply_test_plan(&session), None)
+        .await
+        .unwrap();
+    drop(transition);
+    assert!(combine.await.unwrap_err().contains("pending or failed"));
+    assert_eq!(service.snapshot().await.unwrap().batches, session.batches);
+}
+
+#[tokio::test]
+async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = apply_test_session_with_two_batches();
+    session.batches.pop();
+    session.batches[0].source_ids.push("source-two".into());
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    plan.archive_remainder = true;
+    service.save(session.clone()).await.unwrap();
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let id = format!("{}:1", session.cache_id);
+    service.claim_apply_job(&id).await.unwrap();
+    service
+        .mark_apply_stage(&id, ApplyJobStage::Decision)
+        .await
+        .unwrap();
+    service
+        .fail_apply_job(&id, "old decision".into())
+        .await
+        .unwrap();
+    drop(service);
+
+    let service = Service::new(dir.path());
+    let page = service.queue_page(0, 10).await.unwrap();
+    assert_eq!(page.items[0].status, Some(QueueStatus::Failed));
+    assert!(page.items[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("only the selected"));
+    service
+        .retry_failed_apply(
+            &session.cache_id,
+            1,
+            &session.lastfm_username,
+            "spotify-user",
+        )
+        .await
+        .unwrap();
+    let job = service.claim_apply_job(&id).await.unwrap().unwrap();
+    assert_eq!(job.stage, ApplyJobStage::Decision);
+    assert!(!job.plan.archive_batch && !job.plan.archive_remainder);
+    commit_apply_plan(&service, &job.plan).await.unwrap();
+    service.remove_apply_job(&id).await.unwrap();
+    let result = service.snapshot().await.unwrap();
+    assert_eq!(result.decisions["source"].status, RowStatus::Done);
+    assert!(is_actionable(&result, "source-two"));
+    assert!(result.archived_source_ids.is_empty());
 }

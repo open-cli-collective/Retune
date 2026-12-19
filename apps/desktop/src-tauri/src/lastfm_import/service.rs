@@ -72,7 +72,7 @@ impl std::ops::Deref for SessionSnapshot {
     }
 }
 
-struct SessionLease {
+pub(super) struct SessionLease {
     service: std::sync::Weak<Service>,
 }
 
@@ -85,6 +85,7 @@ pub(crate) struct Service {
     session: Arc<Mutex<SessionResidency>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
     sync_mutation_gate: Arc<Mutex<()>>,
+    review_transition: Mutex<()>,
     pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
     persistence_gate: Arc<Mutex<()>>,
     session_writes: Arc<DirtyWriteQueue>,
@@ -230,6 +231,11 @@ impl Service {
             }
         };
         if let Some(session) = session.as_mut() {
+            if super::apply::retire_displaced_decisions(session, &mut sync_state) {
+                incremental_store
+                    .save(&sync_state)
+                    .expect("Last.fm decision recovery failed");
+            }
             if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
                 if let Err(error) = store.save(session) {
                     log::warn!("Could not persist upgraded Last.fm review batches: {error}");
@@ -252,6 +258,7 @@ impl Service {
             session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
             sync_state: Arc::new(Mutex::new(sync_state)),
             sync_mutation_gate: Arc::new(Mutex::new(())),
+            review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(mappings)),
             persistence_gate: Arc::new(Mutex::new(())),
             session_writes: Arc::new(DirtyWriteQueue::new()),
@@ -286,6 +293,7 @@ impl Service {
                 ..LastFmSyncState::default()
             })),
             sync_mutation_gate: Arc::new(Mutex::new(())),
+            review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(PersistedLastFmMappings {
                 version: LASTFM_MAPPINGS_VERSION,
                 ..PersistedLastFmMappings::default()
@@ -588,6 +596,9 @@ impl Service {
                 }
             };
             if let Some(session) = session.as_mut() {
+                if super::apply::retire_displaced_decisions(session, &mut sync_state) {
+                    incremental_store.save(&sync_state)?;
+                }
                 if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
                     if let Err(error) = store.save(session) {
                         log::warn!("Could not persist upgraded Last.fm review batches: {error}");
@@ -732,6 +743,24 @@ impl Service {
         }
     }
 
+    // Keep the session resident through durable enqueue. No lock crosses the write.
+    pub(super) async fn with_review_jobs<R>(
+        &self,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, String>,
+    ) -> Result<(R, SessionLease), String> {
+        let slot = self.lock_resident_session().await?;
+        let SessionResidency::Resident(Some(session)) = &*slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        let lease = self.session_lease();
+        let sync = self.sync_state.lock().await;
+        let result = read(session, &sync.apply_queue);
+        drop(sync);
+        drop(slot);
+        Ok((result?, lease))
+    }
+
+    #[cfg(test)]
     pub(super) async fn snapshot_with_sync_for_work(
         &self,
     ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), String> {
@@ -792,21 +821,14 @@ impl Service {
         let current = Arc::clone(&self.sync_state);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
-            let saved = next.clone();
-            let save = match tauri::async_runtime::spawn_blocking(move || store.save(&saved)).await
-            {
-                Ok(save) => save,
-                Err(error) => {
-                    restore_mutations.mark_recovery_required();
-                    return Err(format!(
-                        "Last.fm incremental sync persistence task stopped: {error}"
-                    ));
-                }
-            };
-            if let Err(error) = save {
-                restore_mutations.mark_recovery_required();
-                return Err(error);
-            }
+            let next = tauri::async_runtime::spawn_blocking(move || {
+                store.save(&next)?;
+                Ok::<_, String>(next)
+            })
+            .await
+            .map_err(|error| format!("Last.fm incremental sync persistence task stopped: {error}"))
+            .and_then(|saved| saved)
+            .inspect_err(|_| restore_mutations.mark_recovery_required())?;
             *current.lock().await = next;
             drop(mutation_gate);
             drop(persistence_gate);
@@ -881,6 +903,15 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
+    fn review_files(&self) -> super::store::ReviewFiles {
+        super::store::ReviewFiles {
+            journal: self.review_transaction_store.clone(),
+            sessions: self.store.clone(),
+            sync: self.incremental_store.clone(),
+            mappings: self.mappings_store.clone(),
+        }
+    }
+
     async fn recover_pending_review_transaction(
         &self,
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
@@ -919,7 +950,9 @@ impl Service {
                 let mut session = current_session.lock().await;
                 let mut sync = current_sync.lock().await;
                 let mut mappings = current_mappings.lock().await;
-                *session = SessionResidency::Resident(recovered.session);
+                if let Some(restored) = recovered.session {
+                    *session = SessionResidency::Resident(Some(restored));
+                }
                 if let Some(sync_state) = recovered.sync_state {
                     *sync = sync_state;
                 }
@@ -962,18 +995,13 @@ impl Service {
         }
         self.restore_mutations.ensure_allowed()?;
         let transaction = ReviewTransaction::new(Some(next_session), next_mappings);
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let mappings = self.mappings_store.clone();
+        let files = self.review_files();
         let current_session = Arc::clone(&self.session);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
             let saved = tauri::async_runtime::spawn_blocking(move || {
-                transactions.save(&transaction)?;
-                sessions.save(transaction.session.as_ref().expect("transaction session"))?;
-                mappings.save(&transaction.mappings)?;
-                transactions.clear()?;
+                files.commit(&transaction)?;
                 Ok::<_, String>((
                     transaction.session.expect("transaction session"),
                     transaction.mappings,
@@ -993,8 +1021,10 @@ impl Service {
                     ));
                 }
             };
-            *current_session.lock().await = SessionResidency::Resident(Some(next_session));
-            *current_mappings.lock().await = next_mappings;
+            let mut session = current_session.lock().await;
+            let mut mappings = current_mappings.lock().await;
+            *session = SessionResidency::Resident(Some(next_session));
+            *mappings = next_mappings;
             drop(persistence_gate);
             Ok::<_, String>(result)
         })
@@ -1363,7 +1393,12 @@ impl Service {
             if state.active.is_some() || state.backlog != before.backlog {
                 return Err("Last.fm review backlog changed before applying mappings.".into());
             }
-            state.journal = Some(journal.clone());
+            if state.journal.is_some()
+                || !journal.matches_checkpoint(state.synced_through, &state.backlog)
+            {
+                return Err("Last.fm review backlog has a pending or conflicting journal.".into());
+            }
+            state.journal = Some(journal);
             Ok(())
         })
         .await?;
@@ -1376,7 +1411,7 @@ impl Service {
             library_transaction
         };
         self.mutate_sync(|state| {
-            state.backlog = result.unresolved.clone();
+            state.backlog = result.unresolved;
             state.journal = None;
             state.sync_problem = None;
             Ok(())
@@ -1488,9 +1523,7 @@ impl Service {
         if queue.running.swap(true, Ordering::AcqRel) {
             return;
         }
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let mappings_store = self.mappings_store.clone();
+        let files = self.review_files();
         let persistence_gate = Arc::clone(&self.persistence_gate);
         let current_session = Arc::clone(&self.session);
         let current_mappings = Arc::clone(&self.mappings);
@@ -1531,17 +1564,8 @@ impl Service {
                 let mappings = current_mappings.lock().await.clone();
                 let transaction = ReviewTransaction::new(session, mappings);
                 let result = tauri::async_runtime::spawn_blocking({
-                    let transactions = transactions.clone();
-                    let sessions = sessions.clone();
-                    let mappings_store = mappings_store.clone();
-                    move || {
-                        transactions.save(&transaction)?;
-                        if let Some(session) = transaction.session.as_ref() {
-                            sessions.save(session)?;
-                        }
-                        mappings_store.save(&transaction.mappings)?;
-                        transactions.clear()
-                    }
+                    let files = files.clone();
+                    move || files.commit(&transaction)
                 })
                 .await;
                 match result {
@@ -1774,22 +1798,44 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        // A parked session retains its owner. Check that small record before
+        // loading a potentially very large historical import.
+        let migrate_session = self
+            .owner_phase()
+            .await
+            .is_some_and(|owner| owner.spotify_account_id.as_deref() == Some(legacy_id));
         let _session_lease = self.session_lease();
         let sync_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
-        let previous_session = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
-            _ => unreachable!("Last.fm session must be resident under persistence gate"),
-        };
-        let previous_sync = self.sync_state.lock().await.clone();
-        let previous_mappings = self.mappings.lock().await.clone();
-        let mut next_session = previous_session.clone();
-        if let Some(current) = next_session.as_mut() {
-            if current.spotify_account_id.as_deref() == Some(legacy_id) {
-                current.spotify_account_id = Some(account_id.to_owned());
+        if !migrate_session
+            && self.mappings.lock().await.spotify_account_id.as_deref() != Some(legacy_id)
+        {
+            let sync = self.sync_state.lock().await;
+            if sync.spotify_account_id.as_deref() != Some(legacy_id)
+                && !sync
+                    .apply_queue
+                    .iter()
+                    .any(|job| job.plan.spotify_account_id == legacy_id)
+                && !sync
+                    .accept_all
+                    .as_ref()
+                    .is_some_and(|cursor| cursor.spotify_account_id == legacy_id)
+            {
+                return Ok(());
             }
         }
-        let mut next_sync = previous_sync.clone();
+        let next_session = if migrate_session {
+            self.ensure_session_resident_under_gate().await?;
+            let current = self.session.lock().await;
+            let SessionResidency::Resident(Some(session)) = &*current else {
+                unreachable!("session loaded under persistence gate")
+            };
+            let mut next = session.clone();
+            next.spotify_account_id = Some(account_id.to_owned());
+            Some(next)
+        } else {
+            None
+        };
+        let mut next_sync = self.sync_state.lock().await.clone();
         if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
             next_sync.spotify_account_id = Some(account_id.to_owned());
         }
@@ -1803,45 +1849,25 @@ impl Service {
                 cursor.spotify_account_id = account_id.to_owned();
             }
         }
-        let mut next_mappings = previous_mappings.clone();
+        let mut next_mappings = self.mappings.lock().await.clone();
         if next_mappings.spotify_account_id.as_deref() == Some(legacy_id) {
             next_mappings.spotify_account_id = Some(account_id.to_owned());
         }
-        if next_session == previous_session
-            && next_sync == previous_sync
-            && next_mappings == previous_mappings
-        {
-            return Ok(());
-        }
         self.restore_mutations.ensure_allowed()?;
-        let transaction = ReviewTransaction::migration(
-            next_session.clone(),
-            next_sync.clone(),
-            next_mappings.clone(),
-        );
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let sync = self.incremental_store.clone();
-        let mappings = self.mappings_store.clone();
+        let transaction = ReviewTransaction::migration(next_session, next_sync, next_mappings);
+        let files = self.review_files();
         let current_session = Arc::clone(&self.session);
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
             let saved = tauri::async_runtime::spawn_blocking(move || {
-                transactions.save(&transaction)?;
-                if let Some(session) = transaction.session.as_ref() {
-                    sessions.save(session)?;
-                }
-                if let Some(sync_state) = transaction.sync_state.as_ref() {
-                    sync.save(sync_state)?;
-                }
-                mappings.save(&transaction.mappings)?;
-                transactions.clear()
+                files.commit(&transaction)?;
+                Ok::<_, String>(transaction)
             })
             .await;
-            match saved {
-                Ok(Ok(())) => {}
+            let committed = match saved {
+                Ok(Ok(committed)) => committed,
                 Ok(Err(error)) => {
                     restore_mutations.mark_recovery_required();
                     return Err(error);
@@ -1852,13 +1878,15 @@ impl Service {
                         "Last.fm account migration persistence task stopped: {error}"
                     ));
                 }
-            }
+            };
             let mut session = current_session.lock().await;
             let mut sync = current_sync.lock().await;
             let mut mappings = current_mappings.lock().await;
-            *session = SessionResidency::Resident(next_session);
-            *sync = next_sync;
-            *mappings = next_mappings;
+            if let Some(updated) = committed.session {
+                *session = SessionResidency::Resident(Some(updated));
+            }
+            *sync = committed.sync_state.expect("migration includes sync state");
+            *mappings = committed.mappings;
             drop(sync_gate);
             drop(persistence_gate);
             Ok::<_, String>(())
@@ -2741,10 +2769,10 @@ impl Service {
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
-                queue_page_view(Some(session), &sync, cursor, limit)
+                queue_page_view(Some(session), &sync.apply_queue, cursor, limit)
             }
             SessionResidency::Resident(Some(_)) | SessionResidency::Resident(None) => {
-                queue_page_view(None, &LastFmSyncState::default(), cursor, limit)
+                queue_page_view(None, &[], cursor, limit)
             }
             SessionResidency::Parked { .. } => {
                 Err("Last.fm import session remained parked after reload.".into())
@@ -2856,28 +2884,28 @@ impl Service {
         .await
     }
 
+    // Outermost lock for operations that can change membership or freeze a
+    // plan. A cancelled caller can leave a detached durable write in flight.
+    // Wait for it to publish before inspecting the session and job queue.
+    pub(super) async fn begin_review_transition(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let transition = self.review_transition.lock().await;
+        let writer = Arc::clone(&self.persistence_gate).lock_owned().await;
+        drop(self.recover_pending_review_transaction(writer).await?);
+        Ok(transition)
+    }
+
     pub(super) async fn combine_batches(
         &self,
         username: &str,
         spotify_account_id: &str,
         batch_ids: &[u32],
     ) -> Result<(u32, String, String), String> {
-        let blocked = self
-            .sync_snapshot()
-            .await
-            .apply_queue
-            .into_iter()
-            .filter(|job| {
-                batch_ids.contains(&job.plan.batch_id)
-                    && matches!(
-                        job.status,
-                        ApplyJobStatus::Queued | ApplyJobStatus::Running | ApplyJobStatus::Failed
-                    )
-            })
-            .count();
-        if blocked > 0 {
-            return Err("A selected Last.fm batch has pending or failed apply work.".into());
-        }
+        let _transition = self.begin_review_transition().await?;
+        let (_, _lease) = self
+            .with_review_jobs(|session, jobs| check_combine(session, jobs, batch_ids))
+            .await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
@@ -3261,6 +3289,27 @@ mod hydration_tests {
             SessionResidency::Resident(Some(_))
         ));
         assert!(service.has_session().await);
+    }
+
+    #[tokio::test]
+    async fn unrelated_migration_does_not_reopen_a_parked_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        std::fs::remove_file(&service.store.path).unwrap();
+        service
+            .migrate_spotify_account_id("other", "new")
+            .await
+            .unwrap();
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        assert!(!service.store.path.exists());
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
+pub(crate) use retune_app::lastfm::review::*;
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     path::Path,
     sync::{
@@ -14,18 +14,14 @@ use retune_core::model::Library;
 #[cfg(test)]
 use serde_json::Value;
 use tokio::sync::Mutex;
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[cfg(test)]
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
-pub(crate) const SESSION_VERSION: u8 = 2;
 const LASTFM_PAGE_WINDOW_SIZE: u32 = 4;
-const LASTFM_QUEUE_PAGE_LIMIT: usize = 1000;
 pub(crate) const MAX_SERIALIZED_SESSION_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RAW_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 const LASTFM_SYNC_VERSION: u8 = 1;
-pub(crate) const LASTFM_MAPPINGS_VERSION: u8 = 1;
 
 pub(super) fn clear_search_quota(
     cooldown_store: &crate::store::FsCooldownStore,
@@ -38,26 +34,27 @@ pub(super) fn clear_search_quota(
 
 mod application;
 mod apply;
-mod clustering;
+
 mod collection;
 pub(crate) mod commands;
 mod coordinator;
 mod incremental;
 mod matching;
 mod model;
+#[cfg(test)]
+use model::SourceVariant;
 mod reconciliation;
 mod review;
 mod service;
 mod source;
 mod store;
-use apply::build_apply_plan;
+
 #[cfg(test)]
 use apply::{
-    apply_failure_event, apply_work_pending, commit_apply_plan, effective_apply_session,
-    effective_apply_session_for_job, execute_apply_job, retry_plan_matches_request,
+    apply_failure_event, apply_work_pending, commit_apply_plan, execute_apply_job,
     run_apply_upstream_effect,
 };
-use clustering::{build_review_batches, source_artists_compatible};
+
 use collection::*;
 pub(crate) use commands::{resume_persisted_apply, resume_persisted_import};
 use coordinator::*;
@@ -65,14 +62,12 @@ use incremental::*;
 pub(crate) use matching::classify_album_candidates_by_name;
 use matching::{
     album_search_term, album_track_candidate, album_tracks_complete,
-    automatic_album_candidate_for_rows, candidate_rank, classify_album_candidates_for_rows,
+    automatic_album_candidate_for_rows, classify_album_candidates_for_rows,
     collection_album_candidate, collection_album_candidate_from_release,
-    collection_album_search_term, collection_album_summary, collection_best_title_matches,
-    is_album_search_term, match_result_for, match_result_for_release, normalized_word_sequences,
-    preserve_match_selection, rank_collection_candidates, release_track_match_index,
-    significant_title_tokens, supported_album_summaries, titles_share_contained_words,
-    track_search_term, update_selected_match, update_selected_release_match,
-    without_known_source_suffix, CollectionMembership,
+    collection_album_search_term, collection_album_summary, is_album_search_term, match_result_for,
+    match_result_for_release, preserve_match_selection, rank_collection_candidates,
+    supported_album_summaries, track_search_term, update_selected_match,
+    update_selected_release_match, CollectionMembership,
 };
 #[cfg(test)]
 use matching::{
@@ -91,7 +86,6 @@ pub(crate) use model::{
     ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, JournalRecovery,
     LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult, PageOptions,
     ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
-    SourceVariant,
 };
 #[cfg(test)]
 use model::{ApplyFailure, ApplyMembership, ApplyPlan, RowDecision};
@@ -107,7 +101,6 @@ use reconciliation::source_album_key;
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
 pub(crate) use reconciliation::{
     apply_incremental_updates, reconcile_incremental, recover_application_journal,
-    resolved_play_count,
 };
 use review::*;
 #[cfg(test)]
@@ -117,7 +110,7 @@ pub(crate) use service::Service;
 use source::{
     aggregate_incremental_scrobbles, discard_post_cutoff, download_page_window_with_checkpoint,
     fetch_incremental_page_with_retry, fetch_source_page, read_incremental_events, run_import,
-    snapshot_cache_id, sort_scrobbles, SourceWindowOutcome,
+    sort_scrobbles, SourceWindowOutcome,
 };
 pub(crate) use source::{aggregate_scrobbles, normalize_for_match, parse_recent_tracks_page};
 #[cfg(test)]
@@ -132,312 +125,6 @@ use store::{
 pub(crate) use store::{
     load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,
 };
-
-impl LastFmImportSessionV2 {
-    #[cfg(test)]
-    pub(crate) fn new(
-        lastfm_username: String,
-        spotify_account_id: String,
-        history_to: u64,
-    ) -> Self {
-        let mut session =
-            Self::new_with_defaults(lastfm_username, history_to, ImportDefaults::default());
-        session.spotify_account_id = Some(spotify_account_id);
-        session
-    }
-
-    pub(crate) fn new_with_defaults(
-        lastfm_username: String,
-        history_to: u64,
-        defaults: ImportDefaults,
-    ) -> Self {
-        let cache_id = snapshot_cache_id(&lastfm_username, history_to);
-        Self {
-            version: SESSION_VERSION,
-            lastfm_username,
-            spotify_account_id: None,
-            history_to,
-            downloaded_through: None,
-            cache_id,
-            next_page: 1,
-            total_pages: None,
-            downloaded_pages: 0,
-            total_scrobbles: 0,
-            included_scrobbles: 0,
-            skipped_now_playing: 0,
-            skipped_undated: 0,
-            phase: ImportPhase::Downloading,
-            retryable_error: None,
-            defaults,
-            batches: Vec::new(),
-            rows: Vec::new(),
-            matches: BTreeMap::new(),
-            decisions: BTreeMap::new(),
-            archived_source_ids: BTreeSet::new(),
-            page_options: BTreeMap::new(),
-            count_modes: BTreeMap::new(),
-            collection_album_matches: BTreeMap::new(),
-            default_count_mode: CountMode::Sum,
-            incremental_source_keys: BTreeMap::new(),
-            search_terms: true,
-        }
-    }
-
-    pub(crate) fn remaining(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|row| {
-                let decision = self
-                    .decisions
-                    .get(&row.stable_id)
-                    .cloned()
-                    .unwrap_or_default();
-                !self.archived_source_ids.contains(&row.stable_id)
-                    && matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-            })
-            .count()
-    }
-
-    fn options_for(&self, artist: &str, album: &str) -> PageOptions {
-        self.page_options
-            .get(&format!("{artist}\u{1f}{album}"))
-            .cloned()
-            .unwrap_or_else(|| {
-                let selected_track_ids = self
-                    .rows
-                    .iter()
-                    .filter(|row| {
-                        row.artist == artist
-                            && row.album == album
-                            && matches!(
-                                default_decision(self, &row.stable_id).status,
-                                RowStatus::Pending | RowStatus::Skipped
-                            )
-                            && !self.archived_source_ids.contains(&row.stable_id)
-                    })
-                    .map(|row| row.stable_id.clone())
-                    .collect();
-                PageOptions {
-                    selected_track_ids,
-                    ..PageOptions::from_defaults(&self.defaults)
-                }
-            })
-    }
-
-    fn options_for_batch(&self, batch_id: u32, artist: &str, album: &str) -> PageOptions {
-        let Some(batch) = review_batches(self)
-            .into_iter()
-            .find(|batch| batch.page == batch_id)
-        else {
-            let mut options = self.options_for(artist, album);
-            options.selected_track_ids.clear();
-            return options;
-        };
-        let rows = batch
-            .source_ids
-            .iter()
-            .filter_map(|id| self.rows.iter().find(|row| row.stable_id == *id))
-            .collect::<Vec<_>>();
-        self.options_for_page_batch(&batch, artist, album, &rows)
-    }
-
-    fn options_for_page_batch(
-        &self,
-        batch: &ImportBatch,
-        artist: &str,
-        album: &str,
-        rows: &[&SourceRow],
-    ) -> PageOptions {
-        let batch_options = self
-            .page_options
-            .get(&batch_options_key(batch.page))
-            .cloned();
-        let legacy_options = self
-            .page_options
-            .get(&format!("{artist}\u{1f}{album}"))
-            .cloned();
-        let customized = batch_options.is_some() || legacy_options.is_some();
-        let mut options = batch_options
-            .clone()
-            .or(legacy_options.clone())
-            .unwrap_or_else(|| PageOptions::from_defaults(&self.defaults));
-        if !customized {
-            options.whole_album =
-                options.import_content && exact_album_match_for_rows(self, batch.page, rows);
-        }
-        let collection_shaped = batch_is_collection_shaped(self, batch, rows);
-        // Saved IDs retain completed history participation; unfinished rows follow mappings.
-        options.selected_track_ids = rows
-            .iter()
-            .filter(|row| {
-                let decision = default_decision(self, &row.stable_id);
-                if decision.status == RowStatus::Done {
-                    options.selected_track_ids.contains(&row.stable_id)
-                } else {
-                    is_actionable(self, &row.stable_id)
-                        && self
-                            .matches
-                            .get(&row.stable_id)
-                            .and_then(|result| {
-                                matched_track_uri_for_row(result, row, collection_shaped)
-                            })
-                            .is_some()
-                }
-            })
-            .map(|row| row.stable_id.clone())
-            .collect();
-        options.whole_album &= collection_shaped
-            || rows.iter().any(|row| {
-                self.matches
-                    .get(&row.stable_id)
-                    .and_then(|result| result.selected_uri.as_deref())
-                    .is_some_and(|uri| uri.starts_with("spotify:album:"))
-            });
-        let has_collection_match = self.collection_album_matches.contains_key(&batch.page);
-        if (collection_shaped && !has_collection_match)
-            || (!album.is_empty() && has_collection_match)
-        {
-            options.whole_album = false;
-        } else if album.is_empty() && options.whole_album {
-            options.whole_album =
-                options.import_content && exact_album_match_for_rows(self, batch.page, rows);
-        }
-        options
-    }
-}
-
-fn normalize_catalog_text(value: &str) -> String {
-    value
-        .nfd()
-        .filter(|character| !is_combining_mark(*character) && character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn batch_options_key(batch_id: u32) -> String {
-    format!("batch:{batch_id}")
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct BatchProjection {
-    collection_shaped: bool,
-    representative_artist: String,
-    representative_album: String,
-    album_labels: Vec<String>,
-}
-
-fn derived_batch_projection(rows: &[&SourceRow]) -> BatchProjection {
-    let representative = rows.iter().copied().max_by(|left, right| {
-        left.play_count.cmp(&right.play_count).then_with(|| {
-            (
-                right.artist.as_str(),
-                right.album.as_str(),
-                right.track.as_str(),
-            )
-                .cmp(&(
-                    left.artist.as_str(),
-                    left.album.as_str(),
-                    left.track.as_str(),
-                ))
-        })
-    });
-    let album_labels = rows
-        .iter()
-        .map(|row| row.album.clone())
-        .filter(|album| !album.is_empty())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    BatchProjection {
-        collection_shaped: album_labels.len() > 1 || rows.iter().any(|row| row.album.is_empty()),
-        representative_artist: representative
-            .map(|row| row.artist.clone())
-            .unwrap_or_default(),
-        representative_album: representative
-            .map(|row| row.album.clone())
-            .unwrap_or_default(),
-        album_labels,
-    }
-}
-
-fn batch_projection(batch: &ImportBatch, rows: &[&SourceRow]) -> BatchProjection {
-    let derived = derived_batch_projection(rows);
-    BatchProjection {
-        collection_shaped: batch.collection_shaped.unwrap_or(derived.collection_shaped),
-        representative_artist: batch
-            .representative_artist
-            .clone()
-            .unwrap_or(derived.representative_artist),
-        representative_album: batch
-            .representative_album
-            .clone()
-            .unwrap_or(derived.representative_album),
-        album_labels: if batch.album_labels.is_empty() {
-            derived.album_labels
-        } else {
-            batch.album_labels.clone()
-        },
-    }
-}
-
-pub(super) fn resolved_batch_name(batch: &ImportBatch, projection: &BatchProjection) -> String {
-    batch
-        .presentation_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if batch.custom {
-                "Custom batch".to_owned()
-            } else if projection.representative_album.is_empty() {
-                "Singles".to_owned()
-            } else {
-                projection.representative_album.clone()
-            }
-        })
-}
-
-pub(super) fn build_review_batches_preserving_names(
-    rows: &[SourceRow],
-    previous: &[ImportBatch],
-) -> Vec<ImportBatch> {
-    let previous_names = previous
-        .iter()
-        .filter_map(|batch| {
-            batch
-                .presentation_name
-                .as_ref()
-                .filter(|name| !name.trim().is_empty())
-                .map(|name| {
-                    (
-                        batch.source_ids.iter().cloned().collect::<BTreeSet<_>>(),
-                        name.clone(),
-                    )
-                })
-        })
-        .collect::<Vec<_>>();
-    build_review_batches(rows)
-        .into_iter()
-        .map(|mut batch| {
-            let source_ids = batch.source_ids.iter().cloned().collect::<BTreeSet<_>>();
-            batch.presentation_name = previous_names
-                .iter()
-                .find(|(previous_ids, _)| *previous_ids == source_ids)
-                .map(|(_, name)| name.clone());
-            batch
-        })
-        .collect()
-}
-
-fn batch_is_collection_shaped(
-    session: &LastFmImportSessionV2,
-    batch: &ImportBatch,
-    rows: &[&SourceRow],
-) -> bool {
-    batch_projection(batch, rows).collection_shaped
-        || session.collection_album_matches.contains_key(&batch.page)
-}
 
 fn batch_projection_for_session(
     session: &LastFmImportSessionV2,
@@ -466,114 +153,6 @@ fn requested_batch_containing_source(
         .find(|batch| batch.page == batch_id && batch.source_ids.iter().any(|id| id == source_id))
 }
 
-fn review_batches(session: &LastFmImportSessionV2) -> Vec<ImportBatch> {
-    review_batches_for_read(session).into_owned()
-}
-
-fn review_batches_for_read(session: &LastFmImportSessionV2) -> Cow<'_, [ImportBatch]> {
-    if session.batches.is_empty()
-        || session
-            .batches
-            .iter()
-            .any(|batch| batch.page == 0 || batch.source_ids.is_empty())
-    {
-        Cow::Owned(build_review_batches_preserving_names(
-            &session.rows,
-            &session.batches,
-        ))
-    } else {
-        Cow::Borrowed(&session.batches)
-    }
-}
-
-fn legacy_batch_is_protected(
-    session: &LastFmImportSessionV2,
-    batch: &ImportBatch,
-    apply_queue: &[ReviewApplyJob],
-) -> bool {
-    session
-        .page_options
-        .contains_key(&batch_options_key(batch.page))
-        || session.collection_album_matches.contains_key(&batch.page)
-        || apply_queue.iter().any(|job| {
-            job.plan.session_id == session.cache_id
-                && job.plan.batch_id == batch.page
-                && matches!(
-                    job.status,
-                    ApplyJobStatus::Queued | ApplyJobStatus::Running | ApplyJobStatus::Failed
-                )
-        })
-}
-
-fn upgrade_legacy_pending_batches(
-    session: &mut LastFmImportSessionV2,
-    apply_queue: &[ReviewApplyJob],
-) -> bool {
-    let legacy = session
-        .batches
-        .iter()
-        .any(|batch| batch.collection_shaped.is_none());
-    if !legacy || !review_phase_allowed(session.phase) {
-        return false;
-    }
-    let rows_by_id = source_row_map(session);
-    let mut protected_batches = Vec::new();
-    let mut pending_rows = Vec::new();
-    let mut reserved_pages = BTreeSet::new();
-    for batch in &session.batches {
-        let rows = batch_rows(batch, &rows_by_id);
-        if batch.collection_shaped.is_some()
-            || legacy_batch_is_protected(session, batch, apply_queue)
-        {
-            let mut preserved = batch.clone();
-            if preserved.collection_shaped.is_none() {
-                let projection = batch_projection(&preserved, &rows);
-                preserved.collection_shaped = Some(projection.collection_shaped);
-                preserved.representative_artist = Some(projection.representative_artist);
-                preserved.representative_album = Some(projection.representative_album);
-                preserved.album_labels = projection.album_labels;
-            }
-            reserved_pages.insert(preserved.page);
-            protected_batches.push(preserved);
-        } else {
-            pending_rows.extend(rows.into_iter().cloned());
-        }
-    }
-    if pending_rows.is_empty() {
-        let changed = protected_batches != session.batches;
-        if changed {
-            protected_batches.sort_by_key(|batch| batch.page);
-            session.batches = protected_batches;
-        }
-        return changed;
-    }
-    let mut next_page = 1;
-    let mut upgraded = build_review_batches(&pending_rows);
-    for batch in &mut upgraded {
-        while reserved_pages.contains(&next_page) {
-            next_page += 1;
-        }
-        batch.page = next_page;
-        reserved_pages.insert(next_page);
-        next_page += 1;
-    }
-    protected_batches.extend(upgraded);
-    protected_batches.sort_by_key(|batch| batch.page);
-    let changed = protected_batches != session.batches;
-    if changed {
-        session.batches = protected_batches;
-    }
-    changed
-}
-
-fn source_row_map(session: &LastFmImportSessionV2) -> HashMap<&str, &SourceRow> {
-    session
-        .rows
-        .iter()
-        .map(|row| (row.stable_id.as_str(), row))
-        .collect()
-}
-
 fn source_batch_map(session: &LastFmImportSessionV2) -> HashMap<String, u32> {
     let mut result = HashMap::new();
     for batch in review_batches(session) {
@@ -582,37 +161,6 @@ fn source_batch_map(session: &LastFmImportSessionV2) -> HashMap<String, u32> {
         }
     }
     result
-}
-
-fn batch_rows<'a>(
-    batch: &ImportBatch,
-    rows: &HashMap<&'a str, &'a SourceRow>,
-) -> Vec<&'a SourceRow> {
-    batch
-        .source_ids
-        .iter()
-        .filter_map(|id| rows.get(id.as_str()).copied())
-        .collect()
-}
-
-fn requested_batch(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-    album: &str,
-) -> Option<ImportBatch> {
-    let rows = source_row_map(session);
-    review_batches(session).into_iter().find(|batch| {
-        if batch.page != batch_id {
-            return false;
-        }
-        let batch_rows = batch_rows(batch, &rows);
-        if batch_rows.len() != batch.source_ids.len() {
-            return false;
-        }
-        let projection = batch_projection(batch, &batch_rows);
-        projection.representative_artist == artist && projection.representative_album == album
-    })
 }
 
 fn requested_collection_batch_with_album(
@@ -647,14 +195,6 @@ fn requested_collection_batch(
     artist: &str,
 ) -> Result<ImportBatch, String> {
     requested_collection_batch_with_album(session, batch_id, artist).map(|(batch, _)| batch)
-}
-
-fn is_converted_collection_batch(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    album: &str,
-) -> bool {
-    !album.is_empty() && session.collection_album_matches.contains_key(&batch_id)
 }
 
 fn select_match_in_session(
@@ -888,30 +428,6 @@ fn matched_scrobbles(session: &LastFmImportSessionV2) -> u64 {
         .filter(|row| default_decision(session, &row.stable_id).status == RowStatus::Done)
         .map(|row| row.play_count)
         .sum()
-}
-
-fn remaining_with_apply_queue(
-    session: &LastFmImportSessionV2,
-    apply_queue: &[ReviewApplyJob],
-) -> usize {
-    let archived = apply_queue
-        .iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
-        .flat_map(|job| job.plan.committed_ids.iter())
-        .collect::<BTreeSet<_>>();
-    session
-        .rows
-        .iter()
-        .filter(|row| !archived.contains(&row.stable_id))
-        .filter(|row| !session.archived_source_ids.contains(&row.stable_id))
-        .filter(|row| {
-            let decision = default_decision(session, &row.stable_id);
-            matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-        })
-        .count()
 }
 
 fn suspended_state_view(session: &LastFmImportSessionV2) -> ImportStateView {
@@ -1170,6 +686,7 @@ async fn select_best_matches_for_batch(
 
 async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
     loop {
+        let _transition = service.begin_review_transition().await?;
         let sync = service.sync_snapshot().await;
         let Some(cursor) = sync.accept_all.clone() else {
             return Ok(false);
@@ -1211,13 +728,6 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
                 .await?;
             return Ok(false);
         };
-        if sync.apply_queue.iter().any(|job| {
-            job.plan.session_id == cursor.session_id
-                && job.plan.batch_id == batch.page
-                && job.status == ApplyJobStatus::Failed
-        }) {
-            return Ok(false);
-        }
         let rows_by_id = source_row_map(&session);
         let rows = batch_rows(&batch, &rows_by_id);
         let Some(first) = rows.first() else {
@@ -1292,7 +802,6 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
             options,
         )?;
         let next = cursor.next_batch_index.saturating_add(1);
-        let id = format!("{}:{}", plan.session_id, plan.batch_id);
         service
             .mutate_sync(|state| {
                 if state.accept_all.as_ref() != Some(&cursor) {
@@ -1304,22 +813,13 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
                     return Ok(());
                 }
                 state
+                    .review_jobs()
+                    .enqueue(plan, Some(cursor.next_batch_index))?;
+                state
                     .accept_all
                     .as_mut()
                     .expect("cursor was checked")
                     .next_batch_index = next;
-                state.apply_queue.retain(|job| job.id != id);
-                state.apply_queue.push(ReviewApplyJob {
-                    id,
-                    plan,
-                    status: ApplyJobStatus::Queued,
-                    stage: ApplyJobStage::Upstream,
-                    attempt: 0,
-                    error: None,
-                    error_code: None,
-                    retry_at: None,
-                    bulk_index: Some(cursor.next_batch_index),
-                });
                 Ok(())
             })
             .await?;

@@ -58,6 +58,35 @@ fn atomic_write_inner(
     mode: Option<u32>,
     #[cfg(test)] hooks: Option<&TestHooks<'_>>,
 ) -> io::Result<()> {
+    atomic_write_with(
+        path,
+        mode,
+        |file| file.write_all(bytes),
+        #[cfg(test)]
+        hooks,
+    )
+}
+
+pub(crate) fn atomic_write_stream(
+    path: &Path,
+    mode: Option<u32>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    atomic_write_with(
+        path,
+        mode,
+        write,
+        #[cfg(test)]
+        None,
+    )
+}
+
+fn atomic_write_with(
+    path: &Path,
+    mode: Option<u32>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    #[cfg(test)] hooks: Option<&TestHooks<'_>>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "store path has no parent"))?;
@@ -72,7 +101,7 @@ fn atomic_write_inner(
     let result = (|| {
         #[cfg(test)]
         fail_at(path, hooks, FailureStage::Write)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         #[cfg(test)]
         fail_at(path, hooks, FailureStage::Sync)?;
         file.sync_all()?;

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use super::model::ImportQueueItem;
 use super::model::{ApplyFailure, ApplyFailureCode, ApplyPlan};
 use super::{
-    apply::{apply_frozen_mappings, apply_page, commit_apply_plan, run_apply_upstream_effect},
-    apply_history_updates, apply_metadata, current_account_binding,
+    apply::{apply_page, commit_apply_plan, run_apply_upstream_effect},
+    apply_frozen_mappings, apply_history_updates, apply_metadata, current_account_binding,
     current_spotify_binding_is_current, ensure_import_readable, lastfm_username, lazy_match_page,
     prepare_accept_all_batches, run_incremental_sync, set_sync_problem, AcceptAllCursor,
     AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode, ImportDefaults,

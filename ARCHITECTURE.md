@@ -12,7 +12,7 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        settings, library and playlist sessions, playback controller, reducer and backends
+   ├── retune-app        settings, Last.fm review, library and playlist sessions, playback controller, reducer and backends
    ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
    └── store             app-data persistence
 ```
@@ -41,7 +41,7 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Settings, library and playlist sessions, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-app` | Settings, Last.fm review and recovery, library and playlist sessions, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, playlists, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
@@ -57,11 +57,10 @@ crates depends on Tauri.
 - The playback controller owns the canonical queue, active order, generation,
   and user-facing playback state.
 - React owns view selection, navigation, dialog state, and transient gestures.
-- `lastfm_import` owns the resumable Last.fm snapshot and incremental ranges,
-  raw-page cache, compact source variants, reusable account-bound mappings,
-  lazy Spotify matching results, review decisions, and application journal.
-  Its parsing and review helpers do not add network or filesystem concerns to
-  `retune-core`.
+- `retune-app::lastfm` owns review sessions, queue projection, decision
+  planning, retry checkpoints and journal recovery. The desktop
+  `lastfm_import` service owns session residency, incremental scheduling,
+  raw-page caching, provider calls and filesystem adapters.
 
 ## Principal flows
 

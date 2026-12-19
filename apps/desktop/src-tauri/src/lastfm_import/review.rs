@@ -1,3 +1,13 @@
+#[cfg(test)]
+use retune_app::lastfm::review::{
+    apply_review_action, ignore_artist,
+    model::{ReviewAction, RowDecision},
+    queue_item, queue_page_view, source_album_key,
+};
+pub(crate) use retune_app::lastfm::review::{
+    collection_full_albums, collection_selected_albums, default_decision, has_archived_review_work,
+    hidden_apply_batches, is_actionable, review_phase_allowed,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::matching::{
@@ -10,91 +20,19 @@ use super::matching::{
     CollectionMembership,
 };
 use super::model::{
-    AlbumCandidate, ApplyJobStatus, CollectionAlbumCandidate, CollectionAlbumCoverage,
-    CollectionAlbumMatchState, CollectionAlbumPreviewCoverage, CollectionCoverage,
-    CollectionMatchView, CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch,
-    ImportPageItem, ImportPageView, ImportPhase, ImportQueueItem, ImportQueuePage,
-    LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo, MatchResult,
-    PageOptions, PersistedLastFmMappings, QueueStatus, ReviewAction, ReviewApplyJob, RowDecision,
-    RowStatus, SourceRow,
+    AlbumCandidate, CollectionAlbumCandidate, CollectionAlbumCoverage, CollectionAlbumMatchState,
+    CollectionAlbumPreviewCoverage, CollectionCoverage, CollectionMatchView,
+    CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch, ImportPageItem, ImportPageView,
+    ImportPhase, LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo,
+    MatchResult, PageOptions, PersistedLastFmMappings, RowStatus, SourceRow,
 };
 use super::{
-    batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows, best_candidate,
+    batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,
     derived_batch_projection, exact_album_match_for_rows, historical_counts_for_targets,
-    is_converted_collection_batch, matched_track_uri, matched_track_uri_for_row,
-    normalize_catalog_text, reconciliation::source_album_key, requested_batch, resolved_batch_name,
-    review_batches, review_batches_for_read, select_match_in_session, source_row_map, state_view,
-    LASTFM_MAPPINGS_VERSION, LASTFM_QUEUE_PAGE_LIMIT,
+    is_converted_collection_batch, matched_track_uri, normalize_catalog_text, requested_batch,
+    resolved_batch_name, review_batches, review_batches_for_read, select_match_in_session,
+    source_row_map, state_view, LASTFM_MAPPINGS_VERSION,
 };
-
-pub(crate) fn default_decision(session: &LastFmImportSessionV2, id: &str) -> RowDecision {
-    session.decisions.get(id).cloned().unwrap_or_default()
-}
-
-fn hidden_apply_batches(session: &LastFmImportSessionV2, sync: &LastFmSyncState) -> BTreeSet<u32> {
-    sync.apply_queue
-        .iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
-        .map(|job| job.plan.batch_id)
-        .collect()
-}
-
-pub(super) fn queue_page_view(
-    session: Option<&LastFmImportSessionV2>,
-    sync: &LastFmSyncState,
-    cursor: usize,
-    limit: usize,
-) -> Result<ImportQueuePage, String> {
-    if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
-        return Err(format!(
-            "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-        ));
-    }
-    let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended) else {
-        return Ok(ImportQueuePage {
-            items: Vec::new(),
-            cursor,
-            next_cursor: None,
-            total: 0,
-        });
-    };
-    let hidden = hidden_apply_batches(session, sync);
-    let batches = review_batches_for_read(session);
-    let visible = || batches.iter().filter(|batch| !hidden.contains(&batch.page));
-    let total = visible().count();
-    if cursor > total {
-        return Err("Last.fm import queue cursor is out of range.".into());
-    }
-    let end = cursor.saturating_add(limit).min(total);
-    let requested_ids = visible()
-        .skip(cursor)
-        .take(end - cursor)
-        .flat_map(|batch| batch.source_ids.iter().map(String::as_str))
-        .collect::<HashSet<_>>();
-    let rows_by_id = session
-        .rows
-        .iter()
-        .filter(|row| requested_ids.contains(row.stable_id.as_str()))
-        .map(|row| (row.stable_id.as_str(), row))
-        .collect::<HashMap<_, _>>();
-    let items = visible()
-        .skip(cursor)
-        .take(end - cursor)
-        .filter_map(|batch| {
-            let rows = batch_rows(batch, &rows_by_id);
-            queue_item(session, batch, &rows, &sync.apply_queue)
-        })
-        .collect();
-    Ok(ImportQueuePage {
-        items,
-        cursor,
-        next_cursor: (end < total).then_some(end),
-        total,
-    })
-}
 
 pub(super) fn page_view(
     session: Option<&LastFmImportSessionV2>,
@@ -104,7 +42,7 @@ pub(super) fn page_view(
     album: &str,
 ) -> Option<ImportPageView> {
     let session = session.filter(|session| session.phase != ImportPhase::Suspended)?;
-    let hidden = hidden_apply_batches(session, sync);
+    let hidden = hidden_apply_batches(session, &sync.apply_queue);
     let batches = review_batches_for_read(session);
     let visible = || batches.iter().filter(|batch| !hidden.contains(&batch.page));
     let batch = visible().find(|batch| batch.page == batch_id)?;
@@ -648,142 +586,6 @@ pub(super) fn set_count_mode_in_review(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_review_action(
-    session: Option<LastFmImportSessionV2>,
-    persisted: PersistedLastFmMappings,
-    username: &str,
-    spotify_account_id: &str,
-    batch_id: u32,
-    action: ReviewAction,
-    artist: &str,
-    album: &str,
-) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings), String> {
-    let Some(mut session) = session else {
-        return Err("No Last.fm import session is active.".into());
-    };
-    if session.lastfm_username != username
-        || session
-            .spotify_account_id
-            .as_deref()
-            .is_some_and(|bound| bound != spotify_account_id)
-        || !review_phase_allowed(session.phase)
-    {
-        return Err("The Last.fm import is no longer active for this account or phase.".into());
-    }
-    if session.spotify_account_id.is_none() {
-        session.spotify_account_id = Some(spotify_account_id.to_owned());
-    }
-    let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
-    };
-    if batch.custom
-        && matches!(
-            action,
-            ReviewAction::IgnoreAlbum | ReviewAction::IgnoreArtist
-        )
-    {
-        return Err("Album- and artist-wide ignore are unavailable for a custom batch.".into());
-    }
-    let batch_ids = batch.source_ids.clone();
-    let scoped_ids = batch_scope_source_ids(&session, &batch);
-    let mapping_album_keys = source_album_keys_for_ids(&session, &scoped_ids);
-    match action {
-        ReviewAction::ArchiveBatch => {
-            session
-                .archived_source_ids
-                .extend(batch_ids.iter().cloned());
-        }
-        ReviewAction::IgnoreAlbum => {
-            for source_id in &scoped_ids {
-                if is_actionable(&session, source_id) {
-                    session.decisions.insert(
-                        source_id.clone(),
-                        RowDecision {
-                            status: RowStatus::IgnoredAlbum,
-                        },
-                    );
-                }
-            }
-        }
-        ReviewAction::IgnoreArtist => ignore_artist(&mut session, artist),
-        ReviewAction::SkipAlbum => {
-            for source_id in &scoped_ids {
-                if is_actionable(&session, source_id) {
-                    session.decisions.insert(
-                        source_id.clone(),
-                        RowDecision {
-                            status: RowStatus::Skipped,
-                        },
-                    );
-                }
-            }
-        }
-        ReviewAction::UnarchiveBatch => {
-            for source_id in &batch_ids {
-                session.archived_source_ids.remove(source_id);
-            }
-        }
-        ReviewAction::Restore => {
-            for source_id in &scoped_ids {
-                let decision = default_decision(&session, source_id);
-                if matches!(
-                    decision.status,
-                    RowStatus::IgnoredAlbum | RowStatus::Skipped
-                ) {
-                    session
-                        .decisions
-                        .insert(source_id.clone(), RowDecision::default());
-                }
-            }
-        }
-    }
-    update_review_phase(&mut session);
-    if matches!(
-        action,
-        ReviewAction::ArchiveBatch | ReviewAction::SkipAlbum | ReviewAction::UnarchiveBatch
-    ) {
-        return Ok((session, persisted));
-    }
-    if persisted
-        .lastfm_username
-        .as_deref()
-        .is_some_and(|existing| existing != username)
-        || persisted
-            .spotify_account_id
-            .as_deref()
-            .is_some_and(|existing| existing != spotify_account_id)
-    {
-        return Err("Last.fm mappings belong to another account and are dormant.".into());
-    }
-    let mut mappings = persisted.mappings;
-    match action {
-        ReviewAction::ArchiveBatch | ReviewAction::UnarchiveBatch => unreachable!(),
-        ReviewAction::IgnoreAlbum => mappings.ignored_albums.extend(mapping_album_keys),
-        ReviewAction::Restore => {
-            for key in mapping_album_keys {
-                mappings.ignored_albums.remove(&key);
-            }
-        }
-        ReviewAction::IgnoreArtist => {
-            mappings
-                .ignored_artists
-                .insert(super::normalize_for_match(artist));
-        }
-        ReviewAction::SkipAlbum => unreachable!(),
-    }
-    Ok((
-        session,
-        PersistedLastFmMappings {
-            version: LASTFM_MAPPINGS_VERSION,
-            lastfm_username: Some(username.to_owned()),
-            spotify_account_id: Some(spotify_account_id.to_owned()),
-            dormant: false,
-            mappings,
-        },
-    ))
-}
-
 pub(super) fn combine_review_batches(
     session: &mut LastFmImportSessionV2,
     batch_ids: &[u32],
@@ -1054,80 +856,6 @@ pub(super) fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) 
         }
     }
     changed
-}
-
-pub(super) fn collection_selected_albums(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Vec<&CollectionAlbumCandidate> {
-    let Some(state) = session.collection_album_matches.get(&batch_id) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    state
-        .selected_album_uris
-        .iter()
-        .filter(|uri| seen.insert((*uri).clone()))
-        .filter_map(|uri| {
-            state
-                .cached_candidates
-                .iter()
-                .find(|candidate| candidate.matching.uri == *uri)
-        })
-        .collect()
-}
-
-pub(super) fn collection_full_albums(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Vec<&CollectionAlbumCandidate> {
-    let Some(state) = session.collection_album_matches.get(&batch_id) else {
-        return Vec::new();
-    };
-    collection_selected_albums(session, batch_id)
-        .into_iter()
-        .filter(|album| {
-            state
-                .full_album_choices
-                .get(&album.matching.uri)
-                .copied()
-                .unwrap_or(album.matching.in_library)
-        })
-        .collect()
-}
-
-pub(super) fn selected_collection_album(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Option<&CollectionAlbumCandidate> {
-    let selected = collection_selected_albums(session, batch_id);
-    (selected.len() == 1).then(|| selected[0])
-}
-
-pub(super) fn selected_collection_album_for_rows(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    rows: &[&SourceRow],
-) -> Option<CollectionAlbumCandidate> {
-    if let Some(candidate) = selected_collection_album(session, batch_id) {
-        return Some(candidate.clone());
-    }
-    let selected_uri = rows.iter().find_map(|row| {
-        session
-            .matches
-            .get(&row.stable_id)
-            .and_then(|result| result.selected_uri.as_deref())
-            .filter(|uri| uri.starts_with("spotify:album:"))
-    })?;
-    let candidate = rows.iter().find_map(|row| {
-        session.matches.get(&row.stable_id).and_then(|result| {
-            result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == selected_uri)
-        })
-    })?;
-    Some(collection_album_candidate_from_release(candidate.clone()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1721,174 +1449,6 @@ pub(super) fn locked_count_modes(session: &LastFmImportSessionV2) -> BTreeSet<St
         .collect()
 }
 
-pub(super) fn queue_item(
-    session: &LastFmImportSessionV2,
-    batch: &ImportBatch,
-    rows: &[&SourceRow],
-    apply_queue: &[ReviewApplyJob],
-) -> Option<ImportQueueItem> {
-    rows.first()?;
-    let projection = batch_projection(batch, rows);
-    let artist = projection.representative_artist.clone();
-    let album = projection.representative_album.clone();
-    let collection_shaped = batch_is_collection_shaped(session, batch, rows);
-    let options = session.options_for_page_batch(batch, &artist, &album, rows);
-    let archived = has_archived_review_work(session, rows);
-    let remaining = rows.iter().any(|row| {
-        let decision = default_decision(session, &row.stable_id);
-        !archived && matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-    });
-    let (imported_play_count, remaining_play_count) =
-        rows.iter()
-            .fold((0_u64, 0_u64), |(imported, remaining), row| {
-                let decision = default_decision(session, &row.stable_id);
-                match decision.status {
-                    RowStatus::Done => (imported.saturating_add(row.play_count), remaining),
-                    RowStatus::Pending | RowStatus::Skipped if !archived => {
-                        (imported, remaining.saturating_add(row.play_count))
-                    }
-                    _ => (imported, remaining),
-                }
-            });
-    let selected = rows
-        .iter()
-        .filter(|row| {
-            let decision = default_decision(session, &row.stable_id);
-            options.selected_track_ids.contains(&row.stable_id)
-                && !archived
-                && matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-        })
-        .collect::<Vec<_>>();
-    let mut album_entities = 0;
-    let mut track_uris = BTreeSet::new();
-    if options.import_content {
-        if collection_shaped {
-            let full_albums = collection_full_albums(session, batch.page);
-            let covered_tracks = full_albums
-                .iter()
-                .flat_map(|album| album.matching.track_uris.iter())
-                .collect::<BTreeSet<_>>();
-            album_entities = full_albums.len() as u32;
-            for row in &selected {
-                if let Some(uri) = session
-                    .matches
-                    .get(&row.stable_id)
-                    .and_then(|result| matched_track_uri_for_row(result, row, true))
-                    .filter(|uri| !covered_tracks.contains(uri))
-                {
-                    track_uris.insert(uri);
-                }
-            }
-        } else if options.whole_album {
-            if !is_converted_collection_batch(session, batch.page, &album) {
-                album_entities = selected
-                    .iter()
-                    .filter_map(|row| session.matches.get(&row.stable_id))
-                    .filter_map(|result| {
-                        result.selected_uri.as_deref().or_else(|| {
-                            best_candidate(result).map(|candidate| candidate.uri.as_str())
-                        })
-                    })
-                    .any(|uri| uri.starts_with("spotify:album:"))
-                    as u32;
-            }
-        } else {
-            for row in &selected {
-                if let Some(result) = session.matches.get(&row.stable_id) {
-                    if let Some(uri) = matched_track_uri_for_row(result, row, collection_shaped) {
-                        track_uris.insert(uri);
-                    }
-                }
-            }
-        }
-    }
-    let failed = apply_queue.iter().find(|job| {
-        job.plan.session_id == session.cache_id
-            && job.plan.batch_id == batch.page
-            && job.status == ApplyJobStatus::Failed
-    });
-    Some(ImportQueueItem {
-        page: batch.page,
-        name: resolved_batch_name(batch, &projection),
-        artist,
-        album,
-        custom_batch: batch.custom,
-        collection_shaped,
-        album_label_count: projection.album_labels.len(),
-        play_count: rows
-            .iter()
-            .map(|row| row.play_count)
-            .fold(0, u64::saturating_add),
-        imported_play_count,
-        remaining_play_count,
-        latest: rows.iter().map(|row| row.latest).max().unwrap_or_default(),
-        source_count: batch.source_ids.len(),
-        remaining,
-        archived,
-        album_entities,
-        track_entities: track_uris.len() as u32,
-        status: failed
-            .map(|_| QueueStatus::Failed)
-            .or_else(|| queue_status(session, rows)),
-        error: failed.and_then(|job| job.error.clone()),
-        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
-        retry_at: failed.and_then(|job| job.retry_at),
-    })
-}
-
-pub(super) fn queue_status(
-    session: &LastFmImportSessionV2,
-    rows: &[&SourceRow],
-) -> Option<QueueStatus> {
-    let first = rows
-        .first()
-        .map(|row| default_decision(session, &row.stable_id).status)?;
-    if first == RowStatus::Pending
-        || !rows
-            .iter()
-            .all(|row| default_decision(session, &row.stable_id).status == first)
-    {
-        return None;
-    }
-    Some(match first {
-        RowStatus::Done => QueueStatus::Done,
-        RowStatus::Skipped => QueueStatus::Skipped,
-        RowStatus::IgnoredAlbum => QueueStatus::IgnoredAlbum,
-        RowStatus::IgnoredArtist => QueueStatus::IgnoredArtist,
-        RowStatus::Pending => return None,
-    })
-}
-
-pub(super) fn update_review_phase(session: &mut LastFmImportSessionV2) {
-    if session.remaining() == 0 {
-        session.phase = ImportPhase::Done;
-    } else if session.phase == ImportPhase::Done {
-        session.phase = ImportPhase::Review;
-    }
-}
-
-pub(super) fn review_phase_allowed(phase: ImportPhase) -> bool {
-    matches!(phase, ImportPhase::Review | ImportPhase::Done)
-}
-
-pub(super) fn is_reviewable(session: &LastFmImportSessionV2, id: &str) -> bool {
-    matches!(
-        default_decision(session, id).status,
-        RowStatus::Pending | RowStatus::Skipped
-    )
-}
-
-fn has_archived_review_work(session: &LastFmImportSessionV2, rows: &[&SourceRow]) -> bool {
-    rows.iter().any(|row| {
-        session.archived_source_ids.contains(&row.stable_id)
-            && is_reviewable(session, &row.stable_id)
-    })
-}
-
-pub(super) fn is_actionable(session: &LastFmImportSessionV2, id: &str) -> bool {
-    is_reviewable(session, id) && !session.archived_source_ids.contains(id)
-}
-
 pub(super) fn required_import_match_ids(
     session: &LastFmImportSessionV2,
     rows: &[&SourceRow],
@@ -1920,46 +1480,6 @@ pub(super) fn album_source_ids(
         .collect()
 }
 
-pub(super) fn batch_scope_source_ids(
-    session: &LastFmImportSessionV2,
-    batch: &ImportBatch,
-) -> Vec<String> {
-    if batch.custom {
-        return batch.source_ids.clone();
-    }
-    let rows_by_id = source_row_map(session);
-    let target = batch_projection(batch, &batch_rows(batch, &rows_by_id));
-    review_batches_for_read(session)
-        .iter()
-        .filter(|candidate| {
-            let candidate_projection =
-                batch_projection(candidate, &batch_rows(candidate, &rows_by_id));
-            candidate_projection.collection_shaped == target.collection_shaped
-                && candidate_projection.representative_artist == target.representative_artist
-                && candidate_projection.representative_album == target.representative_album
-        })
-        .flat_map(|candidate| candidate.source_ids.iter().cloned())
-        .collect()
-}
-
-pub(super) fn source_album_keys_for_ids(
-    session: &LastFmImportSessionV2,
-    source_ids: &[String],
-) -> BTreeSet<String> {
-    let rows = source_row_map(session);
-    let identities = source_ids
-        .iter()
-        .filter_map(|id| rows.get(id.as_str()))
-        .map(|row| (row.artist.as_str(), row.album.as_str()))
-        .collect::<BTreeSet<_>>();
-    let has_named_album = identities.iter().any(|(_, album)| !album.is_empty());
-    identities
-        .into_iter()
-        .filter(|(_, album)| !has_named_album || !album.is_empty())
-        .map(|(artist, album)| source_album_key(artist, album))
-        .collect()
-}
-
 #[cfg(test)]
 pub(crate) fn ignore_album(session: &mut LastFmImportSessionV2, artist: &str, album: &str) {
     let ids = album_source_ids(session, artist, album);
@@ -1972,23 +1492,6 @@ pub(crate) fn ignore_album(session: &mut LastFmImportSessionV2, artist: &str, al
                 },
             );
         }
-    }
-}
-
-pub(crate) fn ignore_artist(session: &mut LastFmImportSessionV2, artist: &str) {
-    let ids = session
-        .rows
-        .iter()
-        .filter(|row| row.artist == artist && is_actionable(session, &row.stable_id))
-        .map(|row| row.stable_id.clone())
-        .collect::<Vec<_>>();
-    for id in ids {
-        session.decisions.insert(
-            id,
-            RowDecision {
-                status: RowStatus::IgnoredArtist,
-            },
-        );
     }
 }
 
@@ -2101,7 +1604,7 @@ mod tests {
         assert!(!is_actionable(&archived, "pending"));
         assert_eq!(mappings, persisted);
         let rows = archived.rows.iter().collect::<Vec<_>>();
-        let item = queue_item(&archived, &archived.batches[0], &rows, &[]).unwrap();
+        let item = queue_item(&archived, &archived.batches[0], &rows, None).unwrap();
         assert!(item.archived);
         assert!(!item.remaining);
         assert_eq!(item.imported_play_count, 1);
@@ -2114,7 +1617,7 @@ mod tests {
         );
         let rows = completed.rows.iter().collect::<Vec<_>>();
         assert!(
-            !queue_item(&completed, &completed.batches[0], &rows, &[])
+            !queue_item(&completed, &completed.batches[0], &rows, None)
                 .unwrap()
                 .archived
         );
@@ -2413,7 +1916,7 @@ mod tests {
         let original = session.clone();
         let sync = LastFmSyncState::default();
 
-        let queue = queue_page_view(Some(&session), &sync, 0, 10).unwrap();
+        let queue = queue_page_view(Some(&session), &sync.apply_queue, 0, 10).unwrap();
         assert_eq!(queue.total, 2);
         assert_eq!(queue.items.len(), 2);
         let first = &queue.items[0];
@@ -2444,7 +1947,7 @@ mod tests {
         session.phase = ImportPhase::Review;
         session.rows = vec![row("one", "A", "Album"), row("two", "A", "Album")];
         let sync = LastFmSyncState::default();
-        let item = queue_page_view(Some(&session), &sync, 0, 10)
+        let item = queue_page_view(Some(&session), &sync.apply_queue, 0, 10)
             .unwrap()
             .items
             .remove(0);

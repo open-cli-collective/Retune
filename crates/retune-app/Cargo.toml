@@ -11,6 +11,7 @@ retune-spotify = { path = "../retune-spotify" }
 serde = { workspace = true, features = ["rc"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 log = "0.4"
+unicode-normalization = "0.1"
 librespot-audio = { version = "0.8", default-features = false }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-protocol = { version = "0.8", default-features = false }
