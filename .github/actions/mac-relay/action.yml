@@ -1,0 +1,27 @@
+name: macOS builds
+description: Dispatch the selected macOS job
+inputs:
+  task:
+    description: Job name
+    required: true
+  parameters:
+    description: Matrix values
+    default: '{}'
+runs:
+  using: composite
+  steps:
+    - if: inputs.task == 'rust'
+      uses: ./.github/actions/mac-relay/rust
+      with:
+        parameters: ${{ inputs.parameters }}
+    - if: inputs.task == 'frontend'
+      uses: ./.github/actions/mac-relay/frontend
+      with:
+        parameters: ${{ inputs.parameters }}
+    - if: inputs.task == 'native'
+      uses: ./.github/actions/mac-relay/native
+      with:
+        parameters: ${{ inputs.parameters }}
+    - if: inputs.task != 'rust' && inputs.task != 'frontend' && inputs.task != 'native'
+      shell: bash
+      run: echo "Unknown macOS job" >&2; exit 1
