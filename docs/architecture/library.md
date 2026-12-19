@@ -13,7 +13,9 @@ source revision. The text index can survive a source switch. A late search
 cannot seed the next revision. The desktop owns its speculative startup worker
 and response serialization. `retune_app::library_view::project_browse` borrows
 the pinned snapshot and returns typed facets, rows or query matches together
-with any playback and overlay deltas. Hosts can inspect the projection directly.
+with any playback and overlay deltas. Full rows borrow selected records.
+Native readers can fetch individual rows with complete labels. Serialization
+formats one row at a time and suppresses adjacent duplicate labels.
 
 ## Records and identity
 

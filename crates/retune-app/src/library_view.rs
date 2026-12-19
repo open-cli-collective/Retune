@@ -16,10 +16,57 @@ pub struct SelectionDto {
     pub alb: Vec<String>,
 }
 
+/// Native readers can access any row with complete labels. Only serialization
+/// compresses adjacent runs, so access never depends on a preceding row.
+pub struct BrowseRows<'a> {
+    library: &'a Library,
+    tracks: Vec<&'a TrackRecord>,
+}
+
+impl<'a> BrowseRows<'a> {
+    pub fn len(&self) -> usize {
+        self.tracks.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+    pub fn get(&self, index: usize) -> Option<TrackView<'a>> {
+        self.tracks
+            .get(index)
+            .map(|track| TrackView::from_track(track, self.library.effective_rating(track)))
+    }
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = TrackView<'a>> + '_ {
+        self.tracks
+            .iter()
+            .map(|track| TrackView::from_track(track, self.library.effective_rating(track)))
+    }
+}
+
+impl Serialize for BrowseRows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut previous = None;
+        serializer.collect_seq(self.iter().map(|mut row| {
+            let labels = (row.art, row.alb, row.cat);
+            if let Some((art, alb, cat)) = previous.replace(labels) {
+                if row.art == art {
+                    row.art = None;
+                }
+                if row.alb == alb {
+                    row.alb = None;
+                }
+                if row.cat == cat {
+                    row.cat = None;
+                }
+            }
+            row
+        }))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BrowseTracks<'a> {
-    Tracks(Vec<TrackView<'a>>),
+    Tracks(BrowseRows<'a>),
     TrackIds(Vec<u64>),
 }
 
@@ -411,29 +458,10 @@ pub fn browse_view<'a>(
     let tracks = if reuse {
         BrowseTracks::TrackIds(selected_tracks.iter().map(|track| track.id.0).collect())
     } else {
-        // Runs are local to this reply. Compare to the original track so
-        // a run of any length needs only one copy of each exact label.
-        let mut previous: Option<&TrackRecord> = None;
-        BrowseTracks::Tracks(
-            selected_tracks
-                .into_iter()
-                .map(|track| {
-                    let mut row = TrackView::from_track(track, library.effective_rating(track));
-                    if let Some(last) = previous.replace(track) {
-                        if last.art == track.art {
-                            row.art = None;
-                        }
-                        if last.alb == track.alb {
-                            row.alb = None;
-                        }
-                        if last.cat == track.cat {
-                            row.cat = None;
-                        }
-                    }
-                    row
-                })
-                .collect(),
-        )
+        BrowseTracks::Tracks(BrowseRows {
+            library,
+            tracks: selected_tracks,
+        })
     };
 
     BrowseView {
@@ -462,6 +490,35 @@ mod tests {
     use super::*;
     use crate::library::{LibrarySession, RowChange};
     use retune_core::model::NewTrack;
+    #[test]
+    fn random_access_keeps_labels_that_the_wire_omits() {
+        let mut library = Library::new();
+        for uri in ["a", "b", "c"] {
+            library.add(NewTrack {
+                uri: uri.into(),
+                art: "Artist".into(),
+                ..Default::default()
+            });
+        }
+        let view = browse_view(
+            &library,
+            SourceId::Music,
+            SelectionDto::default(),
+            None,
+            1,
+            None,
+            None,
+        );
+        let BrowseTracks::Tracks(rows) = view.tracks else {
+            panic!()
+        };
+        assert_eq!(rows.get(2).unwrap().art, Some("Artist"));
+        assert!(rows.get(3).is_none());
+        let wire = serde_json::to_value(&rows).unwrap();
+        assert_eq!(wire[0][3], "Artist");
+        assert!(wire[2][3].is_null());
+    }
+
     #[test]
     fn a_native_reader_can_follow_overlay_updates_without_serializing() {
         let mut library = Library::new();
