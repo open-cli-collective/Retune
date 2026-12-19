@@ -471,6 +471,7 @@ pub(super) async fn browse(
     query: Option<String>,
     known_revision: Option<u64>,
     known_stats: Option<u64>,
+    navigate: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     validate_browse_input(&sel, query.as_deref())?;
     let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
@@ -484,15 +485,26 @@ pub(super) async fn browse(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let revisions = app.state::<BrowseRevision>();
-        let json = browse_json(
-            snapshot,
-            &revisions.session,
-            source,
-            sel,
-            query,
-            known_revision,
-            known_stats,
-        );
+        let json = if navigate.unwrap_or(false) {
+            let mut navigation =
+                retune_app::library_view::LibraryNavigation::new(source, sel, query);
+            serde_json::to_string(&navigation.project(
+                &snapshot,
+                &revisions.session,
+                known_revision,
+                known_stats,
+            ))
+        } else {
+            browse_json(
+                snapshot,
+                &revisions.session,
+                source,
+                sel,
+                query,
+                known_revision,
+                known_stats,
+            )
+        };
         json.map(tauri::ipc::Response::new)
             .map_err(|error| error.to_string())
     })

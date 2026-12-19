@@ -90,13 +90,6 @@ export const playlistLayoutFor = (id: string | undefined, settings: Pick<Setting
   columnWidths: id !== undefined ? settings.playlistColumnWidths[id] ?? {} : {},
 })
 
-export const staleSelectionFacet = (selection: Selection, facets: BrowseView['facets']): 'cat' | 'art' | null => {
-  const missing = (selected: string[] | undefined, available: string[]) => selected?.some((value) => !available.includes(value)) ?? false
-  if (missing(selection.cat, facets.cats)) return 'cat'
-  if (missing(selection.art, facets.arts) || missing(selection.alb, facets.albs)) return 'art'
-  return null
-}
-
 export const resizedColumnWidth = (startWidth: number, startX: number, clientX: number, scale = 1) =>
   Math.max(28, Math.round((startWidth + clientX - startX) / scale))
 

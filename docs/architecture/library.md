@@ -482,7 +482,11 @@ and query belong to that view. It reconciles and projects against one snapshot
 and reports any reset alongside the corrected rows. Exact lookups through
 `project_browse` preserve the requested filters. Interactive navigation falls back
 hierarchically by clearing category, artist, and album for a missing category,
-or artist and album for a missing artist or album.
+or artist and album for a missing artist or album. Interactive browse commands
+opt in with `navigate`. A current reply's `selectionReset` updates the saved
+selection and the matching view key together, avoiding a second IPC request.
+The gateway never retains the reset on cached rows. Context-menu lookups stay
+exact so a stale facet cannot open an unrelated Spotify destination.
 Alternate views should consume the same library rather than introduce another
 canonical model.
 

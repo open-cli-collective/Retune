@@ -15,7 +15,8 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
 type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
-type RowUpdates = {
+type NavigationUpdate = { selectionReset?: 'cat' | 'art' }
+type RowUpdates = NavigationUpdate & {
   queueRevision?: number
   overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number
@@ -162,7 +163,7 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       return { revision, order: { positions: order } }
     },
-    async browse(source: Source, sel: Selection, query?: string | null): Promise<BrowseView> {
+    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact'): Promise<BrowseView & NavigationUpdate> {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
@@ -170,10 +171,11 @@ export function createLibraryGateway(invoke: Invoker) {
         source,
         sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
+        ...(mode === 'navigate' && { navigate: true }),
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
       if (!('revision' in response)) return response
-      const { revision, queueRevision, statsRevision = 0, playUpdates, overlay, ...view } = response
+      const { revision, queueRevision, selectionReset, statsRevision = 0, playUpdates, overlay, ...view } = response
       if (!('tracks' in view)) {
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
         const updated = applyUpdates(offered, { statsRevision, playUpdates, overlay })
@@ -194,7 +196,7 @@ export function createLibraryGateway(invoke: Invoker) {
           }
         }
         if (request === latest) cache = updated
-        return result
+        return selectionReset ? { ...result, selectionReset } : result
       }
       const { tracks: rows, ...rest } = view
       const tracks: Track[] = new Array(rows.length)
@@ -202,13 +204,16 @@ export function createLibraryGateway(invoke: Invoker) {
       const result = { ...rest, tracks }
       if (request === latest) {
         cache = undefined
-        if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
+        // A repaired request may have returned the complete source. Never
+        // store the one-shot correction on the reusable catalog itself.
+        const complete = selectionReset === 'cat' || (!sel.cat?.length && (selectionReset === 'art' || (!sel.art?.length && !sel.alb?.length)))
+        if (!query && complete
           && tracks.length === view.counts.perSource[source]) {
           const index = indexTracks(tracks)
           if (index) cache = { ...index, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
         }
       }
-      return result
+      return selectionReset ? { ...result, selectionReset } : result
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

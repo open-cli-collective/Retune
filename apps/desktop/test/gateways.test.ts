@@ -374,6 +374,27 @@ function browseReply(revision: number, tracks = [browseRow], total = tracks.leng
     albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false }
 }
 
+test('navigation resets are one-shot across full and cached replies', async () => {
+  const replies = [{ ...browseReply(1), selectionReset: 'cat' },
+    { revision: 1, matchingIds: null, selectionReset: 'art' }, { revision: 1, matchingIds: null }]
+  const calls: unknown[] = []
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(args)
+    return replies.shift() as T
+  })
+  const first = await library.browse('music', { cat: ['gone'] }, undefined, 'navigate')
+  assert.equal(first.selectionReset, 'cat')
+  const second = await library.browse('music', { alb: ['gone'] }, undefined, 'navigate')
+  assert.equal(second.selectionReset, 'art')
+  assert.equal(second.tracks, first.tracks)
+  assert.equal((await library.browse('music', {})).selectionReset, undefined)
+  assert.deepEqual(calls, [
+    { source: 'music', sel: { cat: ['gone'], art: [], alb: [] }, navigate: true },
+    { source: 'music', sel: { cat: [], art: [], alb: ['gone'] }, navigate: true, knownRevision: 1, knownStats: 0 },
+    { source: 'music', sel: { cat: [], art: [], alb: [] }, knownRevision: 1, knownStats: 0 },
+  ])
+})
+
 test('library edits publish current rows to commands without replacing the shell snapshot', async () => {
   const replies = [browseReply(1), { revision: 1, matchingIds: null, statsRevision: 1, playUpdates: [],
     overlay: { tracks: [[42, true, null]], overlayEdits: 5 } }]
