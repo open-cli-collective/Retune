@@ -116,7 +116,7 @@ pub(super) async fn playlist_tracks(
     catalog: Option<(u64, u64)>,
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<PlaylistTracksReply, String> {
+) -> Result<tauri::ipc::Response, String> {
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
     let state = app.state::<AppState>();
@@ -145,25 +145,34 @@ pub(super) async fn playlist_tracks(
         generation,
         metadata: view.metadata,
     };
-    let rows = match plan {
-        RowPlan::Reuse => None,
-        RowPlan::Project(source) => Some(
-            tauri::async_runtime::spawn_blocking(move || {
-                playlist_track_views(snapshot.cache(), &view, &id, source, |rows| {
-                    if let Some(channel) = preview {
-                        let _ = channel.send(rows.to_vec());
+    fn encode(reply: PlaylistTracksReply<'_>) -> Result<tauri::ipc::Response, String> {
+        serde_json::to_string(&reply)
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| error.to_string())
+    }
+    match plan {
+        RowPlan::Reuse => encode(PlaylistTracksReply {
+            revision,
+            queue,
+            rows: None,
+        }),
+        RowPlan::Project(source) => tauri::async_runtime::spawn_blocking(move || {
+            let rows = playlist_track_views(snapshot.cache(), &view, &id, source, |rows| {
+                if let Some(channel) = preview {
+                    if let Ok(json) = serde_json::to_string(rows) {
+                        let _ = channel.send(tauri::ipc::Response::new(json));
                     }
-                })
+                }
+            })?;
+            encode(PlaylistTracksReply {
+                revision,
+                queue,
+                rows: Some(rows),
             })
-            .await
-            .map_err(|error| error.to_string())??,
-        ),
-    };
-    Ok(PlaylistTracksReply {
-        revision,
-        queue,
-        rows,
-    })
+        })
+        .await
+        .map_err(|error| error.to_string())?,
+    }
 }
 
 #[tauri::command]

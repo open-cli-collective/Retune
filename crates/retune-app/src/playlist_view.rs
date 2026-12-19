@@ -22,13 +22,13 @@ pub struct PlaylistListView {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PlaylistTrackView {
+pub struct PlaylistTrackView<'a> {
     pub id: Option<u64>,
-    pub uri: String,
-    pub name: String,
-    pub art: String,
-    pub alb: String,
-    pub cat: String,
+    pub uri: &'a str,
+    pub name: &'a str,
+    pub art: &'a str,
+    pub alb: &'a str,
+    pub cat: &'a str,
     pub disc_no: Option<u32>,
     pub track_no: Option<u32>,
     pub duration_secs: u64,
@@ -36,8 +36,8 @@ pub struct PlaylistTrackView {
     pub play_count: u32,
     pub last_played_at: Option<u64>,
     pub added_at: Option<u64>,
-    pub release_date: Option<String>,
-    pub kind: Option<String>,
+    pub release_date: Option<&'a str>,
+    pub kind: Option<&'a str>,
     pub bitrate_kbps: Option<u32>,
     pub overridden: bool,
     pub is_local: bool,
@@ -71,40 +71,40 @@ pub fn playlist_list_views(
 
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
-pub enum PlaylistRow {
+pub enum PlaylistRow<'a> {
     Catalog(u64),
-    External(Box<ExternalTrack>),
-    Full(Box<PlaylistTrackView>),
+    External(Box<ExternalTrack<'a>>),
+    Full(Box<PlaylistTrackView<'a>>),
 }
 
 // Playlist-only tracks have no library overlay. Keep this tuple aligned with
 // ExternalTrack in spotifyGateway.ts.
 #[derive(Clone, Serialize)]
-pub struct ExternalTrack(
-    pub String,
-    pub String,
-    pub String,
-    pub String,
+pub struct ExternalTrack<'a>(
+    pub &'a str,
+    pub &'a str,
+    pub &'a str,
+    pub &'a str,
     pub u64,
     pub Option<u32>,
     pub Option<u32>,
-    pub Option<String>,
+    pub Option<&'a str>,
 );
 
 #[derive(Serialize)]
-pub struct PlaylistTracksReply {
+pub struct PlaylistTracksReply<'a> {
     pub queue: crate::playback_resources::PlaylistQueue,
     pub revision: String,
-    pub rows: Option<Vec<PlaylistRow>>,
+    pub rows: Option<Vec<PlaylistRow<'a>>>,
 }
 
-pub fn playlist_track_views(
-    playlists: &playlists::PlaylistCache,
-    view: &crate::library::BrowseSnapshot,
+pub fn playlist_track_views<'a>(
+    playlists: &'a playlists::PlaylistCache,
+    view: &'a crate::library::BrowseSnapshot,
     id: &str,
     source: Option<SourceId>,
-    preview: impl FnOnce(&[PlaylistRow]),
-) -> Result<Vec<PlaylistRow>, String> {
+    preview: impl FnOnce(&[PlaylistRow<'a>]),
+) -> Result<Vec<PlaylistRow<'a>>, String> {
     let playlist = playlists
         .playlists
         .iter()
@@ -135,11 +135,11 @@ pub fn playlist_track_views(
             }
             PlaylistRow::Full(Box::new(PlaylistTrackView {
                 id: Some(track.id.0),
-                uri: track.uri.clone(),
-                name: track.name.clone(),
-                art: track.art.clone(),
-                alb: track.alb.clone(),
-                cat: track.cat.clone(),
+                uri: &track.uri,
+                name: &track.name,
+                art: &track.art,
+                alb: &track.alb,
+                cat: &track.cat,
                 disc_no: track
                     .disc_no
                     .or_else(|| cached.and_then(|track| track.disc_no)),
@@ -153,9 +153,9 @@ pub fn playlist_track_views(
                 added_at: track.added_at,
                 release_date: track
                     .release_date
-                    .clone()
-                    .or_else(|| cached.and_then(|track| track.release_date.clone())),
-                kind: track.kind.clone(),
+                    .as_deref()
+                    .or_else(|| cached.and_then(|track| track.release_date.as_deref())),
+                kind: track.kind.as_deref(),
                 bitrate_kbps: track.bitrate_kbps,
                 overridden: track
                     .orig_cat
@@ -166,14 +166,14 @@ pub fn playlist_track_views(
             }))
         } else {
             PlaylistRow::External(Box::new(ExternalTrack(
-                uri.clone(),
-                cached.map(|track| track.name.clone()).unwrap_or_default(),
-                cached.map(|track| track.art.clone()).unwrap_or_default(),
-                cached.map(|track| track.alb.clone()).unwrap_or_default(),
+                uri,
+                cached.map(|track| track.name.as_str()).unwrap_or_default(),
+                cached.map(|track| track.art.as_str()).unwrap_or_default(),
+                cached.map(|track| track.alb.as_str()).unwrap_or_default(),
                 cached.map_or(0, |track| track.duration / 1000),
                 cached.and_then(|track| track.disc_no),
                 cached.and_then(|track| track.track_no),
-                cached.and_then(|track| track.release_date.clone()),
+                cached.and_then(|track| track.release_date.as_deref()),
             )))
         }
     });
@@ -235,7 +235,7 @@ mod tests {
         };
         assert_eq!(track.id, Some(id.0));
         assert_eq!((track.disc_no, track.track_no), (Some(2), Some(7)));
-        assert_eq!(track.release_date.as_deref(), Some("1999"));
+        assert_eq!(track.release_date, Some("1999"));
 
         let empty = crate::library::LibrarySession::new(Library::new()).browse_snapshot(None);
         let outside = playlist_track_views(&playlists, &empty, "playlist", None, |_| {}).unwrap();

@@ -11,7 +11,9 @@ still inspect the local candidate. The desktop host owns account checks, mutatio
 serialization and persistence. Readers pin the cache before scanning tracks.
 `retune_app::playlist_view` projects playlist membership and ordered rows,
 supplements catalog metadata, and offers a preview callback for large lists.
-The host owns channel delivery and serialization.
+The projected rows borrow text from both snapshots. The desktop serializes
+the preview and final rows on the projection worker while both are pinned.
+Only the encoded replies cross the desktop channel or command boundary.
 
 ## Authentication and tokens
 
