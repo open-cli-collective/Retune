@@ -12764,3 +12764,26 @@ async fn audit_cached_review_detail() {
     }
     assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[tokio::test]
+async fn cached_rerank_rejects_a_replacement_session_reusing_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_session(&[collection_test_row("Song")]);
+    let owner = detail_work(&session, &[], 1, "Artist", "")
+        .unwrap()
+        .collection_owner
+        .unwrap();
+    assert!(owner.is_current(&session));
+    session.cache_id.push_str("-replacement");
+    service.install_session_for_test(session.clone()).await;
+    assert!(service
+        .rerank_cached_detail(
+            &owner,
+            &CollectionMembership::default(),
+            &LastFmMappings::default()
+        )
+        .await
+        .is_err());
+    assert_eq!(service.snapshot().await.unwrap(), session);
+}

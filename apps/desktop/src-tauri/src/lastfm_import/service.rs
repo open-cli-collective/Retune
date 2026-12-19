@@ -2418,6 +2418,22 @@ impl Service {
         .await
     }
 
+    pub(super) async fn rerank_cached_detail(
+        &self,
+        owner: &CollectionDetail,
+        membership: &CollectionMembership,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        self.mutate_session(|session| {
+            let mut session = session
+                .filter(|s| owner.is_current(s))
+                .ok_or_else(|| "Last.fm collection changed while loading details.".to_string())?;
+            rerank_collection_session(&mut session, owner.batch_id, membership, mappings)?;
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
     pub(super) async fn rerank_collection_batch(
         &self,
         batch_id: u32,

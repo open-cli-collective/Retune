@@ -534,7 +534,7 @@ where
         {
             return Ok((None, false, false));
         }
-        if let Some((username, account_id)) = collection_owner {
+        if let Some(owner) = collection_owner {
             let membership_snapshot = spotify_membership.snapshot();
             let (cached_membership_stale, _) = service
                 .read_review(|session| {
@@ -554,9 +554,11 @@ where
             if !membership_snapshot.is_exact() || cached_membership_stale {
                 let _membership_guard = spotify_membership.lock().await;
                 let membership = collection_membership_from(library, spotify_membership);
-                let mappings = service.mappings_for(&username, Some(&account_id)).await?;
+                let mappings = service
+                    .mappings_for(&owner.username, Some(&owner.account_id))
+                    .await?;
                 service
-                    .rerank_collection_batch(batch_id, &membership, &mappings)
+                    .rerank_cached_detail(&owner, &membership, &mappings)
                     .await?;
             }
             return Ok((
@@ -591,33 +593,6 @@ where
         changed,
         source == retune_spotify::client::SearchSource::Network,
     ))
-}
-
-pub(super) fn collection_album_seed_rows(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-    album: &str,
-) -> Option<Vec<SourceRow>> {
-    if album.is_empty() || session.collection_album_matches.contains_key(&batch_id) {
-        return None;
-    }
-    let batch = requested_batch(session, batch_id, artist, album)?;
-    let rows = batch_rows(&batch, &source_row_map(session));
-    let projection = batch_projection(&batch, &rows);
-    if !projection.collection_shaped
-        || !rows
-            .iter()
-            .any(|row| is_actionable(session, &row.stable_id))
-    {
-        return None;
-    }
-    let seed = rows
-        .into_iter()
-        .filter(|row| row.artist == artist && row.album == album)
-        .cloned()
-        .collect::<Vec<_>>();
-    (!seed.is_empty()).then_some(seed)
 }
 
 #[cfg(test)]
