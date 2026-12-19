@@ -218,15 +218,6 @@ impl PlaylistRestore<'_> {
             .clone()
     }
 
-    pub(crate) fn replace(&self, next: PlaylistCache) -> Result<(), String> {
-        save_playlist_candidate(
-            &self.state.store,
-            &self.state.current,
-            next,
-            &self.state.restore_mutations,
-        )
-    }
-
     pub(crate) fn install_recovered(&self, next: PlaylistCache) {
         self.state
             .current

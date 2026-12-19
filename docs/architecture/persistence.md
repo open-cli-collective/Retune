@@ -18,6 +18,19 @@ The [listening journal](#recovery-and-portability) commits one checksummed
 record at a time in an existing state slot. Recovery ignores a short final
 write and rejects a corrupt complete record.
 
+The portable `retune_app::persistence::LibraryState` serializes library
+mutations, pins the previous snapshot for readers, and publishes verified
+checkpoints or incremental edits. Its restricted `LibraryOwner` lets
+integrations mutate data without controlling restore. The host implements
+`OverlayStore` for checkpoint and journal I/O and supplies the same
+`WritePolicy` to settings and library sessions. Both check that policy after
+waiting for exclusive access. Failed writes that reached disk reconcile
+memory to the verified candidate and still report the original error.
+
+Play-count writes canonicalize merged URIs and reuse a warm catalog URI
+index. A cold source keeps its linear lookup without allocating a new index.
+Removed recordings still use the checkpoint path.
+
 ## Files
 
 | File | Contents |
@@ -64,6 +77,10 @@ playlist, cooldown, artist-genre, backup, and restore-journal failures are
 reported to their caller or recovery coordinator instead of being silently
 discarded. Quarantine renames the evidence to a unique sibling and never writes
 a replacement over it during the failing load.
+
+The persisted model, public view, patch limits, normalization, validation
+and Last.fm profile rules live in `retune_app::settings`. The host supplies
+the clock and reads and writes the existing JSON representation.
 
 Startup validates and normalizes existing settings in memory without rewriting
 the file. Only a missing settings file creates and atomically saves defaults;
@@ -146,12 +163,17 @@ and library refreshes are then attempted independently, so one shell-side
 notification failure cannot suppress the others or reclassify the durable
 restore as failed.
 A failed journal begin is accepted for recovery only when an existing Applying
-or Complete record exactly matches the intended transaction; an absent or
-unrelated Complete record leaves the original failure in place.
+record exactly matches the intended transaction. Even an identical Complete
+record may belong to an earlier restore followed by intervening edits.
 
 `backup.rs` owns the portable envelope, native file dialogs, and multi-owner
-runtime coordination. `restore.rs` remains the low-level journal and recovery
-mechanism used by both startup and runtime replacement.
+runtime coordination. The portable `retune-app::transaction` module coordinates
+commit, startup and immediate recovery for restore and Spotify sync. After a
+successful begin, a missing or mismatched journal blocks further mutations.
+Cleanup runs under the transaction gates before refresh callbacks can start
+another restore. Exact recovery
+matches and replays one decoded record. The desktop adapters in `restore.rs`
+and `spotify_sync_commit.rs` own versioned JSON, component checks and file I/O.
 
 Version 2 library envelopes preserve local track decisions in an optional
 `decisions` object: removed full records, merge before/after records, and retained
@@ -162,6 +184,11 @@ backup and restore include these decisions as library data. Additive merge
 preserves existing identity groups and imports only disjoint incoming groups,
 remapping every active and historical local ID consistently. Removing a track
 does not discard album ratings needed by its archived record or merge journal.
+
+Runtime restore uses the same ordered file writes as startup recovery. Each
+included live snapshot is published once, after the Complete marker is durable.
+A failed partial restore leaves the previous live snapshots in place until
+recovery succeeds.
 
 If a runtime replacement fails after the Applying journal is durable, Retune
 immediately rolls the journal forward while the library, settings, playlist,
@@ -194,7 +221,8 @@ and settings values before changing any of those files. Each current value must
 match its recorded before or after value during recovery; a valid mixture rolls
 forward to all-after before normal startup loads. Runtime holds the membership,
 library-transaction, and settings gates until the journal is complete, then
-publishes all three live snapshots together. Caller cancellation cannot cancel
+moves the three committed snapshots directly from the journal into their
+live owners. Caller cancellation cannot cancel
 that owned commit. If immediate recovery cannot restore coherence, the shared
 mutation latch rejects later writes until restart recovery succeeds.
 
@@ -339,7 +367,13 @@ publication finish, so cancellation leaves a recoverable before-or-after state.
 its trimmed username is non-empty and `startedAt` is positive. Settings load,
 save, and export restore all validate this boundary.
 
-One native settings owner serializes every runtime mutation from the latest
+The portable `SettingsSession` in `retune-app` owns the mutation gate, immutable
+settings snapshots, patch effects, and recovery after a failed save. The desktop
+provides the file store, shared recovery latch and clock. Spotify sync and
+restore take the same exclusive transaction before installing a journaled
+value. Readers share the current snapshot while a worker saves the next one.
+
+The session serializes every runtime mutation from the latest
 in-memory value through normalization, validation, atomic replacement, and the
 memory swap. User-visible changes then emit targeted `settings-changed`
 invalidations to the main and Preferences windows in the same serialized operation; private bookkeeping changes remain eventless.
@@ -347,7 +381,8 @@ Once a settings save starts, an owned completion retains the mutation gate
 through the durable write and memory swap even if the invoking command is
 cancelled.
 Frontend commands send field patches or playback intents instead of persisted
-snapshots. The public settings view omits
+snapshots. The desktop serializes the public view directly from a shared snapshot so
+playlist layouts need no intermediate copies. The public settings view omits
 `spotifySyncCompleted`, `lastFullSync`, and `lastfmScrobblingProfile`; those
 remain native bookkeeping in the unchanged `settings.json` format. The Preferences window reads the public settings view. The importer
 reads the narrow appearance payload and subscribe to

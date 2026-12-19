@@ -365,7 +365,7 @@ pub(super) fn spotify_sync_status_snapshot(
         .cooldown_store
         .effective_cooldown(now)
         .map_err(|error| error.to_string())?;
-    let settings = state.settings.snapshot();
+    let settings = state.settings.shared();
     let next_sync = scheduled_sync_deadline(settings.next_spotify_sync, settings.last_full_sync);
     Ok(SpotifySyncStatus {
         connected: stored_connection_state(&state.token_store)?.connected,
@@ -388,7 +388,7 @@ pub(super) async fn spotify_sync_status(
     let now = unix_now();
     if state
         .settings
-        .snapshot()
+        .shared()
         .next_spotify_sync
         .is_some_and(|deadline| deadline <= now)
     {
@@ -650,7 +650,7 @@ async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, St
         log::warn!("Playlist sync failed: {error}");
     }
     let next_sync = effective_sync_deadline(
-        state.settings.snapshot().next_spotify_sync,
+        state.settings.shared().next_spotify_sync,
         state
             .cooldown_store
             .effective_cooldown(unix_now())
@@ -717,7 +717,7 @@ impl SpotifySyncApplication<'_> {
             self.artist_genres_store,
             account_id.clone(),
         )?;
-        let first_sync = !self.settings.snapshot().spotify_sync_completed;
+        let first_sync = !self.settings.shared().spotify_sync_completed;
         let outcome = sync::snapshot(&sync_provider, progress, on_batch).await?;
         let session_commit = self.session.commit_revision(session_revision).await?;
         if !provider
@@ -825,7 +825,7 @@ async fn commit_sync_state(
     #[cfg(test)] commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
 ) -> Result<SyncCommitReceipt, String> {
     tauri::async_runtime::spawn(async move {
-        let settings_guard = settings.begin_sync_commit().await?;
+        let settings_guard = settings.begin_transaction().await?;
         let before_membership = membership.snapshot();
         let before_library = library.snapshot();
         let library_changed = before_library != next_library;
@@ -835,19 +835,20 @@ async fn commit_sync_state(
         let journal = crate::spotify_sync_commit::Journal::applying(
             crate::spotify_sync_commit::Change {
                 before: before_membership,
-                after: next_membership.clone(),
+                after: next_membership,
             },
             crate::spotify_sync_commit::Change {
                 before: before_library,
-                after: next_library.clone(),
+                after: next_library,
             },
             crate::spotify_sync_commit::Change {
                 before: before_settings,
-                after: next_settings.clone(),
+                after: next_settings,
             },
         );
-        let commit_dir = app_data_dir.clone();
-        let (commit_result, journal_needs_recovery) =
+        let commit_dir = app_data_dir;
+        let policy = Arc::clone(&restore_mutations);
+        let (next_membership, next_library, next_settings) =
             tauri::async_runtime::spawn_blocking(move || {
                 #[cfg(test)]
                 let store = if let Some((boundary, hook)) = commit_hook {
@@ -857,19 +858,19 @@ async fn commit_sync_state(
                 };
                 #[cfg(not(test))]
                 let store = crate::spotify_sync_commit::Store::new(&commit_dir);
-                let result = store.commit(&journal);
-                let needs_recovery =
-                    result.is_err() && store.needs_recovery_after_error(&journal).unwrap_or(true);
-                (result, needs_recovery)
+                store.commit(journal, policy.as_ref()).map(|committed| {
+                    (
+                        committed.membership.after,
+                        committed.library.after,
+                        committed.settings.after,
+                    )
+                })
             })
             .await
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = commit_result {
-            if journal_needs_recovery {
+            .map_err(|error| {
                 restore_mutations.mark_recovery_required();
-            }
-            return Err(error);
-        }
+                error.to_string()
+            })??;
         membership.install(next_membership);
         library.install_in_transaction(&library_transaction, next_library);
         settings_guard.install(next_settings);
@@ -1308,7 +1309,7 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
     let client_id = app
         .state::<AppState>()
         .settings
-        .snapshot()
+        .shared()
         .spotify_client_id
         .trim()
         .to_owned();
@@ -1356,12 +1357,7 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         .ok_or_else(|| "Spotify did not return a refresh token".to_string())?;
     let now = unix_now();
     let state = app.state::<AppState>();
-    let current_client_id = state
-        .settings
-        .snapshot()
-        .spotify_client_id
-        .trim()
-        .to_owned();
+    let current_client_id = state.settings.shared().spotify_client_id.trim().to_owned();
     let mut commit = attempt.commit_replacement(&current_client_id).await?;
     let mut membership = state.spotify_membership.lock().await;
     let granted_scopes = token.scope.unwrap_or_else(|| auth::SCOPES.clone());
@@ -1544,7 +1540,7 @@ pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), Stri
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     emit_connection_state_async(&app).await?;
-    let shuffle = state.settings.snapshot().shuffle;
+    let shuffle = state.settings.shared().shuffle;
     emit_main_event(
         &app,
         main_events::MainEvent::PlayerState(empty_player_state(shuffle)),

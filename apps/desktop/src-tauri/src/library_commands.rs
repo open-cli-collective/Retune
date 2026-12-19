@@ -1,11 +1,7 @@
 pub(crate) use retune_app::library_view::{rating_view, RatingView};
 use retune_app::{
-    browse::BrowseSession,
-    library_view::{
-        browse_view, project_browse, BrowseReply, LibraryNavigation, NavigationHistory,
-        SelectionDto,
-    },
-    track_selection::TrackSelection,
+    library_view::SelectionDto, track_selection::TrackSelection, Application, BrowseRequest,
+    NavigationTarget,
 };
 use std::{
     collections::BTreeSet,
@@ -18,8 +14,11 @@ use std::{
 #[cfg(test)]
 use {
     retune_app::{
-        browse::{query_matches, BrowseIndexes},
-        library_view::{album_rating_view, counts, library_totals, BrowseTracks, TrackView},
+        browse::{query_matches, BrowseIndexes, BrowseSession},
+        library_view::{
+            album_rating_view, browse_view, counts, library_totals, project_browse, BrowseTracks,
+            TrackView,
+        },
     },
     retune_core::browse::{self, Selection},
 };
@@ -46,8 +45,7 @@ pub(super) fn project_library<T>(
 }
 
 pub(super) struct BrowseRevision {
-    pub(super) session: Mutex<BrowseSession>,
-    history: Mutex<NavigationHistory>,
+    pub(super) application: Application,
     metadata: u64,
     initial: Mutex<Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>>,
 }
@@ -55,34 +53,14 @@ impl BrowseRevision {
     // Reserve the initial music revision before exposing the state to commands.
     // The first browse consumes the worker, even if it needs a different view.
     pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
-        let mut revisions = BrowseSession::default();
         let snapshot = library.browse_snapshot(None);
-        let revision = revisions.version_for(&snapshot, SourceId::Music);
-        let indexes = revisions.indexes().clone();
         let metadata = snapshot.metadata;
+        let (application, music) = Application::with_initial_music(snapshot);
         let initial = Some(tauri::async_runtime::spawn_blocking(move || {
-            let view = browse_view(
-                snapshot.library(),
-                SourceId::Music,
-                SelectionDto::default(),
-                None,
-                revision,
-                None,
-                Some(&indexes),
-            );
-            serde_json::to_string(&BrowseReply {
-                selection_reset: None,
-                history_revision: None,
-                track_selection: None,
-                view,
-                stats_revision: snapshot.stats,
-                play_updates: None,
-                overlay: None,
-            })
+            serde_json::to_string(&music.project())
         }));
         Self {
-            session: Mutex::new(revisions),
-            history: Mutex::default(),
+            application,
             metadata,
             initial: Mutex::new(initial),
         }
@@ -451,6 +429,7 @@ fn format_import_failures(summary: &localfiles::ImportSummary) -> Option<String>
     ))
 }
 
+#[cfg(test)]
 fn browse_json(
     snapshot: retune_app::library::BrowseSnapshot,
     revisions: &Mutex<BrowseSession>,
@@ -497,12 +476,9 @@ pub(super) async fn set_library_display_order(
     stats: Option<u64>,
     positions: Vec<u32>,
 ) -> Option<u64> {
-    let revisions = app.state::<BrowseRevision>();
-    let mut session = revisions
-        .session
-        .lock()
-        .expect("browse revision mutex poisoned");
-    session.set_display_order(revision, stats, positions)
+    app.state::<BrowseRevision>()
+        .application
+        .set_display_order(revision, stats, positions)
 }
 
 #[tauri::command]
@@ -551,46 +527,34 @@ pub(super) async fn browse(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let revisions = app.state::<BrowseRevision>();
-        let json = if navigate {
-            let history = || {
-                revisions
-                    .history
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-            };
-            let mut navigation = match sel {
-                BrowseSelection::Explicit(value) => LibraryNavigation::new(source, value, query),
-                BrowseSelection::Saved(token) => {
-                    let Some(saved) = history().restore(source, token, query) else {
-                        return Ok(tauri::ipc::Response::new(
-                            r#"{"historyMiss":true}"#.to_owned(),
-                        ));
-                    };
-                    saved
-                }
-            };
-            navigation.display_revision = display_revision;
-            let mut reply =
-                navigation.project(&snapshot, &revisions.session, known_revision, known_stats);
-            reply.history_revision = history().remember(&navigation);
-            if let Some(selection) = tracks {
-                reply.reconcile_tracks(selection);
-            }
-            serde_json::to_string(&reply)
-        } else {
-            let BrowseSelection::Explicit(sel) = sel else {
-                unreachable!()
-            };
-            browse_json(
-                snapshot,
-                &revisions.session,
-                source,
-                sel,
-                query,
-                known_revision,
-                known_stats,
-            )
+        let application = &revisions.application;
+        let request = BrowseRequest {
+            source,
+            query,
+            known_revision,
+            known_stats,
         };
+        let reply = match (navigate, sel) {
+            (false, BrowseSelection::Explicit(filters)) => {
+                application.inspect(&snapshot, request, filters)
+            }
+            (false, BrowseSelection::Saved(_)) => return Err("Expected explicit filters".into()),
+            (true, selection) => {
+                let target = match selection {
+                    BrowseSelection::Explicit(filters) => NavigationTarget::Explicit(filters),
+                    BrowseSelection::Saved(token) => NavigationTarget::Saved(token),
+                };
+                let Ok(reply) =
+                    application.navigate(&snapshot, request, target, tracks, display_revision)
+                else {
+                    return Ok(tauri::ipc::Response::new(
+                        r#"{"historyMiss":true}"#.to_owned(),
+                    ));
+                };
+                reply
+            }
+        };
+        let json = serde_json::to_string(&reply);
         json.map(tauri::ipc::Response::new)
             .map_err(|error| error.to_string())
     })
@@ -883,15 +847,16 @@ mod tests {
         assert!(revisions
             .take_initial(&snapshot, source, &empty, None)
             .is_none());
-        let live = browse_json(
-            snapshot,
-            &revisions.session,
-            source,
+        let live = serde_json::to_string(&revisions.application.inspect(
+            &snapshot,
+            BrowseRequest {
+                source,
+                query: None,
+                known_revision: None,
+                known_stats: None,
+            },
             SelectionDto::default(),
-            None,
-            None,
-            None,
-        )
+        ))
         .unwrap();
         assert_eq!(task.await.unwrap().unwrap(), live);
 

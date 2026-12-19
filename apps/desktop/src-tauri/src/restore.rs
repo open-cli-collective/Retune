@@ -20,19 +20,8 @@ const MAX_RESTORE_JOURNAL_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(test)]
 const FAIL_COMPLETE_ONCE_FILE: &str = ".fail-restore-complete-once";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Change<T> {
-    pub(crate) before: T,
-    pub(crate) after: T,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Phase {
-    Applying,
-    Complete,
-}
+pub(crate) use retune_app::transaction::Change;
+use retune_app::transaction::{self, JournalStore, Phase};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,56 +87,38 @@ impl RestoreStore {
         }
     }
 
-    pub(crate) fn begin(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        self.save(journal)
-    }
-
-    pub(crate) fn complete(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        #[cfg(test)]
-        if fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok() {
-            return Err(RestoreError::Persistence(
-                "injected restore completion failure".into(),
-            ));
-        }
-        let mut complete = journal.clone();
-        complete.phase = Phase::Complete;
-        self.save(&complete)
-    }
-
     #[cfg(test)]
     pub(crate) fn fail_next_complete(&self) {
         fs::write(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE), b"fail").unwrap();
     }
 
-    pub(crate) fn cleanup(&self) -> Result<(), RestoreError> {
-        durable_remove(&self.path).map_err(|error| {
-            RestoreError::Persistence(format!(
-                "Could not remove completed restore journal: {error}"
-            ))
-        })
+    pub(crate) fn recover(&self) -> Result<(), RestoreError> {
+        transaction::recover(self)
     }
+}
 
-    pub(crate) fn recover_exact(&self, expected: &RestoreJournal) -> Result<bool, RestoreError> {
-        let Some(actual) = self.load()? else {
-            return Ok(false);
-        };
-        if actual == *expected {
-            self.recover()?;
-            return Ok(true);
-        }
-        let mut complete = expected.clone();
-        complete.phase = Phase::Complete;
-        if actual == complete {
-            self.recover()?;
-            return Ok(true);
-        }
-        if actual.phase == Phase::Complete {
-            return Ok(false);
-        }
-        Err(RestoreError::Conflict("restore journal"))
+impl JournalStore for RestoreStore {
+    type Record = RestoreJournal;
+    type Error = RestoreError;
+    const NAME: &'static str = "Restore";
+    fn phase(record: &mut RestoreJournal) -> &mut Phase {
+        &mut record.phase
     }
-
+    fn conflict() -> RestoreError {
+        RestoreError::Conflict("restore journal")
+    }
+    fn cleanup(&self) -> Result<(), RestoreError> {
+        durable_remove(&self.path).map_err(|error| RestoreError::Persistence(error.to_string()))
+    }
     fn save(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
+        #[cfg(test)]
+        if journal.phase == Phase::Complete
+            && fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok()
+        {
+            return Err(RestoreError::Persistence(
+                "injected restore completion failure".into(),
+            ));
+        }
         let bytes = encode_journal(journal, MAX_RESTORE_JOURNAL_BYTES)?;
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|error| {
             RestoreError::Persistence(format!("Could not save restore journal: {error}"))
@@ -171,18 +142,7 @@ impl RestoreStore {
         Ok(Some(journal))
     }
 
-    pub(crate) fn recover(&self) -> Result<(), RestoreError> {
-        let Some(journal) = self.load()? else {
-            return Ok(());
-        };
-        if journal.phase == Phase::Complete {
-            self.save(&journal)?;
-            if let Err(error) = self.cleanup() {
-                log::warn!("{error}");
-            }
-            return Ok(());
-        }
-
+    fn validate(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
         let library_store = FsOverlayStore::new(&self.app_data_dir);
         let library = library_store
             .load()
@@ -213,26 +173,26 @@ impl RestoreStore {
             require_known(&mappings, change, "Last.fm mappings")?;
         }
 
-        library_store
+        Ok(())
+    }
+
+    fn replay(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
+        FsOverlayStore::new(&self.app_data_dir)
             .save(&journal.library.after)
             .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         if let Some(change) = &journal.settings {
-            settings_store
+            FsSettingsStore::new(&self.app_data_dir)
                 .save(&change.after)
                 .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         }
         if let Some(change) = &journal.playlists {
-            playlist_store
+            FsPlaylistStore::new(&self.app_data_dir)
                 .save(&change.after)
                 .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         }
         if let Some(change) = &journal.lastfm_mappings {
             save_mappings_for_recovery(&self.app_data_dir, &change.after)
                 .map_err(RestoreError::Persistence)?;
-        }
-        self.complete(&journal)?;
-        if let Err(error) = self.cleanup() {
-            log::warn!("{error}");
         }
         Ok(())
     }
@@ -254,7 +214,7 @@ fn require_known<T: PartialEq>(
     change: &Change<T>,
     component: &'static str,
 ) -> Result<(), RestoreError> {
-    if current == &change.before || current == &change.after {
+    if change.contains(current) {
         Ok(())
     } else {
         Err(RestoreError::Conflict(component))
@@ -263,6 +223,44 @@ fn require_known<T: PartialEq>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "release-mode disk benchmark"]
+    fn audit_journal() {
+        let dir = tempdir().unwrap();
+        let mut before = Library::new();
+        before.add_all((0..10_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i:022}"),
+            name: format!("Song {i}"),
+            ..NewTrack::default()
+        }));
+        let mut after = before.clone();
+        after.add(NewTrack {
+            uri: "spotify:track:extra".into(),
+            ..NewTrack::default()
+        });
+        let library = Change { before, after };
+        let journal = RestoreJournal::applying(library, None, None, None);
+        let store = RestoreStore::new(dir.path());
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            FsOverlayStore::new(dir.path())
+                .save(&journal.library.before)
+                .unwrap();
+            store.save(&journal).unwrap();
+            let start = std::time::Instant::now();
+            assert!(transaction::recover_exact(&store, &journal, true).unwrap());
+            times.push(start.elapsed());
+            assert!(!store.path.exists());
+        }
+        times.sort();
+        eprintln!(
+            "{} bytes, median {:?}, samples {:?}",
+            serde_json::to_vec(&journal).unwrap().len(),
+            times[4],
+            times
+        );
+    }
+
     use retune_core::model::NewTrack;
     use tempfile::tempdir;
 
@@ -367,7 +365,7 @@ mod tests {
             )
             .unwrap();
             let store = RestoreStore::new(dir.path());
-            store.begin(&journal).unwrap();
+            store.save(&journal).unwrap();
             #[cfg(unix)]
             assert_eq!(
                 std::os::unix::fs::PermissionsExt::mode(
@@ -419,7 +417,7 @@ mod tests {
         FsOverlayStore::new(dir.path()).save(&third).unwrap();
         let store = RestoreStore::new(dir.path());
         store
-            .begin(&RestoreJournal::applying(library, None, None, None))
+            .save(&RestoreJournal::applying(library, None, None, None))
             .unwrap();
 
         assert!(matches!(
@@ -444,12 +442,37 @@ mod tests {
     }
 
     #[test]
+    fn failed_begin_cannot_publish_an_identical_but_stale_complete_record() {
+        let dir = tempdir().unwrap();
+        let store = RestoreStore::new(dir.path());
+        let library = libraries();
+        let expected = RestoreJournal::applying(library.clone(), None, None, None);
+        let mut old = expected.clone();
+        old.phase = Phase::Complete;
+        store.save(&old).unwrap();
+        // A subsequent edit has returned the library to its original state.
+        let overlay = FsOverlayStore::new(dir.path());
+        overlay.save(&library.before).unwrap();
+        crate::persistence::fail_next_atomic_write(
+            &store.path,
+            crate::persistence::FailureStage::Rename,
+        );
+        let policy = crate::restore_latch::RestoreMutationState::default();
+        let result = transaction::commit(&store, &policy, expected, |_| panic!("begin failed"));
+        assert!(result.is_err());
+        assert_eq!(overlay.load().unwrap(), Some(library.before));
+        assert_eq!(store.load().unwrap(), Some(old));
+    }
+
+    #[test]
     fn complete_marker_never_replays_old_after_state() {
         let dir = tempdir().unwrap();
         let library = libraries();
         let store = RestoreStore::new(dir.path());
         let journal = RestoreJournal::applying(library.clone(), None, None, None);
-        store.complete(&journal).unwrap();
+        let mut complete = journal.clone();
+        complete.phase = Phase::Complete;
+        store.save(&complete).unwrap();
         FsOverlayStore::new(dir.path())
             .save(&library.before)
             .unwrap();
@@ -469,16 +492,18 @@ mod tests {
         let journal = RestoreJournal::applying(libraries(), None, None, None);
         let store = RestoreStore::new(dir.path());
         let path = dir.path().join(RESTORE_JOURNAL_FILE);
-        store.complete(&journal).unwrap();
+        let mut complete = journal.clone();
+        complete.phase = Phase::Complete;
+        store.save(&complete).unwrap();
 
         crate::persistence::fail_next_atomic_write(
             &path,
             crate::persistence::FailureStage::ParentSync,
         );
-        assert!(store.recover_exact(&journal).is_err());
+        assert!(transaction::recover_exact(&store, &journal, true).is_err());
         assert!(path.exists());
 
-        assert!(store.recover_exact(&journal).unwrap());
+        assert!(transaction::recover_exact(&store, &journal, true).unwrap());
         assert!(!path.exists());
     }
 
@@ -496,7 +521,7 @@ mod tests {
         FsSettingsStore::new(dir.path()).save(&settings).unwrap();
         let store = RestoreStore::new(dir.path());
         store
-            .begin(&RestoreJournal::applying(library, None, None, None))
+            .save(&RestoreJournal::applying(library, None, None, None))
             .unwrap();
 
         store.recover().unwrap();

@@ -43,8 +43,6 @@ use std::{
 use artwork_cache::{LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use library_state::LibraryState;
-#[cfg(test)]
-use library_state::{record_play_with as record_play, LibraryTransactionState};
 
 #[cfg(test)]
 use playback::RepeatMode;
@@ -2045,10 +2043,11 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct RecordingOverlayStore(Mutex<Vec<Library>>);
+    #[derive(Clone, Default)]
+    struct RecordingOverlayStore(Arc<Mutex<Vec<Library>>>);
 
     impl OverlayStore for RecordingOverlayStore {
+        type Error = store::StoreError;
         fn load(&self) -> store::StoreResult<Option<Library>> {
             Ok(None)
         }
@@ -2135,40 +2134,21 @@ mod tests {
             "Album",
         ));
         library.merge_history_absolute("spotify:track:track", Some(3), None, None);
-        let library = Mutex::new(retune_app::library::LibrarySession::new(library));
         let store = RecordingOverlayStore::default();
-        let write_gate = Mutex::new(());
-        let transaction = LibraryTransactionState::default();
-        let restore_mutations = restore_latch::RestoreMutationState::default();
-
-        assert!(record_play(
-            &store,
-            &library,
-            &write_gate,
-            &transaction,
-            &restore_mutations,
-            "spotify:track:track",
-            123,
-        )
-        .unwrap());
-        assert!(!record_play(
-            &store,
-            &library,
-            &write_gate,
-            &transaction,
-            &restore_mutations,
-            "spotify:track:missing",
-            456,
-        )
-        .unwrap());
-
-        let current = library.lock().unwrap();
-        let track = current.snapshot().get(id).unwrap();
+        let library =
+            retune_app::persistence::LibraryState::<_, restore_latch::RestoreMutationState>::new(
+                library,
+                store.clone(),
+            );
+        assert!(library.record_play("spotify:track:track", 123).unwrap());
+        assert!(!library.record_play("spotify:track:missing", 456).unwrap());
+        let current = library.read_snapshot();
+        let track = current.get(id).unwrap();
         assert_eq!(track.play_count, 4);
         assert_eq!(track.last_played_at, Some(123));
         let saves = store.0.lock().unwrap();
         assert_eq!(saves.len(), 1);
-        assert_eq!(saves[0], **current.snapshot());
+        assert_eq!(saves[0], *current);
     }
 
     #[test]
@@ -3503,6 +3483,7 @@ mod tests {
             lastfm::Service::new_for_test(directory.path(), true, false),
             lastfm_import::Service::new(directory.path()),
         );
+        let before_generation = state.playlists.versioned_snapshot().unwrap().generation();
         let library_events = Arc::new(AtomicUsize::new(0));
         let playlist_events = Arc::new(AtomicUsize::new(0));
         let settings_events = Arc::new(AtomicUsize::new(0));
@@ -3545,11 +3526,12 @@ mod tests {
             Some(restored_playlists.clone()),
             Some(restored_mappings.clone()),
             |refresh| {
-                let journal: serde_json::Value = serde_json::from_slice(
-                    &fs::read(directory.path().join("restore-journal.json")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(journal["phase"], "complete");
+                assert_eq!(
+                    state.playlists.versioned_snapshot().unwrap().generation() - before_generation,
+                    1
+                );
+                // Cleanup must finish under the gates before a callback can begin another restore.
+                assert!(!directory.path().join("restore-journal.json").exists());
                 assert_eq!(library_events.load(Ordering::SeqCst), 0);
                 assert_eq!(playlist_events.load(Ordering::SeqCst), 0);
                 assert_eq!(settings_events.load(Ordering::SeqCst), 0);
@@ -3697,13 +3679,13 @@ mod tests {
         ))
         .unwrap();
         drop(tauri::async_runtime::block_on(state.playlists.begin_mutation()).unwrap());
-        tauri::async_runtime::block_on(service.begin_mappings_restore())
-            .unwrap()
-            .replace(lastfm_import::PersistedLastFmMappings {
-                version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-                ..lastfm_import::PersistedLastFmMappings::default()
-            })
-            .unwrap();
+        let mut guard = tauri::async_runtime::block_on(service.begin_mappings_restore()).unwrap();
+        let mappings = lastfm_import::PersistedLastFmMappings {
+            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
+            ..lastfm_import::PersistedLastFmMappings::default()
+        };
+        lastfm_import::save_mappings_for_recovery(directory.path(), &mappings).unwrap();
+        guard.install_recovered(mappings);
     }
 
     #[test]
@@ -3779,6 +3761,9 @@ mod tests {
             |_| panic!("failed recovery must not refresh"),
         )
         .unwrap_err();
+        // The first component reached disk, but the incomplete restore must
+        // never be published to concurrent readers.
+        assert_eq!(state.library.snapshot(), Library::new());
         assert!(error.contains("Restore failed"));
         assert!(error.contains("immediate recovery failed"));
         assert!(error.contains("Restart Retune"));

@@ -15,19 +15,8 @@ const VERSION: u8 = 1;
 const FILE: &str = "spotify-sync-journal.json";
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Change<T> {
-    pub(crate) before: T,
-    pub(crate) after: T,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Phase {
-    Applying,
-    Complete,
-}
+pub(crate) use retune_app::transaction::Change;
+use retune_app::transaction::{self, JournalStore, Phase};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,88 +83,16 @@ impl Store {
         store
     }
 
-    pub(crate) fn commit(&self, journal: &Journal) -> Result<(), String> {
-        if let Err(begin_error) = self.save(journal) {
-            match self.recover_exact_applying(journal) {
-                Ok(true) => return Ok(()),
-                Ok(false) => return Err(begin_error),
-                Err(recovery_error) => {
-                    return Err(format!(
-                        "Spotify sync journal could not be started ({begin_error}) and immediate recovery failed ({recovery_error}). Restart Retune to recover before making more changes."
-                    ));
-                }
-            }
-        }
-        let primary = self
-            .roll_forward(journal)
-            .and_then(|()| self.mark_complete(journal));
-        if let Err(primary_error) = primary {
-            self.recover().map_err(|recovery_error| {
-                format!(
-                    "Spotify sync commit failed ({primary_error}) and immediate recovery failed ({recovery_error}). Restart Retune before making more changes."
-                )
-            })?;
-            log::warn!(
-                "Spotify sync write failed but was rolled forward immediately: {primary_error}"
-            );
-            return Ok(());
-        }
-        if let Err(error) = self.cleanup() {
-            log::warn!("Could not remove completed Spotify sync journal: {error}");
-        }
-        Ok(())
+    pub(crate) fn commit(
+        &self,
+        journal: Journal,
+        policy: &crate::restore_latch::RestoreMutationState,
+    ) -> Result<Journal, String> {
+        transaction::commit(self, policy, journal, |record| self.roll_forward(record))
     }
 
     pub(crate) fn recover(&self) -> Result<(), String> {
-        let Some(journal) = self.load()? else {
-            return Ok(());
-        };
-        if journal.phase == Phase::Complete {
-            self.save(&journal)?;
-            if let Err(error) = self.cleanup() {
-                log::warn!("Could not remove completed Spotify sync journal: {error}");
-            }
-            return Ok(());
-        }
-        self.validate_current(&journal)?;
-        self.roll_forward_unchecked(&journal)?;
-        self.mark_complete(&journal)?;
-        if let Err(error) = self.cleanup() {
-            log::warn!("Could not remove completed Spotify sync journal: {error}");
-        }
-        Ok(())
-    }
-
-    pub(crate) fn needs_recovery_after_error(&self, expected: &Journal) -> Result<bool, String> {
-        let Some(actual) = self.load()? else {
-            return Ok(false);
-        };
-        if actual == *expected {
-            return Ok(true);
-        }
-        let mut expected_complete = expected.clone();
-        expected_complete.phase = Phase::Complete;
-        if actual == expected_complete {
-            return Ok(true);
-        }
-        if actual.phase == Phase::Complete {
-            return Ok(false);
-        }
-        Err("Spotify sync journal contains a different Applying transaction.".into())
-    }
-
-    fn recover_exact_applying(&self, expected: &Journal) -> Result<bool, String> {
-        let Some(actual) = self.load()? else {
-            return Ok(false);
-        };
-        if actual == *expected {
-            self.recover()?;
-            return Ok(true);
-        }
-        if actual.phase == Phase::Complete {
-            return Ok(false);
-        }
-        Err("Spotify sync journal conflicts with the intended transaction.".into())
+        transaction::recover(self)
     }
 
     fn roll_forward(&self, journal: &Journal) -> Result<(), String> {
@@ -197,19 +114,6 @@ impl Store {
         Ok(())
     }
 
-    fn roll_forward_unchecked(&self, journal: &Journal) -> Result<(), String> {
-        FsSpotifyLibraryStore::new(&self.app_data_dir)
-            .save(&journal.membership.after)
-            .map_err(|e| e.to_string())?;
-        FsOverlayStore::new(&self.app_data_dir)
-            .save(&journal.library.after)
-            .map_err(|e| e.to_string())?;
-        FsSettingsStore::new(&self.app_data_dir)
-            .save(&journal.settings.after)
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
     fn write_component(
         &self,
         _index: usize,
@@ -227,8 +131,32 @@ impl Store {
         }
         write()
     }
+}
 
-    fn validate_current(&self, journal: &Journal) -> Result<(), String> {
+impl JournalStore for Store {
+    type Record = Journal;
+    type Error = String;
+    const NAME: &'static str = "Spotify sync";
+    fn phase(record: &mut Journal) -> &mut Phase {
+        &mut record.phase
+    }
+    fn conflict() -> String {
+        "Spotify sync journal conflicts with the intended transaction.".into()
+    }
+    fn replay(&self, journal: &Journal) -> Result<(), String> {
+        FsSpotifyLibraryStore::new(&self.app_data_dir)
+            .save(&journal.membership.after)
+            .map_err(|e| e.to_string())?;
+        FsOverlayStore::new(&self.app_data_dir)
+            .save(&journal.library.after)
+            .map_err(|e| e.to_string())?;
+        FsSettingsStore::new(&self.app_data_dir)
+            .save(&journal.settings.after)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn validate(&self, journal: &Journal) -> Result<(), String> {
         let membership = FsSpotifyLibraryStore::new(&self.app_data_dir)
             .load()
             .map_err(|e| e.to_string())?;
@@ -255,12 +183,6 @@ impl Store {
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
     }
 
-    fn mark_complete(&self, journal: &Journal) -> Result<(), String> {
-        let mut complete = journal.clone();
-        complete.phase = Phase::Complete;
-        self.save(&complete)
-    }
-
     fn load(&self) -> Result<Option<Journal>, String> {
         let bytes = match read_limited(&self.path, MAX_BYTES) {
             Ok(bytes) => bytes,
@@ -284,7 +206,7 @@ impl Store {
 }
 
 fn require_known<T: PartialEq>(current: &T, change: &Change<T>, name: &str) -> Result<(), String> {
-    if current == &change.before || current == &change.after {
+    if change.contains(current) {
         Ok(())
     } else {
         Err(format!(
@@ -295,6 +217,46 @@ fn require_known<T: PartialEq>(current: &T, change: &Change<T>, name: &str) -> R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "release-mode disk benchmark"]
+    fn audit_journal() {
+        let dir = tempdir().unwrap();
+        let mut before = Library::new();
+        before.add_all((0..10_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i:022}"),
+            name: format!("Song {i}"),
+            ..NewTrack::default()
+        }));
+        let mut after = before.clone();
+        after.add(NewTrack {
+            uri: "spotify:track:extra".into(),
+            ..NewTrack::default()
+        });
+        let library = Change { before, after };
+        let mut journal = fixture();
+        journal.library = library;
+        journal.membership.after.saved_tracks = (0..10_000)
+            .map(|i| (format!("spotify:track:{i:022}"), Some(i)))
+            .collect();
+        let store = Store::new(dir.path());
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            seed(dir.path(), &journal);
+            store.save(&journal).unwrap();
+            let start = std::time::Instant::now();
+            assert!(transaction::recover_exact(&store, &journal, false).unwrap());
+            times.push(start.elapsed());
+            assert!(!store.path.exists());
+        }
+        times.sort();
+        eprintln!(
+            "{} bytes, median {:?}, samples {:?}",
+            serde_json::to_vec(&journal).unwrap().len(),
+            times[4],
+            times
+        );
+    }
+
     use super::*;
     use retune_core::model::NewTrack;
     use tempfile::tempdir;
@@ -365,7 +327,7 @@ mod tests {
             let journal = fixture();
             seed(dir.path(), &journal);
             Store::failing_after(dir.path(), boundary)
-                .commit(&journal)
+                .commit(journal.clone(), &Default::default())
                 .unwrap();
             assert_after(dir.path(), &journal);
             assert!(!dir.path().join(FILE).exists());
@@ -407,18 +369,50 @@ mod tests {
         let store = Store::new(dir.path());
         store.save(&journal).unwrap();
         store.roll_forward(&journal).unwrap();
-        store.mark_complete(&journal).unwrap();
+        let mut complete = journal.clone();
+        complete.phase = Phase::Complete;
+        store.save(&complete).unwrap();
 
         crate::persistence::fail_next_atomic_write(
             &dir.path().join(FILE),
             crate::persistence::FailureStage::ParentSync,
         );
         assert!(store.recover().is_err());
-        assert!(store.needs_recovery_after_error(&journal).unwrap());
+        assert_eq!(store.load().unwrap(), Some(complete));
 
         store.recover().unwrap();
-        assert!(!store.needs_recovery_after_error(&journal).unwrap());
         assert!(!dir.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn missing_or_replaced_journal_after_begin_blocks_further_writes() {
+        for replacement in [None, Some(Phase::Applying), Some(Phase::Complete)] {
+            let dir = tempdir().unwrap();
+            let store = Store::new(dir.path());
+            let policy = crate::restore_latch::RestoreMutationState::default();
+            let journal = fixture();
+            seed(dir.path(), &journal);
+            let other = replacement.map(|phase| {
+                let mut other = fixture();
+                other.phase = phase;
+                other.membership.after.account_id = "other".into();
+                other
+            });
+            let result = transaction::commit(&store, &policy, journal, |_| {
+                match &other {
+                    Some(record) => store.save(record)?,
+                    None => store.cleanup()?,
+                }
+                Err("component failure".into())
+            });
+            assert!(result.is_err());
+            assert!(policy.ensure_allowed().is_err());
+            assert_eq!(store.load().unwrap(), other);
+            assert_eq!(
+                FsSpotifyLibraryStore::new(dir.path()).load().unwrap(),
+                SpotifyLibraryState::default()
+            );
+        }
     }
 
     #[test]
@@ -435,7 +429,9 @@ mod tests {
             &dir.path().join(FILE),
             crate::persistence::FailureStage::Rename,
         );
-        let error = store.commit(&expected).unwrap_err();
+        let policy = crate::restore_latch::RestoreMutationState::default();
+        let error = store.commit(expected, &policy).unwrap_err();
+        policy.ensure_allowed().unwrap();
         assert!(error.contains("injected atomic-write failure"));
         assert_eq!(store.load().unwrap(), Some(unrelated));
     }

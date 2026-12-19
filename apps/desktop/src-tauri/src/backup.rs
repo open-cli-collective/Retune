@@ -490,7 +490,7 @@ pub(super) fn commit_restore(
     after_complete: impl FnOnce(RestoreRefresh),
 ) -> Result<(), String> {
     let library_restore = library.begin_restore()?;
-    let mut settings_restore = tauri::async_runtime::block_on(settings.begin_restore())?;
+    let settings_restore = tauri::async_runtime::block_on(settings.begin_transaction())?;
     let playlist_restore = tauri::async_runtime::block_on(playlists.begin_restore())?;
     let mut mappings_restore =
         tauri::async_runtime::block_on(lastfm_import.begin_mappings_restore())?;
@@ -504,127 +504,53 @@ pub(super) fn commit_restore(
             Ok::<_, String>(next)
         })
         .transpose()?;
-    let before_playlists = imported_playlists
-        .as_ref()
-        .map(|_| playlist_restore.snapshot());
     let after_mappings = imported_lastfm_mappings
         .map(lastfm_import::normalize_restored_mappings)
         .transpose()?;
-    let before_mappings = if after_mappings.is_some() {
-        Some(mappings_restore.snapshot())
-    } else {
-        None
-    };
-
     let journal = restore::RestoreJournal::applying(
         restore::Change {
-            before: before_library.clone(),
-            after: imported.clone(),
+            before: before_library,
+            after: imported,
         },
-        after_settings.clone().map(|after| restore::Change {
-            before: before_settings.clone(),
+        after_settings.map(|after| restore::Change {
+            before: before_settings,
             after,
         }),
-        imported_playlists.clone().map(|after| restore::Change {
-            before: before_playlists.expect("playlist snapshot exists"),
+        imported_playlists.map(|after| restore::Change {
+            before: playlist_restore.snapshot(),
             after,
         }),
-        after_mappings.clone().map(|after| restore::Change {
-            before: before_mappings.expect("mapping snapshot exists"),
+        after_mappings.map(|after| restore::Change {
+            before: mappings_restore.snapshot(),
             after,
         }),
     );
+    let store = restore::RestoreStore::new(app_data_dir);
+    let journal = retune_app::transaction::commit(&store, restore_mutations, journal, |record| {
+        use retune_app::transaction::JournalStore;
+        store.replay(record).map_err(|error| error.to_string())
+    })?;
+
+    // Publish once, from the same durable snapshots on both success paths.
+    library_restore.install_recovered(journal.library.after);
     let refresh = RestoreRefresh {
-        settings: after_settings
-            .clone()
-            .map(|after| (before_settings.clone(), after)),
-        playlists: imported_playlists.is_some(),
+        settings: journal.settings.map(|change| {
+            settings_restore.install(change.after.clone());
+            (change.before, change.after)
+        }),
+        playlists: journal.playlists.is_some(),
     };
-    let restore_store = restore::RestoreStore::new(app_data_dir);
-    let primary = match restore_store.begin(&journal) {
-        Ok(()) => (|| {
-            library_restore.replace(imported)?;
-            if let Some(settings) = after_settings.as_ref() {
-                settings_restore.replace(settings.clone())?;
-            }
-            if let Some(playlists) = imported_playlists.as_ref() {
-                playlist_restore.replace(playlists.clone())?;
-            }
-            if let Some(mappings) = after_mappings.as_ref() {
-                mappings_restore.replace(mappings.clone())?;
-            }
-            restore_store
-                .complete(&journal)
-                .map_err(|error| error.to_string())
-        })(),
-        Err(begin_error) => match restore_store.recover_exact(&journal) {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(begin_error.to_string());
-            }
-            Err(recovery_error) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore journal could not be started ({begin_error}) and immediate recovery failed ({recovery_error}). Restart Retune to recover before making more changes."
-                ));
-            }
-        },
-    };
-    if let Err(primary_error) = primary {
-        match restore_store.recover_exact(&journal) {
-            Ok(true) => {
-                log::warn!(
-                    "Restore write failed but was rolled forward immediately: {primary_error}"
-                );
-            }
-            Ok(false) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore failed ({primary_error}) and its journal could not be matched for immediate recovery. Restart Retune to recover before making more changes."
-                ));
-            }
-            Err(recovery_error) => {
-                restore_mutations.mark_recovery_required();
-                drop(mappings_restore);
-                drop(playlist_restore);
-                drop(settings_restore);
-                drop(library_restore);
-                return Err(format!(
-                    "Restore failed ({primary_error}) and immediate recovery failed ({recovery_error}). Restart Retune to recover before making more changes."
-                ));
-            }
-        }
+    if let Some(change) = journal.playlists {
+        playlist_restore.install_recovered(change.after);
     }
-    library_restore.install_recovered(journal.library.after.clone());
-    if let Some(change) = &journal.settings {
-        settings_restore.install_recovered(change.after.clone());
-    }
-    if let Some(change) = &journal.playlists {
-        playlist_restore.install_recovered(change.after.clone());
-    }
-    if let Some(change) = &journal.lastfm_mappings {
-        mappings_restore.install_recovered(change.after.clone());
+    if let Some(change) = journal.lastfm_mappings {
+        mappings_restore.install_recovered(change.after);
     }
     drop(mappings_restore);
     drop(playlist_restore);
     drop(settings_restore);
     drop(library_restore);
     after_complete(refresh);
-    if let Err(error) = restore_store.cleanup() {
-        log::warn!("{error}");
-    }
     Ok(())
 }
 

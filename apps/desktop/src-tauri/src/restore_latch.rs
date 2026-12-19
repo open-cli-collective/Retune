@@ -60,3 +60,15 @@ impl AfterWaitHook {
         self.release.wait();
     }
 }
+
+impl retune_app::persistence::WritePolicy for RestoreMutationState {
+    fn ensure_allowed(&self) -> Result<(), String> {
+        #[cfg(test)]
+        self.after_wait();
+        self.ensure_allowed()
+    }
+
+    fn mark_recovery_required(&self) {
+        self.mark_recovery_required();
+    }
+}

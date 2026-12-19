@@ -469,6 +469,7 @@ mod tests {
     struct RecordingStore(Mutex<Vec<Library>>);
 
     impl OverlayStore for RecordingStore {
+        type Error = crate::store::StoreError;
         fn load(&self) -> StoreResult<Option<Library>> {
             Ok(None)
         }
@@ -483,6 +484,7 @@ mod tests {
     struct FailingStore(Mutex<usize>);
 
     impl OverlayStore for FailingStore {
+        type Error = crate::store::StoreError;
         fn load(&self) -> StoreResult<Option<Library>> {
             Ok(None)
         }

@@ -95,12 +95,38 @@ struct CatalogIndexes {
 }
 type UriPositions = Arc<CatalogIndexes>;
 
+/// A wakeup carries only versions, never a reference to the catalog.
+/// Metadata changes reset the stats cursor. Neither value is a display handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryRevision {
+    pub metadata: u64,
+    pub stats: u64,
+}
+
+/// Each subscriber observes the latest publication independently. Keep the
+/// watch guard private so a host cannot hold it across a library write.
+pub struct LibraryChanges(tokio::sync::watch::Receiver<LibraryRevision>);
+
+impl LibraryChanges {
+    /// Read the latest versions and mark them seen before pulling a snapshot.
+    pub fn current(&mut self) -> LibraryRevision {
+        *self.0.borrow_and_update()
+    }
+
+    /// Multiple writes may coalesce. None means the session was dropped.
+    pub async fn changed(&mut self) -> Option<LibraryRevision> {
+        self.0.changed().await.ok()?;
+        Some(self.current())
+    }
+}
+
 pub struct LibrarySession {
     positions: UriPositions,
     snapshot: Arc<Library>,
     metadata: u64,
     stats: u64,
     changes: VecDeque<RowChange>,
+    revisions: OnceLock<tokio::sync::watch::Sender<LibraryRevision>>,
 }
 
 pub struct BrowseSnapshot {
@@ -128,6 +154,20 @@ impl BrowseSnapshot {
         &self.positions.playlist
     }
 
+    // A single play should not pay to build a catalog index. Reuse the
+    // playlist lookup when available, and leave cold libraries unindexed.
+    pub(crate) fn play_position(&self, uri: &str) -> Option<usize> {
+        let canonical = self.library.canonical_uri(uri);
+        match self.positions.uris.get() {
+            Some(index) => index.find(&self.library, canonical),
+            None => self
+                .library
+                .tracks()
+                .iter()
+                .position(|track| track.uri == canonical),
+        }
+    }
+
     pub fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
         self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
     }
@@ -148,6 +188,33 @@ impl LibrarySession {
             metadata: 0,
             stats: 0,
             changes: VecDeque::new(),
+            revisions: OnceLock::new(),
+        }
+    }
+
+    fn revision(&self) -> LibraryRevision {
+        LibraryRevision {
+            metadata: self.metadata,
+            stats: self.stats,
+        }
+    }
+
+    /// Subscribe before taking the first snapshot to avoid a missed update.
+    /// The existing bounded row history supplies deltas to slow subscribers.
+    pub fn subscribe(&self) -> LibraryChanges {
+        let sender = self
+            .revisions
+            .get_or_init(|| tokio::sync::watch::channel(self.revision()).0);
+        LibraryChanges(sender.subscribe())
+    }
+
+    fn notify(&mut self) {
+        if let Some(sender) = self.revisions.get() {
+            // The last observer left. A future subscription starts from
+            // the then-current revision, so retire this channel.
+            if sender.send(self.revision()).is_err() {
+                self.revisions.take();
+            }
         }
     }
 
@@ -162,6 +229,7 @@ impl LibrarySession {
         self.metadata += 1;
         self.stats = 0;
         self.changes.clear();
+        self.notify();
     }
 
     /// Apply a persisted edit prepared against this snapshot under the host write gate.
@@ -190,6 +258,7 @@ impl LibrarySession {
                 .expect("nonempty update window")
                 .len();
         }
+        self.notify();
     }
 
     pub fn browse_snapshot(&self, known_stats: Option<u64>) -> BrowseSnapshot {
@@ -228,6 +297,33 @@ mod tests {
         let uri = &snapshot.library().tracks()[0].uri;
         assert_eq!(snapshot.position_at_uri(uri), Some(0));
         assert_eq!(session.browse_snapshot(None).position_at_uri(uri), Some(0));
+    }
+
+    #[test]
+    fn plays_follow_aliases_without_allocating_a_cold_index() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = fixture();
+        let ids = [library.tracks()[0].id, library.tracks()[1].id];
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Highest,
+                    merged_at: 123,
+                },
+            )
+            .unwrap();
+        let snapshot = LibrarySession::new(library).browse_snapshot(None);
+        let target = snapshot.library().track_position(ids[0]);
+        assert!(target.is_some());
+        assert_eq!(snapshot.play_position("spotify:track:1"), target);
+        assert!(snapshot.positions.uris.get().is_none());
+        assert_eq!(snapshot.position_at_uri("spotify:track:0"), target);
+        assert_eq!(snapshot.play_position("spotify:track:1"), target);
+        assert_eq!(snapshot.play_position("missing"), None);
     }
 
     #[test]
