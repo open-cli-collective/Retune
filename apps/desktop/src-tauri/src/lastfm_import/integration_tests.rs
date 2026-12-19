@@ -12642,3 +12642,35 @@ async fn accept_all_skips_completed_work_and_freezes_the_actual_target_index() {
         vec!["source-two"]
     );
 }
+
+#[tokio::test]
+#[ignore = "release benchmark with copied session JSON and offline matching"]
+async fn audit_accept_all_preview() {
+    use std::hash::{Hash, Hasher};
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.install_session_for_test(session).await;
+    for _ in 0..3 {
+        let mut requests = Vec::new();
+        let start = std::time::Instant::now();
+        let summary = prepare_accept_all_batches(&service, |page, artist, album| {
+            requests.push((page, artist, album));
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        requests.hash(&mut hash);
+        eprintln!(
+            "BULK_VIEW {elapsed:?} requests={} hash={} albums={} tracks={}",
+            requests.len(),
+            hash.finish(),
+            summary.album_entities,
+            summary.track_entities
+        );
+    }
+}

@@ -8,6 +8,8 @@ mod clustering;
 mod jobs;
 pub use jobs::*;
 mod plans;
+mod preview;
+pub use preview::*;
 mod queue;
 pub use actions::*;
 pub use plans::*;

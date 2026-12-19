@@ -20,6 +20,10 @@ all frozen and committed rows, including split batches. A shared desktop
 transition lock spans validation through publication for Combine, Accept,
 Retry and each Accept All step. It precedes the persistence writer lock.
 
+The portable preview builds match requests and unique entity totals using
+a single source lookup per pass. The desktop releases its session lock
+before each provider request.
+
 The portable bulk planner skips contiguous completed or archived batches
 without intermediate writes. It rechecks the account and target after
 automatic matching before advancing the cursor.

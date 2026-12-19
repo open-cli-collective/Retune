@@ -747,6 +747,19 @@ impl Service {
         }
     }
 
+    // Return a residency lease without keeping the session locked across provider calls.
+    pub(super) async fn read_review<R>(
+        &self,
+        read: impl FnOnce(&LastFmImportSessionV2) -> R,
+    ) -> Result<(R, SessionLease), String> {
+        let slot = self.lock_resident_session().await?;
+        let SessionResidency::Resident(Some(session)) = &*slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        let lease = self.session_lease();
+        Ok((read(session), lease))
+    }
+
     // Keep the session resident through durable enqueue. No lock crosses the write.
     pub(super) async fn with_review_jobs<R>(
         &self,

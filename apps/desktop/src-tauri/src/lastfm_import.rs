@@ -41,6 +41,7 @@ mod coordinator;
 mod incremental;
 mod matching;
 mod model;
+use matching::is_album_search_term;
 #[cfg(test)]
 use model::SourceVariant;
 mod reconciliation;
@@ -64,7 +65,7 @@ use matching::{
     album_search_term, album_track_candidate, album_tracks_complete,
     automatic_album_candidate_for_rows, classify_album_candidates_for_rows,
     collection_album_candidate, collection_album_candidate_from_release,
-    collection_album_search_term, collection_album_summary, is_album_search_term, match_result_for,
+    collection_album_search_term, collection_album_summary, match_result_for,
     match_result_for_release, preserve_match_selection, rank_collection_candidates,
     supported_album_summaries, track_search_term, update_selected_match,
     update_selected_release_match, CollectionMembership,
@@ -611,22 +612,23 @@ where
     F: FnMut(u32, String, String) -> Fut,
     Fut: Future<Output = Result<(), String>>,
 {
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    for (batch_id, artist, album) in batch_match_plan(&session, None) {
+    // Keep the session resident but release the read lock before matching.
+    let (requests, _lease) = service
+        .read_review(|session| batch_match_plan(session, None))
+        .await?;
+    for (batch_id, artist, album) in requests {
         prepare(batch_id, artist, album).await?;
     }
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let (albums, tracks) = accept_all_entity_uris(&session);
-    Ok(AcceptAllSummary {
-        album_entities: albums.len() as u32,
-        track_entities: tracks.len() as u32,
-    })
+    let (summary, _summary_lease) = service
+        .read_review(|session| {
+            let (albums, tracks) = accept_all_entity_uris(session);
+            AcceptAllSummary {
+                album_entities: albums.len() as u32,
+                track_entities: tracks.len() as u32,
+            }
+        })
+        .await?;
+    Ok(summary)
 }
 
 async fn select_best_matches_for_batch(
