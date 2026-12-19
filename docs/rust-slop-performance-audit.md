@@ -71,7 +71,7 @@ case; it is not a replacement for the production filtering contract.
 
 2. **[P1] Starting a large queue repeatedly scans the library and playlists.**
 
-   [resolve_cached](../apps/desktop/src-tauri/src/playback_resources.rs#L16)
+   [resolve_cached](../crates/retune-app/src/playback_resources.rs#L200)
    invokes `resolve_one` for each requested resource. That function scans all
    library tracks and, on a miss, all cached playlist tracks. Then
    [resolve_resources](../apps/desktop/src-tauri/src/playback_commands.rs#L165)

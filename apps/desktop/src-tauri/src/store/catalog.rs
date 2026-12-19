@@ -7,6 +7,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
+pub(crate) use retune_app::library::UserEdit;
 use retune_core::{
     io::{import, SCHEMA_VERSION},
     model::{AlbumKey, Library, Rating, TrackId, TrackState},
@@ -20,28 +21,6 @@ const PREFIX: &[u8] = br#"{"retune_state":"#;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-pub(crate) enum UserEdit {
-    Track(usize, TrackState),
-    Album(AlbumKey, Option<Rating>),
-}
-
-impl UserEdit {
-    pub(crate) fn apply(&self, library: &mut Library) {
-        match self {
-            Self::Album(key, rating) => library.set_album_rating(key.clone(), *rating),
-            Self::Track(position, state) => library
-                .apply_track_state(*position, *state)
-                .expect("edit prepared against the same catalog under the write gate"),
-        }
-    }
-
-    pub(crate) fn candidate(&self, before: &Library) -> Library {
-        let mut next = before.clone();
-        self.apply(&mut next);
-        next
-    }
 }
 
 // Store a sorted array of fixed-length tuples. Every value (including nulls)

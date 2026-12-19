@@ -158,13 +158,47 @@ impl BrowseIndex {
         sel: &Selection,
         matches: impl Fn(usize) -> bool,
     ) -> (Facets, Vec<usize>) {
+        self.project_columns(sel, matches, false)
+    }
+
+    /// With a complete source already available, leave unchanged columns
+    /// empty. Categories are stable, artists depend on category selection
+    /// and albums depend on category or artist selection.
+    pub fn project_delta(
+        &self,
+        sel: &Selection,
+        matches: impl Fn(usize) -> bool,
+    ) -> (Facets, Vec<usize>) {
+        self.project_columns(sel, matches, true)
+    }
+
+    fn project_columns(
+        &self,
+        sel: &Selection,
+        matches: impl Fn(usize) -> bool,
+        delta: bool,
+    ) -> (Facets, Vec<usize>) {
         let cats = self.cats.select(sel.cat());
         let arts = self.arts.select(sel.art());
         let albs = self.albs.select(sel.alb());
-        let mut visible_art = vec![false; self.arts.labels.len()];
-        let mut visible_alb = vec![false; self.albs.labels.len()];
         let all_artists = sel.cat().is_empty();
         let all_albums = all_artists && sel.art().is_empty();
+        let mut visible_art = vec![
+            false;
+            if all_artists {
+                0
+            } else {
+                self.arts.labels.len()
+            }
+        ];
+        let mut visible_alb = vec![
+            false;
+            if all_albums {
+                0
+            } else {
+                self.albs.labels.len()
+            }
+        ];
         let mut positions = Vec::new();
         let mut emit = |r: &Row| {
             if matches(r.position as usize) {
@@ -207,9 +241,21 @@ impl BrowseIndex {
         }
         (
             Facets {
-                cats: self.cats.visible(None),
-                arts: self.arts.visible((!all_artists).then_some(&visible_art)),
-                albs: self.albs.visible((!all_albums).then_some(&visible_alb)),
+                cats: if delta {
+                    Vec::new()
+                } else {
+                    self.cats.visible(None)
+                },
+                arts: if delta && all_artists {
+                    Vec::new()
+                } else {
+                    self.arts.visible((!all_artists).then_some(&visible_art))
+                },
+                albs: if delta && all_albums {
+                    Vec::new()
+                } else {
+                    self.albs.visible((!all_albums).then_some(&visible_alb))
+                },
             },
             positions,
         )

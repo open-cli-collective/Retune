@@ -3,6 +3,7 @@ description: Reviews Retune changes for ownership, dependency direction, provide
 model_tier: large
 effort: high
 file_globs:
+  - "crates/retune-app/**"
   - "Cargo.toml"
   - "crates/**/Cargo.toml"
   - "crates/retune-core/**"

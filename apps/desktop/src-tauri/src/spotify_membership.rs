@@ -1202,7 +1202,7 @@ mod tests {
         let cache: crate::playlists::PlaylistCache =
             serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
         uris.push(uris[0].clone());
-        let seeds = crate::playlists::cached_library_tracks(&cache, &uris);
+        let seeds = retune_app::playlists::cached_library_tracks(&cache, &uris);
         let ids = save_tracks(
             &client,
             &state.spotify_membership,
