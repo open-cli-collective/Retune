@@ -12276,3 +12276,25 @@ fn audit_review_queue() {
         eprintln!("QUEUE_{op} {:?} digest={digest}", times[5]);
     }
 }
+
+#[test]
+fn stale_retry_cannot_recreate_a_finished_job() {
+    let session = apply_test_session();
+    let plan = apply_test_plan(&session);
+    let mut queue = Vec::new();
+    let mut cursor = None;
+    let mut jobs = ReviewJobs {
+        apply_queue: &mut queue,
+        accept_all: &mut cursor,
+    };
+    jobs.enqueue(plan.clone(), None).unwrap();
+    let id = jobs.apply_queue[0].id.clone();
+    jobs.claim(&id).unwrap();
+    jobs.checkpoint(&id, ApplyJobStage::Decision).unwrap();
+    jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None);
+    jobs.retry(&plan).unwrap();
+    assert_eq!(jobs.claim(&id).unwrap().stage, ApplyJobStage::Decision);
+    jobs.remove(&id).unwrap();
+    assert!(jobs.retry(&plan).is_err());
+    assert!(jobs.apply_queue.is_empty());
+}

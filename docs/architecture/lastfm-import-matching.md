@@ -26,7 +26,8 @@ queues and archive, restore, skip and ignore decisions. A stored batch
 can be read directly without copying the full list. Legacy sessions can
 still derive missing projections from the source rows.
 
-The portable planner freezes selections, memberships, history and mappings
+The portable FIFO owns enqueue, claim, checkpoint, failure, retry and bulk
+cursor transitions. The portable planner freezes selections, memberships, history and mappings
 and validates final decisions. The host lends it a coherent session and job
 queue, retains a residency lease through enqueue, and executes durable effects.
 
