@@ -476,7 +476,8 @@ derived from it. Facets deduplicate borrowed exact values and cache normalized
 sort keys before owning their result strings. Choosing a broader facet clears invalid narrower selections.
 The browse index checks selected labels directly and tests artist and album
 membership against the selected parent groups. Scan projections use the same
-broadest-missing-facet rule. Search text never invalidates a selection.
+broadest-missing-facet rule and reuse the scanned columns when the selection
+is valid. Search text never invalidates a selection.
 Each view can hold a `LibraryNavigation` in `retune-app`. Its source, selection,
 and query belong to that view. It reconciles and projects against one snapshot
 and reports any reset alongside the corrected rows. Exact lookups through

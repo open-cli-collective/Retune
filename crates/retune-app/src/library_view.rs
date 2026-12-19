@@ -376,27 +376,39 @@ impl LibraryNavigation {
         }
     }
 
-    fn reconcile(&mut self, library: &Library, indexes: &BrowseIndexes) -> Option<SelectionReset> {
+    fn reconcile(
+        &mut self,
+        library: &Library,
+        indexes: &BrowseIndexes,
+    ) -> (Option<SelectionReset>, Option<browse::Facets>) {
         use browse::Facet;
         if self.selection == Selection::default() {
-            return None;
+            return (None, None);
         }
         let missing = match navigation_index(indexes, library, self.source) {
             Some(index) => index.missing_facet(&self.selection),
             None => {
-                browse::facets(library, self.source, &self.selection).missing_facet(&self.selection)
+                // A valid scan already produced the exact columns we will send.
+                // A reset changes their parent groups and requires fresh columns.
+                let columns = browse::facets(library, self.source, &self.selection);
+                match columns.missing_facet(&self.selection) {
+                    None => return (None, Some(columns)),
+                    missing => missing,
+                }
             }
         };
-        match missing? {
-            Facet::Category => {
+        let reset = match missing {
+            None => None,
+            Some(Facet::Category) => {
                 self.selection.select_cat(Vec::new());
                 Some(SelectionReset::Cat)
             }
-            Facet::Artist | Facet::Album => {
+            Some(Facet::Artist | Facet::Album) => {
                 self.selection.select_art(Vec::new());
                 Some(SelectionReset::Art)
             }
-        }
+        };
+        (reset, None)
     }
 
     /// Reconcile and project from the same pinned snapshot. A query with no
@@ -428,10 +440,10 @@ impl LibraryNavigation {
             (revision, state.indexes().clone())
         };
         let library = snapshot.library();
-        let selection_reset = if repair {
+        let (selection_reset, scanned) = if repair {
             self.reconcile(library, &indexes)
         } else {
-            None
+            (None, None)
         };
         let stats_revision = snapshot.stats;
         // The client needs a complete bridge from its own cursor. If the history
@@ -484,9 +496,8 @@ impl LibraryNavigation {
         } else {
             let view = project_selection(
                 library,
-                source,
-                &self.selection,
-                self.query.as_deref(),
+                self,
+                scanned,
                 revision,
                 reuse.then_some(revision),
                 Some(&indexes),
@@ -520,9 +531,8 @@ pub fn browse_view<'a>(
 ) -> BrowseView<'a> {
     project_selection(
         library,
-        source,
-        &sel.into(),
-        query.as_deref(),
+        &LibraryNavigation::new(source, sel, query),
+        None,
         revision,
         known_revision,
         indexes,
@@ -531,14 +541,20 @@ pub fn browse_view<'a>(
 
 fn project_selection<'a>(
     library: &'a Library,
-    source: SourceId,
-    selection: &Selection,
-    query: Option<&str>,
+    navigation: &LibraryNavigation,
+    scanned: Option<browse::Facets>,
     revision: u64,
     known_revision: Option<u64>,
     indexes: Option<&BrowseIndexes>,
 ) -> BrowseView<'a> {
-    let query = query.unwrap_or_default().trim().to_lowercase();
+    let source = navigation.source;
+    let selection = &navigation.selection;
+    let query = navigation
+        .query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     let index = indexes.and_then(|slots| navigation_index(slots, library, source));
     let reuse = known_revision == Some(revision);
     let (facet_view, selected_tracks) = if let Some(index) = index {
@@ -567,7 +583,7 @@ fn project_selection<'a>(
         )
     } else {
         (
-            browse::facets(library, source, selection),
+            scanned.unwrap_or_else(|| browse::facets(library, source, selection)),
             browse::matching_tracks(library, source, selection, |track| {
                 matches_query(track, &query)
             }),
