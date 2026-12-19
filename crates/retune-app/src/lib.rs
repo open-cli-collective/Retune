@@ -15,6 +15,7 @@ pub mod playlists;
 pub mod settings;
 pub mod settings_session;
 pub mod track_selection;
+pub mod transaction;
 
 /// Process-local cache identity. Never persisted or used for authorization.
 #[derive(Clone, Copy, PartialEq, Eq)]

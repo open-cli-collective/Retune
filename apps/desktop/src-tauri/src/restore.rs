@@ -20,19 +20,8 @@ const MAX_RESTORE_JOURNAL_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(test)]
 const FAIL_COMPLETE_ONCE_FILE: &str = ".fail-restore-complete-once";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Change<T> {
-    pub(crate) before: T,
-    pub(crate) after: T,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Phase {
-    Applying,
-    Complete,
-}
+pub(crate) use retune_app::transaction::Change;
+use retune_app::transaction::{self, JournalStore, Phase};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,25 +117,25 @@ impl RestoreStore {
     }
 
     pub(crate) fn recover_exact(&self, expected: &RestoreJournal) -> Result<bool, RestoreError> {
-        let Some(actual) = self.load()? else {
-            return Ok(false);
-        };
-        if actual == *expected {
-            self.recover()?;
-            return Ok(true);
-        }
-        let mut complete = expected.clone();
-        complete.phase = Phase::Complete;
-        if actual == complete {
-            self.recover()?;
-            return Ok(true);
-        }
-        if actual.phase == Phase::Complete {
-            return Ok(false);
-        }
-        Err(RestoreError::Conflict("restore journal"))
+        transaction::recover_exact(self, expected, true)
     }
-
+    pub(crate) fn recover(&self) -> Result<(), RestoreError> {
+        transaction::recover(self)
+    }
+}
+impl JournalStore for RestoreStore {
+    type Record = RestoreJournal;
+    type Error = RestoreError;
+    const NAME: &'static str = "Restore";
+    fn phase(record: &mut RestoreJournal) -> &mut Phase {
+        &mut record.phase
+    }
+    fn conflict() -> RestoreError {
+        RestoreError::Conflict("restore journal")
+    }
+    fn cleanup(&self) -> Result<(), RestoreError> {
+        self.cleanup()
+    }
     fn save(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
         let bytes = encode_journal(journal, MAX_RESTORE_JOURNAL_BYTES)?;
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|error| {
@@ -171,18 +160,7 @@ impl RestoreStore {
         Ok(Some(journal))
     }
 
-    pub(crate) fn recover(&self) -> Result<(), RestoreError> {
-        let Some(journal) = self.load()? else {
-            return Ok(());
-        };
-        if journal.phase == Phase::Complete {
-            self.save(&journal)?;
-            if let Err(error) = self.cleanup() {
-                log::warn!("{error}");
-            }
-            return Ok(());
-        }
-
+    fn validate(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
         let library_store = FsOverlayStore::new(&self.app_data_dir);
         let library = library_store
             .load()
@@ -213,26 +191,26 @@ impl RestoreStore {
             require_known(&mappings, change, "Last.fm mappings")?;
         }
 
-        library_store
+        Ok(())
+    }
+
+    fn replay(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
+        FsOverlayStore::new(&self.app_data_dir)
             .save(&journal.library.after)
             .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         if let Some(change) = &journal.settings {
-            settings_store
+            FsSettingsStore::new(&self.app_data_dir)
                 .save(&change.after)
                 .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         }
         if let Some(change) = &journal.playlists {
-            playlist_store
+            FsPlaylistStore::new(&self.app_data_dir)
                 .save(&change.after)
                 .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         }
         if let Some(change) = &journal.lastfm_mappings {
             save_mappings_for_recovery(&self.app_data_dir, &change.after)
                 .map_err(RestoreError::Persistence)?;
-        }
-        self.complete(&journal)?;
-        if let Err(error) = self.cleanup() {
-            log::warn!("{error}");
         }
         Ok(())
     }
@@ -254,7 +232,7 @@ fn require_known<T: PartialEq>(
     change: &Change<T>,
     component: &'static str,
 ) -> Result<(), RestoreError> {
-    if current == &change.before || current == &change.after {
+    if change.contains(current) {
         Ok(())
     } else {
         Err(RestoreError::Conflict(component))
@@ -263,6 +241,44 @@ fn require_known<T: PartialEq>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "release-mode disk benchmark"]
+    fn audit_journal() {
+        let dir = tempdir().unwrap();
+        let mut before = Library::new();
+        before.add_all((0..10_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i:022}"),
+            name: format!("Song {i}"),
+            ..NewTrack::default()
+        }));
+        let mut after = before.clone();
+        after.add(NewTrack {
+            uri: "spotify:track:extra".into(),
+            ..NewTrack::default()
+        });
+        let library = Change { before, after };
+        let journal = RestoreJournal::applying(library, None, None, None);
+        let store = RestoreStore::new(dir.path());
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            FsOverlayStore::new(dir.path())
+                .save(&journal.library.before)
+                .unwrap();
+            store.save(&journal).unwrap();
+            let start = std::time::Instant::now();
+            assert!(store.recover_exact(&journal).unwrap());
+            times.push(start.elapsed());
+            assert!(!store.path.exists());
+        }
+        times.sort();
+        eprintln!(
+            "{} bytes, median {:?}, samples {:?}",
+            serde_json::to_vec(&journal).unwrap().len(),
+            times[4],
+            times
+        );
+    }
+
     use retune_core::model::NewTrack;
     use tempfile::tempdir;
 

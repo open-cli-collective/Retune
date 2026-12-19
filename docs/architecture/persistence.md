@@ -167,8 +167,10 @@ or Complete record exactly matches the intended transaction; an absent or
 unrelated Complete record leaves the original failure in place.
 
 `backup.rs` owns the portable envelope, native file dialogs, and multi-owner
-runtime coordination. `restore.rs` remains the low-level journal and recovery
-mechanism used by both startup and runtime replacement.
+runtime coordination. The portable `retune-app::transaction` module coordinates
+startup and immediate recovery for restore and Spotify sync. Exact recovery
+matches and replays one decoded record. The desktop adapters in `restore.rs`
+and `spotify_sync_commit.rs` own versioned JSON, component checks and file I/O.
 
 Version 2 library envelopes preserve local track decisions in an optional
 `decisions` object: removed full records, merge before/after records, and retained
