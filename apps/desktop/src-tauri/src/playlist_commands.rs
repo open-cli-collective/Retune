@@ -126,9 +126,8 @@ pub(super) async fn playlist_tracks(
     let view = state.library.browse_snapshot(None);
     let (revision, plan) = plan_rows(
         &id,
-        generation,
-        view.metadata,
-        view.stats,
+        &snapshot,
+        &view,
         known.as_deref(),
         catalog,
         |revision, _| {

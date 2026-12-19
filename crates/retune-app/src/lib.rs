@@ -8,3 +8,15 @@ pub mod playback;
 pub mod playback_resources;
 pub mod playlist_view;
 pub mod playlists;
+
+/// Process-local cache identity. Never persisted or used for authorization.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SessionId(u64);
+
+impl Default for SessionId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}

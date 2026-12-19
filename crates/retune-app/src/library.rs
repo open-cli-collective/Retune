@@ -89,21 +89,11 @@ impl UriIndex {
 
 #[derive(Default)]
 struct CatalogIndexes {
+    identity: crate::SessionId,
     uris: OnceLock<UriIndex>,
     playlist: crate::playlists::PlaylistPositions,
 }
 type UriPositions = Arc<CatalogIndexes>;
-
-/// Metadata revisions are local to a session. A weak identity distinguishes
-/// equal revisions without keeping an obsolete catalog index alive.
-#[derive(Default)]
-pub(crate) struct CatalogIdentity(std::sync::Weak<CatalogIndexes>);
-
-impl CatalogIdentity {
-    pub(crate) fn matches(&self, snapshot: &BrowseSnapshot) -> bool {
-        self.0.as_ptr() == Arc::as_ptr(&snapshot.positions)
-    }
-}
 
 pub struct LibrarySession {
     positions: UriPositions,
@@ -123,8 +113,8 @@ pub struct BrowseSnapshot {
 }
 
 impl BrowseSnapshot {
-    pub(crate) fn identity(&self) -> CatalogIdentity {
-        CatalogIdentity(Arc::downgrade(&self.positions))
+    pub(crate) fn identity(&self) -> crate::SessionId {
+        self.positions.identity
     }
 
     pub fn library(&self) -> &Library {

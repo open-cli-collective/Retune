@@ -1,5 +1,5 @@
 //! Source revisions, lazy indexes and bounded search history.
-use crate::library::{BrowseSnapshot, CatalogIdentity};
+use crate::library::BrowseSnapshot;
 use retune_core::{
     browse::BrowseIndex,
     model::{Library, SourceId, TrackRecord},
@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 pub struct BrowseSession {
-    catalog: CatalogIdentity,
+    catalog: Option<crate::SessionId>,
     metadata: u64,
     source: Option<SourceId>,
     version: u64,
@@ -34,10 +34,10 @@ impl BrowseSession {
     }
     pub fn version_for(&mut self, snapshot: &BrowseSnapshot, source: SourceId) -> u64 {
         let metadata = snapshot.metadata;
-        let changed = self.metadata != metadata || !self.catalog.matches(snapshot);
+        let changed = self.metadata != metadata || self.catalog != Some(snapshot.identity());
         if self.source != Some(source) || changed {
             if changed {
-                self.catalog = snapshot.identity();
+                self.catalog = Some(snapshot.identity());
                 self.indexes.search = Arc::default();
             }
             self.indexes.navigation = Arc::default();
@@ -53,7 +53,7 @@ impl BrowseSession {
         self.source.filter(|_| {
             self.version == revision
                 && self.metadata == snapshot.metadata
-                && self.catalog.matches(snapshot)
+                && self.catalog == Some(snapshot.identity())
         })
     }
 

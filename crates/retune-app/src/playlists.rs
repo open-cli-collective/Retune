@@ -9,6 +9,7 @@ pub const TRACK_METADATA_VERSION: u8 = 2;
 /// A generation travels with the precise immutable cache it identifies.
 #[derive(Clone)]
 pub struct PlaylistSnapshot {
+    owner: crate::SessionId,
     cache: Arc<PlaylistCache>,
     generation: u64,
 }
@@ -71,6 +72,7 @@ impl PlaylistPositions {
 }
 
 pub struct PlaylistSession {
+    owner: crate::SessionId,
     cache: Arc<PlaylistCache>,
     authoritative: bool,
     revision: u64,
@@ -80,12 +82,14 @@ impl PlaylistSession {
     pub fn new(cache: PlaylistCache) -> Self {
         Self {
             cache: Arc::new(cache),
+            owner: crate::SessionId::default(),
             authoritative: true,
             revision: 0,
         }
     }
     pub fn snapshot(&self) -> Option<PlaylistSnapshot> {
         self.authoritative.then(|| PlaylistSnapshot {
+            owner: self.owner,
             cache: Arc::clone(&self.cache),
             generation: self.revision,
         })
@@ -362,14 +366,20 @@ pub enum RowPlan {
 
 pub fn plan_rows(
     id: &str,
-    generation: u64,
-    metadata: u64,
-    stats: u64,
+    snapshot: &PlaylistSnapshot,
+    view: &crate::library::BrowseSnapshot,
     known: Option<&str>,
     catalog: Option<(u64, u64)>,
     source_for: impl FnOnce(u64, u64) -> Option<SourceId>,
 ) -> (String, RowPlan) {
-    let revision = format!("{id}:{generation}:{metadata}:{stats}");
+    let metadata = view.metadata;
+    let stats = view.stats;
+    let revision = format!(
+        "{}:{}:{}:{metadata}:{stats}:{id}",
+        snapshot.owner.0,
+        snapshot.generation,
+        view.identity().0
+    );
     let plan = if known == Some(&revision) {
         RowPlan::Reuse
     } else {
@@ -455,18 +465,31 @@ mod tests {
     #[test]
     fn playlist_reuse_requires_current_rows_and_catalog_cursors() {
         let source = |rev, metadata| (rev == 11 && metadata == 3).then_some(SourceId::Music);
-        let (token, _) = plan_rows("a", 2, 3, 4, None, None, source);
-        let plan = |id, generation, metadata, stats, catalog| {
-            plan_rows(
-                id,
-                generation,
-                metadata,
-                stats,
-                Some(&token),
-                catalog,
-                source,
-            )
-            .1
+        let session = PlaylistSession::new(PlaylistCache::default());
+        let mut snapshot = session.snapshot().unwrap();
+        let library = crate::library::LibrarySession::new(retune_core::model::Library::new());
+        let mut view = library.browse_snapshot(None);
+        let (initial, _) = plan_rows("a", &snapshot, &view, None, None, source);
+        let other = PlaylistSession::new(PlaylistCache::default())
+            .snapshot()
+            .unwrap();
+        let foreign = crate::library::LibrarySession::new(retune_core::model::Library::new())
+            .browse_snapshot(None);
+        for (list, rows) in [(&snapshot, &foreign), (&other, &view)] {
+            assert_eq!(
+                plan_rows("a", list, rows, Some(&initial), None, source).1,
+                RowPlan::Project(None)
+            );
+        }
+        snapshot.generation = 2;
+        view.metadata = 3;
+        view.stats = 4;
+        let (token, _) = plan_rows("a", &snapshot, &view, None, None, source);
+        let mut plan = |id: &str, generation, metadata, stats, catalog| {
+            snapshot.generation = generation;
+            view.metadata = metadata;
+            view.stats = stats;
+            plan_rows(id, &snapshot, &view, Some(&token), catalog, source).1
         };
         assert_eq!(plan("a", 2, 3, 4, None), RowPlan::Reuse);
         for (id, generation, metadata, stats) in [
