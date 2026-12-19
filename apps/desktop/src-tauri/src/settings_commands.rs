@@ -16,8 +16,13 @@ use crate::{
 };
 
 #[tauri::command]
-pub(super) fn get_settings(state: tauri::State<'_, AppState>) -> SettingsView {
-    SettingsView::from(state.settings.shared().as_ref())
+pub(super) fn get_settings(
+    state: tauri::State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let settings = state.settings.shared();
+    serde_json::to_string(&SettingsView::from(settings.as_ref()))
+        .map(tauri::ipc::Response::new)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

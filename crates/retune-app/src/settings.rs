@@ -76,25 +76,25 @@ pub struct Settings {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SettingsView {
+pub struct SettingsView<'a> {
     pub theme: Theme,
     pub zoom: f64,
     pub zebra: bool,
     pub pl_collapsed: bool,
     pub browser_visible: bool,
     pub browser_panes: BrowserPanes,
-    pub column_order: Vec<String>,
-    pub column_widths: BTreeMap<String, u32>,
-    pub hidden_columns: Vec<String>,
-    pub playlist_hidden_columns: BTreeMap<String, Vec<String>>,
-    pub playlist_column_orders: BTreeMap<String, Vec<String>>,
-    pub playlist_column_widths: BTreeMap<String, BTreeMap<String, u32>>,
-    pub sort_column: Option<String>,
+    pub column_order: &'a [String],
+    pub column_widths: &'a BTreeMap<String, u32>,
+    pub hidden_columns: &'a [String],
+    pub playlist_hidden_columns: &'a BTreeMap<String, Vec<String>>,
+    pub playlist_column_orders: &'a BTreeMap<String, Vec<String>>,
+    pub playlist_column_widths: &'a BTreeMap<String, BTreeMap<String, u32>>,
+    pub sort_column: Option<&'a str>,
     pub sort_desc: bool,
     pub ignore_leading_the: bool,
     pub auto_add_spotify_library: bool,
     pub auto_connect: bool,
-    pub spotify_client_id: String,
+    pub spotify_client_id: &'a str,
     pub playback_backend: PlaybackBackend,
     pub repeat: RepeatMode,
     pub shuffle: bool,
@@ -106,8 +106,8 @@ pub struct SettingsView {
     pub lastfm_scrobbling: bool,
 }
 
-impl From<&Settings> for SettingsView {
-    fn from(settings: &Settings) -> Self {
+impl<'a> From<&'a Settings> for SettingsView<'a> {
+    fn from(settings: &'a Settings) -> Self {
         Self {
             theme: settings.theme,
             zoom: settings.zoom,
@@ -115,18 +115,18 @@ impl From<&Settings> for SettingsView {
             pl_collapsed: settings.pl_collapsed,
             browser_visible: settings.browser_visible,
             browser_panes: settings.browser_panes,
-            column_order: settings.column_order.clone(),
-            column_widths: settings.column_widths.clone(),
-            hidden_columns: settings.hidden_columns.clone(),
-            playlist_hidden_columns: settings.playlist_hidden_columns.clone(),
-            playlist_column_orders: settings.playlist_column_orders.clone(),
-            playlist_column_widths: settings.playlist_column_widths.clone(),
-            sort_column: settings.sort_column.clone(),
+            column_order: &settings.column_order,
+            column_widths: &settings.column_widths,
+            hidden_columns: &settings.hidden_columns,
+            playlist_hidden_columns: &settings.playlist_hidden_columns,
+            playlist_column_orders: &settings.playlist_column_orders,
+            playlist_column_widths: &settings.playlist_column_widths,
+            sort_column: settings.sort_column.as_deref(),
             sort_desc: settings.sort_desc,
             ignore_leading_the: settings.ignore_leading_the,
             auto_add_spotify_library: settings.auto_add_spotify_library,
             auto_connect: settings.auto_connect,
-            spotify_client_id: settings.spotify_client_id.clone(),
+            spotify_client_id: &settings.spotify_client_id,
             playback_backend: settings.playback_backend,
             repeat: settings.repeat,
             shuffle: settings.shuffle,

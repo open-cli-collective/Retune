@@ -88,6 +88,10 @@ import the raw Tauri core invoke API. Commands use serializable DTOs for bounded
 request/response work. Artwork uses a raw response path with canonical library
 membership validation and an 8 MiB bound rather than JSON-encoded bytes.
 
+The settings command pins one immutable settings snapshot and serializes
+only its public fields directly to a JSON response. The view borrows playlist
+layouts for the duration of serialization.
+
 The shell passes validated browse requests to `retune_app::Application` and
 maps a saved selection miss to the existing `historyMiss` response. It runs
 the facade's pinned queue job on a blocking worker.

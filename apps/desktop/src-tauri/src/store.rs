@@ -2853,6 +2853,10 @@ mod tests {
             measure("public", 200, || {
                 black_box(SettingsView::from(settings.shared().as_ref()));
             });
+            measure("public JSON", 200, || {
+                let snapshot = settings.shared();
+                black_box(serde_json::to_string(&SettingsView::from(snapshot.as_ref())).unwrap());
+            });
             measure("noop", 50, || {
                 black_box(
                     tauri::async_runtime::block_on(settings.mutate_private(|_| Ok(()))).unwrap(),

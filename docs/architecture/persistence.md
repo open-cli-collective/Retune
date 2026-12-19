@@ -357,7 +357,8 @@ Once a settings save starts, an owned completion retains the mutation gate
 through the durable write and memory swap even if the invoking command is
 cancelled.
 Frontend commands send field patches or playback intents instead of persisted
-snapshots. The public settings view omits
+snapshots. The desktop serializes the public view directly from a shared snapshot so
+playlist layouts need no intermediate copies. The public settings view omits
 `spotifySyncCompleted`, `lastFullSync`, and `lastfmScrobblingProfile`; those
 remain native bookkeeping in the unchanged `settings.json` format. The Preferences window reads the public settings view. The importer
 reads the narrow appearance payload and subscribe to
