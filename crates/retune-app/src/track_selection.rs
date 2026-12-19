@@ -44,9 +44,29 @@ impl TrackSelection {
 
     /// Check only the requested IDs, including a toggled-off anchor. Stop
     /// scanning as soon as all of them have appeared in the projection.
-    pub fn retain_visible(&mut self, rows: impl Iterator<Item = TrackId>) -> bool {
+    pub fn retain_visible(&mut self, mut rows: impl Iterator<Item = TrackId>) -> bool {
+        let target = match self.ids.as_slice() {
+            [] => self.anchor,
+            [id] if self.anchor.is_none() || self.anchor == Some(*id) => Some(*id),
+            _ => None,
+        };
+        if let Some(target) = target {
+            if rows.any(|row| row == target) {
+                return false;
+            }
+            self.ids.clear();
+            self.anchor = None;
+            return true;
+        }
         let mut missing: HashSet<_> = self.ids.iter().copied().chain(self.anchor).collect();
+        // A contiguous selection often spans only a small part of the ID space.
+        let (Some(&min), Some(&max)) = (missing.iter().min(), missing.iter().max()) else {
+            return false;
+        };
         for id in rows {
+            if id < min || id > max {
+                continue;
+            }
             missing.remove(&id);
             if missing.is_empty() {
                 return false;
@@ -61,6 +81,21 @@ impl TrackSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_id_and_unselected_anchor_clear_only_when_missing() {
+        let mut selection = TrackSelection::default();
+        for toggle in [false, true] {
+            selection.select(&[], TrackId(42), false, false);
+            if toggle {
+                selection.select(&[], TrackId(42), false, true);
+            }
+            assert!(!selection.retain_visible([TrackId(42)].into_iter()));
+            assert_eq!(selection.ids.is_empty(), toggle);
+            assert!(selection.retain_visible([TrackId(1)].into_iter()));
+            assert_eq!(selection, TrackSelection::default());
+        }
+    }
 
     #[test]
     fn range_and_toggle_preserve_anchor_until_it_leaves_the_view() {
