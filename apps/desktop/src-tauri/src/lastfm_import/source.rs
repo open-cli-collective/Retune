@@ -1,4 +1,3 @@
-pub(crate) use retune_app::lastfm::reconciliation::aggregate_incremental_scrobbles;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::review::source_id;
 pub(crate) use retune_app::lastfm::review::{

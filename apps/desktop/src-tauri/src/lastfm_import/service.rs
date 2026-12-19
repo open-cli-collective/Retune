@@ -1226,142 +1226,31 @@ impl Service {
         username: &str,
         spotify_account_id: Option<&str>,
     ) -> Result<(), String> {
-        let backlog = self.sync_snapshot().await.backlog;
-        if backlog.is_empty() && !self.has_session().await {
-            return Ok(());
-        }
-        self.mutate_session(|current| {
-            let mut session = match current {
-                Some(session) if session.lastfm_username != username => {
-                    return Ok((Some(session), ()));
-                }
-                Some(session) if !review_phase_allowed(session.phase) => {
-                    return Ok((Some(session), ()));
-                }
-                Some(session) => session,
-                None => {
-                    let mut session = LastFmImportSessionV2::new_with_defaults(
-                        username.to_owned(),
-                        crate::unix_now(),
-                        ImportDefaults::default(),
-                    );
-                    session.spotify_account_id = spotify_account_id.map(ToOwned::to_owned);
-                    session.phase = ImportPhase::Review;
-                    session
-                }
+        let backlog = self.sync_state.lock().await.backlog.clone();
+        let needed = |current: Option<&LastFmImportSessionV2>| {
+            let Some(session) = current else {
+                return !backlog.is_empty();
             };
-            if session.spotify_account_id.is_none() {
-                session.spotify_account_id = spotify_account_id.map(ToOwned::to_owned);
-            } else if session.spotify_account_id.as_deref() != spotify_account_id {
-                return Ok((Some(session), ()));
-            }
-            let existing_incremental_keys = session.incremental_source_keys.clone();
-            session
-                .rows
-                .retain(|row| !existing_incremental_keys.contains_key(&row.stable_id));
-            session.incremental_source_keys.clear();
-            aggregate_incremental_scrobbles(
-                &mut session.rows,
-                &mut session.incremental_source_keys,
-                &backlog,
-            );
-            let row_ids = session
-                .rows
-                .iter()
-                .map(|row| row.stable_id.as_str())
-                .collect::<BTreeSet<_>>();
-            session
-                .decisions
-                .retain(|id, _| row_ids.contains(id.as_str()));
-            session
-                .matches
-                .retain(|id, _| row_ids.contains(id.as_str()));
-            session
-                .archived_source_ids
-                .retain(|id| row_ids.contains(id.as_str()));
-            let previous_batches = session.batches.clone();
-            let mut custom_batches = previous_batches
-                .iter()
-                .filter(|batch| batch.custom)
-                .cloned()
-                .collect::<Vec<_>>();
-            for batch in &mut custom_batches {
-                batch
-                    .source_ids
-                    .retain(|source_id| row_ids.contains(source_id.as_str()));
-            }
-            custom_batches.retain(|batch| !batch.source_ids.is_empty());
-            let custom_source_ids = custom_batches
-                .iter()
-                .flat_map(|batch| batch.source_ids.iter().cloned())
-                .collect::<BTreeSet<_>>();
-            let regular_rows = session
-                .rows
-                .iter()
-                .filter(|row| !custom_source_ids.contains(&row.stable_id))
-                .cloned()
-                .collect::<Vec<_>>();
-            let reserved_pages = custom_batches
-                .iter()
-                .map(|batch| batch.page)
-                .collect::<BTreeSet<_>>();
-            let mut next_page = 1;
-            let mut next_batches =
-                build_review_batches_preserving_names(&regular_rows, &previous_batches);
-            for batch in &mut next_batches {
-                while reserved_pages.contains(&next_page) {
-                    next_page += 1;
-                }
-                batch.page = next_page;
-                next_page += 1;
-            }
-            next_batches.extend(custom_batches);
-            next_batches.sort_by_key(|batch| batch.page);
-            for batch in &next_batches {
-                if batch
-                    .source_ids
-                    .iter()
-                    .any(|id| !session.archived_source_ids.contains(id))
-                {
-                    for id in &batch.source_ids {
-                        session.archived_source_ids.remove(id);
-                    }
-                }
-            }
-            session.page_options.retain(|key, _| {
-                let Some(batch_id) = key
-                    .strip_prefix("batch:")
-                    .and_then(|value| value.parse::<u32>().ok())
-                else {
-                    return true;
-                };
-                let previous = previous_batches.iter().find(|batch| batch.page == batch_id);
-                let next = next_batches.iter().find(|batch| batch.page == batch_id);
-                previous
-                    .zip(next)
-                    .is_some_and(|(previous, next)| previous.source_ids == next.source_ids)
+            session.lastfm_username == username
+                && review_phase_allowed(session.phase)
+                && (session.spotify_account_id.is_none()
+                    || session.spotify_account_id.as_deref() == spotify_account_id)
+                && !retune_app::lastfm::reconciliation::backlog_matches_review(session, &backlog)
+        };
+        self.mutate_session_if(needed, |current| {
+            let mut session = current.unwrap_or_else(|| {
+                LastFmImportSessionV2::new_with_defaults(
+                    username.to_owned(),
+                    crate::unix_now(),
+                    ImportDefaults::default(),
+                )
             });
-            session.collection_album_matches.retain(|batch_id, _| {
-                let Some(previous) = previous_batches
-                    .iter()
-                    .find(|batch| batch.page == *batch_id)
-                else {
-                    return false;
-                };
-                next_batches
-                    .iter()
-                    .find(|batch| batch.page == *batch_id)
-                    .is_some_and(|next| next.source_ids == previous.source_ids)
-            });
-            session.batches = next_batches;
-            session.phase = if session.rows.is_empty() {
-                ImportPhase::Done
-            } else {
-                ImportPhase::Review
-            };
+            session.spotify_account_id = spotify_account_id.map(ToOwned::to_owned);
+            retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, &backlog);
             Ok((Some(session), ()))
         })
         .await
+        .map(|_| ())
     }
 
     pub(super) async fn sweep_backlog_with_mappings(
@@ -1390,6 +1279,12 @@ impl Service {
             .await?;
         let result =
             reconcile_incremental(&before.backlog, &[], &mappings, &available, 0, u64::MAX);
+        if result.unresolved == before.backlog {
+            drop(library_transaction);
+            return self
+                .sync_backlog_into_review(username, Some(spotify_account_id))
+                .await;
+        }
         let (before_library, after_library) = {
             let library = library.lock().expect("library mutex poisoned");
             let before = library.clone();
@@ -1621,6 +1516,22 @@ impl Service {
         ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
         R: Send + 'static,
     {
+        self.mutate_session_if(|_| true, mutation)
+            .await
+            .map(|value| value.expect("unconditional mutation"))
+    }
+
+    async fn mutate_session_if<R, F>(
+        &self,
+        needed: impl FnOnce(Option<&LastFmImportSessionV2>) -> bool,
+        mutation: F,
+    ) -> Result<Option<R>, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        R: Send + 'static,
+    {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -1629,7 +1540,12 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
+            SessionResidency::Resident(session) => {
+                if !needed(session.as_ref()) {
+                    return Ok(None);
+                }
+                session.clone()
+            }
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let (next, result) = mutation(previous)?;
@@ -1666,12 +1582,12 @@ impl Service {
                 };
                 *current.lock().await = SessionResidency::Resident(next);
                 drop(persistence_gate);
-                Ok::<_, String>(result)
+                Ok::<_, String>(Some(result))
             })
             .await
             .map_err(|error| error.to_string())?;
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     async fn mutate_session_queued<R, F>(&self, mutation: F) -> Result<R, String>

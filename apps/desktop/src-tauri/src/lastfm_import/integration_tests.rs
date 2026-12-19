@@ -3024,6 +3024,30 @@ async fn backlog_rehydration_rebuilds_incremental_rows_without_double_counting()
         .unwrap();
     let second = service.snapshot().await.unwrap();
     assert_eq!(second.rows[0].play_count, 2);
+    service
+        .mutate_sync(|state| {
+            state.backlog[1].timestamp = 99;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    assert_eq!(service.snapshot().await.unwrap().rows[0].latest, 99);
+    service
+        .mutate_sync(|state| {
+            state.backlog.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    assert!(service.snapshot().await.unwrap().rows.is_empty());
 }
 
 #[test]
@@ -12725,6 +12749,53 @@ async fn audit_accept_all_preview() {
             hash.finish(),
             summary.album_entities,
             summary.track_entities
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+async fn audit_unchanged_backlog() {
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    service.set_importer_window_open(true);
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    session.phase = ImportPhase::Review;
+    service.install_session_for_test(session).await;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = (0..800)
+                .map(|i| event("Artist", "Album", &format!("Song {}", i % 400), i + 1))
+                .collect();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        eprintln!("BACKLOG {:?}", start.elapsed());
+        assert_eq!(
+            service
+                .read_review(|s| s.incremental_source_keys.len())
+                .await
+                .unwrap()
+                .0,
+            400
         );
     }
 }
