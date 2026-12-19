@@ -1441,3 +1441,17 @@ test('ranked numeric sorts match the reference for missing values and collator-e
     }
   }
 })
+
+test('sort confirmation preserves the live projection while real pane updates still reconcile', () => {
+  const first = reducer(initialState, { type: 'hydrateSettings', settings: initialState.settings })
+  assert.equal(first.settingsHydrated, true)
+  const selected = reducer(first, { type: 'select', facet: 'art', values: ['Artist'] })
+  const sorted = reducer(selected, { type: 'settings', settings: { sortColumn: 'name', sortDesc: true } })
+  const settings = structuredClone(sorted.settings)
+  assert.equal(reducer(sorted, { type: 'hydrateSettings', settings }), sorted)
+  settings.browserPanes.art = false
+  const hidden = reducer(sorted, { type: 'hydrateSettings', settings })
+  assert.equal(hidden.sel.art, undefined)
+  const origin = reducer(hidden, { type: 'select', facet: 'art', values: ['Artist'] })
+  assert.equal(reducer(origin, { type: 'hydrateSettings', settings }).sel.art, undefined)
+})

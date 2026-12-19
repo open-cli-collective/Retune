@@ -573,6 +573,9 @@ the exact canonical array and sort rule, preserving source ties when the user
 switches columns. Small results, facet-specific orders and unavailable handles
 continue to use the local comparator.
 
+A settings confirmation matching the optimistic header click preserves the
+active projection. Hydration still reconciles any selections in hidden panes.
+
 The desktop ordered view caches source positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary
