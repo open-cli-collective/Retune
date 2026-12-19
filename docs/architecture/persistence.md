@@ -343,7 +343,13 @@ publication finish, so cancellation leaves a recoverable before-or-after state.
 its trimmed username is non-empty and `startedAt` is positive. Settings load,
 save, and export restore all validate this boundary.
 
-One native settings owner serializes every runtime mutation from the latest
+The portable `SettingsSession` in `retune-app` owns the mutation gate, immutable
+settings snapshots, patch effects, and recovery after a failed save. The desktop
+provides the file store, shared recovery latch and clock. Spotify sync and
+restore take the same exclusive transaction before installing a journaled
+value. Readers share the current snapshot while a worker saves the next one.
+
+The session serializes every runtime mutation from the latest
 in-memory value through normalization, validation, atomic replacement, and the
 memory swap. User-visible changes then emit targeted `settings-changed`
 invalidations to the main and Preferences windows in the same serialized operation; private bookkeeping changes remain eventless.

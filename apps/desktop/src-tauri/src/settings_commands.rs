@@ -1,6 +1,7 @@
 pub(super) use retune_app::settings::reconcile_lastfm_scrobbling_profile;
 #[cfg(test)]
 use retune_app::settings::LastFmScrobblingProfile;
+use retune_app::settings_session::SettingsCommit;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -16,7 +17,7 @@ use crate::{
 
 #[tauri::command]
 pub(super) fn get_settings(state: tauri::State<'_, AppState>) -> SettingsView {
-    SettingsView::from(&state.settings.snapshot())
+    SettingsView::from(state.settings.shared().as_ref())
 }
 
 #[tauri::command]
@@ -45,7 +46,7 @@ pub(super) struct Appearance {
 #[tauri::command]
 pub(super) fn get_appearance(state: tauri::State<'_, AppState>) -> Appearance {
     Appearance {
-        theme: state.settings.snapshot().theme,
+        theme: state.settings.shared().theme,
     }
 }
 
@@ -70,58 +71,6 @@ pub(crate) fn emit_settings_changed(
     Ok(())
 }
 
-struct SettingsCommit {
-    client_id_changed: bool,
-    audio_changed: bool,
-    backend_changed: bool,
-    settings: Settings,
-}
-
-async fn persist_settings_patch(
-    settings: &SettingsState,
-    patch: SettingsPatch,
-    lastfm_username: Option<&str>,
-    committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
-) -> Result<SettingsCommit, String> {
-    patch.validate()?;
-    let ((client_id_changed, audio_changed, backend_changed), settings) = settings
-        .mutate(
-            |settings| {
-                let previous_client_id = settings.spotify_client_id.clone();
-                let previous_backend = settings.playback_backend;
-                let previous_audio = (
-                    settings.streaming_bitrate,
-                    settings.normalize_volume,
-                    settings.gapless,
-                );
-                patch.apply(settings);
-                if settings.lastfm_scrobbling {
-                    if let Some(username) = lastfm_username {
-                        reconcile_lastfm_scrobbling_profile(settings, username, unix_now());
-                    }
-                }
-                Ok((
-                    previous_client_id != settings.spotify_client_id,
-                    previous_audio
-                        != (
-                            settings.streaming_bitrate,
-                            settings.normalize_volume,
-                            settings.gapless,
-                        ),
-                    previous_backend != settings.playback_backend,
-                ))
-            },
-            committed,
-        )
-        .await?;
-    Ok(SettingsCommit {
-        client_id_changed,
-        audio_changed,
-        backend_changed,
-        settings,
-    })
-}
-
 #[tauri::command]
 pub(super) async fn update_settings(
     app: tauri::AppHandle,
@@ -139,13 +88,15 @@ pub(super) async fn update_settings(
         audio_changed,
         backend_changed,
         settings,
-    } = persist_settings_patch(
-        &state.settings,
-        patch,
-        lastfm_username.as_deref(),
-        |previous, current| emit_settings_changed(&app, previous, current),
-    )
-    .await?;
+    } = state
+        .settings
+        .patch(
+            patch,
+            lastfm_username.as_deref(),
+            unix_now,
+            |previous, current| emit_settings_changed(&app, previous, current),
+        )
+        .await?;
     if backend_changed {
         state
             .playback
@@ -312,7 +263,8 @@ mod tests {
                 ..SettingsPatch::default()
             },
         ] {
-            let result = persist_settings_patch(&state, patch, None, |_, _| Ok(()))
+            let result = state
+                .patch(patch, None, unix_now, |_, _| Ok(()))
                 .await
                 .unwrap();
             assert!(!result.backend_changed);
@@ -321,17 +273,18 @@ mod tests {
             PlaybackBackend::Local => PlaybackBackend::Connect,
             PlaybackBackend::Connect => PlaybackBackend::Local,
         };
-        let result = persist_settings_patch(
-            &state,
-            SettingsPatch {
-                playback_backend: Some(other),
-                ..SettingsPatch::default()
-            },
-            None,
-            |_, _| Ok(()),
-        )
-        .await
-        .unwrap();
+        let result = state
+            .patch(
+                SettingsPatch {
+                    playback_backend: Some(other),
+                    ..SettingsPatch::default()
+                },
+                None,
+                unix_now,
+                |_, _| Ok(()),
+            )
+            .await
+            .unwrap();
         assert!(result.backend_changed);
     }
 
@@ -399,11 +352,12 @@ mod tests {
             let runtime_count = Arc::clone(&runtime);
 
             let result = tauri::async_runtime::block_on(async {
-                persist_settings_patch(&state, patch, None, move |_, _| {
-                    event_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
-                .await?;
+                state
+                    .patch(patch, None, unix_now, move |_, _| {
+                        event_count.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await?;
                 runtime_count.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, String>(())
             });

@@ -130,23 +130,10 @@ pub struct FsSettingsStore {
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
 }
 
-#[derive(Clone)]
-pub struct SettingsState {
-    current: Arc<Mutex<Settings>>,
-    mutation_gate: Arc<tokio::sync::Mutex<()>>,
-    store: FsSettingsStore,
-    restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-}
-
-pub(crate) struct SettingsRestore<'a> {
-    state: &'a SettingsState,
-    _mutation_guard: tokio::sync::MutexGuard<'a, ()>,
-}
-
-pub(crate) struct SettingsSyncGuard {
-    current: Arc<Mutex<Settings>>,
-    _mutation_guard: tokio::sync::OwnedMutexGuard<()>,
-}
+pub(crate) type SettingsState = retune_app::settings_session::SettingsSession<
+    FsSettingsStore,
+    crate::restore_latch::RestoreMutationState,
+>;
 
 pub struct FsCooldownStore {
     path: PathBuf,
@@ -845,182 +832,32 @@ impl FsSettingsStore {
     }
 
     pub fn save(&self, settings: &Settings) -> StoreResult<()> {
+        let mut settings = settings.clone();
+        settings.normalize();
+        settings.validate().map_err(StoreError::InvalidSettings)?;
+        self.save_validated(&settings)
+    }
+
+    fn save_validated(&self, settings: &Settings) -> StoreResult<()> {
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
-        let mut settings = settings.clone();
-        settings.normalize();
-        settings.validate().map_err(StoreError::InvalidSettings)?;
-        atomic_write(&self.path, &serde_json::to_vec(&settings)?, None).map_err(Into::into)
+        atomic_write(&self.path, &serde_json::to_vec(settings)?, None).map_err(Into::into)
     }
 }
 
-fn save_settings_candidate(
-    store: &FsSettingsStore,
-    before: &Settings,
-    next: Settings,
-    restore_mutations: &crate::restore_latch::RestoreMutationState,
-    publish: impl FnOnce(Settings),
-) -> Result<(), String> {
-    let existed_before = match store.exists() {
-        Ok(existed) => existed,
-        Err(error) => {
-            restore_mutations.mark_recovery_required();
-            return Err(error.to_string());
-        }
-    };
-    match store.save(&next) {
-        Ok(()) => {
-            publish(next);
-            Ok(())
-        }
-        Err(error) => {
-            let message = error.to_string();
-            match store.load() {
-                Ok(Some(actual)) if actual == next => publish(next),
-                Ok(Some(actual)) if actual == *before => {}
-                Ok(None) if !existed_before => {}
-                _ => restore_mutations.mark_recovery_required(),
-            }
-            Err(message)
-        }
-    }
-}
-
-impl SettingsState {
-    #[cfg(test)]
-    pub fn new(current: Settings, store: FsSettingsStore) -> Self {
-        Self::new_with_restore_state(
-            current,
-            store,
-            Arc::new(crate::restore_latch::RestoreMutationState::default()),
-        )
+impl retune_app::settings_session::SettingsStore for FsSettingsStore {
+    fn exists(&self) -> Result<bool, String> {
+        self.exists().map_err(|e| e.to_string())
     }
 
-    pub(crate) fn new_with_restore_state(
-        current: Settings,
-        store: FsSettingsStore,
-        restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-    ) -> Self {
-        Self {
-            current: Arc::new(Mutex::new(current)),
-            mutation_gate: Arc::new(tokio::sync::Mutex::new(())),
-            store,
-            restore_mutations,
-        }
+    fn load(&self) -> Result<Option<Settings>, String> {
+        self.load().map_err(|e| e.to_string())
     }
 
-    pub fn snapshot(&self) -> Settings {
-        self.current
-            .lock()
-            .expect("settings mutex poisoned")
-            .clone()
-    }
-
-    pub(crate) async fn begin_restore(&self) -> Result<SettingsRestore<'_>, String> {
-        let mutation_guard = self.mutation_gate.lock().await;
-        self.restore_mutations.ensure_allowed()?;
-        Ok(SettingsRestore {
-            state: self,
-            _mutation_guard: mutation_guard,
-        })
-    }
-
-    pub(crate) async fn begin_sync_commit(&self) -> Result<SettingsSyncGuard, String> {
-        let mutation_guard = Arc::clone(&self.mutation_gate).lock_owned().await;
-        self.restore_mutations.ensure_allowed()?;
-        Ok(SettingsSyncGuard {
-            current: Arc::clone(&self.current),
-            _mutation_guard: mutation_guard,
-        })
-    }
-
-    pub(crate) async fn mutate_private<T>(
-        &self,
-        update: impl FnOnce(&mut Settings) -> Result<T, String>,
-    ) -> Result<(T, Settings), String> {
-        self.mutate(update, |_, _| Ok(())).await
-    }
-
-    pub async fn mutate<T>(
-        &self,
-        update: impl FnOnce(&mut Settings) -> Result<T, String>,
-        committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
-    ) -> Result<(T, Settings), String> {
-        let mutation_guard = Arc::clone(&self.mutation_gate).lock_owned().await;
-        #[cfg(test)]
-        self.restore_mutations.after_wait();
-        self.restore_mutations.ensure_allowed()?;
-        let previous = self.snapshot();
-        let mut next = previous.clone();
-        let value = update(&mut next)?;
-        next.normalize();
-        next.validate().map_err(|error| error.to_string())?;
-        if next == previous {
-            return Ok((value, previous));
-        }
-        let store = self.store.clone();
-        let previous_for_save = previous.clone();
-        let saved = next.clone();
-        let current = Arc::clone(&self.current);
-        let restore_mutations = Arc::clone(&self.restore_mutations);
-        let completion = tauri::async_runtime::spawn(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                save_settings_candidate(
-                    &store,
-                    &previous_for_save,
-                    saved,
-                    &restore_mutations,
-                    |next| *current.lock().expect("settings mutex poisoned") = next,
-                )
-            })
-            .await
-            .map_err(|error| error.to_string())??;
-            Ok::<_, String>((mutation_guard, next))
-        });
-        let (_mutation_guard, next) = completion
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        committed(&previous, &next).map_err(|error| {
-            format!("Settings were saved, but a follow-up action failed: {error}")
-        })?;
-        Ok((value, next))
-    }
-}
-
-impl SettingsSyncGuard {
-    pub(crate) fn snapshot(&self) -> Settings {
-        self.current
-            .lock()
-            .expect("settings mutex poisoned")
-            .clone()
-    }
-
-    pub(crate) fn install(&self, next: Settings) {
-        *self.current.lock().expect("settings mutex poisoned") = next;
-    }
-}
-
-impl SettingsRestore<'_> {
-    pub(crate) fn snapshot(&self) -> Settings {
-        self.state.snapshot()
-    }
-
-    pub(crate) fn replace(&mut self, next: Settings) -> Result<(), String> {
-        let before = self.state.snapshot();
-        save_settings_candidate(
-            &self.state.store,
-            &before,
-            next,
-            &self.state.restore_mutations,
-            |next| *self.state.current.lock().expect("settings mutex poisoned") = next,
-        )
-    }
-
-    pub(crate) fn install_recovered(&mut self, next: Settings) {
-        *self.state.current.lock().expect("settings mutex poisoned") = next;
+    fn save(&self, candidate: &Settings) -> Result<(), String> {
+        self.save_validated(candidate).map_err(|e| e.to_string())
     }
 }
 
@@ -1498,7 +1335,7 @@ mod tests {
             FsSettingsStore::new(dir.path()),
             Arc::clone(&restore_mutations),
         ));
-        let restore = tauri::async_runtime::block_on(settings.begin_restore()).unwrap();
+        let restore = tauri::async_runtime::block_on(settings.begin_transaction()).unwrap();
         let hook = restore_mutations.arm_after_wait();
         let mutated = Arc::new(AtomicBool::new(false));
         let worker = {
@@ -3011,10 +2848,10 @@ mod tests {
             let settings = SettingsState::new(initial, FsSettingsStore::new(dir.path()));
             eprintln!("layouts {playlists}");
             measure("theme", 1000, || {
-                black_box(settings.snapshot().theme);
+                black_box(settings.shared().theme);
             });
             measure("public", 200, || {
-                black_box(SettingsView::from(&settings.snapshot()));
+                black_box(SettingsView::from(settings.shared().as_ref()));
             });
             measure("noop", 50, || {
                 black_box(

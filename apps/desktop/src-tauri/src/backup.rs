@@ -490,7 +490,7 @@ pub(super) fn commit_restore(
     after_complete: impl FnOnce(RestoreRefresh),
 ) -> Result<(), String> {
     let library_restore = library.begin_restore()?;
-    let mut settings_restore = tauri::async_runtime::block_on(settings.begin_restore())?;
+    let mut settings_restore = tauri::async_runtime::block_on(settings.begin_transaction())?;
     let playlist_restore = tauri::async_runtime::block_on(playlists.begin_restore())?;
     let mut mappings_restore =
         tauri::async_runtime::block_on(lastfm_import.begin_mappings_restore())?;
@@ -609,7 +609,7 @@ pub(super) fn commit_restore(
     }
     library_restore.install_recovered(journal.library.after.clone());
     if let Some(change) = &journal.settings {
-        settings_restore.install_recovered(change.after.clone());
+        settings_restore.install(change.after.clone());
     }
     if let Some(change) = &journal.playlists {
         playlist_restore.install_recovered(change.after.clone());
