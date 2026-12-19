@@ -985,10 +985,14 @@ test('a confirmed display order projects search rows without changing canonical 
   assert.deepEqual(calls[1], ['set_library_display_order', { revision: 1, stats: 0, positions: [2, 1, 0] }])
   const search = (rule: string) => gateway.browse('music', {}, 'song', 'navigate', undefined, rule)
   const result = await search('plays')
+  assert.deepEqual(calls[2], ['browse', { source: 'music', sel: { cat: [], art: [], alb: [] }, query: 'song',
+    navigate: { displayRevision: 7, selection: undefined }, knownRevision: 1, knownStats: 0 }])
   assert.deepEqual(result.tracks, [tracks[0], tracks[2]])
   assert.deepEqual(gateway.displayRows(result.tracks, 'plays'), [tracks[2], tracks[0]])
   assert.equal(gateway.displayRows(result.tracks, 'name'), undefined)
   assert.equal(gateway.displayRows((await search('name')).tracks, 'name'), undefined)
+  assert.deepEqual(calls[3], ['browse', { source: 'music', sel: { cat: [], art: [], alb: [] }, query: 'song',
+    navigate: true, knownRevision: 1, knownStats: 0 }])
   assert.equal(gateway.displayRows((await search('plays')).tracks, 'plays'), undefined)
 })
 
