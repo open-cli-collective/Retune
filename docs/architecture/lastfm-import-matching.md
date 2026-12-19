@@ -16,7 +16,9 @@ even on the original page. Queue visibility, failures, retry, options
 and archive effects follow that verified batch. Persisted job IDs remain
 unchanged through retry so the worker resumes its checkpoint. New work
 on a reused page receives a distinct worker ID. Combining batches checks
-all frozen and committed rows, including split batches.
+all frozen and committed rows, including split batches. A shared desktop
+transition lock spans validation through publication for Combine, Accept,
+Retry and each Accept All step. It precedes the persistence writer lock.
 
 Startup retires a displaced failed final decision only when the matching
 session already records all its rows as done and any requested archiving is

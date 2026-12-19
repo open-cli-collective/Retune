@@ -686,6 +686,7 @@ async fn select_best_matches_for_batch(
 
 async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
     loop {
+        let _transition = service.begin_review_transition().await?;
         let sync = service.sync_snapshot().await;
         let Some(cursor) = sync.accept_all.clone() else {
             return Ok(false);

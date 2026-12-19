@@ -95,6 +95,7 @@ impl Service {
         lastfm_username: &str,
         spotify_account_id: &str,
     ) -> Result<ImportStateView, String> {
+        let _transition = self.begin_review_transition().await?;
         let (plan, _lease) = self
             .with_review_jobs(|session, jobs| {
                 retry_plan(
@@ -201,6 +202,7 @@ pub(super) async fn apply_page(
     archive_remainder: bool,
     options: PageOptions,
 ) -> Result<ImportStateView, String> {
+    let _transition = service.begin_review_transition().await?;
     let (plan, _lease) = service
         .with_review_jobs(|session, jobs| {
             prepare_apply(

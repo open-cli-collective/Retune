@@ -85,6 +85,7 @@ pub(crate) struct Service {
     session: Arc<Mutex<SessionResidency>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
     sync_mutation_gate: Arc<Mutex<()>>,
+    review_transition: Mutex<()>,
     pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
     persistence_gate: Arc<Mutex<()>>,
     session_writes: Arc<DirtyWriteQueue>,
@@ -257,6 +258,7 @@ impl Service {
             session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
             sync_state: Arc::new(Mutex::new(sync_state)),
             sync_mutation_gate: Arc::new(Mutex::new(())),
+            review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(mappings)),
             persistence_gate: Arc::new(Mutex::new(())),
             session_writes: Arc::new(DirtyWriteQueue::new()),
@@ -291,6 +293,7 @@ impl Service {
                 ..LastFmSyncState::default()
             })),
             sync_mutation_gate: Arc::new(Mutex::new(())),
+            review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(PersistedLastFmMappings {
                 version: LASTFM_MAPPINGS_VERSION,
                 ..PersistedLastFmMappings::default()
@@ -2881,12 +2884,25 @@ impl Service {
         .await
     }
 
+    // Outermost lock for operations that can change membership or freeze a
+    // plan. A cancelled caller can leave a detached durable write in flight.
+    // Wait for it to publish before inspecting the session and job queue.
+    pub(super) async fn begin_review_transition(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let transition = self.review_transition.lock().await;
+        let writer = Arc::clone(&self.persistence_gate).lock_owned().await;
+        drop(self.recover_pending_review_transaction(writer).await?);
+        Ok(transition)
+    }
+
     pub(super) async fn combine_batches(
         &self,
         username: &str,
         spotify_account_id: &str,
         batch_ids: &[u32],
     ) -> Result<(u32, String, String), String> {
+        let _transition = self.begin_review_transition().await?;
         let (_, _lease) = self
             .with_review_jobs(|session, jobs| check_combine(session, jobs, batch_ids))
             .await?;

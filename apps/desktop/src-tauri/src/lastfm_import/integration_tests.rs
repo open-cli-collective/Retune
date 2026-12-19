@@ -12419,3 +12419,27 @@ fn split_jobs_protect_each_member_and_release_the_recycled_page() {
         }
     }
 }
+
+#[tokio::test]
+async fn combine_waits_for_an_inflight_accept_and_rechecks_the_published_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = apply_test_session_with_two_batches();
+    service.save(session.clone()).await.unwrap();
+    let transition = service.begin_review_transition().await.unwrap();
+    let pages = [1, 2];
+    let combine = service.combine_batches(&session.lastfm_username, "spotify-user", &pages);
+    tokio::pin!(combine);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut combine)
+            .await
+            .is_err()
+    );
+    service
+        .enqueue_apply_plan(apply_test_plan(&session), None)
+        .await
+        .unwrap();
+    drop(transition);
+    assert!(combine.await.unwrap_err().contains("pending or failed"));
+    assert_eq!(service.snapshot().await.unwrap().batches, session.batches);
+}
