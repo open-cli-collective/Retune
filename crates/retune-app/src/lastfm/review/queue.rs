@@ -19,59 +19,147 @@ pub fn queue_page_view(
     cursor: usize,
     limit: usize,
 ) -> Result<ImportQueuePage, String> {
-    if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
-        return Err(format!(
-            "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
-        ));
+    QueueRowHints::default().page(session, jobs, cursor, limit)
+}
+
+/// Compact offsets into the resident rows, never a copy of user metadata.
+/// Batch ordering and row ordering can change independently. Verify every
+/// requested ID before using a hint, even when both lengths are unchanged.
+#[derive(Default)]
+pub struct QueueRowHints {
+    offsets: Vec<usize>,
+    positions: Vec<usize>,
+}
+impl QueueRowHints {
+    fn rebuild(&mut self, session: &LastFmImportSessionV2, batches: &[ImportBatch]) {
+        let by_id = if batches.len() < session.batches.len() {
+            // A single-page read needs no index for later pages.
+            let mut wanted = batches
+                .iter()
+                .flat_map(|batch| batch.source_ids.iter().map(|id| (id.as_str(), usize::MAX)))
+                .collect::<HashMap<_, _>>();
+            for (index, row) in session.rows.iter().enumerate() {
+                if let Some(position) = wanted.get_mut(row.stable_id.as_str()) {
+                    *position = index;
+                }
+            }
+            wanted
+        } else {
+            session
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.stable_id.as_str(), index))
+                .collect::<HashMap<_, _>>()
+        };
+        self.offsets = Vec::with_capacity(batches.len() + 1);
+        self.positions = Vec::with_capacity(by_id.len());
+        self.offsets.push(0);
+        for batch in batches {
+            self.positions.extend(
+                batch
+                    .source_ids
+                    .iter()
+                    .map(|id| by_id.get(id.as_str()).copied().unwrap_or(usize::MAX)),
+            );
+            self.offsets.push(self.positions.len());
+        }
     }
-    let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended) else {
-        return Ok(ImportQueuePage {
-            items: Vec::new(),
+
+    fn lookup<'a>(
+        &self,
+        session: &'a LastFmImportSessionV2,
+        index: usize,
+        batch: &ImportBatch,
+    ) -> Option<Vec<&'a SourceRow>> {
+        let positions = self
+            .positions
+            .get(*self.offsets.get(index)?..*self.offsets.get(index + 1)?)?;
+        if positions.len() != batch.source_ids.len() {
+            return None;
+        }
+        positions
+            .iter()
+            .zip(&batch.source_ids)
+            .map(|(&pos, id)| session.rows.get(pos).filter(|row| row.stable_id == *id))
+            .collect()
+    }
+
+    pub fn page(
+        &mut self,
+        session: Option<&LastFmImportSessionV2>,
+        jobs: &[ReviewApplyJob],
+        cursor: usize,
+        limit: usize,
+    ) -> Result<ImportQueuePage, String> {
+        if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
+            return Err(format!(
+                "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
+            ));
+        }
+        let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended)
+        else {
+            return Ok(ImportQueuePage {
+                items: Vec::new(),
+                cursor,
+                next_cursor: None,
+                total: 0,
+            });
+        };
+        let hidden = hidden_apply_batches(session, jobs);
+        let batches = review_batches_for_read(session);
+        let visible = || {
+            batches
+                .iter()
+                .enumerate()
+                .filter(|(_, batch)| !hidden.contains(&batch.page))
+        };
+        let total = visible().count();
+        if cursor > total {
+            return Err("Last.fm import queue cursor is out of range.".into());
+        }
+        let end = cursor.saturating_add(limit).min(total);
+        let mut rebuilt = false;
+        // Index only the visible prefix on first open. A second page signals a full refresh.
+        let prefix = if cursor == 0 && self.offsets.is_empty() && end < total {
+            visible()
+                .nth(end - 1)
+                .map_or(batches.len(), |(index, _)| index + 1)
+        } else {
+            batches.len()
+        };
+        let failed = jobs
+            .iter()
+            .filter_map(|job| {
+                plans::failed_scope(session, job)
+                    .map(|(page, selected_only)| (page, (job, selected_only)))
+            })
+            .collect::<HashMap<_, _>>();
+        let items = visible()
+            .skip(cursor)
+            .take(end - cursor)
+            .filter_map(|(index, batch)| {
+                let rows = self.lookup(session, index, batch).unwrap_or_else(|| {
+                    if !rebuilt {
+                        self.rebuild(session, &batches[..prefix]);
+                        rebuilt = true;
+                    }
+                    // Preserve legacy behavior for a batch containing missing rows.
+                    self.positions[self.offsets[index]..self.offsets[index + 1]]
+                        .iter()
+                        .filter_map(|&pos| session.rows.get(pos))
+                        .collect()
+                });
+                queue_item(session, batch, &rows, failed.get(&batch.page).copied())
+            })
+            .collect();
+        Ok(ImportQueuePage {
+            items,
             cursor,
-            next_cursor: None,
-            total: 0,
-        });
-    };
-    let hidden = hidden_apply_batches(session, jobs);
-    let batches = review_batches_for_read(session);
-    let visible = || batches.iter().filter(|batch| !hidden.contains(&batch.page));
-    let total = visible().count();
-    if cursor > total {
-        return Err("Last.fm import queue cursor is out of range.".into());
+            next_cursor: (end < total).then_some(end),
+            total,
+        })
     }
-    let end = cursor.saturating_add(limit).min(total);
-    let requested_ids = visible()
-        .skip(cursor)
-        .take(end - cursor)
-        .flat_map(|batch| batch.source_ids.iter().map(String::as_str))
-        .collect::<HashSet<_>>();
-    let rows_by_id = session
-        .rows
-        .iter()
-        .filter(|row| requested_ids.contains(row.stable_id.as_str()))
-        .map(|row| (row.stable_id.as_str(), row))
-        .collect::<HashMap<_, _>>();
-    let failed = jobs
-        .iter()
-        .filter_map(|job| {
-            plans::failed_scope(session, job)
-                .map(|(page, selected_only)| (page, (job, selected_only)))
-        })
-        .collect::<HashMap<_, _>>();
-    let items = visible()
-        .skip(cursor)
-        .take(end - cursor)
-        .filter_map(|batch| {
-            let rows = batch_rows(batch, &rows_by_id);
-            queue_item(session, batch, &rows, failed.get(&batch.page).copied())
-        })
-        .collect();
-    Ok(ImportQueuePage {
-        items,
-        cursor,
-        next_cursor: (end < total).then_some(end),
-        total,
-    })
 }
 
 pub fn queue_item(
@@ -83,27 +171,86 @@ pub fn queue_item(
     rows.first()?;
     let failed = failure.map(|(job, _)| job);
     let projection = batch_projection(batch, rows);
-    let artist = projection.representative_artist.clone();
-    let album = projection.representative_album.clone();
-    let collection_shaped = batch_is_collection_shaped(session, batch, rows);
-    let options = session.options_for_page_batch(batch, &artist, &album, rows);
+    let collection_shaped =
+        projection.collection_shaped || session.collection_album_matches.contains_key(&batch.page);
     let archived = has_archived_review_work(session, rows);
-    let remaining = rows.iter().any(|row| {
-        let decision = default_decision(session, &row.stable_id);
-        !archived && matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-    });
-    let (imported_play_count, remaining_play_count) =
-        rows.iter()
-            .fold((0_u64, 0_u64), |(imported, remaining), row| {
-                let decision = default_decision(session, &row.stable_id);
-                match decision.status {
-                    RowStatus::Done => (imported.saturating_add(row.play_count), remaining),
-                    RowStatus::Pending | RowStatus::Skipped if !archived => {
-                        (imported, remaining.saturating_add(row.play_count))
-                    }
-                    _ => (imported, remaining),
-                }
-            });
+    let mut remaining = false;
+    let mut has_match = false;
+    let (mut play_count, mut imported_play_count, mut remaining_play_count) = (0_u64, 0_u64, 0_u64);
+    let mut latest = 0;
+    for row in rows {
+        latest = latest.max(row.latest);
+        play_count = play_count.saturating_add(row.play_count);
+        match default_decision(session, &row.stable_id).status {
+            RowStatus::Done => {
+                imported_play_count = imported_play_count.saturating_add(row.play_count)
+            }
+            RowStatus::Pending | RowStatus::Skipped if !archived => {
+                remaining = true;
+                remaining_play_count = remaining_play_count.saturating_add(row.play_count);
+                has_match |= session.matches.contains_key(&row.stable_id);
+            }
+            _ => {}
+        }
+    }
+    // Unmatched rows contribute plays but cannot create import entities.
+    // A collection can still contribute full releases without selected rows.
+    let (album_entities, track_entities) =
+        if has_match || session.collection_album_matches.contains_key(&batch.page) {
+            queue_entities(
+                session,
+                batch,
+                rows,
+                &projection,
+                archived,
+                collection_shaped,
+            )
+        } else {
+            (0, 0)
+        };
+    Some(ImportQueueItem {
+        page: batch.page,
+        name: resolved_batch_name(batch, &projection),
+        artist:projection.representative_artist,
+        album:projection.representative_album,
+        custom_batch: batch.custom,
+        collection_shaped,
+        album_label_count: projection.album_labels.len(),
+        play_count,imported_play_count,
+        remaining_play_count,
+        latest,
+        source_count: batch.source_ids.len(),
+        remaining,
+        archived,
+        album_entities,
+        track_entities,
+        status: failed
+            .map(|_| QueueStatus::Failed)
+            .or_else(|| queue_status(session, rows)),
+        error: match failure {
+            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
+                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
+            _=>failed.and_then(|job|job.error.clone()),
+        },
+        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
+        retry_at: failed.and_then(|job| job.retry_at),
+    })
+}
+
+fn queue_entities(
+    session: &LastFmImportSessionV2,
+    batch: &ImportBatch,
+    rows: &[&SourceRow],
+    projection: &BatchProjection,
+    archived: bool,
+    collection_shaped: bool,
+) -> (u32, u32) {
+    let options = session.options_for_page_batch(
+        batch,
+        &projection.representative_artist,
+        &projection.representative_album,
+        rows,
+    );
     let selected = rows
         .iter()
         .filter(|row| {
@@ -134,7 +281,8 @@ pub fn queue_item(
                 }
             }
         } else if options.whole_album {
-            if !is_converted_collection_batch(session, batch.page, &album) {
+            if !is_converted_collection_batch(session, batch.page, &projection.representative_album)
+            {
                 album_entities = selected
                     .iter()
                     .filter_map(|row| session.matches.get(&row.stable_id))
@@ -156,37 +304,7 @@ pub fn queue_item(
             }
         }
     }
-    Some(ImportQueueItem {
-        page: batch.page,
-        name: resolved_batch_name(batch, &projection),
-        artist,
-        album,
-        custom_batch: batch.custom,
-        collection_shaped,
-        album_label_count: projection.album_labels.len(),
-        play_count: rows
-            .iter()
-            .map(|row| row.play_count)
-            .fold(0, u64::saturating_add),
-        imported_play_count,
-        remaining_play_count,
-        latest: rows.iter().map(|row| row.latest).max().unwrap_or_default(),
-        source_count: batch.source_ids.len(),
-        remaining,
-        archived,
-        album_entities,
-        track_entities: track_uris.len() as u32,
-        status: failed
-            .map(|_| QueueStatus::Failed)
-            .or_else(|| queue_status(session, rows)),
-        error: match failure {
-            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
-                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
-            _=>failed.and_then(|job|job.error.clone()),
-        },
-        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
-        retry_at: failed.and_then(|job| job.retry_at),
-    })
+    (album_entities, track_uris.len() as u32)
 }
 
 pub fn queue_status(session: &LastFmImportSessionV2, rows: &[&SourceRow]) -> Option<QueueStatus> {

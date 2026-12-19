@@ -36,7 +36,10 @@ stay queued for explicit recovery. This never resends requests or play counts.
 clustering, batch lookup, deterministic candidate ranking, paginated review
 queues and archive, restore, skip and ignore decisions. A stored batch
 can be read directly without copying the full list. Legacy sessions can
-still derive missing projections from the source rows.
+still derive missing projections from the source rows. The resident importer
+retains only numeric row offsets for paginated reads. Each lookup validates
+the stable source ID against the current session. Parking drops these hints,
+and all counts, matches and decisions are projected from live data.
 
 The portable FIFO owns enqueue, claim, checkpoint, failure, retry and bulk
 cursor transitions. The planner freezes selections, memberships, history
