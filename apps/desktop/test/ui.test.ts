@@ -1415,3 +1415,12 @@ test('large title sorts match locale order and preserve stable ties through a si
     assert.deepEqual(before.map(row => row.id), expected(rows))
   }
 })
+
+test('large playlist title sorts preserve the upstream position of every duplicate occurrence', () => {
+  const shared = { name: 'The Same', art: 'Artist', alb: 'Album', cat: 'Genre', discNo: 1, trackNo: null }
+  const tracks = Array.from({ length: 2071 }, (_, i) => i % 4 ? { ...shared, name: 'Track ' + (i * 17 % 89) } : shared) as BrowseView['tracks']
+  const expected = tracks.map((_, i) => i).sort((a, b) => compareTracks(tracks[a], tracks[b], 'name', true, true))
+  const result = playlistRows(tracks, 'name', true, true)
+  assert.deepEqual(result.map(row => row.upstreamIndex), expected)
+  assert.ok(result.every(row => row.track === tracks[row.upstreamIndex]))
+})

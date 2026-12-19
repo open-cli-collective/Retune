@@ -232,6 +232,10 @@ export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeading
 }
 
 export const playlistRows = <T extends SortableTrack>(tracks: readonly T[], column: ColumnKey | null, desc: boolean, ignoreLeadingThe = false) => {
+  if (column === 'name') {
+    const order = titleOrder(tracks, desc, ignoreLeadingThe)
+    if (order) return order.map(upstreamIndex => ({ track: tracks[upstreamIndex], upstreamIndex }))
+  }
   const rows = tracks.map((track, upstreamIndex) => ({ track, upstreamIndex }))
   return column ? rows.sort((left, right) => compareTracks(left.track, right.track, column, desc, ignoreLeadingThe)) : rows
 }
