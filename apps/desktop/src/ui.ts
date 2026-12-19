@@ -134,9 +134,7 @@ export const facetLabel = (title: string, value: string) =>
 
 type SortableTrack = Pick<Track, 'discNo' | 'trackNo' | 'name' | 'durationSecs' | 'art' | 'alb' | 'cat' | 'rating' | 'playCount' | 'kind' | 'bitrateKbps' | 'lastPlayedAt' | 'addedAt' | 'releaseDate'>
 
-const sortValue = (track: SortableTrack, column: ColumnKey): string | number | null => {
-  if (column === 'disc') return track.discNo ?? 1
-  if (column === 'track') return track.trackNo
+const sortValue = (track: SortableTrack, column: Exclude<ColumnKey, 'disc' | 'track'>): string | number | null => {
   if (column === 'name') return track.name
   if (column === 'time') return track.durationSecs
   if (column === 'artist') return track.art
@@ -154,9 +152,13 @@ const sortValue = (track: SortableTrack, column: ColumnKey): string | number | n
 const musicCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
 
 export const compareMusicText = (left: string, right: string, ignoreLeadingThe: boolean) => {
-  const key = (value: string) => ignoreLeadingThe ? value.replace(/^the\s+(?=\S)/i, '') : value
-  return musicCollator.compare(key(left), key(right))
-    || musicCollator.compare(left, right)
+  if (left === right) return 0
+  if (ignoreLeadingThe) {
+    const a = left.replace(/^the\s+(?=\S)/i, '')
+    const b = right.replace(/^the\s+(?=\S)/i, '')
+    if (a !== left || b !== right) return musicCollator.compare(a, b) || musicCollator.compare(left, right)
+  }
+  return musicCollator.compare(left, right)
 }
 
 export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, selection: Selection) => {
@@ -169,27 +171,31 @@ export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, s
     || (left.trackNo ?? Number.MAX_SAFE_INTEGER) - (right.trackNo ?? Number.MAX_SAFE_INTEGER)
 }
 
-// Build the primary and tie-break keys once per column, outside the sort loop.
-const sortColumns = new Map(LIBRARY_DEFAULT_COLUMN_ORDER.map(column => {
-  const ties: ColumnKey[] = ['disc', 'track', 'artist', 'album', 'genre']
-  const keys = column === 'track' ? ties : [column, ...ties.filter(key => key !== column)]
-  return [column, keys]
-}))
-
+// Track number is disc-major. A repeated primary in the tie chain is
+// already equal and can be skipped without changing stable source ties.
 export const compareTracks = (left: SortableTrack, right: SortableTrack, column: ColumnKey, desc: boolean, ignoreLeadingThe = false) => {
-  const columns = sortColumns.get(column)!
-  for (const key of columns) {
-    const a = sortValue(left, key)
-    const b = sortValue(right, key)
-    if (a === null && b === null) continue
-    if (a === null) return 1
-    if (b === null) return -1
-    const compared = typeof a === 'number' && typeof b === 'number'
-      ? a - b
-      : compareMusicText(String(a), String(b), ignoreLeadingThe && ['name', 'artist', 'album'].includes(key))
-    if (compared) return desc ? -compared : compared
+  const direction = desc ? -1 : 1
+  if (column !== 'track' && column !== 'disc') {
+    const a = sortValue(left, column)
+    const b = sortValue(right, column)
+    if (a !== b) {
+      if (a === null) return 1
+      if (b === null) return -1
+      const primary = typeof a === 'number' && typeof b === 'number' ? a - b
+        : compareMusicText(String(a), String(b), ignoreLeadingThe && (column === 'name' || column === 'artist' || column === 'album'))
+      if (primary) return direction * primary
+    }
   }
-  return 0
+  const disc = (left.discNo ?? 1) - (right.discNo ?? 1)
+  if (disc) return direction * disc
+  if (left.trackNo !== right.trackNo) {
+    if (left.trackNo === null) return 1
+    if (right.trackNo === null) return -1
+    return direction * (left.trackNo - right.trackNo)
+  }
+  return direction * ((column !== 'artist' && compareMusicText(left.art, right.art, ignoreLeadingThe))
+    || (column !== 'album' && compareMusicText(left.alb, right.alb, ignoreLeadingThe))
+    || (column !== 'genre' ? compareMusicText(left.cat, right.cat, false) : 0))
 }
 
 export const playlistRows = <T extends SortableTrack>(tracks: readonly T[], column: ColumnKey | null, desc: boolean, ignoreLeadingThe = false) => {

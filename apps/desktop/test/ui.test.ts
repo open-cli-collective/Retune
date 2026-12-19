@@ -1390,3 +1390,12 @@ test('refresh corrections cannot replace a newer gesture or expand large ranges 
   assert.equal(selection.getSnapshot().ids.size, 499)
   assert.equal(selection.getSnapshot().anchor, undefined)
 })
+
+test('descending ties keep missing track numbers last and preserve equivalent source rows', () => {
+  const base = { name: 'Same', discNo: null, trackNo: null, art: 'A', alb: 'A', cat: 'A' }
+  const tracks = [base, { ...base, discNo: 1, trackNo: 1 }, { ...base, trackNo: 1 }, { ...base, trackNo: 2 }]
+  for (const column of ['artist', 'name', 'track', 'disc'] as const) {
+    assert.deepEqual(tracks.slice().sort((a, b) => compareTracks(a as never, b as never, column, true)),
+      [tracks[3], tracks[1], tracks[2], tracks[0]])
+  }
+})
