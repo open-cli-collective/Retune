@@ -502,18 +502,32 @@ where
     let batch_id = key.batch_id;
     let artist = key.artist.as_str();
     let album = key.album.as_str();
-    if service
-        .page_for_work(batch_id, artist, album)
-        .await?
-        .is_none()
-    {
+    let Some(initial_page) = service.page_for_work(batch_id, artist, album).await? else {
         return Ok((None, false, false));
-    }
-    let initial_session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if collection_album_seed_rows(&initial_session, batch_id, artist, album).is_some() {
+    };
+    let initial_collection_shaped = initial_page.collection_shaped;
+    drop(initial_page);
+    // Borrow only long enough to classify the request. Neither the provider
+    // nor membership reconciliation runs with the review lock held.
+    let ((seed, needs_match, collection_owner), _lease) = service
+        .read_review(|session| {
+            let seed = initial_collection_shaped
+                && collection_album_seed_rows(session, batch_id, artist, album).is_some();
+            let needs_match = !seed
+                && !initial_collection_shaped
+                && !batch_match_plan(session, Some((batch_id, artist, album))).is_empty();
+            let owner = if initial_collection_shaped {
+                session
+                    .spotify_account_id
+                    .clone()
+                    .map(|account| (session.lastfm_username.clone(), account))
+            } else {
+                None
+            };
+            (seed, needs_match, owner)
+        })
+        .await?;
+    if seed {
         let (page, network_search) = lazy_seed_collection_page(
             service,
             lastfm,
@@ -528,37 +542,33 @@ where
         let changed = page.is_some();
         return Ok((page, changed, network_search));
     }
-    let initial_collection_shaped = batch_is_collection_shaped_for_id(&initial_session, batch_id);
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
+    if !needs_match {
         if cached_spotify_binding_is_current(service, lastfm, spotify_membership).await?
             == Some(false)
         {
             return Ok((None, false, false));
         }
-        if initial_collection_shaped && session.spotify_account_id.is_some() {
-            let account_id = session.spotify_account_id.clone();
+        if let Some((username, account_id)) = collection_owner {
             let membership_snapshot = spotify_membership.snapshot();
-            let cached_membership_stale = session
-                .collection_album_matches
-                .get(&batch_id)
-                .is_some_and(|state| {
-                    state.cached_candidates.iter().any(|candidate| {
-                        candidate.matching.in_library
-                            != membership_snapshot
-                                .saved_albums
-                                .contains_key(&candidate.matching.uri)
-                    })
-                });
+            let (cached_membership_stale, _) = service
+                .read_review(|session| {
+                    session
+                        .collection_album_matches
+                        .get(&batch_id)
+                        .is_some_and(|state| {
+                            state.cached_candidates.iter().any(|candidate| {
+                                candidate.matching.in_library
+                                    != membership_snapshot
+                                        .saved_albums
+                                        .contains_key(&candidate.matching.uri)
+                            })
+                        })
+                })
+                .await?;
             if !membership_snapshot.is_exact() || cached_membership_stale {
                 let _membership_guard = spotify_membership.lock().await;
                 let membership = collection_membership_from(library, spotify_membership);
-                let mappings = service
-                    .mappings_for(&session.lastfm_username, account_id.as_deref())
-                    .await?;
+                let mappings = service.mappings_for(&username, Some(&account_id)).await?;
                 service
                     .rerank_collection_batch(batch_id, &membership, &mappings)
                     .await?;
