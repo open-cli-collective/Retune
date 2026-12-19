@@ -108,7 +108,9 @@ impl Service {
                 )
             })
             .await?;
-        self.resume_failed_plan(&plan).await
+        self.mutate_sync(|state| state.review_jobs().resume_failed(&plan))
+            .await?;
+        Ok(self.state().await)
     }
 
     async fn resume_failed_plan(&self, plan: &ApplyPlan) -> Result<ImportStateView, String> {

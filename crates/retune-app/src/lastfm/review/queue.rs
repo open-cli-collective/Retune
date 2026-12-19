@@ -53,10 +53,10 @@ pub fn queue_page_view(
         .collect::<HashMap<_, _>>();
     let failed = jobs
         .iter()
-        .filter(|job| {
-            job.status == ApplyJobStatus::Failed && job.plan.session_id == session.cache_id
+        .filter_map(|job| {
+            plans::failed_scope(session, job)
+                .map(|(page, selected_only)| (page, (job, selected_only)))
         })
-        .filter_map(|job| decision_batch(session, &job.plan).map(|batch| (batch.page, job)))
         .collect::<HashMap<_, _>>();
     let items = visible()
         .skip(cursor)
@@ -78,9 +78,10 @@ pub fn queue_item(
     session: &LastFmImportSessionV2,
     batch: &ImportBatch,
     rows: &[&SourceRow],
-    failed: Option<&ReviewApplyJob>,
+    failure: Option<(&ReviewApplyJob, bool)>,
 ) -> Option<ImportQueueItem> {
     rows.first()?;
+    let failed = failure.map(|(job, _)| job);
     let projection = batch_projection(batch, rows);
     let artist = projection.representative_artist.clone();
     let album = projection.representative_album.clone();
@@ -178,7 +179,11 @@ pub fn queue_item(
         status: failed
             .map(|_| QueueStatus::Failed)
             .or_else(|| queue_status(session, rows)),
-        error: failed.and_then(|job| job.error.clone()),
+        error: match failure {
+            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
+                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
+            _=>failed.and_then(|job|job.error.clone()),
+        },
         error_code: failed.map(|job| job.error_code.unwrap_or_default()),
         retry_at: failed.and_then(|job| job.retry_at),
     })

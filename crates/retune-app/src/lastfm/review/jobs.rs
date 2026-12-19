@@ -49,6 +49,11 @@ pub fn work_pending(jobs: &[ReviewApplyJob], bulk: bool) -> bool {
     }
 }
 
+pub struct RetryPlan {
+    original: ApplyPlan,
+    selected_only: bool,
+}
+
 pub fn retry_plan(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
@@ -56,17 +61,15 @@ pub fn retry_plan(
     batch_id: u32,
     lastfm_username: &str,
     spotify_account_id: &str,
-) -> Result<ApplyPlan, String> {
-    let plan = jobs
+) -> Result<RetryPlan, String> {
+    let (plan, selected_only) = jobs
         .iter()
-        .find(|job| {
-            job.status == ApplyJobStatus::Failed
-                && job.plan.session_id == session_id
-                && session.cache_id == session_id
-                && decision_batch(session, &job.plan).is_some_and(|batch| batch.page == batch_id)
+        .find_map(|job| {
+            let (page, selected_only) = plans::failed_scope(session, job)?;
+            (page == batch_id && session.cache_id == session_id)
+                .then_some((&job.plan, selected_only))
         })
         .ok_or_else(|| "This Last.fm apply batch is not failed and retryable.".to_string())?;
-    let plan = &plan.plan;
     if plan.lastfm_username != lastfm_username
         || plan.spotify_account_id != spotify_account_id
         || session.lastfm_username != lastfm_username
@@ -77,17 +80,29 @@ pub fn retry_plan(
     {
         return Err("The failed Last.fm apply batch belongs to another account.".into());
     }
-    Ok(plan.clone())
+    Ok(RetryPlan {
+        original: plan.clone(),
+        selected_only,
+    })
 }
 
 impl ReviewJobs<'_> {
     /// A concurrent worker can finish while the host waits for the writer.
     /// Never recreate a vanished retry at the upstream stage.
-    pub fn retry(&mut self, plan: &ApplyPlan) -> Result<(), String> {
-        self.resume(plan, None)
+    pub fn resume_failed(&mut self, retry: &RetryPlan) -> Result<(), String> {
+        self.resume(&retry.original, None, retry.selected_only)
     }
 
-    fn resume(&mut self, plan: &ApplyPlan, bulk_index: Option<usize>) -> Result<(), String> {
+    pub fn retry(&mut self, plan: &ApplyPlan) -> Result<(), String> {
+        self.resume(plan, None, false)
+    }
+
+    fn resume(
+        &mut self,
+        plan: &ApplyPlan,
+        bulk_index: Option<usize>,
+        selected_only: bool,
+    ) -> Result<(), String> {
         let Some(job) = self
             .apply_queue
             .iter_mut()
@@ -102,6 +117,10 @@ impl ReviewJobs<'_> {
                 spotify_account_id: plan.spotify_account_id.clone(),
                 next_batch_index: index,
             });
+        }
+        if selected_only {
+            job.plan.archive_batch = false;
+            job.plan.archive_remainder = false;
         }
         job.bulk_index = job.bulk_index.or(bulk_index);
         job.status = ApplyJobStatus::Queued;
@@ -132,7 +151,7 @@ impl ReviewJobs<'_> {
                         .into(),
                 );
             }
-            return self.resume(&plan, bulk_index);
+            return self.resume(&plan, bulk_index, false);
         }
         if self
             .apply_queue

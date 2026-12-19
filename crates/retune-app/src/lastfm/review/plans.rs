@@ -462,6 +462,34 @@ pub fn decision_batch(
     session: &LastFmImportSessionV2,
     plan: &ApplyPlan,
 ) -> Option<super::ImportBatch> {
+    locate_plan_batch(session, plan, false)
+}
+
+/// A failed legacy decision can be located by its selected rows for an
+/// explicit retry. This weaker lookup never authorizes batch-wide effects.
+pub(super) fn failed_scope(
+    session: &LastFmImportSessionV2,
+    job: &ReviewApplyJob,
+) -> Option<(u32, bool)> {
+    if job.status != ApplyJobStatus::Failed {
+        return None;
+    }
+    let plan = &job.plan;
+    let batch = locate_plan_batch(session, plan, true)?;
+    let selected_only = plan.batch_source_ids.is_empty()
+        && (plan.archive_batch || plan.archive_remainder)
+        && batch
+            .source_ids
+            .iter()
+            .any(|id| !plan.committed_ids.contains(id));
+    Some((batch.page, selected_only))
+}
+
+fn locate_plan_batch(
+    session: &LastFmImportSessionV2,
+    plan: &ApplyPlan,
+    allow_partial: bool,
+) -> Option<ImportBatch> {
     if plan.session_id != session.cache_id || plan.committed_ids.is_empty() {
         return None;
     }
@@ -479,8 +507,7 @@ pub fn decision_batch(
             && if frozen.is_empty() {
                 ids == committed
                     || (batch.page == plan.batch_id
-                        && !plan.archive_batch
-                        && !plan.archive_remainder)
+                        && (allow_partial || (!plan.archive_batch && !plan.archive_remainder)))
             } else {
                 ids == frozen
             }

@@ -20,6 +20,11 @@ all frozen and committed rows, including split batches. A shared desktop
 transition lock spans validation through publication for Combine, Accept,
 Retry and each Accept All step. It precedes the persistence writer lock.
 
+A failed legacy partial batch with matching labels and selected rows on
+its original page offers a selected-only retry. The queue explains the
+reduced scope. Explicit retry clears both batch-wide flags while retaining
+the worker checkpoint, so no completed provider work is replayed.
+
 Startup retires a displaced failed final decision only when the matching
 session already records all its rows as done and any requested archiving is
 complete. Earlier stages, bulk jobs, ambiguous matches and account conflicts

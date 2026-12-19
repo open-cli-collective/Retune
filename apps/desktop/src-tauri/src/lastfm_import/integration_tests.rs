@@ -12443,3 +12443,55 @@ async fn combine_waits_for_an_inflight_accept_and_rechecks_the_published_job() {
     assert!(combine.await.unwrap_err().contains("pending or failed"));
     assert_eq!(service.snapshot().await.unwrap().batches, session.batches);
 }
+
+#[tokio::test]
+async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = apply_test_session_with_two_batches();
+    session.batches.pop();
+    session.batches[0].source_ids.push("source-two".into());
+    let mut plan = apply_test_plan(&session);
+    plan.archive_batch = true;
+    plan.archive_remainder = true;
+    service.save(session.clone()).await.unwrap();
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let id = format!("{}:1", session.cache_id);
+    service.claim_apply_job(&id).await.unwrap();
+    service
+        .mark_apply_stage(&id, ApplyJobStage::Decision)
+        .await
+        .unwrap();
+    service
+        .fail_apply_job(&id, "old decision".into())
+        .await
+        .unwrap();
+    drop(service);
+
+    let service = Service::new(dir.path());
+    let page = service.queue_page(0, 10).await.unwrap();
+    assert_eq!(page.items[0].status, Some(QueueStatus::Failed));
+    assert!(page.items[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("only the selected"));
+    service
+        .retry_failed_apply(
+            &session.cache_id,
+            1,
+            &session.lastfm_username,
+            "spotify-user",
+        )
+        .await
+        .unwrap();
+    let job = service.claim_apply_job(&id).await.unwrap().unwrap();
+    assert_eq!(job.stage, ApplyJobStage::Decision);
+    assert!(!job.plan.archive_batch && !job.plan.archive_remainder);
+    commit_apply_plan(&service, &job.plan).await.unwrap();
+    service.remove_apply_job(&id).await.unwrap();
+    let result = service.snapshot().await.unwrap();
+    assert_eq!(result.decisions["source"].status, RowStatus::Done);
+    assert!(is_actionable(&result, "source-two"));
+    assert!(result.archived_source_ids.is_empty());
+}
