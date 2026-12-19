@@ -27,6 +27,10 @@ integrations mutate data without controlling restore. The host implements
 waiting for exclusive access. Failed writes that reached disk reconcile
 memory to the verified candidate and still report the original error.
 
+Play-count writes canonicalize merged URIs and reuse a warm catalog URI
+index. A cold source keeps its linear lookup without allocating a new index.
+Removed recordings still use the checkpoint path.
+
 ## Files
 
 | File | Contents |

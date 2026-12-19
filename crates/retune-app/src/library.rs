@@ -154,6 +154,20 @@ impl BrowseSnapshot {
         &self.positions.playlist
     }
 
+    // A single play should not pay to build a catalog index. Reuse the
+    // playlist lookup when available, and leave cold libraries unindexed.
+    pub(crate) fn play_position(&self, uri: &str) -> Option<usize> {
+        let canonical = self.library.canonical_uri(uri);
+        match self.positions.uris.get() {
+            Some(index) => index.find(&self.library, canonical),
+            None => self
+                .library
+                .tracks()
+                .iter()
+                .position(|track| track.uri == canonical),
+        }
+    }
+
     pub fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
         self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
     }
@@ -283,6 +297,33 @@ mod tests {
         let uri = &snapshot.library().tracks()[0].uri;
         assert_eq!(snapshot.position_at_uri(uri), Some(0));
         assert_eq!(session.browse_snapshot(None).position_at_uri(uri), Some(0));
+    }
+
+    #[test]
+    fn plays_follow_aliases_without_allocating_a_cold_index() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = fixture();
+        let ids = [library.tracks()[0].id, library.tracks()[1].id];
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Highest,
+                    merged_at: 123,
+                },
+            )
+            .unwrap();
+        let snapshot = LibrarySession::new(library).browse_snapshot(None);
+        let target = snapshot.library().track_position(ids[0]);
+        assert!(target.is_some());
+        assert_eq!(snapshot.play_position("spotify:track:1"), target);
+        assert!(snapshot.positions.uris.get().is_none());
+        assert_eq!(snapshot.position_at_uri("spotify:track:0"), target);
+        assert_eq!(snapshot.play_position("spotify:track:1"), target);
+        assert_eq!(snapshot.play_position("missing"), None);
     }
 
     #[test]

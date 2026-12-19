@@ -300,15 +300,41 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
     }
 
     pub fn record_play(&self, uri: &str, played_at: u64) -> Result<bool, String> {
-        record_play_with(
-            self.store.as_ref(),
-            &self.current,
-            &self.write_gate,
-            &self.transaction,
-            self.restore_mutations.as_ref(),
-            uri,
-            played_at,
-        )
+        let _transaction_state = wait_for_transaction(&self.transaction)?;
+        let _write_gate = self.write_gate.lock().expect("library write gate poisoned");
+        self.restore_mutations.ensure_allowed()?;
+        let snapshot = self.browse_snapshot(None);
+        let position = snapshot.play_position(uri);
+        let before = snapshot.shared_library();
+        drop(snapshot);
+        if let Some(position) = position {
+            let mut track = TrackState::from(&before.tracks()[position]);
+            track.record_play(played_at);
+            save_edit(
+                self.store.as_ref(),
+                &self.current,
+                self.restore_mutations.as_ref(),
+                before,
+                UserEdit::Track(position, track),
+                RowChange::Play(Some(position)),
+            )?;
+        } else {
+            // Removed recordings are archived in the checkpoint.
+            let mut next = before.as_ref().clone();
+            if !next.record_play(uri, played_at) {
+                return Ok(false);
+            }
+            save_and_publish(
+                self.store.as_ref(),
+                &self.current,
+                next,
+                self.restore_mutations.as_ref(),
+                |current, saved| {
+                    current.publish_change(saved, RowChange::Play(None));
+                },
+            )?;
+        }
+        Ok(true)
     }
 
     pub fn begin_restore(&self) -> Result<LibraryRestore<'_, S, P>, String> {
@@ -539,48 +565,6 @@ fn commit<S: OverlayStore>(
             Err(message)
         }
     }
-}
-
-fn record_play_with(
-    store: &impl OverlayStore,
-    library: &Mutex<LibrarySession>,
-    write_gate: &Mutex<()>,
-    transaction: &LibraryTransactionState,
-    restore_mutations: &impl WritePolicy,
-    uri: &str,
-    played_at: u64,
-) -> Result<bool, String> {
-    let _transaction_state = wait_for_transaction(transaction)?;
-    let _write_gate = write_gate.lock().expect("library write gate poisoned");
-    restore_mutations.ensure_allowed()?;
-    let before = published_library(library);
-    let canonical = before.canonical_uri(uri);
-    if let Some(position) = before
-        .tracks()
-        .iter()
-        .position(|track| track.uri == canonical)
-    {
-        let mut track = TrackState::from(&before.tracks()[position]);
-        track.record_play(played_at);
-        save_edit(
-            store,
-            library,
-            restore_mutations,
-            before,
-            UserEdit::Track(position, track),
-            RowChange::Play(Some(position)),
-        )?;
-    } else {
-        // Removed recordings are archived in the checkpoint.
-        let mut next = before.as_ref().clone();
-        if !next.record_play(uri, played_at) {
-            return Ok(false);
-        }
-        save_and_publish(store, library, next, restore_mutations, |current, saved| {
-            current.publish_change(saved, RowChange::Play(None));
-        })?;
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
