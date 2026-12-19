@@ -708,15 +708,9 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
             .with_review_jobs(|session, _| next_bulk_target(session, &cursor))
             .await?;
         let Some(target) = target else {
-            service
-                .mutate_sync(|state| {
-                    if state.accept_all.as_ref() == Some(&cursor) {
-                        state.accept_all = None;
-                    }
-                    Ok(())
-                })
-                .await?;
-            return Ok(false);
+            return service
+                .mutate_sync(|state| state.review_jobs().publish_bulk_step(&cursor, None))
+                .await;
         };
         select_best_matches_for_batch(
             service,
@@ -730,27 +724,11 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
         let (plan, _plan_lease) = service
             .with_review_jobs(|session, _| plan_bulk_target(session, &cursor, &target))
             .await?;
-        let next = target.index.saturating_add(1);
-        let queued = plan.is_some();
-        service
+        let queued = service
             .mutate_sync(|state| {
-                if state.accept_all.as_ref() != Some(&cursor) {
-                    return Err("Accept All changed before its next batch was queued.".into());
-                }
-                if state.apply_queue.iter().any(|job| {
-                    matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-                }) {
-                    return Ok(());
-                }
-                if let Some(plan) = plan {
-                    state.review_jobs().enqueue(plan, Some(target.index))?;
-                }
                 state
-                    .accept_all
-                    .as_mut()
-                    .expect("cursor was checked")
-                    .next_batch_index = next;
-                Ok(())
+                    .review_jobs()
+                    .publish_bulk_step(&cursor, Some((target.index, plan)))
             })
             .await?;
         if queued {

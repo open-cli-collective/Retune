@@ -130,6 +130,43 @@ impl ReviewJobs<'_> {
         Ok(())
     }
 
+    /// Publish a bulk step atomically with its cursor. A skipped target
+    /// advances the cursor without a job. End of input clears the cursor.
+    pub fn publish_bulk_step(
+        &mut self,
+        cursor: &AcceptAllCursor,
+        step: Option<(usize, Option<ApplyPlan>)>,
+    ) -> Result<bool, String> {
+        if self.accept_all.as_ref() != Some(cursor) {
+            return Err("Accept All changed before its next batch was queued.".into());
+        }
+        if !self.apply_queue.is_empty() {
+            return Ok(next_job(self.apply_queue).is_some());
+        }
+        let Some((index, plan)) = step else {
+            *self.accept_all = None;
+            return Ok(false);
+        };
+        if index < cursor.next_batch_index {
+            return Err("Accept All cannot move backwards.".into());
+        }
+        let queued = plan.is_some();
+        if let Some(plan) = plan {
+            if plan.session_id != cursor.session_id
+                || plan.spotify_account_id != cursor.spotify_account_id
+                || plan.lastfm_username != cursor.lastfm_username
+            {
+                return Err("The Last.fm review changed while Accept All was queued.".into());
+            }
+            self.enqueue(plan, Some(index))?;
+        }
+        self.accept_all
+            .as_mut()
+            .expect("cursor was verified")
+            .next_batch_index = index.saturating_add(1);
+        Ok(queued)
+    }
+
     pub fn enqueue(&mut self, plan: ApplyPlan, bulk_index: Option<usize>) -> Result<(), String> {
         // The persisted worker ID is an opaque checkpoint handle. Rows identify the work.
         let sources = std::cell::OnceCell::new();
@@ -296,4 +333,31 @@ pub fn retire_displaced_decisions(
                     .all(|id| session.archived_source_ids.contains(id)))
     });
     jobs.len() != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn skipped_bulk_step_advances_once_and_rejects_an_old_finish() {
+        let start = AcceptAllCursor {
+            session_id: "session".into(),
+            lastfm_username: "user".into(),
+            spotify_account_id: "account".into(),
+            next_batch_index: 3,
+        };
+        let mut cursor = Some(start.clone());
+        let mut queue = Vec::new();
+        let mut jobs = ReviewJobs {
+            apply_queue: &mut queue,
+            accept_all: &mut cursor,
+        };
+        assert!(jobs.publish_bulk_step(&start, Some((2, None))).is_err());
+        assert!(!jobs.publish_bulk_step(&start, Some((8, None))).unwrap());
+        assert!(jobs.publish_bulk_step(&start, None).is_err());
+        let current = jobs.accept_all.clone().unwrap();
+        assert_eq!(current.next_batch_index, 9);
+        assert!(!jobs.publish_bulk_step(&current, None).unwrap());
+        assert!(cursor.is_none() && queue.is_empty());
+    }
 }
