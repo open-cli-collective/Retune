@@ -112,18 +112,24 @@ pub fn playlist_track_views<'a>(
         .ok_or_else(|| format!("Unknown playlist {id}"))?;
     // Consume metadata only as far as needed for the visible prefix. Keep
     // the first occurrence even for duplicates and reordered playlists.
-    let mut metadata = playlist.spotify_tracks.iter();
+    let mut metadata = playlist.spotify_tracks.iter().peekable();
     let mut cached_by_uri = HashMap::with_capacity(playlist.spotify_tracks.len());
     let mut projected = playlist.tracks.iter().map(|uri| {
-        let cached = cached_by_uri.get(uri.as_str()).copied().or_else(|| {
-            for track in metadata.by_ref() {
-                cached_by_uri.entry(track.uri.as_str()).or_insert(track);
-                if track.uri == *uri {
-                    return Some(track);
+        // Most orders follow the metadata. A single entry lookup handles
+        // both a new row and a duplicate whose first occurrence must win.
+        let cached = if let Some(track) = metadata.next_if(|track| track.uri == *uri) {
+            Some(*cached_by_uri.entry(track.uri.as_str()).or_insert(track))
+        } else {
+            cached_by_uri.get(uri.as_str()).copied().or_else(|| {
+                for track in metadata.by_ref() {
+                    cached_by_uri.entry(track.uri.as_str()).or_insert(track);
+                    if track.uri == *uri {
+                        return Some(track);
+                    }
                 }
-            }
-            None
-        });
+                None
+            })
+        };
         if let Some(track) = view.track_at_uri(uri) {
             let supplemental = cached.is_some_and(|extra| {
                 (track.disc_no.is_none() && extra.disc_no.is_some())
@@ -252,6 +258,15 @@ mod tests {
                 "1999"
             ]])
         );
+
+        let mut aligned = playlists.clone();
+        let mut second = aligned.playlists[0].spotify_tracks[0].clone();
+        second.name = "Later".into();
+        let list = &mut aligned.playlists[0];
+        list.spotify_tracks = [list.spotify_tracks[0].clone(), second].into();
+        list.tracks = playlists::PlaylistOrder::metadata(list.spotify_tracks.clone());
+        let duplicates = playlist_track_views(&aligned, &empty, "playlist", None, |_| {}).unwrap();
+        assert_eq!(serde_json::to_value(duplicates).unwrap()[1][1], "Song");
 
         // The first metadata entry wins even if the request starts out of order
         // and duplicate URIs span the preview boundary.
