@@ -1396,6 +1396,10 @@ impl Service {
                 log::warn!("Last.fm temporary service or network error");
                 "Last.fm is temporarily unavailable. Try again later.".into()
             }
+            Failure::Api(33) => {
+                log::warn!("Last.fm API key owner requires Pro for this method (33)");
+                "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).".into()
+            }
             Failure::Api(9) => {
                 let session = self.runtime.lock().await.session.clone();
                 if let Some(session) = session {

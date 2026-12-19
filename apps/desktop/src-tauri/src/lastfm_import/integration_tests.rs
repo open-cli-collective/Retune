@@ -2318,6 +2318,37 @@ async fn recover_pending_incremental_journal_finalizes_library_after_exactly_onc
 }
 
 #[tokio::test]
+async fn incremental_pro_requirement_keeps_the_checkpoint_and_scrobbling_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let (lastfm, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), Library::new());
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.synced_through = Some(100);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    executor.queue_json(serde_json::json!({"error":33, "message":"Pro Required"}));
+    let error = run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "user",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("Pro subscription") && error.contains("API key"));
+    let sync = service.sync_snapshot().await;
+    assert_eq!(sync.synced_through, Some(100));
+    assert_eq!(sync.active.unwrap().from, 100);
+    assert_eq!(executor.requests().len(), 1);
+    assert!(lastfm.state().await.connected);
+}
+
+#[tokio::test]
 async fn incremental_runner_activates_at_now_then_downloads_padded_range_without_spotify() {
     let directory = tempfile::tempdir().unwrap();
     let (_lastfm, executor, service, state) =
