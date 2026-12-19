@@ -81,7 +81,14 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Check for a newer cumulative release
+        id: freshness
+        env:
+          TAG: ${{ needs.auto-release.outputs.tag }}
+        run: bash scripts/release-current.sh "$TAG" "$GITHUB_SHA"
+
       - name: Tag
+        if: steps.freshness.outputs.current == 'true'
         shell: bash
         env:
           TAG: ${{ needs.auto-release.outputs.tag }}

@@ -83,6 +83,12 @@ workflow derives `MAJOR.MINOR` from `apps/desktop/src-tauri/tauri.conf.json`
 and creates `v<major>.<minor>.<run-number>`. The automatic-release action owns
 the numeric suffix; do not predict or reuse it manually.
 
+Before tagging, building, and publishing, Retune skips a candidate when a
+higher stable version on `main` already contains its commit. A newer tag
+counts even while its build is running. Retry that newer run if it fails.
+Manual dry runs still build. A build already in progress can finish its tests,
+but a superseded version skips GitHub publication and all package channels.
+
 The release entrypoint pins the reusable `release-jobs.yml` implementation.
 When changing it, update the caller pin and the Mac Relay runner-group
 allowlist together. The macOS leg can use a fresh Mac Relay VM after the
