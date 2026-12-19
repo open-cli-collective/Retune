@@ -1,4 +1,5 @@
 //! Source revisions, lazy indexes and bounded search history.
+use crate::library::{BrowseSnapshot, CatalogIdentity};
 use retune_core::{
     browse::BrowseIndex,
     model::{Library, SourceId, TrackRecord},
@@ -8,6 +9,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 pub struct BrowseSession {
+    catalog: CatalogIdentity,
     metadata: u64,
     source: Option<SourceId>,
     version: u64,
@@ -30,9 +32,12 @@ impl BrowseSession {
     pub fn indexes(&self) -> &BrowseIndexes {
         &self.indexes
     }
-    pub fn version_for(&mut self, metadata: u64, source: SourceId) -> u64 {
-        if self.source != Some(source) || self.metadata != metadata {
-            if self.metadata != metadata {
+    pub fn version_for(&mut self, snapshot: &BrowseSnapshot, source: SourceId) -> u64 {
+        let metadata = snapshot.metadata;
+        let changed = self.metadata != metadata || !self.catalog.matches(snapshot);
+        if self.source != Some(source) || changed {
+            if changed {
+                self.catalog = snapshot.identity();
                 self.indexes.search = Arc::default();
             }
             self.indexes.navigation = Arc::default();
@@ -44,17 +49,20 @@ impl BrowseSession {
         self.version
     }
 
-    pub fn catalog_source(&self, revision: u64, metadata: u64) -> Option<SourceId> {
-        self.source
-            .filter(|_| self.version == revision && self.metadata == metadata)
+    pub fn catalog_source(&self, revision: u64, snapshot: &BrowseSnapshot) -> Option<SourceId> {
+        self.source.filter(|_| {
+            self.version == revision
+                && self.metadata == snapshot.metadata
+                && self.catalog.matches(snapshot)
+        })
     }
 
     pub fn playback_index(
         &self,
         revision: u64,
-        metadata: u64,
+        snapshot: &BrowseSnapshot,
     ) -> Result<Arc<OnceLock<Option<BrowseIndex>>>, String> {
-        if self.catalog_source(revision, metadata).is_none() {
+        if self.catalog_source(revision, snapshot).is_none() {
             return Err("Library changed before playback. Select the track again.".into());
         }
         Ok(Arc::clone(&self.indexes.navigation))
@@ -189,6 +197,9 @@ pub fn query_matches(
 mod tests {
     use super::*;
     use retune_core::model::{NewTrack, Rating};
+    fn fixture_snapshot() -> BrowseSnapshot {
+        crate::library::LibrarySession::new(fixture_library()).browse_snapshot(None)
+    }
     fn fixture_library() -> Library {
         let mut library = Library::new();
         for name in ["The Eagles", "Eagles", "Queen", "Other"] {
@@ -203,20 +214,22 @@ mod tests {
     #[test]
     fn browse_revision_is_bound_to_one_source_and_metadata_generation() {
         let mut versions = BrowseSession::default();
-        let revision = versions.version_for(1, SourceId::Music);
-        assert!(versions.playback_index(revision, 1).is_ok());
-        assert!(versions.playback_index(revision, 2).is_err());
+        let one = fixture_snapshot();
+        let two = fixture_snapshot();
+        let revision = versions.version_for(&one, SourceId::Music);
+        assert!(versions.playback_index(revision, &one).is_ok());
+        assert!(versions.playback_index(revision, &two).is_err());
         let first = Arc::clone(&versions.indexes.navigation);
-        assert_eq!(revision, versions.version_for(1, SourceId::Music));
+        assert_eq!(revision, versions.version_for(&one, SourceId::Music));
         assert!(Arc::ptr_eq(&first, &versions.indexes.navigation));
-        let podcasts = versions.version_for(1, SourceId::Podcasts);
+        let podcasts = versions.version_for(&one, SourceId::Podcasts);
         assert_ne!(revision, podcasts);
-        assert!(versions.playback_index(revision, 1).is_err());
+        assert!(versions.playback_index(revision, &one).is_err());
         assert!(!Arc::ptr_eq(&first, &versions.indexes.navigation));
-        let returned = versions.version_for(1, SourceId::Music);
+        let returned = versions.version_for(&one, SourceId::Music);
         assert_ne!(returned, revision);
         let previous = Arc::clone(&versions.indexes.navigation);
-        assert_ne!(returned, versions.version_for(2, SourceId::Music));
+        assert_ne!(returned, versions.version_for(&two, SourceId::Music));
         assert!(!Arc::ptr_eq(&previous, &versions.indexes.navigation));
     }
 
@@ -225,7 +238,10 @@ mod tests {
         let mut library = fixture_library();
         let revisions = Mutex::new(BrowseSession::default());
         let source = SourceId::Music;
-        let rev = revisions.lock().unwrap().version_for(0, source);
+        let rev = revisions
+            .lock()
+            .unwrap()
+            .version_for(&fixture_snapshot(), source);
         let old = Arc::clone(&revisions.lock().unwrap().indexes.search);
         let cleared = query_matches(&library, source, "  ", rev, &revisions);
         assert_eq!(
@@ -245,7 +261,10 @@ mod tests {
             .unwrap();
         assert_eq!(search(&library, rev), hits);
         assert!(Arc::ptr_eq(&old, &revisions.lock().unwrap().indexes.search));
-        let next = revisions.lock().unwrap().version_for(1, source);
+        let next = revisions
+            .lock()
+            .unwrap()
+            .version_for(&fixture_snapshot(), source);
         let new = Arc::clone(&revisions.lock().unwrap().indexes.search);
         assert!(!Arc::ptr_eq(&old, &new));
         search(&library, rev);
@@ -267,7 +286,10 @@ mod tests {
         let library = Arc::new(fixture_library());
         let revisions = Mutex::new(BrowseSession::default());
         let source = SourceId::Music;
-        let version = revisions.lock().unwrap().version_for(1, source);
+        let version = revisions
+            .lock()
+            .unwrap()
+            .version_for(&fixture_snapshot(), source);
         for query in [
             "  EAG ",
             "eagles",
@@ -286,7 +308,7 @@ mod tests {
         let mut state = revisions.lock().unwrap();
         assert!(state.candidates(version, "eaglezzzzz").unwrap().is_empty());
         assert!(state.candidates(version, "eagles").is_some());
-        let next = state.version_for(2, source);
+        let next = state.version_for(&fixture_snapshot(), source);
         state.remember(version, "late".into(), vec![0], 10);
         assert!(state.searches.is_empty());
         assert!(state.candidates(next, "eagles").is_none());

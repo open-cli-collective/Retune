@@ -10,7 +10,8 @@ their lock. The snapshot only lends the catalog or clones its shared handle.
 Replacing the catalog starts a new metadata revision.
 
 `retune_app::browse::BrowseSession` scopes navigation and search history to a
-source revision. The text index can survive a source switch. A late search
+source revision and catalog identity. Independent sessions can have equal
+revision numbers. The text index can survive a source switch. A late search
 cannot seed the next revision. The desktop owns its speculative startup worker
 and response serialization. `retune_app::library_view::project_browse` borrows
 the pinned snapshot and returns typed facets, rows or query matches together

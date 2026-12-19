@@ -52,7 +52,7 @@ impl BrowseRevision {
     pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
         let mut revisions = BrowseSession::default();
         let snapshot = library.browse_snapshot(None);
-        let revision = revisions.version_for(snapshot.metadata, SourceId::Music);
+        let revision = revisions.version_for(&snapshot, SourceId::Music);
         let indexes = revisions.indexes().clone();
         let metadata = snapshot.metadata;
         let initial = Some(tauri::async_runtime::spawn_blocking(move || {

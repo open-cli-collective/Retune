@@ -131,12 +131,12 @@ pub(super) async fn playlist_tracks(
         view.stats,
         known.as_deref(),
         catalog,
-        |revision, metadata| {
+        |revision, _| {
             app.state::<BrowseRevision>()
                 .session
                 .lock()
                 .expect("browse revision mutex poisoned")
-                .catalog_source(revision, metadata)
+                .catalog_source(revision, &view)
         },
     );
     let queue = crate::playback_resources::PlaylistQueue {

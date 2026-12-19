@@ -135,7 +135,7 @@ pub(super) async fn play_tracks(
                 .session
                 .lock()
                 .expect("browse revision mutex poisoned")
-                .playback_index(queue.revision, view.metadata)?;
+                .playback_index(queue.revision, &view)?;
             tauri::async_runtime::spawn_blocking(move || {
                 let index = slot
                     .get()

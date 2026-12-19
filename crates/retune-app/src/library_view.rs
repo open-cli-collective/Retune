@@ -323,7 +323,7 @@ pub fn project_browse<'a>(
     // cannot install positions in another source or metadata generation.
     let (revision, indexes) = {
         let mut state = revisions.lock().expect("browse revision mutex poisoned");
-        let revision = state.version_for(snapshot.metadata, source);
+        let revision = state.version_for(snapshot, source);
         (revision, state.indexes().clone())
     };
     let library = snapshot.library();
@@ -545,6 +545,73 @@ mod tests {
         let wire = serde_json::to_value(&rows).unwrap();
         assert_eq!(wire[0][3], "Artist");
         assert!(wire[2][3].is_null());
+    }
+
+    #[test]
+    fn independent_catalogs_do_not_share_navigation_or_search_positions() {
+        let revisions = Mutex::default();
+        let snapshot = |names: &[&str]| {
+            let mut library = Library::new();
+            for name in names {
+                library.add(NewTrack {
+                    uri: name.to_string(),
+                    name: name.to_string(),
+                    ..Default::default()
+                });
+            }
+            LibrarySession::new(library).browse_snapshot(Some(0))
+        };
+        let old = snapshot(&["First", "Needle"]);
+        let new = snapshot(&["Other"]);
+        assert_eq!(old.metadata, new.metadata);
+        let source = SourceId::Music;
+        let first = project_browse(
+            &old,
+            &revisions,
+            source,
+            SelectionDto::default(),
+            None,
+            None,
+            None,
+        );
+        let Projection::Browse(first) = first.view else {
+            panic!()
+        };
+        let query = |snapshot: &crate::library::BrowseSnapshot, revision| {
+            let reply = project_browse(
+                snapshot,
+                &revisions,
+                source,
+                SelectionDto::default(),
+                Some("needle".into()),
+                Some(revision),
+                Some(0),
+            );
+            let Projection::Matches(matches) = reply.view else {
+                panic!()
+            };
+            matches.matching_ids.unwrap()
+        };
+        assert_eq!(query(&old, first.revision).len(), 1);
+        let second = project_browse(
+            &new,
+            &revisions,
+            source,
+            SelectionDto::default(),
+            None,
+            Some(first.revision),
+            Some(0),
+        );
+        let Projection::Browse(second) = second.view else {
+            panic!()
+        };
+        assert_ne!(first.revision, second.revision);
+        let BrowseTracks::Tracks(rows) = second.tracks else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.get(0).unwrap().name, "Other");
+        assert!(query(&new, second.revision).is_empty());
     }
 
     #[test]
