@@ -20,7 +20,6 @@ use crate::persistence::{durable_remove, read_limited, sync_parent};
 const MAX_INCREMENTAL_STATE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MAPPINGS_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_REVIEW_TRANSACTION_BYTES: u64 = 256 * 1024 * 1024;
-const REVIEW_TRANSACTION_VERSION: u32 = 1;
 
 fn validate_session_size(size: usize) -> Result<(), String> {
     if size > MAX_SERIALIZED_SESSION_BYTES {
@@ -29,39 +28,38 @@ fn validate_session_size(size: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(super) struct ReviewTransaction {
-    version: u32,
-    pub(super) session: Option<LastFmImportSessionV2>,
-    #[serde(default)]
-    pub(super) sync_state: Option<LastFmSyncState>,
-    pub(super) mappings: PersistedLastFmMappings,
+pub(super) type ReviewTransaction = retune_app::lastfm::ReviewTransaction<
+    LastFmImportSessionV2,
+    LastFmSyncState,
+    PersistedLastFmMappings,
+>;
+
+#[derive(Clone)]
+pub(super) struct ReviewFiles {
+    pub journal: ReviewTransactionStore,
+    pub sessions: ImportSessionStore,
+    pub sync: IncrementalStore,
+    pub mappings: MappingsStore,
 }
 
-impl ReviewTransaction {
-    pub(super) fn new(
-        session: Option<LastFmImportSessionV2>,
-        mappings: PersistedLastFmMappings,
-    ) -> Self {
-        Self {
-            version: REVIEW_TRANSACTION_VERSION,
-            session,
-            sync_state: None,
-            mappings,
-        }
+impl
+    retune_app::lastfm::ReviewStore<LastFmImportSessionV2, LastFmSyncState, PersistedLastFmMappings>
+    for ReviewFiles
+{
+    fn begin(&self, transaction: &ReviewTransaction) -> Result<(), String> {
+        self.journal.save(transaction)
     }
-
-    pub(super) fn migration(
-        session: Option<LastFmImportSessionV2>,
-        sync_state: LastFmSyncState,
-        mappings: PersistedLastFmMappings,
-    ) -> Self {
-        Self {
-            version: REVIEW_TRANSACTION_VERSION,
-            session,
-            sync_state: Some(sync_state),
-            mappings,
-        }
+    fn save_session(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+        self.sessions.save(session)
+    }
+    fn save_sync(&self, sync: &LastFmSyncState) -> Result<(), String> {
+        self.sync.save(sync)
+    }
+    fn save_mappings(&self, mappings: &PersistedLastFmMappings) -> Result<(), String> {
+        self.mappings.save(mappings)
+    }
+    fn clear(&self) -> Result<(), String> {
+        self.journal.clear()
     }
 }
 
@@ -129,7 +127,7 @@ impl ReviewTransactionStore {
         };
         let transaction: ReviewTransaction = serde_json::from_slice(&bytes)
             .map_err(|_| "Could not read the Last.fm review transaction.".to_string())?;
-        if transaction.version != REVIEW_TRANSACTION_VERSION {
+        if !transaction.supported() {
             return Err("The Last.fm review transaction version is unsupported.".into());
         }
         Ok(Some(transaction))
@@ -157,14 +155,12 @@ impl ReviewTransactionStore {
         let Some(transaction) = self.load()? else {
             return Ok(None);
         };
-        if let Some(session) = transaction.session.as_ref() {
-            sessions.save(session)?;
-        }
-        if let Some(sync_state) = transaction.sync_state.as_ref() {
-            sync.save(sync_state)?;
-        }
-        mappings.save(&transaction.mappings)?;
-        self.clear()?;
+        transaction.replay(&ReviewFiles {
+            journal: self.clone(),
+            sessions: sessions.clone(),
+            sync: sync.clone(),
+            mappings: mappings.clone(),
+        })?;
         #[cfg(test)]
         if let Some(hook) = self.recovery_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;

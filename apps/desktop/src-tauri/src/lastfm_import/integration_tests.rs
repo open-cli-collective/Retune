@@ -12209,3 +12209,20 @@ async fn only_displaced_complete_decisions_are_retired_on_reload() {
         .apply_queue
         .is_empty());
 }
+
+#[tokio::test]
+async fn mappings_only_replay_preserves_the_live_import_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let session = apply_test_session();
+    service.save(session.clone()).await.unwrap();
+    let mut mappings = service.export_mappings().await;
+    mappings.mappings.default_count_mode = CountMode::Zero;
+    service
+        .review_transaction_store
+        .save(&ReviewTransaction::new(None, mappings.clone()))
+        .unwrap();
+    drop(service.begin_mappings_restore().await.unwrap());
+    assert_eq!(service.snapshot().await.unwrap(), session);
+    assert_eq!(service.export_mappings().await, mappings);
+}

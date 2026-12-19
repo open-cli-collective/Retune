@@ -882,6 +882,15 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
+    fn review_files(&self) -> super::store::ReviewFiles {
+        super::store::ReviewFiles {
+            journal: self.review_transaction_store.clone(),
+            sessions: self.store.clone(),
+            sync: self.incremental_store.clone(),
+            mappings: self.mappings_store.clone(),
+        }
+    }
+
     async fn recover_pending_review_transaction(
         &self,
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
@@ -920,7 +929,9 @@ impl Service {
                 let mut session = current_session.lock().await;
                 let mut sync = current_sync.lock().await;
                 let mut mappings = current_mappings.lock().await;
-                *session = SessionResidency::Resident(recovered.session);
+                if let Some(restored) = recovered.session {
+                    *session = SessionResidency::Resident(Some(restored));
+                }
                 if let Some(sync_state) = recovered.sync_state {
                     *sync = sync_state;
                 }
@@ -963,18 +974,13 @@ impl Service {
         }
         self.restore_mutations.ensure_allowed()?;
         let transaction = ReviewTransaction::new(Some(next_session), next_mappings);
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let mappings = self.mappings_store.clone();
+        let files = self.review_files();
         let current_session = Arc::clone(&self.session);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
             let saved = tauri::async_runtime::spawn_blocking(move || {
-                transactions.save(&transaction)?;
-                sessions.save(transaction.session.as_ref().expect("transaction session"))?;
-                mappings.save(&transaction.mappings)?;
-                transactions.clear()?;
+                transaction.commit(&files)?;
                 Ok::<_, String>((
                     transaction.session.expect("transaction session"),
                     transaction.mappings,
@@ -994,8 +1000,10 @@ impl Service {
                     ));
                 }
             };
-            *current_session.lock().await = SessionResidency::Resident(Some(next_session));
-            *current_mappings.lock().await = next_mappings;
+            let mut session = current_session.lock().await;
+            let mut mappings = current_mappings.lock().await;
+            *session = SessionResidency::Resident(Some(next_session));
+            *mappings = next_mappings;
             drop(persistence_gate);
             Ok::<_, String>(result)
         })
@@ -1494,9 +1502,7 @@ impl Service {
         if queue.running.swap(true, Ordering::AcqRel) {
             return;
         }
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let mappings_store = self.mappings_store.clone();
+        let files = self.review_files();
         let persistence_gate = Arc::clone(&self.persistence_gate);
         let current_session = Arc::clone(&self.session);
         let current_mappings = Arc::clone(&self.mappings);
@@ -1537,17 +1543,8 @@ impl Service {
                 let mappings = current_mappings.lock().await.clone();
                 let transaction = ReviewTransaction::new(session, mappings);
                 let result = tauri::async_runtime::spawn_blocking({
-                    let transactions = transactions.clone();
-                    let sessions = sessions.clone();
-                    let mappings_store = mappings_store.clone();
-                    move || {
-                        transactions.save(&transaction)?;
-                        if let Some(session) = transaction.session.as_ref() {
-                            sessions.save(session)?;
-                        }
-                        mappings_store.save(&transaction.mappings)?;
-                        transactions.clear()
-                    }
+                    let files = files.clone();
+                    move || transaction.commit(&files)
                 })
                 .await;
                 match result {
@@ -1825,27 +1822,14 @@ impl Service {
             next_sync.clone(),
             next_mappings.clone(),
         );
-        let transactions = self.review_transaction_store.clone();
-        let sessions = self.store.clone();
-        let sync = self.incremental_store.clone();
-        let mappings = self.mappings_store.clone();
+        let files = self.review_files();
         let current_session = Arc::clone(&self.session);
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
-            let saved = tauri::async_runtime::spawn_blocking(move || {
-                transactions.save(&transaction)?;
-                if let Some(session) = transaction.session.as_ref() {
-                    sessions.save(session)?;
-                }
-                if let Some(sync_state) = transaction.sync_state.as_ref() {
-                    sync.save(sync_state)?;
-                }
-                mappings.save(&transaction.mappings)?;
-                transactions.clear()
-            })
-            .await;
+            let saved =
+                tauri::async_runtime::spawn_blocking(move || transaction.commit(&files)).await;
             match saved {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {

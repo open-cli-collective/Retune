@@ -333,6 +333,9 @@ Review actions and default count-mode changes that update both the import
 session and reusable mappings first write `lastfm-review-transaction.json`,
 then replace both files and remove the journal. Spotify account-ID migration
 uses the same redo record for the session, incremental state, and mappings.
+`retune-app::lastfm::ReviewTransaction` orders all three write paths and
+recovery. The desktop supplies `ReviewFiles` for durable replacement. An
+omitted session or incremental state leaves its file and live owner untouched.
 Startup and the next serialized mutation roll any surviving record forward
 before accepting a third value. Disk work runs on the blocking pool, and an
 owned completion publishes all corresponding in-memory snapshots together even

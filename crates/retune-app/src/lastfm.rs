@@ -51,6 +51,73 @@ pub fn recover_application_journal<Event, Receipt>(
     Err(JournalRecoveryError::Conflict)
 }
 
+const REVIEW_TRANSACTION_VERSION: u32 = 1;
+
+/// Last.fm review records contain only after-images. A surviving record always
+/// needs replay, unlike a completed backup restore.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct ReviewTransaction<Session, SyncState, Mappings> {
+    version: u32,
+    pub session: Option<Session>,
+    pub sync_state: Option<SyncState>,
+    pub mappings: Mappings,
+}
+
+impl<Session, SyncState, Mappings> ReviewTransaction<Session, SyncState, Mappings> {
+    pub fn new(session: Option<Session>, mappings: Mappings) -> Self {
+        Self {
+            version: REVIEW_TRANSACTION_VERSION,
+            session,
+            sync_state: None,
+            mappings,
+        }
+    }
+
+    pub fn migration(session: Option<Session>, sync_state: SyncState, mappings: Mappings) -> Self {
+        Self {
+            version: REVIEW_TRANSACTION_VERSION,
+            session,
+            sync_state: Some(sync_state),
+            mappings,
+        }
+    }
+
+    pub fn supported(&self) -> bool {
+        self.version == REVIEW_TRANSACTION_VERSION
+    }
+
+    pub fn commit(
+        &self,
+        store: &impl ReviewStore<Session, SyncState, Mappings>,
+    ) -> Result<(), String> {
+        store.begin(self)?;
+        self.replay(store)
+    }
+
+    pub fn replay(
+        &self,
+        store: &impl ReviewStore<Session, SyncState, Mappings>,
+    ) -> Result<(), String> {
+        if let Some(session) = &self.session {
+            store.save_session(session)?;
+        }
+        if let Some(sync) = &self.sync_state {
+            store.save_sync(sync)?;
+        }
+        store.save_mappings(&self.mappings)?;
+        store.clear()
+    }
+}
+
+/// The host holds its persistence gate through replay and publication.
+pub trait ReviewStore<S, I, M> {
+    fn begin(&self, transaction: &ReviewTransaction<S, I, M>) -> Result<(), String>;
+    fn save_session(&self, session: &S) -> Result<(), String>;
+    fn save_sync(&self, sync: &I) -> Result<(), String>;
+    fn save_mappings(&self, mappings: &M) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
