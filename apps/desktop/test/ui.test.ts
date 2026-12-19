@@ -1371,3 +1371,22 @@ test('large range snapshots retain display order across reorders and sparse exce
     assert.deepEqual([...selection.getSnapshot().ids], [2 * stride, stride, 0])
   }
 })
+
+test('refresh corrections cannot replace a newer gesture or expand large ranges for transport', () => {
+  const selection = reducer(initialState, { type: 'query', query: 'refresh' }).trackSelection
+  const rows = Array.from({ length: 500 }, (_, id) => ({ id }))
+  selection.single(0)
+  const stale = selection.refresh()!
+  assert.deepEqual(stale.request, { ids: [0], anchor: 0 })
+  selection.single(1)
+  stale.apply(rows, { ids: [], anchor: null })
+  assert.equal(selection.getSnapshot().anchor, 1)
+  selection.refresh()!.apply([], { ids: [], anchor: null })
+  assert.equal(selection.getSnapshot().ids.size, 0)
+  selection.all(rows)
+  const large = selection.refresh()!
+  assert.equal(large.request, undefined)
+  large.apply(rows.slice(1))
+  assert.equal(selection.getSnapshot().ids.size, 499)
+  assert.equal(selection.getSnapshot().anchor, undefined)
+})

@@ -1,5 +1,6 @@
 //! Library browse projections shared by native and serialized hosts.
 use crate::browse::{matches_query, query_matches, BrowseIndexes, BrowseSession, QueryMatches};
+use crate::track_selection::TrackSelection;
 use retune_core::{
     browse::{self, BrowseIndex, Selection},
     model::{AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackRecord},
@@ -289,6 +290,8 @@ pub struct BrowseReply<T> {
     pub selection_reset: Option<SelectionReset>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_selection: Option<TrackSelection>,
     pub stats_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
@@ -553,6 +556,7 @@ impl LibraryNavigation {
         BrowseReply {
             selection_reset,
             history_revision: None,
+            track_selection: None,
             view,
             stats_revision,
             play_updates,
@@ -565,6 +569,31 @@ impl LibraryNavigation {
 pub enum Projection<'a> {
     Matches(QueryMatches),
     Browse(BrowseView<'a>),
+}
+
+impl BrowseReply<Projection<'_>> {
+    pub fn reconcile_tracks(&mut self, mut selection: TrackSelection) {
+        use retune_core::model::TrackId;
+        let changed = match &self.view {
+            // The caller still has the complete, unchanged source.
+            Projection::Matches(QueryMatches {
+                matching_ids: None, ..
+            }) => false,
+            Projection::Matches(QueryMatches {
+                matching_ids: Some(ids),
+                ..
+            }) => selection.retain_visible(ids.iter().copied().map(TrackId)),
+            Projection::Browse(view) => match &view.tracks {
+                BrowseTracks::TrackIds(ids) => {
+                    selection.retain_visible(ids.iter().copied().map(TrackId))
+                }
+                BrowseTracks::Tracks(rows) => {
+                    selection.retain_visible(rows.tracks.iter().map(|row| row.id))
+                }
+            },
+        };
+        self.track_selection = changed.then_some(selection);
+    }
 }
 
 pub fn browse_view<'a>(
@@ -748,7 +777,12 @@ mod tests {
             assert_eq!(view.counts.tracks, 1);
             Arc::make_mut(&mut nav.selection).select_art(vec!["A".into()]);
             nav.query = Some("no results".into());
-            let empty = nav.project(&snapshot, &revisions, Some(version), Some(0));
+            let mut empty = nav.project(&snapshot, &revisions, Some(version), Some(0));
+            empty.reconcile_tracks(TrackSelection {
+                ids: vec![retune_core::model::TrackId(0)],
+                anchor: Some(retune_core::model::TrackId(0)),
+            });
+            assert_eq!(empty.track_selection, Some(TrackSelection::default()));
             assert_eq!(empty.selection_reset, None);
             assert_eq!(nav.selection.art(), ["A"]);
             nav.query = None;

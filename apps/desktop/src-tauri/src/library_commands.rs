@@ -5,6 +5,7 @@ use retune_app::{
         browse_view, project_browse, BrowseReply, LibraryNavigation, NavigationHistory,
         SelectionDto,
     },
+    track_selection::TrackSelection,
 };
 use std::{
     collections::BTreeSet,
@@ -72,6 +73,7 @@ impl BrowseRevision {
             serde_json::to_string(&BrowseReply {
                 selection_reset: None,
                 history_revision: None,
+                track_selection: None,
                 view,
                 stats_revision: snapshot.stats,
                 play_updates: None,
@@ -476,6 +478,13 @@ pub(super) enum BrowseSelection {
     Saved(u64),
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum NavigationRequest {
+    Enabled(bool),
+    Refresh(TrackSelection),
+}
+
 #[tauri::command]
 pub(super) async fn browse(
     app: tauri::AppHandle,
@@ -484,11 +493,21 @@ pub(super) async fn browse(
     query: Option<String>,
     known_revision: Option<u64>,
     known_stats: Option<u64>,
-    navigate: Option<bool>,
+    navigate: Option<NavigationRequest>,
 ) -> Result<tauri::ipc::Response, String> {
+    let (navigate, tracks) = match navigate {
+        Some(NavigationRequest::Refresh(selection)) => {
+            if selection.ids.len() > 256 {
+                return Err("Too many selected rows for refresh".into());
+            }
+            (true, Some(selection))
+        }
+        Some(NavigationRequest::Enabled(value)) => (value, None),
+        None => (false, None),
+    };
     let explicit = match &sel {
         BrowseSelection::Explicit(value) => Some(value),
-        BrowseSelection::Saved(_) if navigate == Some(true) => None,
+        BrowseSelection::Saved(_) if navigate => None,
         BrowseSelection::Saved(_) => return Err("Expected explicit filters".into()),
     };
     validate_browse_input(
@@ -501,13 +520,13 @@ pub(super) async fn browse(
             .take_initial(&snapshot, source, value, query.as_deref())
     });
     if let Some(worker) = initial {
-        if let Ok(Ok(json)) = worker.await {
+        if let (None, Ok(Ok(json))) = (&tracks, worker.await) {
             return Ok(tauri::ipc::Response::new(json));
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
         let revisions = app.state::<BrowseRevision>();
-        let json = if navigate.unwrap_or(false) {
+        let json = if navigate {
             let history = || {
                 revisions
                     .history
@@ -528,6 +547,9 @@ pub(super) async fn browse(
             let mut reply =
                 navigation.project(&snapshot, &revisions.session, known_revision, known_stats);
             reply.history_revision = history().remember(&navigation);
+            if let Some(selection) = tracks {
+                reply.reconcile_tracks(selection);
+            }
             serde_json::to_string(&reply)
         } else {
             let BrowseSelection::Explicit(sel) = sel else {

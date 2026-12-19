@@ -941,3 +941,18 @@ test('source returns reuse confirmed filters with explicit fallback on displacem
   await library.browse('music', { art: ['Other'] }, undefined, 'navigate')
   assert.deepEqual(filters, [explicit, { cat: [], art: [], alb: [] }, explicit, 8, explicit, 9, { ...explicit, art: ['Other'] }])
 })
+
+test('track corrections travel on refresh and never stick to the cached source', async () => {
+  const selected = { ids: [99], anchor: 99 }
+  const corrected = { ids: [], anchor: null }
+  const replies = [{ ...browseReply(1), trackSelection: corrected }, { revision: 1, matchingIds: null }]
+  const calls: unknown[] = []
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(args?.navigate)
+    return replies.shift() as T
+  })
+  const first = await library.browse('music', {}, undefined, 'navigate', selected)
+  assert.deepEqual(first.trackSelection, corrected)
+  assert.equal((await library.browse('music', {}, undefined, 'navigate')).trackSelection, undefined)
+  assert.deepEqual(calls, [selected, true])
+})

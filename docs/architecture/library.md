@@ -583,6 +583,13 @@ Large ranges and Select All pin only the ordered IDs and their dense or sparse
 position index. Membership checks use bounds and toggle exceptions, so sorting
 cannot change a prior selection. Short ranges can skip index construction.
 Commands filter the current rows in display order.
+
+`retune-app::track_selection::TrackSelection` owns native gestures and reconciles
+IDs and the anchor with projected rows. Desktop gestures publish synchronously
+through a local session. Refreshes piggyback up to 256 selected IDs on `navigate`
+and Rust returns only corrections. Larger selections intersect locally to avoid
+expanding a full range for IPC. A correction can only affect the snapshot that
+requested it. Neither gestures nor reconciliation require an extra command.
 Ordering and selection have no React or Tauri dependencies. Focus, scrolling
 and modifier key handling belong to the UI.
 

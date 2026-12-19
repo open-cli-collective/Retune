@@ -1,3 +1,4 @@
+import type { SelectionUpdate } from './trackSelection.ts'
 import { indexPositions } from './trackPositions.ts'
 import { nativePlaybackUri } from './ui.ts'
 import { replaceRow } from './rowPatch.ts'
@@ -16,7 +17,7 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
 type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
-type NavigationUpdate = { selectionReset?: 'cat' | 'art' }
+type NavigationUpdate = { trackSelection?: SelectionUpdate; selectionReset?: 'cat' | 'art' }
 type RowUpdates = NavigationUpdate & {
   historyRevision?: number
   queueRevision?: number
@@ -148,7 +149,7 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       return { revision, order: { positions: order } }
     },
-    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact'): Promise<BrowseView & NavigationUpdate> {
+    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact', selection?: SelectionUpdate): Promise<BrowseView & NavigationUpdate> {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
@@ -160,14 +161,14 @@ export function createLibraryGateway(invoke: Invoker) {
         source,
         sel: revision ?? { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
-        ...(mode === 'navigate' && { navigate: true }),
+        ...(mode === 'navigate' && { navigate: selection ?? true }),
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
       let response = await load(token)
       if ('historyMiss' in response && token !== undefined) response = await load()
       if ('historyMiss' in response) throw new Error('Unexpected navigation history miss')
       if (!('revision' in response)) return response
-      const { revision, queueRevision, historyRevision, selectionReset, statsRevision = 0, playUpdates, overlay, ...view } = response
+      const { revision, queueRevision, historyRevision, selectionReset, trackSelection, statsRevision = 0, playUpdates, overlay, ...view } = response
       if (mode === 'navigate' && request === latest) {
         if (historyRevision !== undefined && !selectionReset) history.set(source, { selection: sel, revision: historyRevision })
         else history.delete(source)
@@ -192,7 +193,7 @@ export function createLibraryGateway(invoke: Invoker) {
           }
         }
         if (request === latest) cache = updated
-        return selectionReset ? { ...result, selectionReset } : result
+        return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
       }
       const { tracks: rows, ...rest } = view
       const tracks: Track[] = new Array(rows.length)
@@ -209,7 +210,7 @@ export function createLibraryGateway(invoke: Invoker) {
           if (index) cache = { ...index, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
         }
       }
-      return selectionReset ? { ...result, selectionReset } : result
+      return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

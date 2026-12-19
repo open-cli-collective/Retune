@@ -262,7 +262,7 @@ function App() {
   const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: number; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
@@ -366,9 +366,11 @@ function App() {
     const request = browsePendingRequest.current
     browsePendingRequest.current = undefined
     browseInFlight.current = true
-    libraryGateway.browse(request.source, request.sel, request.query, 'navigate').then((next) => {
+    const refresh = request.selection?.refresh()
+    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       const reset = next.selectionReset
+      if (!reset) refresh?.apply(next.tracks, next.trackSelection)
       if (reset) {
         // Rust returned the corrected rows in this reply. Commit both sides
         // together and let the effect recognize the already resolved key.
@@ -395,9 +397,9 @@ function App() {
   }, [commitFacet])
   const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, key, source: state.source, sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
     drainBrowse()
-  }, [state.source, state.scope, state.query, drainBrowse])
+  }, [state.source, state.scope, state.query, trackSelection, drainBrowse])
   const requestBrowse = useCallback((key: string, sel: Selection, trigger: 'facet' | 'effect') => {
     if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
     lastBrowse.current = { key, revision: state.revision }

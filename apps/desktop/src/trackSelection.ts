@@ -2,6 +2,7 @@ import { indexPositions } from './trackPositions.ts'
 
 type Rows = readonly { id: number }[]
 type SelectedIds = Pick<ReadonlySet<number>, 'size' | 'has' | typeof Symbol.iterator> & { toggle?(id: number): SelectedIds }
+export type SelectionUpdate = { ids: number[]; anchor: number | null }
 type Snapshot = { ids: SelectedIds; anchor?: number }
 type Order = { ids: number[]; positions: NonNullable<ReturnType<typeof indexPositions>> }
 
@@ -100,6 +101,33 @@ export function createTrackSelection() {
       return () => { listeners.delete(listener) }
     },
     getSnapshot: () => current,
+    // Only refreshes cross the host boundary. Never expand a large range for IPC.
+    refresh() {
+      const before = current
+      if (!before.ids.size && before.anchor === undefined) return
+      const request = before.ids.size <= 256
+        ? { ids: [...before.ids], anchor: before.anchor ?? null } : undefined
+      return {
+        request,
+        apply(rows: Rows, update?: SelectionUpdate) {
+          if (current !== before) return
+          if (request) {
+            if (update) publish(new Set(update.ids), update.anchor ?? undefined)
+            return
+          }
+          // For large snapshots intersect locally with the returned projection.
+          let anchor: number | undefined
+          let count = 0
+          for (const row of rows) {
+            if (row.id === before.anchor) anchor = row.id
+            if (before.ids.has(row.id)) count++
+          }
+          if (count === before.ids.size && anchor === before.anchor) return
+          const visible = new Set(rows.map(row => row.id))
+          publish(new Set([...before.ids].filter(id => visible.has(id))), anchor)
+        },
+      }
+    },
     single,
     reset(id?: number) {
       publish(new Set(id === undefined ? [] : [id]))
