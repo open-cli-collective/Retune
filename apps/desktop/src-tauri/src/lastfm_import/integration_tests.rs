@@ -2149,7 +2149,7 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
 }
 
 #[tokio::test]
-async fn apply_completed_incremental_range_persists_and_prunes_once() {
+async fn three_remote_plays_and_one_local_receipt_publish_plus_three_once_without_review() {
     let directory = tempfile::tempdir().unwrap();
     let accepted = receipt(("Artist", "Album", "Song"), ("Artist", "Album", "Song"), 12);
     let (lastfm, service, state) = test_app_state(
@@ -2199,12 +2199,16 @@ async fn apply_completed_incremental_range_persists_and_prunes_once() {
                 vec![
                     scrobble("Artist", "Album", "Song", 11),
                     scrobble("Artist", "Album", "Song", 12),
+                    scrobble("Artist", "Album", "Song", 14),
+                    scrobble("ARTIST", "Album", "Song", 13),
                 ],
             ),
         )
         .await
         .unwrap();
 
+    let mut changes = state.library.subscribe();
+    let before = changes.current();
     apply_completed_incremental_range(
         &state.library,
         &state.lastfm,
@@ -2215,7 +2219,25 @@ async fn apply_completed_incremental_range_persists_and_prunes_once() {
     .await
     .unwrap();
 
-    assert_eq!(state.library.lock().unwrap().tracks()[0].play_count, 101);
+    let after = changes.current();
+    assert_ne!(before, after);
+    assert!(!service.has_session().await);
+    assert!(!directory.path().join("lastfm-import.json").exists());
+    let restarted = Service::new(directory.path());
+    apply_completed_incremental_range(
+        &state.library,
+        &state.lastfm,
+        &state.spotify_membership,
+        &restarted,
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(changes.current(), after);
+    assert_eq!(restarted.sync_snapshot().await.synced_through, Some(20));
+    let snapshot = state.library.read_snapshot();
+    assert_eq!(snapshot.tracks()[0].play_count, 103);
+    assert_eq!(snapshot.tracks()[0].last_played_at, Some(14));
     let sync = service.sync_snapshot().await;
     assert_eq!(sync.synced_through, Some(20));
     assert!(sync.active.is_none());
@@ -2318,6 +2340,37 @@ async fn recover_pending_incremental_journal_finalizes_library_after_exactly_onc
 }
 
 #[tokio::test]
+async fn incremental_pro_requirement_keeps_the_checkpoint_and_scrobbling_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let (lastfm, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), Library::new());
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.synced_through = Some(100);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    executor.queue_json(serde_json::json!({"error":33, "message":"Pro Required"}));
+    let error = run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "user",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("Pro subscription") && error.contains("API key"));
+    let sync = service.sync_snapshot().await;
+    assert_eq!(sync.synced_through, Some(100));
+    assert_eq!(sync.active.unwrap().from, 100);
+    assert_eq!(executor.requests().len(), 1);
+    assert!(lastfm.state().await.connected);
+}
+
+#[tokio::test]
 async fn incremental_runner_activates_at_now_then_downloads_padded_range_without_spotify() {
     let directory = tempfile::tempdir().unwrap();
     let (_lastfm, executor, service, state) =
@@ -2337,7 +2390,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     assert_eq!(first.last_synced_at, first.synced_through);
     assert!(executor.requests().is_empty());
 
-    let from = crate::unix_now().saturating_sub(100);
+    let from = crate::unix_now().saturating_sub(1000);
     service
         .mutate_sync(|sync| {
             sync.synced_through = Some(from);
@@ -2348,7 +2401,6 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
         .await
         .unwrap();
     let empty_page = recent_tracks_response(1, 1, serde_json::json!([]));
-    executor.queue_json(empty_page.clone());
     executor.queue_json(empty_page);
 
     run_incremental_sync(
@@ -2362,7 +2414,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     .unwrap();
 
     let requests = executor.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(requests.iter().all(|params| {
         params
             .iter()
@@ -2384,6 +2436,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     assert!(requests.iter().all(|params| {
         params.iter().find(|(key, _)| key == "to").unwrap().1 == query_to.to_string()
     }));
+    assert!(query_to - 1 <= retune_app::lastfm::reconciliation::settled_through(crate::unix_now()));
     let final_state = service.sync_snapshot().await;
     assert_eq!(final_state.synced_through, Some(query_to - 1));
     assert!(final_state.active.is_none());
@@ -2982,17 +3035,51 @@ async fn backlog_rehydration_rebuilds_incremental_rows_without_double_counting()
         .unwrap();
 
     service
-        .sync_backlog_into_review("user", Some("spotify"))
+        .sync_backlog_into_review("user", None)
         .await
         .unwrap();
     let first = service.snapshot().await.unwrap();
     assert_eq!(first.rows[0].play_count, 2);
+    assert!(first.spotify_account_id.is_none());
+    service
+        .mutate_sync(|sync| {
+            sync.spotify_account_id = Some("spotify".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
     service
         .sync_backlog_into_review("user", Some("spotify"))
         .await
         .unwrap();
     let second = service.snapshot().await.unwrap();
     assert_eq!(second.rows[0].play_count, 2);
+    assert_eq!(second.spotify_account_id.as_deref(), Some("spotify"));
+    assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), second);
+    service
+        .mutate_sync(|state| {
+            state.backlog[1].timestamp = 99;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    assert_eq!(service.snapshot().await.unwrap().rows[0].latest, 99);
+    service
+        .mutate_sync(|state| {
+            state.backlog.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    assert!(service.snapshot().await.unwrap().rows.is_empty());
 }
 
 #[test]
@@ -12699,6 +12786,70 @@ async fn audit_accept_all_preview() {
 }
 
 #[tokio::test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+async fn audit_unchanged_backlog() {
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    service.set_importer_window_open(true);
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    session.phase = ImportPhase::Review;
+    service.install_session_for_test(session).await;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = (0..800)
+                .map(|i| event("Artist", "Album", &format!("Song {}", i % 400), i + 1))
+                .collect();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    let mut ticks = 0usize;
+    let mut longest = std::time::Duration::ZERO;
+    let mut previous = start;
+    let rebuild = service.sync_backlog_into_review("user", Some("spotify"));
+    tokio::pin!(rebuild);
+    loop {
+        tokio::select! {
+            result = &mut rebuild => { result.unwrap(); break; }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                ticks += 1;
+                longest = longest.max(previous.elapsed());
+                previous = std::time::Instant::now();
+            }
+        }
+    }
+    eprintln!(
+        "BACKLOG changed {:?} ticks={ticks} longest={:?}",
+        start.elapsed(),
+        longest.max(previous.elapsed())
+    );
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        eprintln!("BACKLOG {:?}", start.elapsed());
+        assert_eq!(
+            service
+                .read_review(|s| s.incremental_source_keys.len())
+                .await
+                .unwrap()
+                .0,
+            400
+        );
+    }
+}
+
+#[tokio::test]
 #[ignore = "release benchmark with copied session JSON and offline provider"]
 async fn audit_cached_review_detail() {
     let mut session: LastFmImportSessionV2 =
@@ -12786,4 +12937,70 @@ async fn cached_rerank_rejects_a_replacement_session_reusing_the_page() {
         .await
         .is_err());
     assert_eq!(service.snapshot().await.unwrap(), session);
+}
+
+#[tokio::test]
+async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), library_with_count(100));
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        ..SpotifyLibraryState::default()
+    });
+    service
+        .save_mappings_for(
+            "user",
+            Some("spotify"),
+            LastFmMappings {
+                track_mappings: BTreeMap::from([(
+                    source_id("Artist", "Album", "Song"),
+                    "spotify:track:one".into(),
+                )]),
+                ..LastFmMappings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let from = crate::unix_now() - 3600;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.synced_through = Some(from);
+            sync.backlog = vec![event("Different", "Release", "Unresolved", from - 10)];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let before = service.snapshot().await.unwrap();
+    let entries = [900u64, 600, 300].map(|offset| {
+        serde_json::json!({
+            "artist":{"#text":"Artist"}, "album":{"#text":"Album"}, "name":"Song",
+            "date":{"uts":(from+offset).to_string()}
+        })
+    });
+    executor.queue_json(recent_tracks_response(1, 1, serde_json::json!(entries)));
+    run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(executor.requests().len(), 1);
+    let snapshot = state.library.read_snapshot();
+    assert_eq!(snapshot.tracks()[0].play_count, 103);
+    assert_eq!(snapshot.tracks()[0].last_played_at, Some(from + 900));
+    assert_eq!(service.snapshot().await.unwrap(), before);
+    assert_eq!(
+        service.sync_snapshot().await.backlog,
+        vec![event("Different", "Release", "Unresolved", from - 10)]
+    );
 }

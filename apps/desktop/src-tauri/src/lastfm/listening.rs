@@ -1,25 +1,10 @@
+pub(crate) use retune_app::lastfm::reconciliation::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::api::response_text;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ScrobbleMetadata {
-    pub artist: String,
-    pub album: String,
-    pub track: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AcceptedScrobbleReceipt {
-    pub corrected: ScrobbleMetadata,
-    pub submitted: ScrobbleMetadata,
-    pub timestamp: u64,
-}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

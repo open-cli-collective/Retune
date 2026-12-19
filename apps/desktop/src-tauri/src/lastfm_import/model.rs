@@ -1,9 +1,10 @@
+pub(crate) use retune_app::lastfm::reconciliation::{ExternalScrobble, ReconciliationResult};
 pub(crate) use retune_app::lastfm::review::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
+use crate::lastfm::AcceptedScrobbleReceipt;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,25 +103,6 @@ pub(crate) struct ParsedRecentTracksPage {
     pub tracks: Vec<ParsedScrobble>,
     pub skipped_now_playing: u64,
     pub skipped_undated: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ExternalScrobble {
-    pub artist: String,
-    pub album: String,
-    pub track: String,
-    pub timestamp: u64,
-    #[serde(default)]
-    pub submitted: Option<ScrobbleMetadata>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ReconciliationResult {
-    pub increments: BTreeMap<String, u64>,
-    pub latest: BTreeMap<String, u64>,
-    pub unresolved: Vec<ExternalScrobble>,
-    pub consumed_receipts: Vec<AcceptedScrobbleReceipt>,
 }
 
 pub(crate) type LastFmApplicationJournal =

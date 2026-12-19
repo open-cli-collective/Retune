@@ -1274,6 +1274,9 @@ fn finish_startup(
             if lastfm_result.is_ok() && lastfm_startup.state().await.connected {
                 let _ = lastfm_import::commands::sync_lastfm_plays(profile_app.clone()).await;
             }
+            if lastfm_result.is_ok() {
+                lastfm_import::commands::poll_plays(profile_app).await;
+            }
         }
     });
     let provider_app = app.clone();

@@ -26,10 +26,13 @@ pub(crate) use api::FakeRequestExecutor;
 use api::{collect_response_body_with_limit, error_code, signature, RESPONSE_BODY_LIMIT};
 pub(crate) use api::{credentials_from, Credentials};
 use api::{response_text, Failure, HttpRequestExecutor, RequestExecutor};
+pub(crate) use listening::AcceptedScrobbleReceipt;
+#[cfg(test)]
+pub(crate) use listening::ScrobbleMetadata;
 use listening::*;
-pub(crate) use listening::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 use store::*;
 
+pub(crate) const PRO_REQUIRED: &str = "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).";
 const AUTH_URL: &str = "https://www.last.fm/api/auth";
 const STORAGE_PROBLEM: &str =
     "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.";
@@ -1395,6 +1398,10 @@ impl Service {
             Failure::Api(11 | 16 | 29) | Failure::Network | Failure::Http(500..=599) => {
                 log::warn!("Last.fm temporary service or network error");
                 "Last.fm is temporarily unavailable. Try again later.".into()
+            }
+            Failure::Api(33) => {
+                log::warn!("Last.fm API key owner requires Pro for this method (33)");
+                PRO_REQUIRED.into()
             }
             Failure::Api(9) => {
                 let session = self.runtime.lock().await.session.clone();

@@ -1,17 +1,15 @@
+#[cfg(test)]
+pub(crate) use retune_app::lastfm::review::source_id;
 pub(crate) use retune_app::lastfm::review::{
-    add_variant, aggregate_scrobbles, normalize_for_match, snapshot_cache_id, source_id,
+    aggregate_scrobbles, normalize_for_match, snapshot_cache_id,
 };
-use std::{
-    collections::{BTreeMap, HashMap},
-    future::Future,
-    sync::Arc,
-};
+use std::{future::Future, sync::Arc};
 
 use serde_json::Value;
 
 use super::model::{
     ExternalScrobble, ImportPhase, LastFmImportSessionV2, ParsedRecentTracksPage, ParsedScrobble,
-    RetryableError, SourceRow,
+    RetryableError,
 };
 use super::{incremental_cache_session, set_sync_problem, Service, LASTFM_PAGE_WINDOW_SIZE};
 
@@ -127,57 +125,6 @@ fn is_now_playing(value: &Value) -> bool {
             .and_then(|attributes| attributes.get("nowplaying")),
         Some(Value::Bool(true))
     )
-}
-
-fn incremental_source_id(source_key: &str) -> String {
-    format!("incremental:{source_key}")
-}
-
-pub(super) fn aggregate_incremental_scrobbles(
-    rows: &mut Vec<SourceRow>,
-    source_keys: &mut BTreeMap<String, String>,
-    scrobbles: &[ExternalScrobble],
-) {
-    let mut row_indices = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| {
-            source_keys
-                .get(&row.stable_id)
-                .map(|source_key| (source_key.clone(), index))
-        })
-        .collect::<HashMap<_, _>>();
-    for scrobble in scrobbles {
-        let source_key = source_id(&scrobble.artist, &scrobble.album, &scrobble.track);
-        let stable_id = incremental_source_id(&source_key);
-        let index = if let Some(index) = row_indices.get(&source_key).copied() {
-            index
-        } else {
-            let index = rows.len();
-            rows.push(SourceRow {
-                stable_id: stable_id.clone(),
-                artist: scrobble.artist.clone(),
-                album: scrobble.album.clone(),
-                track: scrobble.track.clone(),
-                variants: Vec::new(),
-                play_count: 0,
-                earliest: scrobble.timestamp,
-                latest: scrobble.timestamp,
-            });
-            source_keys.insert(stable_id, source_key.clone());
-            row_indices.insert(source_key, index);
-            index
-        };
-        add_variant(
-            &mut rows[index],
-            &ParsedScrobble {
-                artist: scrobble.artist.clone(),
-                album: scrobble.album.clone(),
-                track: scrobble.track.clone(),
-                timestamp: scrobble.timestamp,
-            },
-        );
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
