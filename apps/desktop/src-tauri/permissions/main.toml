@@ -3,6 +3,7 @@ identifier = "main-commands"
 description = "Application commands available to the main Retune window."
 permissions = [
   "allow-browse",
+  "allow-set-library-display-order",
   "allow-metadata-values",
   "allow-genre-values",
   "allow-click-track-star",

@@ -83,6 +83,11 @@ workflow derives `MAJOR.MINOR` from `apps/desktop/src-tauri/tauri.conf.json`
 and creates `v<major>.<minor>.<run-number>`. The automatic-release action owns
 the numeric suffix; do not predict or reuse it manually.
 
+The release entrypoint pins the reusable `release-jobs.yml` implementation.
+When changing it, update the caller pin and the Mac Relay runner-group
+allowlist together. The macOS leg can use a fresh Mac Relay VM after the
+main-ancestry check. The release environment still gates signing.
+
 Pushing a strict tag such as `v0.3.1` runs the native release workflow. The tag
 must match the configured release line and point to a commit reachable from
 `main`. It builds and publishes exactly these assets: `Retune-<version>-aarch64.zip`,

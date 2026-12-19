@@ -66,6 +66,28 @@ pub struct Facets {
     pub albs: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facet {
+    Category,
+    Artist,
+    Album,
+}
+
+impl Facets {
+    /// Check the broadest missing selection first. Search text never limits these columns.
+    pub fn missing_facet(&self, selection: &Selection) -> Option<Facet> {
+        if selection.cat().iter().any(|v| !self.cats.contains(v)) {
+            Some(Facet::Category)
+        } else if selection.art().iter().any(|v| !self.arts.contains(v)) {
+            Some(Facet::Artist)
+        } else if selection.alb().iter().any(|v| !self.albs.contains(v)) {
+            Some(Facet::Album)
+        } else {
+            None
+        }
+    }
+}
+
 pub fn facets(library: &Library, source: SourceId, selection: &Selection) -> Facets {
     let records = library
         .tracks()
@@ -178,6 +200,46 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "release selection timing"]
+    fn audit_selection_validation() {
+        use std::{hint::black_box, time::Instant};
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("local:{i}"),
+            alb: format!("Album {}", i / 10),
+            ..Default::default()
+        }));
+        let index = BrowseIndex::build(&library, SourceId::Music, 32 << 20).unwrap();
+        let columns = facets(&library, SourceId::Music, &Selection::default());
+        for size in [1, 64, 1024] {
+            let mut selection = Selection::default();
+            selection.select_alb(columns.albs[columns.albs.len() - size..].to_vec());
+            for indexed in [false, true] {
+                let n = if indexed {
+                    100_000 / size
+                } else {
+                    (64 / size).max(1)
+                };
+                let mut times = (0..11)
+                    .map(|_| {
+                        let now = Instant::now();
+                        for _ in 0..n {
+                            black_box(if indexed {
+                                index.missing_facet(black_box(&selection))
+                            } else {
+                                columns.missing_facet(black_box(&selection))
+                            });
+                        }
+                        now.elapsed() / n as u32
+                    })
+                    .collect::<Vec<_>>();
+                times.sort();
+                eprintln!("selected={size} indexed={indexed} median={:?}", times[5]);
+            }
+        }
+    }
+
     fn library() -> Library {
         let mut library = Library::new();
         add(&mut library, SourceId::Music, "1", "Rock", "beta", "Zoo");
@@ -252,6 +314,11 @@ mod tests {
                             let (columns, positions) =
                                 index.project(&sel, |i| library.tracks()[i].name.contains(query));
                             assert_eq!(columns, facets(&library, source, &sel));
+                            assert_eq!(
+                                index.missing_facet(&sel),
+                                columns.missing_facet(&sel),
+                                "{sel:?}"
+                            );
                             let (delta, delta_positions) = index
                                 .project_delta(&sel, |i| library.tracks()[i].name.contains(query));
                             assert_eq!(delta_positions, positions);

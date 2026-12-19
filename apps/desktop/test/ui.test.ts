@@ -5,10 +5,10 @@ import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
 import { createOrderedView } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
-import type { BrowseView, PlaybackTrack, PlayOutcome, Selection, Settings, SpotifyResults } from '../src/types.ts'
+import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
 import { activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
+import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 const searchPage = (overrides: Partial<SpotifyResults> = {}): SpotifyResults => ({
   artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 10 },
@@ -898,20 +898,6 @@ test('playlist layout overrides stay keyed and disappear when restored to defaul
   })
 })
 
-test('stale browse selections fall back at the narrowest invalid level', () => {
-  const facets = { cats: ['Rock', 'Jazz'], arts: ['Artist', 'Other'], albs: ['Album', 'Other Album'] }
-  const cases: { selection: Selection; expected: 'cat' | 'art' | null }[] = [
-    { selection: { cat: ['Rock'], art: ['Artist'], alb: ['Album'] }, expected: null },
-    { selection: { cat: ['Missing'], art: ['Artist'], alb: ['Album'] }, expected: 'cat' },
-    { selection: { cat: ['Rock', 'Missing'], art: ['Artist'], alb: ['Album'] }, expected: 'cat' },
-    { selection: { cat: ['Rock'], art: ['Missing'], alb: ['Album'] }, expected: 'art' },
-    { selection: { cat: ['Rock'], art: ['Artist'], alb: ['Missing'] }, expected: 'art' },
-    { selection: { cat: ['Rock'], art: ['Artist'], alb: ['Album', 'Missing'] }, expected: 'art' },
-    { selection: { cat: ['Rock'], art: ['Artist', 'Missing'] }, expected: 'art' },
-  ]
-  for (const { selection, expected } of cases) assert.equal(staleSelectionFacet(selection, facets), expected)
-})
-
 test('the music catch-all has a user-facing genre label', () => {
   assert.equal(facetLabel('Genre', 'Uncategorized'), 'No Genre')
   assert.equal(facetLabel('Category', 'Uncategorized'), 'Uncategorized')
@@ -1363,4 +1349,95 @@ test('ignoring leading The sorts music labels without changing names or playlist
   assert.deepEqual(playlistRows(tracks, null, false, true).map(row => row.upstreamIndex), [0, 1, 2, 3, 4])
   assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, {})).map(track => track.index), [1, 0, 3, 4, 2])
   assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, { art: ['Queen', 'The Beatles'] })).filter(track => ['Queen', 'The Beatles'].includes(track.art)).map(track => track.index), [4, 0])
+})
+
+test('large range snapshots retain display order across reorders and sparse exceptions', () => {
+  const selection = reducer(initialState, { type: 'query', query: 'test' }).trackSelection
+  for (const stride of [1, 100_000_000]) {
+    const rows = Array.from({ length: 500 }, (_, i) => ({ id: i * stride }))
+    selection.single(rows[480].id)
+    selection.select(rows, rows[10].id, true, false)
+    const range = selection.getSnapshot()
+    const expected = rows.slice(10, 481).map(row => row.id)
+    assert.equal(range.ids.size, expected.length)
+    const sorted = rows.toReversed()
+    for (const i of [40, 11, 40, 0, 0]) selection.select(sorted, rows[i].id, false, true)
+    const next = selection.getSnapshot()
+    assert.equal(next.ids.has(rows[11].id), false)
+    assert.equal(next.ids.size, expected.length - 1)
+    assert.deepEqual([...next.ids], [...expected.filter(id => id !== rows[40].id && id !== rows[11].id), rows[40].id])
+    assert.deepEqual([...range.ids], expected)
+    selection.select(sorted, rows[2].id, true, false)
+    assert.deepEqual([...selection.getSnapshot().ids], [2 * stride, stride, 0])
+  }
+})
+
+test('refresh corrections cannot replace a newer gesture or expand large ranges for transport', () => {
+  const selection = reducer(initialState, { type: 'query', query: 'refresh' }).trackSelection
+  const rows = Array.from({ length: 500 }, (_, id) => ({ id }))
+  selection.single(0)
+  const stale = selection.refresh()!
+  assert.deepEqual(stale.request, { ids: [0], anchor: 0 })
+  selection.single(1)
+  stale.apply(rows, { ids: [], anchor: null })
+  assert.equal(selection.getSnapshot().anchor, 1)
+  selection.refresh()!.apply([], { ids: [], anchor: null })
+  assert.equal(selection.getSnapshot().ids.size, 0)
+  selection.all(rows)
+  const large = selection.refresh()!
+  assert.equal(large.request, undefined)
+  large.apply(rows.slice(1))
+  assert.equal(selection.getSnapshot().ids.size, 499)
+  assert.equal(selection.getSnapshot().anchor, undefined)
+})
+
+test('descending ties keep missing track numbers last and preserve equivalent source rows', () => {
+  const base = { name: 'Same', discNo: null, trackNo: null, art: 'A', alb: 'A', cat: 'A' }
+  const tracks = [base, { ...base, discNo: 1, trackNo: 1 }, { ...base, trackNo: 1 }, { ...base, trackNo: 2 }]
+  for (const column of ['artist', 'name', 'track', 'disc'] as const) {
+    assert.deepEqual(tracks.slice().sort((a, b) => compareTracks(a as never, b as never, column, true)),
+      [tracks[3], tracks[1], tracks[2], tracks[0]])
+  }
+})
+
+test('large title sorts match locale order and preserve stable ties through a single edit', () => {
+  const names = ['Å', 'Å', 'A', 'a', 'The B', 'B', 'the  B', 'Æ', 'Z', 'İ', 'ss', 'ß', '東京', '🤘', 'É', 'É', '名', '名a', 'Z'.repeat(40)]
+  const rows = Array.from({ length: 2053 }, (_, id) => ({
+    name: names[(id * 13) % names.length], id, discNo: null, trackNo: id % 3 || null,
+    art: 'Artist', alb: 'Album', cat: 'Cat',
+  })) as BrowseView['tracks']
+  for (const desc of [false, true]) for (const ignore of [true, false]) {
+    const sort = createTrackOrder('name', desc, ignore)
+    const expected = (rows: BrowseView['tracks']) => rows.slice().sort((a, b) => compareTracks(a, b, 'name', desc, ignore)).map(row => row.id)
+    const before = sort(rows)
+    const edited = replaceRow(rows, 409, { ...rows[409], name: 'The C' })
+    assert.deepEqual(sort(edited).map(row => row.id), expected(edited))
+    assert.deepEqual(before.map(row => row.id), expected(rows))
+  }
+})
+
+test('large playlist title sorts preserve the upstream position of every duplicate occurrence', () => {
+  const shared = { name: 'The Same', art: 'Artist', alb: 'Album', cat: 'Genre', discNo: 1, trackNo: null }
+  const tracks = Array.from({ length: 2071 }, (_, i) => i % 4 ? { ...shared, name: 'Track ' + (i * 17 % 89) } : shared) as BrowseView['tracks']
+  const expected = tracks.map((_, i) => i).sort((a, b) => compareTracks(tracks[a], tracks[b], 'name', true, true))
+  const result = playlistRows(tracks, 'name', true, true)
+  assert.deepEqual(result.map(row => row.upstreamIndex), expected)
+  assert.ok(result.every(row => row.track === tracks[row.upstreamIndex]))
+})
+
+test('ranked numeric sorts match the reference for missing values and collator-equivalent artists', () => {
+  const artists = ['The Beatles', 'Björk', 'BJORK', 'Björk', 'А', 'A', 'Å', 'The Cure']
+  const rows = Array.from({ length: 4207 }, (_, id) => ({
+    id, art: artists[(id * 19) % artists.length], alb: 'Album ' + (id % 23), cat: 'Genre ' + (id % 3),
+    rating: id % 3 ? { stars: id % 5 + 1, explicit: true } : null, playCount: id * 37 % 85,
+    discNo: id % 3 || null, trackNo: id % 7 || null, durationSecs: id * 31 % 500,
+    bitrateKbps: id % 3 ? 320 : null,
+  })) as BrowseView['tracks']
+  for (const column of ['rating', 'plays', 'track', 'disc', 'time', 'bitrate'] as const) {
+    for (const desc of [false, true]) {
+      const expected = rows.slice().sort((a, b) => compareTracks(a, b, column, desc, true))
+      const result = createTrackOrder(column, desc, true)(rows)
+      assert.deepEqual(result.map(row => row.id), expected.map(row => row.id))
+    }
+  }
 })

@@ -1,5 +1,5 @@
 //! One source in one metadata revision. Store positions, never track snapshots.
-use super::{Facets, Library, Selection, SourceId};
+use super::{Facet, Facets, Library, Selection, SourceId};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -149,6 +149,52 @@ impl BrowseIndex {
 
     pub fn source_len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Validate directly against the source and the selected parent groups.
+    /// An existing title outside those groups is still a stale selection.
+    pub fn missing_facet(&self, sel: &Selection) -> Option<Facet> {
+        if sel
+            .cat()
+            .iter()
+            .any(|v| !self.cats.ids.contains_key(v.as_str()))
+        {
+            return Some(Facet::Category);
+        }
+        if sel.art().is_empty() && sel.alb().is_empty() {
+            return None;
+        }
+        let cats = self.cats.select(sel.cat());
+        for value in sel.art() {
+            let Some(&id) = self.arts.ids.get(value.as_str()) else {
+                return Some(Facet::Artist);
+            };
+            if !sel.cat().is_empty()
+                && !self.arts.rows[id]
+                    .iter()
+                    .any(|&i| cats.accepts(self.rows[i as usize].cat as usize))
+            {
+                return Some(Facet::Artist);
+            }
+        }
+        if sel.alb().is_empty() {
+            return None;
+        }
+        let arts = self.arts.select(sel.art());
+        for value in sel.alb() {
+            let Some(&id) = self.albs.ids.get(value.as_str()) else {
+                return Some(Facet::Album);
+            };
+            if (!sel.cat().is_empty() || !sel.art().is_empty())
+                && !self.albs.rows[id].iter().any(|&i| {
+                    let row = &self.rows[i as usize];
+                    cats.accepts(row.cat as usize) && arts.accepts(row.art as usize)
+                })
+            {
+                return Some(Facet::Album);
+            }
+        }
+        None
     }
 
     /// Each column depends only on broader selections. Visit groups in

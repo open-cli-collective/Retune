@@ -1,5 +1,6 @@
 const APP_COMMANDS: &[&str] = &[
     "browse",
+    "set_library_display_order",
     "metadata_values",
     "genre_values",
     "click_track_star",

@@ -1,3 +1,6 @@
+import { displayPositions } from './orderedView.ts'
+import type { SelectionUpdate } from './trackSelection.ts'
+import { indexPositions } from './trackPositions.ts'
 import { nativePlaybackUri } from './ui.ts'
 import { replaceRow } from './rowPatch.ts'
 import { tauriInvoker, type Invoker } from './ipc.ts'
@@ -14,19 +17,19 @@ type BrowseResponse = Omit<BrowseView, 'tracks' | 'counts' | 'facets'> & { revis
   | (Pick<BrowseView, 'counts' | 'facets'> & { tracks: BrowseRow[] })
   | { trackIds: number[]; facets: Partial<BrowseView['facets']>; counts: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> }
 )
-type QueryMatches = { revision: number } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
-type RowUpdates = {
+type QueryMatches = { revision: number; sourceOrdered?: boolean; displayOrdered?: boolean } & ({ matchingIds: null } | { matchingIds: number[]; totalSecs: number })
+type NavigationUpdate = { trackSelection?: SelectionUpdate; selectionReset?: 'cat' | 'art' }
+type RowUpdates = NavigationUpdate & {
+  historyRevision?: number
   queueRevision?: number
   overlay?: { tracks: [id: number, enabled: boolean, rating: Track['rating']][]; overlayEdits: number }
   statsRevision?: number
   playUpdates?: [id: number, playCount: number, lastPlayedAt: number | null][]
 }
-export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } }
+export type LibraryQueue = { revision: number; order: 'source' | { positions: number[] } | { display: number } }
 type SourceCache = { indexed: boolean; excluded: number; statsRevision: number; view: BrowseView; source: Source; revision: number; positions: { get(id: number): number | undefined } }
 
-// Local IDs normally occupy a narrow range even when browse order is shuffled.
-// Store one-based positions so zero marks a hole. Sparse imports keep a Map.
-function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded'> | undefined {
+function indexTracks(tracks: Track[]) {
   let excluded = 0
   let min = Infinity
   let max = -Infinity
@@ -37,24 +40,8 @@ function indexTracks(tracks: Track[]): Pick<SourceCache, 'positions' | 'excluded
     min = Math.min(min, id)
     max = Math.max(max, id)
   }
-  if (tracks.length && max - min < Math.min(tracks.length * 2, 0xffff_ffff)) {
-    const slots = new Uint32Array(max - min + 1)
-    for (let i = 0; i < tracks.length; i++) {
-      const key = tracks[i].id - min
-      if (slots[key]) return
-      slots[key] = i + 1
-    }
-    const positions = {
-      get(id: number) {
-        const slot = Number.isSafeInteger(id) && slots[id - min]
-        return slot ? slot - 1 : undefined
-      },
-    }
-    return { positions, excluded }
-  }
-  const positions = new Map<number, number>()
-  tracks.forEach(({ id }, i) => positions.set(id, i))
-  if (positions.size === tracks.length) return { positions, excluded }
+  const positions = indexPositions(tracks, min, max)
+  if (positions) return { positions, excluded }
 }
 
 function positionOf(cache: SourceCache, id: number): number {
@@ -134,7 +121,41 @@ export const libraryEvents = {
 export function createLibraryGateway(invoke: Invoker) {
   let cache: SourceCache | undefined
   let latest = 0
+  let publishing = Promise.resolve()
+  const displays = new WeakMap<Track[], { rule: string; rows: Track[] }>()
+  let display: { revision: number; rule: string; stats?: number; token?: number } | undefined
+  const history = new Map<Source, { selection: Selection; revision: number }>()
   return {
+    // The host owns locale collation. Only a whole indexed source can
+    // establish a stable order for every future text refinement.
+    async publishDisplay(input: Track[], sorted: Track[], rule: string, mutable: boolean) {
+      if (!cache?.indexed || input !== cache.view.tracks || !input.length) return
+      const { revision, statsRevision } = cache
+      const stats = mutable ? statsRevision : undefined
+      const positions = displayPositions(input, sorted)
+      if (!positions) return
+      displays.set(input, { rule, rows: sorted })
+      if (display?.revision === revision && display.rule === rule && display.stats === stats) return
+      const pending = { revision, rule, stats }
+      display = pending
+      // Rust holds one slot. Serialize publication so a late sort cannot
+      // displace the handle already offered to playback by a newer sort.
+      publishing = publishing.then(async () => {
+        if (display !== pending) return
+        try {
+          const token = await invoke<number | null>('set_library_display_order', { revision, stats, positions })
+          if (display === pending) display = token == null ? undefined : { ...pending, token }
+        } catch {
+          // An unavailable handle leaves explicit positions usable.
+          if (display === pending) display = undefined
+        }
+      })
+      await publishing
+    },
+    displayRows(input: Track[], rule: string) {
+      const entry = displays.get(input)
+      return entry?.rule === rule ? entry.rows : undefined
+    },
     playlistCatalog() {
       const snapshot = cache
       if (!snapshot) return
@@ -145,11 +166,24 @@ export function createLibraryGateway(invoke: Invoker) {
     },
     // Only an unchanged, fully playable source can skip filtering and ID scans.
     sourcePlaybackIndex(tracks: readonly PlaybackTrack[], id: number) {
-      if (cache?.indexed && !cache.excluded && tracks === cache.view.tracks) return cache.positions.get(id)
+      if (!cache?.indexed || cache.excluded) return
+      const position = cache.positions.get(id)
+      if (position === undefined || tracks === cache.view.tracks) return position
+      const index = displayPositions<PlaybackTrack>(cache.view.tracks, tracks)?.indexOf(position)
+      if (index !== undefined && index >= 0) return index
     },
     playbackOrder(tracks: readonly PlaybackTrack[]): LibraryQueue | undefined {
       if (!cache?.indexed || !tracks.length) return
       const { revision, view, positions } = cache
+      const sorted = displayPositions<PlaybackTrack>(view.tracks, tracks)
+      if (sorted) {
+        const current = displays.get(view.tracks)
+        if (display?.token && display.revision === revision && current?.rows === tracks
+          && display.rule === current.rule && (display.stats === undefined || display.stats === cache.statsRevision)) {
+          return { revision, order: { display: display.token } }
+        }
+        return { revision, order: { positions: sorted } }
+      }
       // Only immutable rows from this exact source may use its row numbers.
       if (tracks === view.tracks || (tracks.length === view.tracks.length && tracks.every((track, i) => track === view.tracks[i]))) {
         return { revision, order: 'source' }
@@ -162,18 +196,32 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       return { revision, order: { positions: order } }
     },
-    async browse(source: Source, sel: Selection, query?: string | null): Promise<BrowseView> {
+    async browse(source: Source, sel: Selection, query?: string | null, mode: 'exact' | 'navigate' = 'exact', selection?: SelectionUpdate, rule?: string): Promise<BrowseView & NavigationUpdate> {
       const request = ++latest
       // Keep the exact map offered by this request, even across overlapping navigations.
       const offered = cache?.source === source ? cache : undefined
-      const response = await invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView>('browse', {
+      // Reducer and input handler build separate objects sharing immutable facet arrays.
+      const saved = mode === 'navigate' && history.get(source)
+      const token = saved && saved.selection.cat === sel.cat && saved.selection.art === sel.art
+        && saved.selection.alb === sel.alb ? saved.revision : undefined
+      const ordered = query && offered && display?.rule === rule && display?.revision === offered.revision
+        && display.token && (display.stats === undefined || display.stats === offered.statsRevision) ? display : undefined
+      const load = (revision?: number) => invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView | { historyMiss: true }>('browse', {
         source,
-        sel: { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
+        sel: revision ?? { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
+        ...(mode === 'navigate' && { navigate: ordered ? { displayRevision: ordered.token, selection } : selection ?? true }),
         ...(offered && { knownRevision: offered.revision, knownStats: offered.statsRevision }),
       })
+      let response = await load(token)
+      if ('historyMiss' in response && token !== undefined) response = await load()
+      if ('historyMiss' in response) throw new Error('Unexpected navigation history miss')
       if (!('revision' in response)) return response
-      const { revision, queueRevision, statsRevision = 0, playUpdates, overlay, ...view } = response
+      const { revision, queueRevision, historyRevision, selectionReset, trackSelection, statsRevision = 0, playUpdates, overlay, ...view } = response
+      if (mode === 'navigate' && request === latest) {
+        if (historyRevision !== undefined && !selectionReset) history.set(source, { selection: sel, revision: historyRevision })
+        else history.delete(source)
+      }
       if (!('tracks' in view)) {
         if (offered?.revision !== revision) throw new Error('Unexpected library revision')
         const updated = applyUpdates(offered, { statsRevision, playUpdates, overlay })
@@ -181,7 +229,30 @@ export function createLibraryGateway(invoke: Invoker) {
         if ('matchingIds' in view) {
           result = updated.view
           if (view.matchingIds !== null) {
-            const tracks = orderedMatches(updated, view.matchingIds)
+            let tracks: Track[]
+            if (ordered && view.displayOrdered && (ordered.stats === undefined || statsRevision === ordered.stats)) {
+              // One ID sequence carries both the visible order and membership.
+              // Preserve canonical input for ties if the sort changes mid-search.
+              const source = updated.view.tracks
+              const selected = new Uint8Array(source.length)
+              const rows = view.matchingIds.map(id => {
+                const i = positionOf(updated, id)
+                if (selected[i]) throw new Error('Duplicate library track')
+                selected[i] = 1
+                return source[i]
+              })
+              tracks = new Array(rows.length)
+              for (let i = 0, j = 0; i < selected.length; i++) if (selected[i]) tracks[j++] = source[i]
+              displays.set(tracks, { rule: ordered.rule, rows })
+            } else {
+              let previous = -1
+              tracks = view.sourceOrdered ? view.matchingIds.map(id => {
+                const index = positionOf(updated, id)
+                if (index <= previous) throw new Error('Invalid library source order')
+                previous = index
+                return updated.view.tracks[index]
+              }) : orderedMatches(updated, view.matchingIds)
+            }
             result = { ...result, tracks, counts: { ...result.counts, tracks: tracks.length, totalSecs: view.totalSecs } }
           }
         } else {
@@ -194,7 +265,7 @@ export function createLibraryGateway(invoke: Invoker) {
           }
         }
         if (request === latest) cache = updated
-        return result
+        return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
       }
       const { tracks: rows, ...rest } = view
       const tracks: Track[] = new Array(rows.length)
@@ -202,13 +273,16 @@ export function createLibraryGateway(invoke: Invoker) {
       const result = { ...rest, tracks }
       if (request === latest) {
         cache = undefined
-        if (!query && !sel.cat?.length && !sel.art?.length && !sel.alb?.length
+        // A repaired request may have returned the complete source. Never
+        // store the one-shot correction on the reusable catalog itself.
+        const complete = selectionReset === 'cat' || (!sel.cat?.length && (selectionReset === 'art' || (!sel.art?.length && !sel.alb?.length)))
+        if (!query && complete
           && tracks.length === view.counts.perSource[source]) {
           const index = indexTracks(tracks)
           if (index) cache = { ...index, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
         }
       }
-      return result
+      return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
     },
     metadataValues: () => invoke<MetadataValues>('metadata_values'),
     genreValues: () => invoke<string[]>('genre_values'),

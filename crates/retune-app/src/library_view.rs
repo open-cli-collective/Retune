@@ -1,11 +1,15 @@
 //! Library browse projections shared by native and serialized hosts.
-use crate::browse::{matches_query, query_matches, BrowseIndexes, BrowseSession, QueryMatches};
+use crate::browse::{matches_query, ordered_matches, BrowseIndexes, BrowseSession, QueryMatches};
+use crate::track_selection::TrackSelection;
 use retune_core::{
     browse::{self, BrowseIndex, Selection},
     model::{AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackRecord},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 #[derive(Default, Deserialize)]
 pub struct SelectionDto {
     #[serde(default)]
@@ -282,6 +286,12 @@ pub fn rating_view(rating: EffectiveRating) -> RatingView {
 pub struct BrowseReply<T> {
     #[serde(flatten)]
     pub view: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_reset: Option<SelectionReset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_selection: Option<TrackSelection>,
     pub stats_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
@@ -319,87 +329,278 @@ pub fn project_browse<'a>(
     known_revision: Option<u64>,
     known_stats: Option<u64>,
 ) -> BrowseReply<Projection<'a>> {
-    // Capture the slot under the same lock as its revision. A late build
-    // cannot install positions in another source or metadata generation.
-    let (revision, indexes) = {
-        let mut state = revisions.lock().expect("browse revision mutex poisoned");
-        let revision = state.version_for(snapshot, source);
-        (revision, state.indexes().clone())
-    };
-    let library = snapshot.library();
-    let stats_revision = snapshot.stats;
-    // The client needs a complete bridge from its own cursor. If the history
-    // expired, even a matching metadata revision must receive fresh rows.
-    let reuse = known_revision == Some(revision) && snapshot.changed.is_some();
-    let mut overlay = None;
-    let play_updates = if reuse && known_stats != Some(stats_revision) {
-        use crate::library::RowChange;
-        let mut plays = Vec::new();
-        let mut edits = None;
-        for change in snapshot.changed.as_deref().unwrap_or_default() {
-            match change {
-                RowChange::Play(position) => plays.extend(*position),
-                RowChange::Overlay(positions) => edits
-                    .get_or_insert_with(Vec::new)
-                    .extend_from_slice(positions),
-            }
-        }
-        if let Some(edits) = edits {
-            overlay = Some(OverlayUpdates {
-                tracks: changed_tracks(library, source, edits)
-                    .map(|track| {
-                        (
-                            track.id.0,
-                            track.enabled,
-                            library.effective_rating(track).map(rating_view),
-                        )
-                    })
-                    .collect(),
-                overlay_edits: library_totals(library).overlay_edits,
-            });
-        }
-        Some(
-            changed_tracks(library, source, plays)
-                .map(|track| (track.id.0, track.play_count, track.last_played_at))
-                .collect(),
-        )
-    } else {
-        None
-    };
-    let view = if reuse && sel.cat.is_empty() && sel.art.is_empty() && sel.alb.is_empty() {
-        let view = query_matches(
-            library,
-            source,
-            query.as_deref().unwrap_or_default(),
-            revision,
-            revisions,
-        );
-        Projection::Matches(view)
-    } else {
-        let view = browse_view(
-            library,
-            source,
-            sel,
-            query,
-            revision,
-            reuse.then_some(revision),
-            Some(&indexes),
-        );
-        Projection::Browse(view)
-    };
-    BrowseReply {
-        view,
-        stats_revision,
-        play_updates,
-        overlay,
+    LibraryNavigation::new(source, sel, query).project_inner(
+        snapshot,
+        revisions,
+        known_revision,
+        known_stats,
+        false,
+    )
+}
+
+/// One view's navigation state. Separate windows and one-off lookups never
+/// overwrite another reader's selection.
+#[derive(Clone, Debug)]
+pub struct LibraryNavigation {
+    pub source: SourceId,
+    pub selection: Arc<Selection>,
+    pub display_revision: Option<u64>,
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SelectionReset {
+    Cat,
+    Art,
+}
+
+impl From<SelectionDto> for Selection {
+    fn from(sel: SelectionDto) -> Self {
+        let mut selection = Self::default();
+        selection.select_cat(sel.cat);
+        selection.select_art(sel.art);
+        selection.select_alb(sel.alb);
+        selection
     }
 }
 
+fn navigation_index<'a>(
+    slots: &'a BrowseIndexes,
+    library: &Library,
+    source: SourceId,
+) -> Option<&'a BrowseIndex> {
+    slots
+        .navigation
+        .get_or_init(|| BrowseIndex::build(library, source, 32 * 1024 * 1024))
+        .as_ref()
+}
+
+/// One bounded slot per source. A displaced handle must miss, even when a
+/// different window or a late reply has replaced that source's selection.
+#[derive(Default)]
+pub struct NavigationHistory {
+    next: u64,
+    slots: HashMap<SourceId, (u64, Arc<Selection>)>,
+}
+
+impl NavigationHistory {
+    pub fn remember(&mut self, navigation: &LibraryNavigation) -> Option<u64> {
+        let source = navigation.source;
+        if *navigation.selection == Selection::default() {
+            self.slots.remove(&source);
+            return None;
+        }
+        if let Some((revision, saved)) = self.slots.get(&source) {
+            if Arc::ptr_eq(saved, &navigation.selection) {
+                return Some(*revision);
+            }
+        }
+        self.next += 1;
+        self.slots
+            .insert(source, (self.next, navigation.selection.clone()));
+        Some(self.next)
+    }
+
+    pub fn restore(
+        &self,
+        source: SourceId,
+        revision: u64,
+        query: Option<String>,
+    ) -> Option<LibraryNavigation> {
+        let (saved, selection) = self.slots.get(&source)?;
+        (*saved == revision).then(|| LibraryNavigation {
+            source,
+            selection: selection.clone(),
+            display_revision: None,
+            query,
+        })
+    }
+}
+
+impl LibraryNavigation {
+    pub fn new(source: SourceId, sel: SelectionDto, query: Option<String>) -> Self {
+        Self {
+            source,
+            selection: Arc::new(sel.into()),
+            display_revision: None,
+            query,
+        }
+    }
+
+    fn reconcile(
+        &mut self,
+        library: &Library,
+        indexes: &BrowseIndexes,
+    ) -> (Option<SelectionReset>, Option<browse::Facets>) {
+        use browse::Facet;
+        if *self.selection == Selection::default() {
+            return (None, None);
+        }
+        let missing = match navigation_index(indexes, library, self.source) {
+            Some(index) => index.missing_facet(&self.selection),
+            None => {
+                // A valid scan already produced the exact columns we will send.
+                // A reset changes their parent groups and requires fresh columns.
+                let columns = browse::facets(library, self.source, &self.selection);
+                match columns.missing_facet(&self.selection) {
+                    None => return (None, Some(columns)),
+                    missing => missing,
+                }
+            }
+        };
+        let reset = match missing {
+            None => None,
+            Some(Facet::Category) => {
+                Arc::make_mut(&mut self.selection).select_cat(Vec::new());
+                Some(SelectionReset::Cat)
+            }
+            Some(Facet::Artist | Facet::Album) => {
+                Arc::make_mut(&mut self.selection).select_art(Vec::new());
+                Some(SelectionReset::Art)
+            }
+        };
+        (reset, None)
+    }
+
+    /// Reconcile and project from the same pinned snapshot. A query with no
+    /// hits does not invalidate the underlying selection.
+    pub fn project<'a>(
+        &mut self,
+        snapshot: &'a crate::library::BrowseSnapshot,
+        revisions: &Mutex<BrowseSession>,
+        known_revision: Option<u64>,
+        known_stats: Option<u64>,
+    ) -> BrowseReply<Projection<'a>> {
+        self.project_inner(snapshot, revisions, known_revision, known_stats, true)
+    }
+
+    fn project_inner<'a>(
+        &mut self,
+        snapshot: &'a crate::library::BrowseSnapshot,
+        revisions: &Mutex<BrowseSession>,
+        known_revision: Option<u64>,
+        known_stats: Option<u64>,
+        repair: bool,
+    ) -> BrowseReply<Projection<'a>> {
+        let source = self.source;
+        // Capture the slot under the same lock as its revision. A late build
+        // cannot install positions in another source or metadata generation.
+        let (revision, indexes, display) = {
+            let mut state = revisions.lock().expect("browse revision mutex poisoned");
+            let revision = state.version_for(snapshot, source);
+            let display = self
+                .display_revision
+                .and_then(|token| state.display_order(revision, token, snapshot.stats));
+            (revision, state.indexes().clone(), display)
+        };
+        let library = snapshot.library();
+        let (selection_reset, scanned) = if repair {
+            self.reconcile(library, &indexes)
+        } else {
+            (None, None)
+        };
+        let stats_revision = snapshot.stats;
+        // The client needs a complete bridge from its own cursor. If the history
+        // expired, even a matching metadata revision must receive fresh rows.
+        let reuse = known_revision == Some(revision) && snapshot.changed.is_some();
+        let mut overlay = None;
+        let play_updates = if reuse && known_stats != Some(stats_revision) {
+            use crate::library::RowChange;
+            let mut plays = Vec::new();
+            let mut edits = None;
+            for change in snapshot.changed.as_deref().unwrap_or_default() {
+                match change {
+                    RowChange::Play(position) => plays.extend(*position),
+                    RowChange::Overlay(positions) => edits
+                        .get_or_insert_with(Vec::new)
+                        .extend_from_slice(positions),
+                }
+            }
+            if let Some(edits) = edits {
+                overlay = Some(OverlayUpdates {
+                    tracks: changed_tracks(library, source, edits)
+                        .map(|track| {
+                            (
+                                track.id.0,
+                                track.enabled,
+                                library.effective_rating(track).map(rating_view),
+                            )
+                        })
+                        .collect(),
+                    overlay_edits: library_totals(library).overlay_edits,
+                });
+            }
+            Some(
+                changed_tracks(library, source, plays)
+                    .map(|track| (track.id.0, track.play_count, track.last_played_at))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let view = if reuse && *self.selection == Selection::default() {
+            let view = ordered_matches(
+                library,
+                source,
+                self.query.as_deref().unwrap_or_default(),
+                revision,
+                revisions,
+                display.as_ref(),
+            );
+            Projection::Matches(view)
+        } else {
+            let view = project_selection(
+                library,
+                self,
+                scanned,
+                revision,
+                reuse.then_some(revision),
+                Some(&indexes),
+            );
+            Projection::Browse(view)
+        };
+        BrowseReply {
+            selection_reset,
+            history_revision: None,
+            track_selection: None,
+            view,
+            stats_revision,
+            play_updates,
+            overlay,
+        }
+    }
+}
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Projection<'a> {
     Matches(QueryMatches),
     Browse(BrowseView<'a>),
+}
+
+impl BrowseReply<Projection<'_>> {
+    pub fn reconcile_tracks(&mut self, mut selection: TrackSelection) {
+        use retune_core::model::TrackId;
+        let changed = match &self.view {
+            // The caller still has the complete, unchanged source.
+            Projection::Matches(QueryMatches {
+                matching_ids: None, ..
+            }) => false,
+            Projection::Matches(QueryMatches {
+                matching_ids: Some(ids),
+                ..
+            }) => selection.retain_visible(ids.iter().copied().map(TrackId)),
+            Projection::Browse(view) => match &view.tracks {
+                BrowseTracks::TrackIds(ids) => {
+                    selection.retain_visible(ids.iter().copied().map(TrackId))
+                }
+                BrowseTracks::Tracks(rows) => {
+                    selection.retain_visible(rows.tracks.iter().map(|row| row.id))
+                }
+            },
+        };
+        self.track_selection = changed.then_some(selection);
+    }
 }
 
 pub fn browse_view<'a>(
@@ -411,18 +612,33 @@ pub fn browse_view<'a>(
     known_revision: Option<u64>,
     indexes: Option<&BrowseIndexes>,
 ) -> BrowseView<'a> {
-    let mut selection = Selection::default();
-    selection.select_cat(sel.cat);
-    selection.select_art(sel.art);
-    selection.select_alb(sel.alb);
+    project_selection(
+        library,
+        &LibraryNavigation::new(source, sel, query),
+        None,
+        revision,
+        known_revision,
+        indexes,
+    )
+}
 
-    let query = query.unwrap_or_default().trim().to_lowercase();
-    let index = indexes.and_then(|slots| {
-        slots
-            .navigation
-            .get_or_init(|| BrowseIndex::build(library, source, 32 * 1024 * 1024))
-            .as_ref()
-    });
+fn project_selection<'a>(
+    library: &'a Library,
+    navigation: &LibraryNavigation,
+    scanned: Option<browse::Facets>,
+    revision: u64,
+    known_revision: Option<u64>,
+    indexes: Option<&BrowseIndexes>,
+) -> BrowseView<'a> {
+    let source = navigation.source;
+    let selection = navigation.selection.as_ref();
+    let query = navigation
+        .query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let index = indexes.and_then(|slots| navigation_index(slots, library, source));
     let reuse = known_revision == Some(revision);
     let (facet_view, selected_tracks) = if let Some(index) = index {
         // Never build or wait for a library-wide text index just to search
@@ -437,9 +653,9 @@ pub fn browse_view<'a>(
                     .unwrap_or_else(|| matches_query(&library.tracks()[i], &query))
         };
         let (facets, positions) = if reuse {
-            index.project_delta(&selection, matches)
+            index.project_delta(selection, matches)
         } else {
-            index.project(&selection, matches)
+            index.project(selection, matches)
         };
         (
             facets,
@@ -450,14 +666,14 @@ pub fn browse_view<'a>(
         )
     } else {
         (
-            browse::facets(library, source, &selection),
-            browse::matching_tracks(library, source, &selection, |track| {
+            scanned.unwrap_or_else(|| browse::facets(library, source, selection)),
+            browse::matching_tracks(library, source, selection, |track| {
                 matches_query(track, &query)
             }),
         )
     };
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
-        album_rating_view(library, &selection, &selected_tracks);
+        album_rating_view(library, selection, &selected_tracks);
     // The complete source already holds global counts and unchanged columns.
     // Overlay deltas carry updated edit counts even for hidden tracks.
     let counts = counts(&selected_tracks, (!reuse).then(|| library_totals(library)));
@@ -475,7 +691,7 @@ pub fn browse_view<'a>(
         queue_revision: (index.is_some()
             && !reuse
             && query.is_empty()
-            && selection == Selection::default())
+            && *selection == Selection::default())
         .then_some(revision),
         facets: FacetsView {
             cats: (!reuse).then_some(facet_view.cats),
@@ -494,8 +710,98 @@ pub fn browse_view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_is_source_scoped_and_pins_saved_facets_only() {
+        let mut history = NavigationHistory::default();
+        let make = |source| {
+            LibraryNavigation::new(
+                source,
+                SelectionDto {
+                    art: vec!["Ella".into()],
+                    ..Default::default()
+                },
+                Some("old".into()),
+            )
+        };
+        let music = make(SourceId::Music);
+        let token = history.remember(&music).unwrap();
+        let podcast = history.remember(&make(SourceId::Podcasts)).unwrap();
+        assert!(history.restore(SourceId::Podcasts, token, None).is_none());
+        let mut restored = history.restore(SourceId::Music, token, None).unwrap();
+        assert!(restored.query.is_none());
+        assert!(Arc::ptr_eq(&music.selection, &restored.selection));
+        assert_eq!(history.remember(&restored), Some(token));
+        Arc::make_mut(&mut restored.selection).select_art(vec![]);
+        assert_eq!(history.remember(&restored), None);
+        assert!(history.restore(SourceId::Music, token, None).is_none());
+        assert!(history.restore(SourceId::Podcasts, podcast, None).is_some());
+    }
     use crate::library::{LibrarySession, RowChange};
     use retune_core::model::NewTrack;
+    #[test]
+    fn navigation_repairs_stale_selections_without_broadening_exact_lookups() {
+        let mut library = Library::new();
+        for (genre, artist, title) in [("Rock", "A", "Live"), ("Jazz", "B", "Studio")] {
+            library.add(NewTrack {
+                uri: artist.into(),
+                name: artist.into(),
+                art: artist.into(),
+                cat: genre.into(),
+                alb: title.into(),
+                ..Default::default()
+            });
+        }
+        let snapshot = LibrarySession::new(library).browse_snapshot(Some(0));
+        for scan in [true, false] {
+            let mut session = BrowseSession::default();
+            let source = SourceId::Music;
+            let version = session.version_for(&snapshot, source);
+            if scan {
+                assert!(session.indexes().navigation.set(None).is_ok());
+            }
+            let revisions = Mutex::new(session);
+            let selection = || SelectionDto {
+                cat: vec!["Rock".into()],
+                art: vec!["A".into()],
+                alb: vec!["Studio".into()],
+            };
+            let exact =
+                project_browse(&snapshot, &revisions, source, selection(), None, None, None);
+            assert_eq!(exact.selection_reset, None);
+            let Projection::Browse(view) = exact.view else {
+                panic!()
+            };
+            assert_eq!(view.counts.tracks, 0);
+            let mut nav = LibraryNavigation::new(source, selection(), None);
+            let fixed = nav.project(&snapshot, &revisions, Some(version), Some(0));
+            assert_eq!(fixed.selection_reset, Some(SelectionReset::Art));
+            assert_eq!(nav.selection.cat(), ["Rock"]);
+            assert!(nav.selection.art().is_empty() && nav.selection.alb().is_empty());
+            let Projection::Browse(view) = fixed.view else {
+                panic!()
+            };
+            assert_eq!(view.counts.tracks, 1);
+            Arc::make_mut(&mut nav.selection).select_art(vec!["A".into()]);
+            nav.query = Some("no results".into());
+            let mut empty = nav.project(&snapshot, &revisions, Some(version), Some(0));
+            empty.reconcile_tracks(TrackSelection {
+                ids: vec![retune_core::model::TrackId(0)],
+                anchor: Some(retune_core::model::TrackId(0)),
+            });
+            assert_eq!(empty.track_selection, Some(TrackSelection::default()));
+            assert_eq!(empty.selection_reset, None);
+            assert_eq!(nav.selection.art(), ["A"]);
+            nav.query = None;
+            Arc::make_mut(&mut nav.selection).select_cat(vec!["Rock".into(), "missing".into()]);
+            let restored = nav.project(&snapshot, &revisions, Some(version), Some(0));
+            assert_eq!(*nav.selection, Selection::default());
+            let json = serde_json::to_value(restored).unwrap();
+            assert_eq!(json["selectionReset"], "cat");
+            assert_eq!(json.get("matchingIds"), Some(&serde_json::Value::Null));
+        }
+    }
+
     #[test]
     fn album_rating_requires_one_nonempty_identity() {
         let mut library = Library::new();

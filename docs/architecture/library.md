@@ -470,13 +470,35 @@ For a complete source, the gateway indexes a dense
 range of safe integer IDs with one-based 32-bit positions. Zero denotes a
 missing ID. Sparse ranges use a map, and duplicate or unsafe IDs prevent reuse.
 
+For broad text matches, `retune-app` walks the indexed source order against a
+temporary membership mask and marks the reply `sourceOrdered`. Search history
+keeps storage order for locality. The gateway resolves these IDs directly and
+checks monotonic positions. Sparse hits and unindexed sources keep the local
+ordering fallback.
+
 The three-column browser is a pure projection over `Library`. `Selection`
 contains source/category/artist/album filters; `Facets` and visible tracks are
 derived from it. Facets deduplicate borrowed exact values and cache normalized
 sort keys before owning their result strings. Choosing a broader facet clears invalid narrower selections.
-When a resolved projection proves a preserved value stale, the UI falls back
+The browse index checks selected labels directly and tests artist and album
+membership against the selected parent groups. Scan projections use the same
+broadest-missing-facet rule and reuse the scanned columns when the selection
+is valid. Search text never invalidates a selection.
+Each view can hold a `LibraryNavigation` in `retune-app`. Its source, selection,
+and query belong to that view. It reconciles and projects against one snapshot
+and reports any reset alongside the corrected rows. Exact lookups through
+`project_browse` preserve the requested filters. Interactive navigation falls back
 hierarchically by clearing category, artist, and album for a missing category,
-or artist and album for a missing artist or album.
+or artist and album for a missing artist or album. Interactive browse commands
+opt in with `navigate`. A current reply's `selectionReset` updates the saved
+selection and the matching view key together, avoiding a second IPC request.
+`NavigationHistory` pins one reconciled nonempty facet selection per source in
+Rust. The desktop keeps an optimistic copy for synchronous highlights and
+pending edits. Unchanged facet arrays can use a numeric handle in `sel` across
+source switches, searches and refreshes. Queries are never restored. A displaced
+handle retries with explicit labels so windows cannot adopt each other's filters.
+The gateway never retains the reset on cached rows. Context-menu lookups stay
+exact so a stale facet cannot open an unrelated Spotify destination.
 Alternate views should consume the same library rather than introduce another
 canonical model.
 
@@ -530,6 +552,27 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
+For large, unsorted library and playlist title lists the host groups similar prefixes with a
+bounded radix pass. Its temporary buckets are ordering hints only. The final
+sort always uses the locale collator and source positions break exact ties.
+Short and already ordered inputs skip the prefix pass. Single edits still use
+the same comparator for binary insertion.
+
+For large numeric library sorts with repeated artists, temporary numeric keys
+include disc and track precedence. Distinct artist labels share a rank when
+the locale collator considers them equivalent. Remaining ties use the normal
+comparator. The temporary keys are discarded after the rebuild.
+
+The host resolves locale-aware ties on the first sort. For a whole indexed
+source it publishes the resulting permutation after rendering. The portable
+`BrowseSession` validates and pins one immutable order of 32-bit source rows.
+Changing the catalog or source drops it. Ratings, plays and last-played orders
+also require the same update cursor. A text search can project this order
+directly without repeating comparisons. The gateway keys display rows by
+the exact canonical array and sort rule, preserving source ties when the user
+switches columns. Small results, facet-specific orders and unavailable handles
+continue to use the local comparator.
+
 The desktop ordered view caches source positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary
@@ -563,6 +606,17 @@ Each library navigation has an independent selection of track IDs and a range
 anchor. The track list subscribes to this snapshot. Keyboard shortcuts and
 commands read the current selection on demand. Refreshes preserve the session,
 while changing source, playlist, facet, query or playback origin replaces it.
+Large ranges and Select All pin only the ordered IDs and their dense or sparse
+position index. Membership checks use bounds and toggle exceptions, so sorting
+cannot change a prior selection. Short ranges can skip index construction.
+Commands filter the current rows in display order.
+
+`retune-app::track_selection::TrackSelection` owns native gestures and reconciles
+IDs and the anchor with projected rows. Desktop gestures publish synchronously
+through a local session. Refreshes piggyback up to 256 selected IDs on `navigate`
+and Rust returns only corrections. Larger selections intersect locally to avoid
+expanding a full range for IPC. A correction can only affect the snapshot that
+requested it. Neither gestures nor reconciliation require an extra command.
 Ordering and selection have no React or Tauri dependencies. Focus, scrolling
 and modifier key handling belong to the UI.
 
