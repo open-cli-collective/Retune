@@ -248,6 +248,8 @@ pub(crate) async fn sync_lastfm_plays(app: tauri::AppHandle) -> Result<ImportSta
     let state = app.state::<crate::AppState>();
     let worker_app = app.clone();
     let changed_app = app.clone();
+    let mut publications = state.library.subscribe();
+    let before = publications.current();
     let result = use_cases(&state)
         .sync(
             || {
@@ -261,6 +263,13 @@ pub(crate) async fn sync_lastfm_plays(app: tauri::AppHandle) -> Result<ImportSta
             },
         )
         .await;
+    // A recovered journal or a backlog sweep can publish before a later
+    // request fails. The library still needs to see those committed counts.
+    if publications.current() != before {
+        if let Err(error) = app.emit_to("main", "library-changed", ()) {
+            log::warn!("Could not refresh Last.fm play counts: {error}");
+        }
+    }
     match &result {
         Ok(view) if !view.syncing => {
             log::info!(target: crate::diagnostics::LOG_TARGET, "Last.fm sync completed; {} plays pending review.", view.pending_review)

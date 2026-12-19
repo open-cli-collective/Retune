@@ -56,7 +56,7 @@ pub(super) async fn apply_completed_incremental_range(
     lastfm.settle_before_import().await;
     let _receipt_guard = lastfm.reconciliation_guard().await;
     let receipts = lastfm.accepted_receipts().await;
-    let library_transaction = library.begin_transaction()?;
+    let mut library_transaction = library.begin_transaction()?;
     let available = library
         .lock()
         .expect("library mutex poisoned")
@@ -66,47 +66,53 @@ pub(super) async fn apply_completed_incremental_range(
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
     let mappings = service.mappings_for(username, spotify_account_id).await?;
     let result = reconcile_incremental(&events, &receipts, &mappings, &available, 0, u64::MAX);
-    let (before_library, after_library) = {
-        let current = library.lock().expect("library mutex poisoned");
-        let before = current.clone();
-        let mut after = before.clone();
-        apply_incremental_updates(&mut after, &result.increments, &result.latest);
-        (before, after)
+    // With no library writes the sync file alone is the transaction.
+    // Never serialize two full libraries for an empty poll.
+    let valid = |state: &super::model::LastFmSyncState| {
+        state.active.as_ref() == Some(range)
+            && state.lastfm_username.as_deref() == Some(username)
+            && state.lastfm_username == sync_before.lastfm_username
+            && state.spotify_account_id == sync_before.spotify_account_id
+            && state.synced_through == sync_before.synced_through
+            && state.backlog == sync_before.backlog
     };
-    let journal = LastFmApplicationJournal {
-        before_library,
-        after_library: after_library.clone(),
-        checkpoint_before: sync_before.synced_through,
-        checkpoint_after: Some(range.to),
-        backlog_before: sync_before.backlog,
-        backlog_after: result.unresolved.clone(),
-        consumed_receipts: result.consumed_receipts.clone(),
-    };
-    service
-        .mutate_sync(|state| {
-            if state.active.as_ref().map(|active| &active.cache_id) != Some(&range.cache_id) {
-                return Err("Last.fm incremental range changed before applying.".into());
-            }
-            if state.journal.is_some()
-                || !journal.matches_checkpoint(state.synced_through, &state.backlog)
-            {
-                return Err("Last.fm incremental state changed before applying.".into());
-            }
-            state.journal = Some(journal);
-            Ok(())
-        })
-        .await?;
-    let library_transaction = if !result.increments.is_empty() {
+    let changed = !result.increments.is_empty();
+    if changed {
+        let (before_library, after_library) = {
+            let current = library.lock().expect("library mutex poisoned");
+            let before = current.clone();
+            let mut after = before.clone();
+            apply_incremental_updates(&mut after, &result.increments, &result.latest);
+            (before, after)
+        };
+        let journal = LastFmApplicationJournal {
+            before_library,
+            after_library: after_library.clone(),
+            checkpoint_before: sync_before.synced_through,
+            checkpoint_after: Some(range.to),
+            backlog_before: sync_before.backlog.clone(),
+            backlog_after: result.unresolved.clone(),
+            consumed_receipts: result.consumed_receipts.clone(),
+        };
+        service
+            .mutate_sync(|state| {
+                if !valid(state) || state.journal.is_some() {
+                    return Err("Last.fm incremental state changed before applying.".into());
+                }
+                state.journal = Some(journal);
+                Ok(())
+            })
+            .await?;
         let (transaction, ()) = library
             .replace_in_transaction(library_transaction, after_library, ())
             .await?;
-        transaction
-    } else {
-        library_transaction
-    };
+        library_transaction = transaction;
+    }
     service
         .mutate_sync(|state| {
-            state.lastfm_username = Some(username.to_owned());
+            if !valid(state) || state.journal.is_some() != changed {
+                return Err("Last.fm incremental state changed before checkpointing.".into());
+            }
             state.synced_through = Some(range.to);
             state.last_synced_at = Some(crate::unix_now());
             state.backlog = result.unresolved;
@@ -116,6 +122,7 @@ pub(super) async fn apply_completed_incremental_range(
             Ok(())
         })
         .await?;
+    drop(library_transaction);
     lastfm
         .prune_accepted_receipts_locked(&result.consumed_receipts, Some(range.to))
         .await?;
@@ -125,7 +132,6 @@ pub(super) async fn apply_completed_incremental_range(
     service
         .sync_backlog_into_review(username, sync_before.spotify_account_id.as_deref())
         .await?;
-    drop(library_transaction);
     Ok(())
 }
 
@@ -345,6 +351,12 @@ pub(super) async fn run_incremental_sync(
                     Ok(())
                 })
                 .await?;
+            // For a single page the probe is already the entire fixed window.
+            if total_pages == 1 {
+                service
+                    .checkpoint_incremental_page(username, 1, parsed)
+                    .await?;
+            }
             continue;
         }
         if range.next_page != 0 {

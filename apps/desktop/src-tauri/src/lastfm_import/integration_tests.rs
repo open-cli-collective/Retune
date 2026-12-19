@@ -2149,7 +2149,7 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
 }
 
 #[tokio::test]
-async fn apply_completed_incremental_range_persists_and_prunes_once() {
+async fn three_remote_plays_and_one_local_receipt_publish_plus_three_once_without_review() {
     let directory = tempfile::tempdir().unwrap();
     let accepted = receipt(("Artist", "Album", "Song"), ("Artist", "Album", "Song"), 12);
     let (lastfm, service, state) = test_app_state(
@@ -2199,12 +2199,16 @@ async fn apply_completed_incremental_range_persists_and_prunes_once() {
                 vec![
                     scrobble("Artist", "Album", "Song", 11),
                     scrobble("Artist", "Album", "Song", 12),
+                    scrobble("Artist", "Album", "Song", 14),
+                    scrobble("ARTIST", "Album", "Song", 13),
                 ],
             ),
         )
         .await
         .unwrap();
 
+    let mut changes = state.library.subscribe();
+    let before = changes.current();
     apply_completed_incremental_range(
         &state.library,
         &state.lastfm,
@@ -2215,7 +2219,25 @@ async fn apply_completed_incremental_range_persists_and_prunes_once() {
     .await
     .unwrap();
 
-    assert_eq!(state.library.lock().unwrap().tracks()[0].play_count, 101);
+    let after = changes.current();
+    assert_ne!(before, after);
+    assert!(!service.has_session().await);
+    assert!(!directory.path().join("lastfm-import.json").exists());
+    let restarted = Service::new(directory.path());
+    apply_completed_incremental_range(
+        &state.library,
+        &state.lastfm,
+        &state.spotify_membership,
+        &restarted,
+        "user",
+    )
+    .await
+    .unwrap();
+    assert_eq!(changes.current(), after);
+    assert_eq!(restarted.sync_snapshot().await.synced_through, Some(20));
+    let snapshot = state.library.read_snapshot();
+    assert_eq!(snapshot.tracks()[0].play_count, 103);
+    assert_eq!(snapshot.tracks()[0].last_played_at, Some(14));
     let sync = service.sync_snapshot().await;
     assert_eq!(sync.synced_through, Some(20));
     assert!(sync.active.is_none());
@@ -2379,7 +2401,6 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
         .await
         .unwrap();
     let empty_page = recent_tracks_response(1, 1, serde_json::json!([]));
-    executor.queue_json(empty_page.clone());
     executor.queue_json(empty_page);
 
     run_incremental_sync(
@@ -2393,7 +2414,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     .unwrap();
 
     let requests = executor.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(requests.iter().all(|params| {
         params
             .iter()
