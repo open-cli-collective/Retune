@@ -206,8 +206,8 @@ pub fn retire_displaced_decisions(
             || plan.session_id != session.cache_id
             || session.lastfm_username != plan.lastfm_username
             || session.spotify_account_id.as_deref() != Some(plan.spotify_account_id.as_str())
-            || username.is_some_and(|name| name != &plan.lastfm_username)
-            || account.is_some_and(|id| id != &plan.spotify_account_id)
+            || username.is_some_and(|name| name != plan.lastfm_username)
+            || account.is_some_and(|id| id != plan.spotify_account_id)
             || !plan.committed_ids.iter().all(|id| {
                 session
                     .decisions

@@ -101,10 +101,11 @@ pub fn build_apply_plan(
     {
         return Err("The Last.fm review belongs to another Spotify account.".into());
     }
-    let Some(batch) = requested_batch(session, batch_id, artist, album) else {
+    let rows_by_id = source_row_map(session);
+    let Some(batch) = requested_batch_with_rows(session, batch_id, artist, album, &rows_by_id)
+    else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let rows_by_id = source_row_map(session);
     let all_batch_rows = batch_rows(&batch, &rows_by_id);
     let collection_shaped = batch_is_collection_shaped(session, &batch, &all_batch_rows);
     let converted_collection = is_converted_collection_batch(session, batch_id, album);
@@ -114,14 +115,12 @@ pub fn build_apply_plan(
     if collection_shaped
         && options.whole_album
         && !session.collection_album_matches.contains_key(&batch_id)
+        && !exact_album_match_for_rows(session, batch_id, &all_batch_rows)
     {
-        let row_refs = all_batch_rows.clone();
-        if !exact_album_match_for_rows(session, batch_id, &row_refs) {
-            return Err(
+        return Err(
                 "Choose one supported Spotify album match before importing a collection as a whole album."
                     .into(),
             );
-        }
     }
     let selected = selected_ids.iter().cloned().collect::<BTreeSet<_>>();
     if selected_ids
@@ -130,8 +129,9 @@ pub fn build_apply_plan(
     {
         return Err("A selected source row does not belong to this review batch.".into());
     }
-    let rows = batch_rows(&batch, &rows_by_id)
-        .into_iter()
+    let rows = all_batch_rows
+        .iter()
+        .copied()
         .filter(|row| selected.contains(&row.stable_id))
         .filter(|row| is_actionable(session, &row.stable_id))
         .cloned()
@@ -382,26 +382,27 @@ pub fn historical_counts_for_targets(
     session: &LastFmImportSessionV2,
     current_by_target: &BTreeMap<String, Vec<&SourceRow>>,
 ) -> BTreeMap<String, u64> {
+    if current_by_target.is_empty() {
+        return BTreeMap::new();
+    }
     let current_ids = current_by_target
         .values()
         .flat_map(|rows| rows.iter().map(|row| row.stable_id.as_str()))
         .collect::<BTreeSet<_>>();
     let batches = review_batches_for_read(session);
-    let source_batches = batches
-        .iter()
-        .flat_map(|batch| {
-            batch
-                .source_ids
-                .iter()
-                .map(move |id| (id.as_str(), batch.page))
-        })
-        .collect::<HashMap<_, _>>();
-    let rows_by_id = source_row_map(session);
-    let collection_batches = batches
-        .iter()
-        .filter(|batch| batch_is_collection_shaped(session, batch, &batch_rows(batch, &rows_by_id)))
-        .map(|batch| batch.page)
-        .collect::<BTreeSet<_>>();
+    // Modern batches carry shape. Only legacy batches require rebuilding row membership.
+    let mut legacy_rows = None;
+    let mut source_batches = HashMap::with_capacity(session.rows.len());
+    for batch in batches.iter() {
+        let collection = session.collection_album_matches.contains_key(&batch.page)
+            || batch.collection_shaped.unwrap_or_else(|| {
+                let rows = legacy_rows.get_or_insert_with(|| source_row_map(session));
+                derived_batch_projection(&batch_rows(batch, rows)).collection_shaped
+            });
+        for id in &batch.source_ids {
+            source_batches.insert(id.as_str(), (batch.page, collection));
+        }
+    }
     let mut relevant = BTreeMap::<String, Vec<&SourceRow>>::new();
     for row in &session.rows {
         let decision = default_decision(session, &row.stable_id);
@@ -409,7 +410,9 @@ pub fn historical_counts_for_targets(
             || (decision.status == RowStatus::Done
                 && source_batches
                     .get(row.stable_id.as_str())
-                    .and_then(|batch_id| session.page_options.get(&batch_options_key(*batch_id)))
+                    .and_then(|(batch_id, _)| {
+                        session.page_options.get(&batch_options_key(*batch_id))
+                    })
                     .or_else(|| {
                         session
                             .page_options
@@ -428,7 +431,7 @@ pub fn historical_counts_for_targets(
                 row,
                 source_batches
                     .get(row.stable_id.as_str())
-                    .is_some_and(|batch_id| collection_batches.contains(batch_id)),
+                    .is_some_and(|(_, collection)| *collection),
             )
         }) else {
             continue;

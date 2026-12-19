@@ -460,14 +460,23 @@ pub fn requested_batch(
     artist: &str,
     album: &str,
 ) -> Option<ImportBatch> {
-    let rows = source_row_map(session);
+    requested_batch_with_rows(session, batch_id, artist, album, &source_row_map(session))
+}
+
+fn requested_batch_with_rows(
+    session: &LastFmImportSessionV2,
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+    rows: &HashMap<&str, &SourceRow>,
+) -> Option<ImportBatch> {
     review_batches_for_read(session)
         .iter()
         .find(|batch| {
             if batch.page != batch_id {
                 return false;
             }
-            let batch_rows = batch_rows(batch, &rows);
+            let batch_rows = batch_rows(batch, rows);
             if batch_rows.len() != batch.source_ids.len() {
                 return false;
             }
