@@ -65,6 +65,10 @@ reported to their caller or recovery coordinator instead of being silently
 discarded. Quarantine renames the evidence to a unique sibling and never writes
 a replacement over it during the failing load.
 
+The persisted model, public view, patch limits, normalization, validation
+and Last.fm profile rules live in `retune_app::settings`. The host supplies
+the clock and reads and writes the existing JSON representation.
+
 Startup validates and normalizes existing settings in memory without rewriting
 the file. Only a missing settings file creates and atomically saves defaults;
 ordinary settings mutations persist normalized values through the same owner.

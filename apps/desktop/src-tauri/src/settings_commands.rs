@@ -1,3 +1,6 @@
+pub(super) use retune_app::settings::reconcile_lastfm_scrobbling_profile;
+#[cfg(test)]
+use retune_app::settings::LastFmScrobblingProfile;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -7,7 +10,7 @@ use crate::{
     emit_main,
     playback::{AudioSettings, PlaybackBackend},
     provider_from, spotify_provider,
-    store::{LastFmScrobblingProfile, Settings, SettingsPatch, SettingsState, SettingsView, Theme},
+    store::{Settings, SettingsPatch, SettingsState, SettingsView, Theme},
     unix_now, AppState,
 };
 
@@ -237,25 +240,6 @@ pub(crate) async fn set_auto_connect(
         )
         .await?;
     Ok(())
-}
-
-pub(super) fn reconcile_lastfm_scrobbling_profile(
-    settings: &mut Settings,
-    username: &str,
-    now: u64,
-) {
-    if username.trim().is_empty()
-        || settings
-            .lastfm_scrobbling_profile
-            .as_ref()
-            .is_some_and(|profile| profile.username == username)
-    {
-        return;
-    }
-    settings.lastfm_scrobbling_profile = Some(LastFmScrobblingProfile {
-        username: username.to_owned(),
-        started_at: now,
-    });
 }
 
 pub(crate) async fn history_cutoff_for_import(
