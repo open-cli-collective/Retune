@@ -46,25 +46,7 @@ pub(super) fn page_view(
     let batches = review_batches_for_read(session);
     let visible = || batches.iter().filter(|batch| !hidden.contains(&batch.page));
     let batch = visible().find(|batch| batch.page == batch_id)?;
-    let requested_ids = batch
-        .source_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    let rows_by_id = session
-        .rows
-        .iter()
-        .filter(|row| requested_ids.contains(row.stable_id.as_str()))
-        .map(|row| (row.stable_id.as_str(), row))
-        .collect::<HashMap<_, _>>();
-    let rows = batch_rows(batch, &rows_by_id);
-    if rows.len() != batch.source_ids.len() {
-        return None;
-    }
-    let projection = batch_projection(batch, &rows);
-    if projection.representative_artist != artist || projection.representative_album != album {
-        return None;
-    }
+    let (rows, projection) = super::detail_rows(session, batch, artist, album)?;
     let collection_shaped = batch_is_collection_shaped(session, batch, &rows);
     let page_number = visible().position(|candidate| candidate.page == batch_id)? + 1;
     let page_count = visible().count();

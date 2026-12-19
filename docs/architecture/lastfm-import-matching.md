@@ -510,3 +510,9 @@ When matching behavior changes:
 4. Update this document when precedence, thresholds, persistence, or API usage
    changes.
 5. Exercise the affected importer journey in the installed desktop app.
+
+### Cached detail reads
+
+`retune-app` validates the visible batch and classifies matching work on borrowed
+rows. Desktop keeps a residency lease across account checks and projects the
+current page only when returning it. No session lock spans provider work.

@@ -502,18 +502,18 @@ where
     let batch_id = key.batch_id;
     let artist = key.artist.as_str();
     let album = key.album.as_str();
-    if service
-        .page_for_work(batch_id, artist, album)
-        .await?
-        .is_none()
-    {
+    let Some((
+        DetailWork {
+            seed,
+            needs_match,
+            collection_owner,
+        },
+        _lease,
+    )) = service.classify_detail(&key).await?
+    else {
         return Ok((None, false, false));
-    }
-    let initial_session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if collection_album_seed_rows(&initial_session, batch_id, artist, album).is_some() {
+    };
+    if seed {
         let (page, network_search) = lazy_seed_collection_page(
             service,
             lastfm,
@@ -528,39 +528,37 @@ where
         let changed = page.is_some();
         return Ok((page, changed, network_search));
     }
-    let initial_collection_shaped = batch_is_collection_shaped_for_id(&initial_session, batch_id);
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
+    if !needs_match {
         if cached_spotify_binding_is_current(service, lastfm, spotify_membership).await?
             == Some(false)
         {
             return Ok((None, false, false));
         }
-        if initial_collection_shaped && session.spotify_account_id.is_some() {
-            let account_id = session.spotify_account_id.clone();
+        if let Some(owner) = collection_owner {
             let membership_snapshot = spotify_membership.snapshot();
-            let cached_membership_stale = session
-                .collection_album_matches
-                .get(&batch_id)
-                .is_some_and(|state| {
-                    state.cached_candidates.iter().any(|candidate| {
-                        candidate.matching.in_library
-                            != membership_snapshot
-                                .saved_albums
-                                .contains_key(&candidate.matching.uri)
-                    })
-                });
+            let (cached_membership_stale, _) = service
+                .read_review(|session| {
+                    session
+                        .collection_album_matches
+                        .get(&batch_id)
+                        .is_some_and(|state| {
+                            state.cached_candidates.iter().any(|candidate| {
+                                candidate.matching.in_library
+                                    != membership_snapshot
+                                        .saved_albums
+                                        .contains_key(&candidate.matching.uri)
+                            })
+                        })
+                })
+                .await?;
             if !membership_snapshot.is_exact() || cached_membership_stale {
                 let _membership_guard = spotify_membership.lock().await;
                 let membership = collection_membership_from(library, spotify_membership);
                 let mappings = service
-                    .mappings_for(&session.lastfm_username, account_id.as_deref())
+                    .mappings_for(&owner.username, Some(&owner.account_id))
                     .await?;
                 service
-                    .rerank_collection_batch(batch_id, &membership, &mappings)
+                    .rerank_cached_detail(&owner, &membership, &mappings)
                     .await?;
             }
             return Ok((
@@ -584,14 +582,7 @@ where
         &key,
         |rows| async move {
             let provider = provider()?;
-            match_batch_with_source(
-                provider.as_ref(),
-                artist,
-                album,
-                initial_collection_shaped,
-                &rows,
-            )
-            .await
+            match_batch_with_source(provider.as_ref(), artist, album, false, &rows).await
         },
     )
     .await?;
@@ -602,33 +593,6 @@ where
         changed,
         source == retune_spotify::client::SearchSource::Network,
     ))
-}
-
-pub(super) fn collection_album_seed_rows(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-    album: &str,
-) -> Option<Vec<SourceRow>> {
-    if album.is_empty() || session.collection_album_matches.contains_key(&batch_id) {
-        return None;
-    }
-    let batch = requested_batch(session, batch_id, artist, album)?;
-    let rows = batch_rows(&batch, &source_row_map(session));
-    let projection = batch_projection(&batch, &rows);
-    if !projection.collection_shaped
-        || !rows
-            .iter()
-            .any(|row| is_actionable(session, &row.stable_id))
-    {
-        return None;
-    }
-    let seed = rows
-        .into_iter()
-        .filter(|row| row.artist == artist && row.album == album)
-        .cloned()
-        .collect::<Vec<_>>();
-    (!seed.is_empty()).then_some(seed)
 }
 
 #[cfg(test)]

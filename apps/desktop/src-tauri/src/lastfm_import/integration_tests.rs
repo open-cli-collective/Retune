@@ -12697,3 +12697,93 @@ async fn audit_accept_all_preview() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "release benchmark with copied session JSON and offline provider"]
+async fn audit_cached_review_detail() {
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
+    session.lastfm_username = lastfm_username(&lastfm).await.unwrap();
+    session.spotify_account_id = Some("spotify".into());
+    let item = queue_page_view(Some(&session), &[], 0, 1000)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| {
+            !item.collection_shaped
+                && item.remaining
+                && item.track_entities + item.album_entities > 0
+                && batch_match_plan(&session, Some((item.page, &item.artist, &item.album)))
+                    .is_empty()
+        })
+        .unwrap();
+    service.install_session_for_test(session).await;
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..SpotifyLibraryState::default()
+    });
+    let provider_calls = std::sync::atomic::AtomicUsize::new(0);
+    let use_cases = application::UseCases::new(
+        application::Owners {
+            service: &state.lastfm_import,
+            lastfm: &state.lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || {
+            provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+        },
+        || Ok(true),
+    );
+
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        let (page, changed, network) = use_cases
+            .page(ReviewBatchKey {
+                batch_id: item.page,
+                artist: item.artist.clone(),
+                album: item.album.clone(),
+            })
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+        let page = page.unwrap();
+        assert!(!changed && !network);
+        assert_eq!(page.batch_id, item.page);
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_vec(&page).unwrap().hash(&mut hasher);
+        eprintln!("DETAIL {elapsed:?} hash={}", hasher.finish());
+    }
+    assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn cached_rerank_rejects_a_replacement_session_reusing_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_session(&[collection_test_row("Song")]);
+    let owner = detail_work(&session, &[], 1, "Artist", "")
+        .unwrap()
+        .collection_owner
+        .unwrap();
+    assert!(owner.is_current(&session));
+    session.cache_id.push_str("-replacement");
+    service.install_session_for_test(session.clone()).await;
+    assert!(service
+        .rerank_cached_detail(
+            &owner,
+            &CollectionMembership::default(),
+            &LastFmMappings::default()
+        )
+        .await
+        .is_err());
+    assert_eq!(service.snapshot().await.unwrap(), session);
+}

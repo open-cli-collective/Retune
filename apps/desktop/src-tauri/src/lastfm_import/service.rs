@@ -2418,6 +2418,22 @@ impl Service {
         .await
     }
 
+    pub(super) async fn rerank_cached_detail(
+        &self,
+        owner: &CollectionDetail,
+        membership: &CollectionMembership,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        self.mutate_session(|session| {
+            let mut session = session
+                .filter(|s| owner.is_current(s))
+                .ok_or_else(|| "Last.fm collection changed while loading details.".to_string())?;
+            rerank_collection_session(&mut session, owner.batch_id, membership, mappings)?;
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
     pub(super) async fn rerank_collection_batch(
         &self,
         batch_id: u32,
@@ -2806,6 +2822,28 @@ impl Service {
         drop(session);
         drop(session_lease);
         result
+    }
+
+    pub(super) async fn classify_detail(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+        let slot = self.lock_resident_session().await?;
+        let lease = self.session_lease();
+        let work = if let SessionResidency::Resident(Some(session)) = &*slot {
+            let sync = self.sync_state.lock().await;
+            detail_work(
+                session,
+                &sync.apply_queue,
+                key.batch_id,
+                &key.artist,
+                &key.album,
+            )
+        } else {
+            None
+        };
+        drop(slot);
+        Ok(work.map(|work| (work, lease)))
     }
 
     pub(crate) async fn page_for_work(
