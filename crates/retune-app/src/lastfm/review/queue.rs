@@ -149,27 +149,86 @@ pub fn queue_item(
     rows.first()?;
     let failed = failure.map(|(job, _)| job);
     let projection = batch_projection(batch, rows);
-    let artist = projection.representative_artist.clone();
-    let album = projection.representative_album.clone();
-    let collection_shaped = batch_is_collection_shaped(session, batch, rows);
-    let options = session.options_for_page_batch(batch, &artist, &album, rows);
+    let collection_shaped =
+        projection.collection_shaped || session.collection_album_matches.contains_key(&batch.page);
     let archived = has_archived_review_work(session, rows);
-    let remaining = rows.iter().any(|row| {
-        let decision = default_decision(session, &row.stable_id);
-        !archived && matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-    });
-    let (imported_play_count, remaining_play_count) =
-        rows.iter()
-            .fold((0_u64, 0_u64), |(imported, remaining), row| {
-                let decision = default_decision(session, &row.stable_id);
-                match decision.status {
-                    RowStatus::Done => (imported.saturating_add(row.play_count), remaining),
-                    RowStatus::Pending | RowStatus::Skipped if !archived => {
-                        (imported, remaining.saturating_add(row.play_count))
-                    }
-                    _ => (imported, remaining),
-                }
-            });
+    let mut remaining = false;
+    let mut has_match = false;
+    let (mut play_count, mut imported_play_count, mut remaining_play_count) = (0_u64, 0_u64, 0_u64);
+    let mut latest = 0;
+    for row in rows {
+        latest = latest.max(row.latest);
+        play_count = play_count.saturating_add(row.play_count);
+        match default_decision(session, &row.stable_id).status {
+            RowStatus::Done => {
+                imported_play_count = imported_play_count.saturating_add(row.play_count)
+            }
+            RowStatus::Pending | RowStatus::Skipped if !archived => {
+                remaining = true;
+                remaining_play_count = remaining_play_count.saturating_add(row.play_count);
+                has_match |= session.matches.contains_key(&row.stable_id);
+            }
+            _ => {}
+        }
+    }
+    // Unmatched rows contribute plays but cannot create import entities.
+    // A collection can still contribute full releases without selected rows.
+    let (album_entities, track_entities) =
+        if has_match || session.collection_album_matches.contains_key(&batch.page) {
+            queue_entities(
+                session,
+                batch,
+                rows,
+                &projection,
+                archived,
+                collection_shaped,
+            )
+        } else {
+            (0, 0)
+        };
+    Some(ImportQueueItem {
+        page: batch.page,
+        name: resolved_batch_name(batch, &projection),
+        artist:projection.representative_artist,
+        album:projection.representative_album,
+        custom_batch: batch.custom,
+        collection_shaped,
+        album_label_count: projection.album_labels.len(),
+        play_count,imported_play_count,
+        remaining_play_count,
+        latest,
+        source_count: batch.source_ids.len(),
+        remaining,
+        archived,
+        album_entities,
+        track_entities,
+        status: failed
+            .map(|_| QueueStatus::Failed)
+            .or_else(|| queue_status(session, rows)),
+        error: match failure {
+            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
+                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
+            _=>failed.and_then(|job|job.error.clone()),
+        },
+        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
+        retry_at: failed.and_then(|job| job.retry_at),
+    })
+}
+
+fn queue_entities(
+    session: &LastFmImportSessionV2,
+    batch: &ImportBatch,
+    rows: &[&SourceRow],
+    projection: &BatchProjection,
+    archived: bool,
+    collection_shaped: bool,
+) -> (u32, u32) {
+    let options = session.options_for_page_batch(
+        batch,
+        &projection.representative_artist,
+        &projection.representative_album,
+        rows,
+    );
     let selected = rows
         .iter()
         .filter(|row| {
@@ -200,7 +259,8 @@ pub fn queue_item(
                 }
             }
         } else if options.whole_album {
-            if !is_converted_collection_batch(session, batch.page, &album) {
+            if !is_converted_collection_batch(session, batch.page, &projection.representative_album)
+            {
                 album_entities = selected
                     .iter()
                     .filter_map(|row| session.matches.get(&row.stable_id))
@@ -222,37 +282,7 @@ pub fn queue_item(
             }
         }
     }
-    Some(ImportQueueItem {
-        page: batch.page,
-        name: resolved_batch_name(batch, &projection),
-        artist,
-        album,
-        custom_batch: batch.custom,
-        collection_shaped,
-        album_label_count: projection.album_labels.len(),
-        play_count: rows
-            .iter()
-            .map(|row| row.play_count)
-            .fold(0, u64::saturating_add),
-        imported_play_count,
-        remaining_play_count,
-        latest: rows.iter().map(|row| row.latest).max().unwrap_or_default(),
-        source_count: batch.source_ids.len(),
-        remaining,
-        archived,
-        album_entities,
-        track_entities: track_uris.len() as u32,
-        status: failed
-            .map(|_| QueueStatus::Failed)
-            .or_else(|| queue_status(session, rows)),
-        error: match failure {
-            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
-                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
-            _=>failed.and_then(|job|job.error.clone()),
-        },
-        error_code: failed.map(|job| job.error_code.unwrap_or_default()),
-        retry_at: failed.and_then(|job| job.retry_at),
-    })
+    (album_entities, track_uris.len() as u32)
 }
 
 pub fn queue_status(session: &LastFmImportSessionV2, rows: &[&SourceRow]) -> Option<QueueStatus> {
