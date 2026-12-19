@@ -77,8 +77,8 @@ use matching::{
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
 use model::{
-    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, IncrementalRange, LastFmSyncState,
-    ReviewAction, ReviewApplyJob,
+    AcceptAllCursor, ApplyJobStatus, IncrementalRange, LastFmSyncState, ReviewAction,
+    ReviewApplyJob,
 };
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, AlbumRelation, CollectionAlbumCandidate,
@@ -95,7 +95,9 @@ pub(crate) use model::{
     ParsedScrobble, ReconciliationResult,
 };
 #[cfg(test)]
-use model::{CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest};
+use model::{
+    ApplyJobStage, CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest,
+};
 use reconciliation::source_album_key;
 #[allow(unused_imports)]
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
@@ -727,13 +729,6 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
                 .await?;
             return Ok(false);
         };
-        if sync.apply_queue.iter().any(|job| {
-            job.plan.session_id == cursor.session_id
-                && job.plan.batch_id == batch.page
-                && job.status == ApplyJobStatus::Failed
-        }) {
-            return Ok(false);
-        }
         let rows_by_id = source_row_map(&session);
         let rows = batch_rows(&batch, &rows_by_id);
         let Some(first) = rows.first() else {
@@ -808,7 +803,6 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
             options,
         )?;
         let next = cursor.next_batch_index.saturating_add(1);
-        let id = format!("{}:{}", plan.session_id, plan.batch_id);
         service
             .mutate_sync(|state| {
                 if state.accept_all.as_ref() != Some(&cursor) {
@@ -820,22 +814,13 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
                     return Ok(());
                 }
                 state
+                    .review_jobs()
+                    .enqueue(plan, Some(cursor.next_batch_index))?;
+                state
                     .accept_all
                     .as_mut()
                     .expect("cursor was checked")
                     .next_batch_index = next;
-                state.apply_queue.retain(|job| job.id != id);
-                state.apply_queue.push(ReviewApplyJob {
-                    id,
-                    plan,
-                    status: ApplyJobStatus::Queued,
-                    stage: ApplyJobStage::Upstream,
-                    attempt: 0,
-                    error: None,
-                    error_code: None,
-                    retry_at: None,
-                    bulk_index: Some(cursor.next_batch_index),
-                });
                 Ok(())
             })
             .await?;

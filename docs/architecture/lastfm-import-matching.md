@@ -14,7 +14,9 @@ After regrouping, a legacy plan can move only to a batch consisting exactly
 of its selected rows. Legacy batch-wide effects require that exact match
 even on the original page. Queue visibility, failures, retry, options
 and archive effects follow that verified batch. Persisted job IDs remain
-unchanged through retry so the worker resumes its checkpoint.
+unchanged through retry so the worker resumes its checkpoint. New work
+on a reused page receives a distinct worker ID. Combining batches checks
+all frozen and committed rows, including split batches.
 
 Startup retires a displaced failed final decision only when the matching
 session already records all its rows as done and any requested archiving is

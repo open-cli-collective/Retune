@@ -12353,6 +12353,25 @@ async fn queue_failure_and_retry_follow_the_rows_when_identical_batches_swap_pag
     assert_eq!(retried.stage, ApplyJobStage::Decision);
     assert_eq!(retried.plan, plan);
     assert_eq!(service.apply_event_page(&retried.plan).await, 2);
+    let mut other = apply_test_plan_for(&session, 1, "source-two", "spotify:track:two");
+    other.batch_source_ids = vec!["source-two".into()];
+    service
+        .enqueue_apply_plan(other.clone(), None)
+        .await
+        .unwrap();
+    assert!(service
+        .enqueue_apply_plan(other.clone(), None)
+        .await
+        .is_err());
+    let sync = service.sync_snapshot().await;
+    assert_eq!(sync.apply_queue.len(), 2);
+    assert_eq!(sync.apply_queue[0], retried);
+    let second = &sync.apply_queue[1];
+    assert_ne!(second.id, retried.id);
+    assert_eq!(second.plan, other);
+    assert_eq!(second.stage, ApplyJobStage::Upstream);
+    service.remove_apply_job(&retried.id).await.unwrap();
+    assert_eq!(service.next_apply_job().await.as_ref(), Some(second));
 }
 
 #[test]

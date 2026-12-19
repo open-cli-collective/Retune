@@ -112,8 +112,17 @@ impl ReviewJobs<'_> {
     }
 
     pub fn enqueue(&mut self, plan: ApplyPlan, bulk_index: Option<usize>) -> Result<(), String> {
-        let job_id = format!("{}:{}", plan.session_id, plan.batch_id);
-        if let Some(existing) = self.apply_queue.iter().find(|job| job.id == job_id) {
+        // The persisted worker ID is an opaque checkpoint handle. Rows identify the work.
+        let sources = std::cell::OnceCell::new();
+        if let Some(existing) = self.apply_queue.iter().find(|job| {
+            job.plan.session_id == plan.session_id
+                && (job.plan == plan
+                    || affected_sources(&job.plan).any(|id| {
+                        sources
+                            .get_or_init(|| affected_sources(&plan).collect::<HashSet<_>>())
+                            .contains(id)
+                    }))
+        }) {
             if existing.status != ApplyJobStatus::Failed {
                 return Err("This Last.fm review batch is already queued for application.".into());
             }
@@ -136,6 +145,13 @@ impl ReviewJobs<'_> {
         }
         if self.accept_all.is_some() && bulk_index.is_none() {
             return Err("Accept All is already applying this Last.fm review.".into());
+        }
+        let base = format!("{}:{}", plan.session_id, plan.batch_id);
+        let mut job_id = base.clone();
+        let mut suffix = 1;
+        while self.apply_queue.iter().any(|job| job.id == job_id) {
+            job_id = format!("{base}:{suffix}");
+            suffix += 1;
         }
         self.apply_queue.push(ReviewApplyJob {
             id: job_id,

@@ -64,7 +64,7 @@ impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
 }
 
 impl super::LastFmSyncState {
-    fn review_jobs(&mut self) -> ReviewJobs<'_> {
+    pub(super) fn review_jobs(&mut self) -> ReviewJobs<'_> {
         ReviewJobs {
             apply_queue: &mut self.apply_queue,
             accept_all: &mut self.accept_all,
@@ -77,11 +77,9 @@ impl Service {
         plan: ApplyPlan,
         bulk_index: Option<usize>,
     ) -> Result<ImportStateView, String> {
-        let job_id = format!("{}:{}", plan.session_id, plan.batch_id);
         log::info!(
             target: "lastfm_import",
-            "apply enqueue job={} batch={} account={}",
-            job_id,
+            "apply enqueue batch={} account={}",
             plan.batch_id,
             plan.spotify_account_id
         );
@@ -261,7 +259,10 @@ fn cached_collection_tracks_for_apply(
         .unwrap_or(retune_core::UNCATEGORIZED)
         .to_owned();
     let mut tracks = BTreeMap::new();
-    for album in collection_selected_albums(session, plan.batch_id) {
+    let Some(batch) = super::decision_batch(session, plan) else {
+        return Vec::new();
+    };
+    for album in collection_selected_albums(session, batch.page) {
         for (index, uri) in album.matching.track_uris.iter().enumerate() {
             if !wanted.contains(uri) || tracks.contains_key(uri) {
                 continue;
