@@ -359,6 +359,10 @@ sync state and receipts but preserves owner-bound mappings; Spotify identity
 mismatches suspend safe application. Unreadable or unsupported sync state is
 quarantined with a timestamped sibling, then reset to a fresh no-checkpoint
 state so the next sync starts at its current activation time.
+The portable `retune-app::lastfm` journal checks checkpoint and backlog
+identity and decides whether to replay a library update. Recovery checks the
+saved transaction and account identities again before clearing it. The host
+moves a saved sync snapshot directly into memory under the mutation gate.
 Journaled library replacement and snapshot cleanup execute on the blocking pool;
 the library transaction remains owned until the atomic write and memory
 publication finish, so cancellation leaves a recoverable before-or-after state.

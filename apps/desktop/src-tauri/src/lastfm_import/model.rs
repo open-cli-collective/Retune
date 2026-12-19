@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
@@ -618,34 +617,9 @@ pub(crate) struct HistoryUpdate {
     pub latest: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LastFmApplicationJournal {
-    pub(super) before_library: Library,
-    pub(super) after_library: Library,
-    pub(super) checkpoint_before: Option<u64>,
-    pub(super) checkpoint_after: Option<u64>,
-    pub(super) backlog_before: Vec<ExternalScrobble>,
-    pub(super) backlog_after: Vec<ExternalScrobble>,
-    pub(super) consumed_receipts: Vec<AcceptedScrobbleReceipt>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum JournalRecovery {
-    AppliedBefore,
-    AlreadyApplied,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum JournalRecoveryError {
-    Conflict,
-}
-
-impl std::fmt::Display for JournalRecoveryError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Last.fm application journal conflicts with the current library.")
-    }
-}
+pub(crate) type LastFmApplicationJournal =
+    retune_app::lastfm::ApplicationJournal<ExternalScrobble, AcceptedScrobbleReceipt>;
+pub(crate) use retune_app::lastfm::{JournalRecovery, JournalRecoveryError};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

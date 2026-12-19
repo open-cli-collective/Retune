@@ -800,21 +800,14 @@ impl Service {
         let current = Arc::clone(&self.sync_state);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
-            let saved = next.clone();
-            let save = match tauri::async_runtime::spawn_blocking(move || store.save(&saved)).await
-            {
-                Ok(save) => save,
-                Err(error) => {
-                    restore_mutations.mark_recovery_required();
-                    return Err(format!(
-                        "Last.fm incremental sync persistence task stopped: {error}"
-                    ));
-                }
-            };
-            if let Err(error) = save {
-                restore_mutations.mark_recovery_required();
-                return Err(error);
-            }
+            let next = tauri::async_runtime::spawn_blocking(move || {
+                store.save(&next)?;
+                Ok::<_, String>(next)
+            })
+            .await
+            .map_err(|error| format!("Last.fm incremental sync persistence task stopped: {error}"))
+            .and_then(|saved| saved)
+            .inspect_err(|_| restore_mutations.mark_recovery_required())?;
             *current.lock().await = next;
             drop(mutation_gate);
             drop(persistence_gate);
@@ -1371,7 +1364,12 @@ impl Service {
             if state.active.is_some() || state.backlog != before.backlog {
                 return Err("Last.fm review backlog changed before applying mappings.".into());
             }
-            state.journal = Some(journal.clone());
+            if state.journal.is_some()
+                || !journal.matches_checkpoint(state.synced_through, &state.backlog)
+            {
+                return Err("Last.fm review backlog has a pending or conflicting journal.".into());
+            }
+            state.journal = Some(journal);
             Ok(())
         })
         .await?;
@@ -1384,7 +1382,7 @@ impl Service {
             library_transaction
         };
         self.mutate_sync(|state| {
-            state.backlog = result.unresolved.clone();
+            state.backlog = result.unresolved;
             state.journal = None;
             state.sync_problem = None;
             Ok(())

@@ -5,9 +5,10 @@ use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
 use super::model::{
-    CountMode, ExternalScrobble, HistoryUpdate, JournalRecovery, JournalRecoveryError,
-    LastFmApplicationJournal, LastFmMappings, ReconciliationResult, SourceRow,
+    CountMode, ExternalScrobble, HistoryUpdate, LastFmMappings, ReconciliationResult, SourceRow,
 };
+#[cfg(test)]
+use super::model::{JournalRecovery, JournalRecoveryError, LastFmApplicationJournal};
 use super::source::{normalize_for_match, source_id};
 
 pub(crate) fn resolved_play_count(rows: &[&SourceRow], mode: CountMode) -> u64 {
@@ -139,19 +140,7 @@ pub(crate) fn apply_incremental_updates(
     }
 }
 
-pub(crate) fn recover_application_journal(
-    library: &mut Library,
-    journal: &LastFmApplicationJournal,
-) -> Result<JournalRecovery, JournalRecoveryError> {
-    if *library == journal.before_library {
-        *library = journal.after_library.clone();
-        return Ok(JournalRecovery::AppliedBefore);
-    }
-    if *library == journal.after_library {
-        return Ok(JournalRecovery::AlreadyApplied);
-    }
-    Err(JournalRecoveryError::Conflict)
-}
+pub(crate) use retune_app::lastfm::recover_application_journal;
 
 pub(crate) fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
     for update in updates {
