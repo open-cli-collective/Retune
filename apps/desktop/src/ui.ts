@@ -1,4 +1,4 @@
-import { createOrderedView, prefixOrder } from './orderedView.ts'
+import { createOrderedView, prefixOrder, type createOrderCache } from './orderedView.ts'
 import type { BrowseView, ColumnKey, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -277,11 +277,12 @@ function numericOrder(rows: readonly SortableTrack[], column: ColumnKey, desc: b
     || compareTracks(rows[a], rows[b], column, desc, ignoreLeadingThe))
 }
 
-export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean, cache?: ReturnType<typeof createOrderCache>) {
   return createOrderedView<Track>(
     (a, b) => compareTracks(a, b, column, desc, ignoreLeadingThe),
     column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe)
       : rows => numericOrder(rows, column, desc, ignoreLeadingThe),
+    cache && { cache, rule: JSON.stringify([column, desc, ignoreLeadingThe]) },
   )
 }
 

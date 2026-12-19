@@ -2,13 +2,54 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
-import { createOrderedView } from '../src/orderedView.ts'
+import { createOrderCache, createOrderedView, displayPositions } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
 import { activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
 import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
+
+test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
+  const cache = createOrderCache()
+  const rows = Array.from({ length: 1024 }, (_, id) => ({ id }))
+  let comparisons = 0
+  const project = (desc: boolean) => createOrderedView<{ id: number }>((a, b) => {
+    comparisons++
+    return desc ? b.id - a.id : a.id - b.id
+  }, undefined, { cache, rule: String(desc) })
+  const first = project(true)(rows)
+  assert.equal(first[0], rows[1023])
+  assert.equal(project(false)(rows)[0], rows[0])
+  comparisons = 0
+  const again = project(true)(rows)
+  assert.equal(comparisons, 0)
+  assert.deepEqual(again, first)
+  assert.deepEqual(displayPositions(rows, again), rows.map((_, i) => 1023 - i))
+  const edited = replaceRow(rows, 0, { id: 2048 })
+  assert.equal(project(true)(edited)[0], edited[0])
+  assert.ok(comparisons > 0)
+})
+
+test('recent orders retain wide offsets and evict the least recently used rule within the byte budget', () => {
+  const cache = createOrderCache()
+  const rows = Array.from({ length: 65537 }, (_, i) => i)
+  let builds = 0
+  const read = (rule: string) => cache(rows, rule, () => {
+    builds++
+    return rows.slice().reverse()
+  })
+  read('a')
+  read('b')
+  read('c')
+  assert.equal(read('a')[0], 65536)
+  assert.equal(builds, 3)
+  read('d')
+  read('a')
+  assert.equal(builds, 4)
+  read('b')
+  assert.equal(builds, 5)
+})
 
 const searchPage = (overrides: Partial<SpotifyResults> = {}): SpotifyResults => ({
   artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 10 },

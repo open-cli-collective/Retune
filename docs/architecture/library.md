@@ -576,7 +576,13 @@ continue to use the local comparator.
 A settings confirmation matching the optimistic header click preserves the
 active projection. Hydration still reconciles any selections in hidden panes.
 
-The desktop ordered view caches source positions for one comparison rule.
+When revisiting an explicit library sort, the desktop can reuse up to eight
+recent permutations for the exact same immutable row array. The key includes
+column, direction and leading-article handling. The cache weakly keys one
+input, skips results below 1,024 rows and caps offset storage at 1 MiB using
+16-bit or 32-bit positions. A miss uses the usual local sort.
+
+Each active desktop ordered view tracks positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary
 search, breaking ties by original position. Multiple changed keys or a new

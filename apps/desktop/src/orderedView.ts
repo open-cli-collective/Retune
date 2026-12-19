@@ -44,11 +44,42 @@ export function prefixOrder(rows: readonly string[], desc: boolean) {
   return order
 }
 
+// A library view can revisit several columns. Retain only offsets for the
+// latest immutable input, up to eight orders or 1 MiB, whichever comes first.
+export function createOrderCache() {
+  let entries = new WeakMap<readonly unknown[], Map<string, Uint16Array | Uint32Array>>()
+  return (rows: readonly unknown[], rule: string, build: () => number[]) => {
+    if (rows.length < 1024) return build()
+    const Positions = rows.length <= 65536 ? Uint16Array : Uint32Array
+    const limit = Math.min(8, Math.floor(1048576 / (Positions.BYTES_PER_ELEMENT * rows.length)))
+    if (!limit) return build()
+    let orders = entries.get(rows)
+    if (!orders) {
+      orders = new Map()
+      entries = new WeakMap([[rows, orders]])
+    }
+    const hit = orders.get(rule)
+    if (hit) {
+      orders.delete(rule)
+      orders.set(rule, hit)
+      // Playback and display registration require a plain JSON array.
+      const order = new Array<number>(hit.length)
+      for (let i = 0; i < hit.length; i++) order[i] = hit[i]
+      return order
+    }
+    const order = build()
+    if (orders.size === limit) orders.delete(orders.keys().next().value!)
+    orders.set(rule, new Positions(order))
+    return order
+  }
+}
+
 // One projector per ordering. Input snapshots and their rows are immutable.
 // Positions preserve the input order of ties, including duplicate records.
 export function createOrderedView<T>(
   compare: (left: T, right: T) => number,
   rebuildOrder?: (rows: readonly T[]) => number[] | undefined,
+  reuse?: { cache: ReturnType<typeof createOrderCache>; rule: string },
 ) {
   let previous: readonly T[] = []
   let order: number[] = []
@@ -75,7 +106,8 @@ export function createOrderedView<T>(
       }
     }
     if (rebuild) {
-      order = rebuildOrder?.(rows) ?? rows.map((_, i) => i).sort((a, b) => compare(rows[a], rows[b]))
+      const build = () => rebuildOrder?.(rows) ?? rows.map((_, i) => i).sort((a, b) => compare(rows[a], rows[b]))
+      order = reuse ? reuse.cache(rows, reuse.rule, build) : build()
     } else if (changed !== undefined) {
       // A single changed key leaves every other pair in sorted order.
       // Break equal keys by source position, just like a fresh stable sort.
