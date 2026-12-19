@@ -321,3 +321,21 @@ pub fn rebuild_backlog(
         ImportPhase::Review
     };
 }
+
+/// Scrobbles carry the start time, but players usually submit them later.
+/// Keep a short open tail so polling mid-song does not seal its start time.
+pub const POLL_SECONDS: u64 = 300;
+pub fn settled_through(now: u64) -> u64 {
+    now.saturating_sub(600)
+}
+
+#[test]
+fn a_play_submitted_after_the_next_poll_remains_in_the_following_window() {
+    let start = 1000;
+    let first = settled_through(start + 30);
+    let second = settled_through(start + 30 + POLL_SECONDS);
+    let third = settled_through(start + 30 + POLL_SECONDS * 2);
+    assert!(!(first..second).contains(&start));
+    assert!((second..third).contains(&start));
+    assert_eq!(settled_through(30), 0);
+}

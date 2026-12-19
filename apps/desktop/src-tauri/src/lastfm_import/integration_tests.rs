@@ -2390,7 +2390,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     assert_eq!(first.last_synced_at, first.synced_through);
     assert!(executor.requests().is_empty());
 
-    let from = crate::unix_now().saturating_sub(100);
+    let from = crate::unix_now().saturating_sub(1000);
     service
         .mutate_sync(|sync| {
             sync.synced_through = Some(from);
@@ -2436,6 +2436,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     assert!(requests.iter().all(|params| {
         params.iter().find(|(key, _)| key == "to").unwrap().1 == query_to.to_string()
     }));
+    assert!(query_to - 1 <= retune_app::lastfm::reconciliation::settled_through(crate::unix_now()));
     let final_state = service.sync_snapshot().await;
     assert_eq!(final_state.synced_through, Some(query_to - 1));
     assert!(final_state.active.is_none());

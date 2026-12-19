@@ -32,6 +32,7 @@ pub(crate) use listening::ScrobbleMetadata;
 use listening::*;
 use store::*;
 
+pub(crate) const PRO_REQUIRED: &str = "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).";
 const AUTH_URL: &str = "https://www.last.fm/api/auth";
 const STORAGE_PROBLEM: &str =
     "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.";
@@ -1400,7 +1401,7 @@ impl Service {
             }
             Failure::Api(33) => {
                 log::warn!("Last.fm API key owner requires Pro for this method (33)");
-                "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).".into()
+                PRO_REQUIRED.into()
             }
             Failure::Api(9) => {
                 let session = self.runtime.lock().await.session.clone();

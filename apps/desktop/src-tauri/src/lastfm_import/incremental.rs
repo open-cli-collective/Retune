@@ -287,8 +287,9 @@ pub(super) async fn run_incremental_sync(
     } else {
         service.sync_backlog_into_review(username, None).await?;
     }
+    let cutoff = retune_app::lastfm::reconciliation::settled_through(now);
     let from = current.synced_through.unwrap_or(now);
-    if from >= now && current.active.is_none() {
+    if from >= cutoff && current.active.is_none() {
         service
             .mutate_sync(|state| {
                 state.last_synced_at = Some(now);
@@ -299,15 +300,15 @@ pub(super) async fn run_incremental_sync(
     }
     if current.active.is_none() {
         let query_from = from.saturating_sub(1);
-        let query_to = now.saturating_add(1);
+        let query_to = cutoff.saturating_add(1);
         service
             .mutate_sync(|state| {
                 state.active = Some(IncrementalRange {
                     from,
-                    to: now,
+                    to: cutoff,
                     query_from,
                     query_to,
-                    cache_id: incremental_cache_id(username, from, now),
+                    cache_id: incremental_cache_id(username, from, cutoff),
                     next_page: 1,
                     total_pages: None,
                     downloaded_pages: 0,

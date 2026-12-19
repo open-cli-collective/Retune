@@ -523,3 +523,11 @@ current page only when returning it. No session lock spans provider work.
 honors ignores, resolves exact track mappings before album mappings, adds each
 remaining mapped play, and groups unresolved events for review. Desktop owns
 account binding, download checkpoints, storage, recovery and notifications.
+
+Desktop polls connected Last.fm accounts every five minutes. A new checkpoint
+starts at activation, then new windows end ten minutes behind wall time to allow
+for submissions timestamped at playback start. Older offline submissions that
+arrive after their window closes can still be missed. Saved ranges retain their
+original boundaries. Error 33 pauses polling until manual retry or restart.
+Mapped plays publish library revisions directly. An unchanged unresolved
+projection preserves review state, including archived and custom batches.
