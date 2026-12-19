@@ -12354,3 +12354,19 @@ async fn queue_failure_and_retry_follow_the_rows_when_identical_batches_swap_pag
     assert_eq!(retried.plan, plan);
     assert_eq!(service.apply_event_page(&retried.plan).await, 2);
 }
+
+#[test]
+fn legacy_batch_effects_cannot_expand_to_new_members_on_the_same_page() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    session.batches.pop();
+    session.batches[0].source_ids.push("source-two".into());
+    assert!(decision_batch(&session, &plan).is_some());
+    for (archive, remainder) in [(true, false), (false, true), (true, true)] {
+        plan.archive_batch = archive;
+        plan.archive_remainder = remainder;
+        assert!(finish_decision(Some(session.clone()), &plan).is_err());
+    }
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    assert!(finish_decision(Some(session), &plan).is_ok());
+}

@@ -477,7 +477,10 @@ pub fn decision_batch(
         let ids = batch.source_ids.iter().collect::<BTreeSet<_>>();
         committed.is_subset(&ids)
             && if frozen.is_empty() {
-                batch.page == plan.batch_id || ids == committed
+                ids == committed
+                    || (batch.page == plan.batch_id
+                        && !plan.archive_batch
+                        && !plan.archive_remainder)
             } else {
                 ids == frozen
             }

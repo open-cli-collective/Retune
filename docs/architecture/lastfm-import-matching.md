@@ -11,7 +11,8 @@ in the React importer and Spotify transport policy belongs in the
 Queued plans freeze batch membership alongside the selected stable source IDs.
 The final decision must match one batch with the same membership and labels.
 After regrouping, a legacy plan can move only to a batch consisting exactly
-of its selected rows. Queue visibility, failures, retry, options
+of its selected rows. Legacy batch-wide effects require that exact match
+even on the original page. Queue visibility, failures, retry, options
 and archive effects follow that verified batch. Persisted job IDs remain
 unchanged through retry so the worker resumes its checkpoint.
 
