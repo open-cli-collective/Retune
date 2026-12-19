@@ -336,6 +336,8 @@ uses the same redo record for the session, incremental state, and mappings.
 `retune-app::lastfm::ReviewTransaction` orders all three write paths and
 recovery. The desktop supplies `ReviewFiles` for durable replacement. An
 omitted session or incremental state leaves its file and live owner untouched.
+ID migration checks the parked session owner before loading the historical
+rows. Only a matching session participates in the journal.
 Startup and the next serialized mutation roll any surviving record forward
 before accepting a third value. Disk work runs on the blocking pool, and an
 owned completion publishes all corresponding in-memory snapshots together even

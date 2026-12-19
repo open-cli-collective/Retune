@@ -1777,22 +1777,44 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        // A parked session retains its owner. Check that small record before
+        // loading a potentially very large historical import.
+        let migrate_session = self
+            .owner_phase()
+            .await
+            .is_some_and(|owner| owner.spotify_account_id.as_deref() == Some(legacy_id));
         let _session_lease = self.session_lease();
         let sync_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
-        let previous_session = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
-            _ => unreachable!("Last.fm session must be resident under persistence gate"),
-        };
-        let previous_sync = self.sync_state.lock().await.clone();
-        let previous_mappings = self.mappings.lock().await.clone();
-        let mut next_session = previous_session.clone();
-        if let Some(current) = next_session.as_mut() {
-            if current.spotify_account_id.as_deref() == Some(legacy_id) {
-                current.spotify_account_id = Some(account_id.to_owned());
+        if !migrate_session
+            && self.mappings.lock().await.spotify_account_id.as_deref() != Some(legacy_id)
+        {
+            let sync = self.sync_state.lock().await;
+            if sync.spotify_account_id.as_deref() != Some(legacy_id)
+                && !sync
+                    .apply_queue
+                    .iter()
+                    .any(|job| job.plan.spotify_account_id == legacy_id)
+                && !sync
+                    .accept_all
+                    .as_ref()
+                    .is_some_and(|cursor| cursor.spotify_account_id == legacy_id)
+            {
+                return Ok(());
             }
         }
-        let mut next_sync = previous_sync.clone();
+        let next_session = if migrate_session {
+            self.ensure_session_resident_under_gate().await?;
+            let current = self.session.lock().await;
+            let SessionResidency::Resident(Some(session)) = &*current else {
+                unreachable!("session loaded under persistence gate")
+            };
+            let mut next = session.clone();
+            next.spotify_account_id = Some(account_id.to_owned());
+            Some(next)
+        } else {
+            None
+        };
+        let mut next_sync = self.sync_state.lock().await.clone();
         if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
             next_sync.spotify_account_id = Some(account_id.to_owned());
         }
@@ -1806,32 +1828,25 @@ impl Service {
                 cursor.spotify_account_id = account_id.to_owned();
             }
         }
-        let mut next_mappings = previous_mappings.clone();
+        let mut next_mappings = self.mappings.lock().await.clone();
         if next_mappings.spotify_account_id.as_deref() == Some(legacy_id) {
             next_mappings.spotify_account_id = Some(account_id.to_owned());
         }
-        if next_session == previous_session
-            && next_sync == previous_sync
-            && next_mappings == previous_mappings
-        {
-            return Ok(());
-        }
         self.restore_mutations.ensure_allowed()?;
-        let transaction = ReviewTransaction::migration(
-            next_session.clone(),
-            next_sync.clone(),
-            next_mappings.clone(),
-        );
+        let transaction = ReviewTransaction::migration(next_session, next_sync, next_mappings);
         let files = self.review_files();
         let current_session = Arc::clone(&self.session);
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         tauri::async_runtime::spawn(async move {
-            let saved =
-                tauri::async_runtime::spawn_blocking(move || transaction.commit(&files)).await;
-            match saved {
-                Ok(Ok(())) => {}
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                transaction.commit(&files)?;
+                Ok::<_, String>(transaction)
+            })
+            .await;
+            let committed = match saved {
+                Ok(Ok(committed)) => committed,
                 Ok(Err(error)) => {
                     restore_mutations.mark_recovery_required();
                     return Err(error);
@@ -1842,13 +1857,15 @@ impl Service {
                         "Last.fm account migration persistence task stopped: {error}"
                     ));
                 }
-            }
+            };
             let mut session = current_session.lock().await;
             let mut sync = current_sync.lock().await;
             let mut mappings = current_mappings.lock().await;
-            *session = SessionResidency::Resident(next_session);
-            *sync = next_sync;
-            *mappings = next_mappings;
+            if let Some(updated) = committed.session {
+                *session = SessionResidency::Resident(Some(updated));
+            }
+            *sync = committed.sync_state.expect("migration includes sync state");
+            *mappings = committed.mappings;
             drop(sync_gate);
             drop(persistence_gate);
             Ok::<_, String>(())
@@ -3251,6 +3268,27 @@ mod hydration_tests {
             SessionResidency::Resident(Some(_))
         ));
         assert!(service.has_session().await);
+    }
+
+    #[tokio::test]
+    async fn unrelated_migration_does_not_reopen_a_parked_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        std::fs::remove_file(&service.store.path).unwrap();
+        service
+            .migrate_spotify_account_id("other", "new")
+            .await
+            .unwrap();
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        assert!(!service.store.path.exists());
     }
 
     #[tokio::test]
