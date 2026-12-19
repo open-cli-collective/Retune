@@ -4296,6 +4296,29 @@ async fn large_queue_follows_every_cursor_in_order_without_materializing_prior_s
 }
 
 #[test]
+fn archived_collection_retains_choice_without_inflating_bulk_preview() {
+    let row = collection_test_row("One");
+    let rows = std::slice::from_ref(&row);
+    let mut session = collection_session(rows);
+    let page = session.batches[0].page;
+    let album = collection_album_for_rows("spotify:album:one", rows, &[0]);
+    let uri = album.matching.uri.clone();
+    session.collection_album_matches.insert(
+        page,
+        CollectionAlbumMatchState {
+            selected_album_uris: vec![uri.clone()],
+            cached_candidates: vec![album],
+            full_album_choices: BTreeMap::from([(uri.clone(), true)]),
+            ..CollectionAlbumMatchState::default()
+        },
+    );
+    session.archived_source_ids.insert(row.stable_id);
+    assert_eq!(collection_full_albums(&session, page).len(), 1);
+    let (albums, tracks) = accept_all_entity_uris(&session);
+    assert!(albums.is_empty() && tracks.is_empty());
+}
+
+#[test]
 fn accept_all_entity_counts_are_unique_across_batches() {
     let mut session =
         LastFmImportSessionV2::new_with_defaults("user".into(), 100, ImportDefaults::default());
@@ -12542,4 +12565,135 @@ fn queue_hints_extend_across_pages_and_follow_changed_visibility() {
     assert_eq!(visible.items, second.items);
     assert_eq!(visible.total, 1);
     assert_eq!(hints.page(Some(&session), &[], 0, 1).unwrap(), first);
+}
+
+#[tokio::test]
+#[ignore = "release benchmark with copied session JSON"]
+async fn audit_accept_all_completed_tail() {
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let tail = 20;
+    let first = session.batches.len().checked_sub(tail).unwrap();
+    for batch in &session.batches[first..] {
+        for id in &batch.source_ids {
+            session.decisions.insert(
+                id.clone(),
+                RowDecision {
+                    status: RowStatus::Done,
+                },
+            );
+        }
+    }
+    let cursor = AcceptAllCursor {
+        session_id: session.cache_id.clone(),
+        lastfm_username: session.lastfm_username.clone(),
+        spotify_account_id: session.spotify_account_id.clone().unwrap(),
+        next_batch_index: first,
+    };
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        service.install_session_for_test(session.clone()).await;
+        service
+            .mutate_sync(|state| {
+                state.accept_all = Some(cursor.clone());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let start = std::time::Instant::now();
+        assert!(!enqueue_next_accept_all_job(&service).await.unwrap());
+        let elapsed = start.elapsed();
+        let state = service.incremental_store.load().unwrap();
+        assert!(state.accept_all.is_none() && state.apply_queue.is_empty());
+        eprintln!("BULK_TAIL {tail} {elapsed:?}");
+    }
+}
+
+#[tokio::test]
+async fn accept_all_skips_completed_work_and_freezes_the_actual_target_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    session.decisions.insert(
+        "source".into(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    session.matches.insert(
+        "source-two".into(),
+        MatchResult {
+            source_id: "source-two".into(),
+            search_term: "Song two".into(),
+            confidence: Some(Confidence::Exact),
+            selected_uri: Some("spotify:track:two".into()),
+            candidates: Vec::new(),
+            track_matches: BTreeMap::from([("source-two".into(), "spotify:track:two".into())]),
+        },
+    );
+    let cursor = AcceptAllCursor {
+        session_id: session.cache_id.clone(),
+        lastfm_username: session.lastfm_username.clone(),
+        spotify_account_id: "spotify-user".into(),
+        next_batch_index: 0,
+    };
+    let target = next_bulk_target(&session, &cursor).unwrap().unwrap();
+    assert_eq!(target.index, 1);
+    let mut changed = session.clone();
+    changed.batches.swap(0, 1);
+    assert!(plan_bulk_target(&changed, &cursor, &target).is_err());
+    session.archived_source_ids.insert("source-two".into());
+    assert!(next_bulk_target(&session, &cursor).unwrap().is_none());
+    session.archived_source_ids.clear();
+    service.save(session).await.unwrap();
+    service
+        .mutate_sync(|sync| {
+            sync.accept_all = Some(cursor);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(enqueue_next_accept_all_job(&service).await.unwrap());
+    let persisted = service.incremental_store.load().unwrap();
+    assert_eq!(persisted.accept_all.unwrap().next_batch_index, 2);
+    assert_eq!(persisted.apply_queue.len(), 1);
+    assert_eq!(persisted.apply_queue[0].bulk_index, Some(1));
+    assert_eq!(
+        persisted.apply_queue[0].plan.committed_ids,
+        vec!["source-two"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "release benchmark with copied session JSON and offline matching"]
+async fn audit_accept_all_preview() {
+    use std::hash::{Hash, Hasher};
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.install_session_for_test(session).await;
+    for _ in 0..3 {
+        let mut requests = Vec::new();
+        let start = std::time::Instant::now();
+        let summary = prepare_accept_all_batches(&service, |page, artist, album| {
+            requests.push((page, artist, album));
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        let elapsed = start.elapsed();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        requests.hash(&mut hash);
+        eprintln!(
+            "BULK_VIEW {elapsed:?} requests={} hash={} albums={} tracks={}",
+            requests.len(),
+            hash.finish(),
+            summary.album_entities,
+            summary.track_entities
+        );
+    }
 }

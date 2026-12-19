@@ -41,6 +41,7 @@ mod coordinator;
 mod incremental;
 mod matching;
 mod model;
+use matching::is_album_search_term;
 #[cfg(test)]
 use model::SourceVariant;
 mod reconciliation;
@@ -64,7 +65,7 @@ use matching::{
     album_search_term, album_track_candidate, album_tracks_complete,
     automatic_album_candidate_for_rows, classify_album_candidates_for_rows,
     collection_album_candidate, collection_album_candidate_from_release,
-    collection_album_search_term, collection_album_summary, is_album_search_term, match_result_for,
+    collection_album_search_term, collection_album_summary, match_result_for,
     match_result_for_release, preserve_match_selection, rank_collection_candidates,
     supported_album_summaries, track_search_term, update_selected_match,
     update_selected_release_match, CollectionMembership,
@@ -611,22 +612,23 @@ where
     F: FnMut(u32, String, String) -> Fut,
     Fut: Future<Output = Result<(), String>>,
 {
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    for (batch_id, artist, album) in batch_match_plan(&session, None) {
+    // Keep the session resident but release the read lock before matching.
+    let (requests, _lease) = service
+        .read_review(|session| batch_match_plan(session, None))
+        .await?;
+    for (batch_id, artist, album) in requests {
         prepare(batch_id, artist, album).await?;
     }
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let (albums, tracks) = accept_all_entity_uris(&session);
-    Ok(AcceptAllSummary {
-        album_entities: albums.len() as u32,
-        track_entities: tracks.len() as u32,
-    })
+    let (summary, _summary_lease) = service
+        .read_review(|session| {
+            let (albums, tracks) = accept_all_entity_uris(session);
+            AcceptAllSummary {
+                album_entities: albums.len() as u32,
+                track_entities: tracks.len() as u32,
+            }
+        })
+        .await?;
+    Ok(summary)
 }
 
 async fn select_best_matches_for_batch(
@@ -640,10 +642,7 @@ async fn select_best_matches_for_batch(
     let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let collection_shaped = service
-        .snapshot_for_work()
-        .await?
-        .is_some_and(|session| batch_is_collection_shaped_for_id(&session, batch_id));
+    let collection_shaped = page.collection_shaped;
     let mut selected_album_uris = BTreeSet::new();
     for item in page.rows {
         if !matches!(
@@ -705,126 +704,37 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
         {
             return Ok(true);
         }
-        let username = cursor.lastfm_username.clone();
-        let spotify_account_id = cursor.spotify_account_id.clone();
-        let Some(session) = service.snapshot_for_work().await? else {
-            return Err("No Last.fm import session is active.".into());
+        let (target, _lease) = service
+            .with_review_jobs(|session, _| next_bulk_target(session, &cursor))
+            .await?;
+        let Some(target) = target else {
+            return service
+                .mutate_sync(|state| state.review_jobs().publish_bulk_step(&cursor, None))
+                .await;
         };
-        if session.cache_id != cursor.session_id
-            || session.lastfm_username != cursor.lastfm_username
-            || session.spotify_account_id.as_deref() != Some(cursor.spotify_account_id.as_str())
-        {
-            return Err("The Last.fm review changed while Accept All was queued.".into());
-        }
-        let batches = review_batches_for_read(&session);
-        let Some(batch) = batches.get(cursor.next_batch_index).cloned() else {
-            service
-                .mutate_sync(|state| {
-                    if state.accept_all.as_ref() == Some(&cursor) {
-                        state.accept_all = None;
-                    }
-                    Ok(())
-                })
-                .await?;
-            return Ok(false);
-        };
-        let rows_by_id = source_row_map(&session);
-        let rows = batch_rows(&batch, &rows_by_id);
-        let Some(first) = rows.first() else {
-            let next = cursor.next_batch_index.saturating_add(1);
-            service
-                .mutate_sync(|state| {
-                    if let Some(cursor) = state.accept_all.as_mut() {
-                        cursor.next_batch_index = next;
-                    }
-                    Ok(())
-                })
-                .await?;
-            continue;
-        };
-        let artist = first.artist.clone();
-        let album = first.album.clone();
-        if rows
-            .iter()
-            .all(|row| !is_actionable(&session, &row.stable_id))
-        {
-            let next = cursor.next_batch_index.saturating_add(1);
-            service
-                .mutate_sync(|state| {
-                    if let Some(cursor) = state.accept_all.as_mut() {
-                        cursor.next_batch_index = next;
-                    }
-                    Ok(())
-                })
-                .await?;
-            continue;
-        }
         select_best_matches_for_batch(
             service,
-            &username,
-            &spotify_account_id,
-            batch.page,
-            &artist,
-            &album,
+            &cursor.lastfm_username,
+            &cursor.spotify_account_id,
+            target.batch.page,
+            &target.artist,
+            &target.album,
         )
         .await?;
-        let session = service
-            .snapshot_for_work()
-            .await?
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-        let options = session.options_for_page_batch(&batch, &artist, &album, &rows);
-        let selected_ids = options
-            .selected_track_ids
-            .iter()
-            .filter(|id| is_actionable(&session, id))
-            .cloned()
-            .collect::<Vec<_>>();
-        if selected_ids.is_empty() {
-            let next = cursor.next_batch_index.saturating_add(1);
-            service
-                .mutate_sync(|state| {
-                    if let Some(cursor) = state.accept_all.as_mut() {
-                        cursor.next_batch_index = next;
-                    }
-                    Ok(())
-                })
-                .await?;
-            continue;
-        }
-        let plan = build_apply_plan(
-            &session,
-            &spotify_account_id,
-            batch.page,
-            &artist,
-            &album,
-            &selected_ids,
-            true,
-            options,
-        )?;
-        let next = cursor.next_batch_index.saturating_add(1);
-        service
+        let (plan, _plan_lease) = service
+            .with_review_jobs(|session, _| plan_bulk_target(session, &cursor, &target))
+            .await?;
+        let queued = service
             .mutate_sync(|state| {
-                if state.accept_all.as_ref() != Some(&cursor) {
-                    return Err("Accept All changed before its next batch was queued.".into());
-                }
-                if state.apply_queue.iter().any(|job| {
-                    matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-                }) {
-                    return Ok(());
-                }
                 state
                     .review_jobs()
-                    .enqueue(plan, Some(cursor.next_batch_index))?;
-                state
-                    .accept_all
-                    .as_mut()
-                    .expect("cursor was checked")
-                    .next_batch_index = next;
-                Ok(())
+                    .publish_bulk_step(&cursor, Some((target.index, plan)))
             })
             .await?;
-        log::info!(target: "lastfm_import", "accept-all queued batch={}", batch.page);
-        return Ok(true);
+        if queued {
+            log::info!(target: "lastfm_import", "accept-all queued batch={}", target.batch.page);
+            return Ok(true);
+        }
     }
 }
 
