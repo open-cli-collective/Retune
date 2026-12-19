@@ -584,6 +584,14 @@ column, direction and leading-article handling. The cache weakly keys one
 input, skips results below 1,024 rows and caps offset storage at 1 MiB using
 16-bit or 32-bit positions. A miss uses the usual local sort.
 
+For a visible full source of 4,096 through 65,536 tracks, the desktop waits
+for 500 ms without keyboard, pointer-down or wheel input before preparing
+ascending Name, Artist and Album positions for visible columns. Stable runs
+and merges yield in short batches targeting 2 ms per task. Only complete
+permutations enter the same cache. A click can sort immediately and supersede
+unfinished work. Changing views or replacing the rows abandons stale work.
+Idle preparation never registers a display order with Rust.
+
 Each active desktop ordered view tracks positions for one comparison rule.
 Immutable row replacements reuse that order when each changed position
 compares equal to its previous row. A single changed key moves by binary

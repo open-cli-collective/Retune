@@ -44,11 +44,44 @@ export function prefixOrder(rows: readonly string[], desc: boolean) {
   return order
 }
 
+// Yield between short stable runs and during merges. Consumers can discard
+// unfinished work at any yield without exposing a partial permutation.
+export function* prepareOrder<T>(rows: readonly T[], compare: (a: T, b: T) => number) {
+  const size = 512
+  const n = rows.length
+  let input = new Array<number>(n)
+  let output = new Array<number>(n)
+  const compareAt = (a: number, b: number) => compare(rows[a], rows[b])
+  for (let start = 0; start < n; start += size) {
+    const run = Array.from({ length: Math.min(size, n - start) }, (_, i) => start + i)
+    run.sort(compareAt)
+    for (let i = 0; i < run.length; i++) input[start + i] = run[i]
+    yield
+  }
+  for (let width = size; width < n; width *= 2) {
+    for (let start = 0; start < n; start += 2 * width) {
+      const mid = Math.min(start + width, n)
+      const end = Math.min(mid + width, n)
+      let left = start
+      let right = mid
+      for (let i = start; i < end; i++) {
+        output[i] = right === end || (left < mid && compareAt(input[left], input[right]) <= 0)
+          ? input[left++] : input[right++]
+        if ((i + 1) % 1024 === 0) yield
+      }
+    }
+    const swap = output
+    output = input
+    input = swap
+  }
+  return input
+}
+
 // A library view can revisit several columns. Retain only offsets for the
 // latest immutable input, up to eight orders or 1 MiB, whichever comes first.
 export function createOrderCache() {
   let entries = new WeakMap<readonly unknown[], Map<string, Uint16Array | Uint32Array>>()
-  return (rows: readonly unknown[], rule: string, build: () => number[]) => {
+  function read(rows: readonly unknown[], rule: string, build: () => number[]) {
     if (rows.length < 1024) return build()
     const Positions = rows.length <= 65536 ? Uint16Array : Uint32Array
     const limit = Math.min(8, Math.floor(1048576 / (Positions.BYTES_PER_ELEMENT * rows.length)))
@@ -72,6 +105,8 @@ export function createOrderCache() {
     orders.set(rule, new Positions(order))
     return order
   }
+  read.has = (rows: readonly unknown[], rule: string) => entries.get(rows)?.has(rule) ?? false
+  return read
 }
 
 // One projector per ordering. Input snapshots and their rows are immutable.
