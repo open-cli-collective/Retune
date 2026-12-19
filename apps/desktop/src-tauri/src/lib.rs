@@ -3483,6 +3483,7 @@ mod tests {
             lastfm::Service::new_for_test(directory.path(), true, false),
             lastfm_import::Service::new(directory.path()),
         );
+        let before_generation = state.playlists.versioned_snapshot().unwrap().generation();
         let library_events = Arc::new(AtomicUsize::new(0));
         let playlist_events = Arc::new(AtomicUsize::new(0));
         let settings_events = Arc::new(AtomicUsize::new(0));
@@ -3525,6 +3526,10 @@ mod tests {
             Some(restored_playlists.clone()),
             Some(restored_mappings.clone()),
             |refresh| {
+                assert_eq!(
+                    state.playlists.versioned_snapshot().unwrap().generation() - before_generation,
+                    1
+                );
                 // Cleanup must finish under the gates before a callback can begin another restore.
                 assert!(!directory.path().join("restore-journal.json").exists());
                 assert_eq!(library_events.load(Ordering::SeqCst), 0);
@@ -3674,13 +3679,13 @@ mod tests {
         ))
         .unwrap();
         drop(tauri::async_runtime::block_on(state.playlists.begin_mutation()).unwrap());
-        tauri::async_runtime::block_on(service.begin_mappings_restore())
-            .unwrap()
-            .replace(lastfm_import::PersistedLastFmMappings {
-                version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-                ..lastfm_import::PersistedLastFmMappings::default()
-            })
-            .unwrap();
+        let mut guard = tauri::async_runtime::block_on(service.begin_mappings_restore()).unwrap();
+        let mappings = lastfm_import::PersistedLastFmMappings {
+            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
+            ..lastfm_import::PersistedLastFmMappings::default()
+        };
+        lastfm_import::save_mappings_for_recovery(directory.path(), &mappings).unwrap();
+        guard.install_recovered(mappings);
     }
 
     #[test]
@@ -3756,6 +3761,9 @@ mod tests {
             |_| panic!("failed recovery must not refresh"),
         )
         .unwrap_err();
+        // The first component reached disk, but the incomplete restore must
+        // never be published to concurrent readers.
+        assert_eq!(state.library.snapshot(), Library::new());
         assert!(error.contains("Restore failed"));
         assert!(error.contains("immediate recovery failed"));
         assert!(error.contains("Restart Retune"));

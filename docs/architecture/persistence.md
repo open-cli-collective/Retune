@@ -185,6 +185,11 @@ preserves existing identity groups and imports only disjoint incoming groups,
 remapping every active and historical local ID consistently. Removing a track
 does not discard album ratings needed by its archived record or merge journal.
 
+Runtime restore uses the same ordered file writes as startup recovery. Each
+included live snapshot is published once, after the Complete marker is durable.
+A failed partial restore leaves the previous live snapshots in place until
+recovery succeeds.
+
 If a runtime replacement fails after the Applying journal is durable, Retune
 immediately rolls the journal forward while the library, settings, playlist,
 and Last.fm mapping owners are still exclusively held, then reconciles their

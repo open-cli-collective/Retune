@@ -11,18 +11,11 @@ async fn load_importer_stores<T: Send + 'static>(
 pub(crate) struct MappingsRestore {
     current: tokio::sync::OwnedMutexGuard<PersistedLastFmMappings>,
     _persistence_gate: tokio::sync::OwnedMutexGuard<()>,
-    store: MappingsStore,
 }
 
 impl MappingsRestore {
     pub(crate) fn snapshot(&self) -> PersistedLastFmMappings {
         self.current.clone()
-    }
-
-    pub(crate) fn replace(&mut self, next: PersistedLastFmMappings) -> Result<(), String> {
-        self.store.save(&next)?;
-        *self.current = next;
-        Ok(())
     }
 
     pub(crate) fn install_recovered(&mut self, next: PersistedLastFmMappings) {
@@ -1096,7 +1089,6 @@ impl Service {
         Ok(MappingsRestore {
             current,
             _persistence_gate: persistence_gate,
-            store: self.mappings_store.clone(),
         })
     }
 
