@@ -682,3 +682,84 @@ pub fn prepare_apply(
     };
     Ok(plan)
 }
+
+/// A cursor can span a long run of already reviewed batches. Only the next
+/// actionable batch needs a checkpoint and a visit to the matching service.
+pub struct BulkTarget {
+    pub index: usize,
+    pub batch: ImportBatch,
+    pub artist: String,
+    pub album: String,
+}
+
+pub fn next_bulk_target(
+    session: &LastFmImportSessionV2,
+    cursor: &AcceptAllCursor,
+) -> Result<Option<BulkTarget>, String> {
+    if session.cache_id != cursor.session_id
+        || session.lastfm_username != cursor.lastfm_username
+        || session.spotify_account_id.as_deref() != Some(cursor.spotify_account_id.as_str())
+    {
+        return Err("The Last.fm review changed while Accept All was queued.".into());
+    }
+    let batches = review_batches_for_read(session);
+    let mut by_id = None;
+    for (index, batch) in batches.iter().enumerate().skip(cursor.next_batch_index) {
+        if !batch.source_ids.iter().any(|id| is_actionable(session, id)) {
+            continue;
+        }
+        let rows = batch_rows(batch, by_id.get_or_insert_with(|| source_row_map(session)));
+        if !rows
+            .iter()
+            .any(|row| is_actionable(session, &row.stable_id))
+        {
+            continue;
+        }
+        // A combined batch may have a different label from its first row.
+        let projection = batch_projection(batch, &rows);
+        return Ok(Some(BulkTarget {
+            index,
+            batch: batch.clone(),
+            artist: projection.representative_artist,
+            album: projection.representative_album,
+        }));
+    }
+    Ok(None)
+}
+
+pub fn plan_bulk_target(
+    session: &LastFmImportSessionV2,
+    cursor: &AcceptAllCursor,
+    target: &BulkTarget,
+) -> Result<Option<ApplyPlan>, String> {
+    if session.cache_id != cursor.session_id
+        || session.lastfm_username != cursor.lastfm_username
+        || session.spotify_account_id.as_deref() != Some(cursor.spotify_account_id.as_str())
+        || review_batches_for_read(session).get(target.index) != Some(&target.batch)
+    {
+        return Err("The Last.fm review changed while Accept All was queued.".into());
+    }
+    let rows = batch_rows(&target.batch, &source_row_map(session));
+    let options =
+        session.options_for_page_batch(&target.batch, &target.artist, &target.album, &rows);
+    let selected = options
+        .selected_track_ids
+        .iter()
+        .filter(|id| is_actionable(session, id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    build_apply_plan(
+        session,
+        &cursor.spotify_account_id,
+        target.batch.page,
+        &target.artist,
+        &target.album,
+        &selected,
+        true,
+        options,
+    )
+    .map(Some)
+}

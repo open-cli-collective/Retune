@@ -20,6 +20,10 @@ all frozen and committed rows, including split batches. A shared desktop
 transition lock spans validation through publication for Combine, Accept,
 Retry and each Accept All step. It precedes the persistence writer lock.
 
+The portable bulk planner skips contiguous completed or archived batches
+without intermediate writes. It rechecks the account and target after
+automatic matching before advancing the cursor.
+
 A failed legacy partial batch with matching labels and selected rows on
 its original page offers a selected-only retry. The queue explains the
 reduced scope. Explicit retry clears both batch-wide flags while retaining
