@@ -54,6 +54,11 @@ trusted native bundle step and fail there if either value is missing. Hosted
 release builds map the repository variable `LASTFM_API_KEY` and repository
 secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
+Rust, frontend and native macOS CI use the pinned Mac Relay workflow.
+Same-repository PRs and pushes prefer a fresh disposable macOS VM when
+the supervisor heartbeat is current. Forks and offline builds use hosted
+macOS. The job steps live under `.github/actions/mac-relay`.
+
 Native CI builds the Tauri app bundle on macOS arm64 and Ubuntu 22.04
 amd64/arm64. Supported x64 Windows runners cross-build explicit x64 and ARM64
 MSVC targets; native x64 and ARM64 runners then install and inspect the
