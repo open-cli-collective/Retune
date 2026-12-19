@@ -8,6 +8,7 @@ pub mod playback;
 pub mod playback_resources;
 pub mod playlist_view;
 pub mod playlists;
+pub mod track_selection;
 
 /// Process-local cache identity. Never persisted or used for authorization.
 #[derive(Clone, Copy, PartialEq, Eq)]

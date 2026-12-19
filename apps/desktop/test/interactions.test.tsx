@@ -514,6 +514,14 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
     await act(async () => genre(2).click())
     expect(held).toHaveLength(2)
+
+    const before = invokeMock.mock.calls.filter(([command]) => command === 'browse').length
+    await act(async () => genre(1).click())
+    const corrected = { ...initial, selectionReset: 'cat', tracks: [track(4, 'Restored')] }
+    await act(async () => held[2].resolve(corrected))
+    expect(genre(0).classList.contains('active')).toBe(true)
+    expect(view.querySelector('[data-track-id="4"]')).not.toBeNull()
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'browse')).toHaveLength(before + 1)
   })
 
   it.each(['cat', 'art', 'alb'].flatMap(facet => [false, true].map(shuffle => ({ facet, shuffle }))))('double-clicking $facet starts its scope as a collection with shuffle=$shuffle', async ({ facet, shuffle }) => {

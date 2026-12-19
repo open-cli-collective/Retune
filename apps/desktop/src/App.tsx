@@ -1,5 +1,5 @@
 import { projectTracks, type LibraryData } from './libraryData.ts'
-import { createTrackSelection } from './trackSelection.ts'
+import { createTrackSelection, positionOf } from './trackSelection.ts'
 import { createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
@@ -9,7 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, compareTracks, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, staleSelectionFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -262,20 +262,29 @@ function App() {
   const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: number; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; rule?: string; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
   const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
+  const displayRule = sortColumn || ignoreLeadingThe ? JSON.stringify([sortColumn, sortDesc, ignoreLeadingThe]) : undefined
   const orderTracks = useMemo(() => {
-    if (sortColumn) return createOrderedView<Track>((a, b) => compareTracks(a, b, sortColumn, sortDesc, ignoreLeadingThe))
-    if (ignoreLeadingThe) return createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
-  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel])
+    if (!displayRule) return
+    const local = sortColumn
+      ? createTrackOrder(sortColumn, sortDesc, ignoreLeadingThe)
+      : createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
+    return (rows: Track[]) => libraryGateway.displayRows(rows, displayRule) ?? local(rows)
+  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel, displayRule])
   const projection = useMemo(() => projectTracks(view, orderTracks), [view, orderTracks])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
+  useEffect(() => {
+    if (!displayRule || !view || !tracklistVisible) return
+    const mutable = sortColumn === 'rating' || sortColumn === 'plays' || sortColumn === 'lastPlayed'
+    void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
+  }, [displayRule, projection, sortColumn, tracklistVisible, view])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)
 
@@ -366,11 +375,20 @@ function App() {
     const request = browsePendingRequest.current
     browsePendingRequest.current = undefined
     browseInFlight.current = true
-    libraryGateway.browse(request.source, request.sel, request.query).then((next) => {
+    const refresh = request.selection?.refresh()
+    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request, request.rule).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
-      const fallback = staleSelectionFacet(request.sel, next.facets)
-      if (fallback) commitFacet(fallback, [])
-      else if (!request.target?.update(next)) {
+      const reset = next.selectionReset
+      if (!reset) refresh?.apply(next.tracks, next.trackSelection)
+      if (reset) {
+        // Rust returned the corrected rows in this reply. Commit both sides
+        // together and let the effect recognize the already resolved key.
+        const sel = selectionAfterFacet(request.sel, reset, [])
+        const key = browseRequestKey(request.source, sel, request.query ?? '', 'library')
+        if (lastBrowse.current?.key === request.key) lastBrowse.current = { ...lastBrowse.current, key }
+        commitFacet(reset, [])
+        dispatch({ type: 'view', view: next, key })
+      } else if (!request.target?.update(next)) {
         const publish = () => dispatch({ type: 'view', view: next, key: request.key })
         // A separate React task can miss the next frame after IPC. Only
         // direct facet navigation needs the result committed in this turn.
@@ -388,9 +406,9 @@ function App() {
   }, [commitFacet])
   const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, key, source: state.source, sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, rule: displayRule, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
     drainBrowse()
-  }, [state.source, state.scope, state.query, drainBrowse])
+  }, [state.source, state.scope, state.query, trackSelection, displayRule, drainBrowse])
   const requestBrowse = useCallback((key: string, sel: Selection, trigger: 'facet' | 'effect') => {
     if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
     lastBrowse.current = { key, revision: state.revision }
@@ -665,7 +683,7 @@ function App() {
       setZoom(event.key === '0' ? 1 : state.settings.zoom + (event.key === '-' ? -0.1 : 0.1))
     } else if (command && event.key.toLowerCase() === 'a' && activePane === 'track' && tracklistVisible && !(event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) {
       event.preventDefault()
-      trackSelection.all(projection.getSnapshot())
+      trackSelection.all(projection.getLayout())
     } else if (command && event.key.toLowerCase() === 'i') {
       event.preventDefault()
       openInfo()
@@ -693,10 +711,10 @@ function App() {
       event.preventDefault()
       const direction = event.key === 'ArrowUp' ? -1 : 1
       if (activePane === 'track') {
-        const displayedTracks = projection.getSnapshot()
+        const displayedTracks = projection.getLayout()
         if (!displayedTracks.length) return
         const { anchor } = trackSelection.getSnapshot()
-        const current = displayedTracks.findIndex((track) => track.id === anchor)
+        const current = anchor === undefined ? -1 : positionOf(displayedTracks, anchor) ?? -1
         const index = current < 0 ? 0 : Math.max(0, Math.min(displayedTracks.length - 1, current + direction))
         trackSelection.single(displayedTracks[index].id)
         window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${displayedTracks[index].id}"]`)?.scrollIntoView({ block: 'nearest' }))

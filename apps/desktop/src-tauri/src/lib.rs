@@ -1413,6 +1413,7 @@ pub fn run() {
     let commands: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Arc::new(tauri::generate_handler![
             library_commands::browse,
+            library_commands::set_library_display_order,
             library_commands::metadata_values,
             library_commands::genre_values,
             library_commands::click_track_star,

@@ -111,7 +111,7 @@ returns full rows. On a match Rust can
 return just the ordered IDs alongside fresh facets, counts and album data.
 The gateway resolves them against the index offered by that request, even
 if another request finishes first. Unknown IDs or mismatched revisions fail
-the browse. No new commands or permissions are needed.
+the browse.
 
 The gateway also offers the cached update cursor as `knownStats`.
 A response may advance `statsRevision` with `playUpdates`, an array of
@@ -134,10 +134,19 @@ update list. Missing, future or expired cursors require fresh rows. Active
 readers can keep advancing indefinitely within the same generation.
 
 Only an unfiltered, complete source can seed that index. When the revision
-matches and no facets are selected, Rust sends the matching IDs in storage
-order and the visible duration. The gateway sorts sparse hits by cached browse
-position and filters the source for broad hits. Both paths preserve the
-original order, facets and global counts. A null ID
+matches and no facets are selected, Rust sends matching IDs and the visible
+duration. Broad indexed results use source order. The gateway restores source
+order for storage-order fallback replies.
+
+The main window may call `set_library_display_order` with a complete permutation
+of source row numbers, the source revision and an optional statistics cursor.
+A validated order returns a handle for interactive searches and playback.
+The gateway sends `navigate.displayRevision` only for the confirmed sort rule.
+A complete sorted playback queue can use the handle with a display-relative
+start index. Rust pins the order and checks enabled state at playback. The matching
+reply marks IDs in that order with `displayOrdered`. The gateway reconstructs
+canonical membership with a temporary byte per source row, preserving stable
+ties across subsequent column changes. Exact lookups remain independent. A null ID
 list means every track matches. An empty list means none match.
 
 Rust keeps up to eight recent partial searches for the current revision,

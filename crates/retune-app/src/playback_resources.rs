@@ -26,6 +26,7 @@ pub struct PlaybackResource {
 #[serde(rename_all = "camelCase")]
 pub enum LibraryOrder {
     Source,
+    Display(u64),
     Positions(Vec<usize>),
 }
 
@@ -132,17 +133,38 @@ pub fn resolve_library(
     library: &Library,
     index: &BrowseIndex,
 ) -> Result<(Vec<usize>, usize), String> {
-    let len = match &order {
-        LibraryOrder::Source => index.source_len(),
-        LibraryOrder::Positions(rows) => rows.len(),
-    };
-    validate_size(len, start.unwrap_or(0))?;
-    let mut tracks = Vec::with_capacity(len);
-    for i in 0..len {
-        let row = match &order {
-            LibraryOrder::Source => i,
-            LibraryOrder::Positions(rows) => rows[i],
-        };
+    resolve_library_display(order, start, library, index, None)
+}
+
+pub fn resolve_library_display(
+    order: LibraryOrder,
+    start: Option<usize>,
+    library: &Library,
+    index: &BrowseIndex,
+    display: Option<&crate::browse::DisplayOrder>,
+) -> Result<(Vec<usize>, usize), String> {
+    match order {
+        LibraryOrder::Source => resolve_rows(0..index.source_len(), start, library, index),
+        LibraryOrder::Positions(rows) => resolve_rows(rows.into_iter(), start, library, index),
+        LibraryOrder::Display(token) => {
+            let rows = display
+                .filter(|view| view.revision == token)
+                .ok_or("Library display order expired.")?
+                .positions();
+            resolve_rows(rows.iter().map(|&row| row as usize), start, library, index)
+        }
+    }
+}
+
+fn resolve_rows(
+    rows: impl ExactSizeIterator<Item = usize>,
+    start: Option<usize>,
+    library: &Library,
+    index: &BrowseIndex,
+) -> Result<(Vec<usize>, usize), String> {
+    validate_size(rows.len(), start.unwrap_or(0))?;
+    let mut tracks = Vec::with_capacity(rows.len());
+    for row in rows {
         let position = index
             .storage_position(row)
             .ok_or("Invalid playback queue position.")?;
@@ -406,6 +428,47 @@ mod tests {
             assert_eq!(found.len(), requested.len());
             assert_eq!(*found["a"], 1);
         }
+    }
+
+    #[test]
+    fn pinned_display_plays_the_clicked_order_and_rejects_expired_handles() {
+        let mut library = Library::new();
+        add(&mut library, "file:///a", "A");
+        add(&mut library, "file:///b", "B");
+        let snapshot = crate::library::LibrarySession::new(library).browse_snapshot(None);
+        let mut session = crate::browse::BrowseSession::default();
+        let revision = session.version_for(&snapshot, SourceId::Music);
+        let slot = session.indexes().navigation.clone();
+        let index = slot
+            .get_or_init(|| BrowseIndex::build(snapshot.library(), SourceId::Music, 1 << 20))
+            .as_ref()
+            .unwrap();
+        let token = session
+            .set_display_order(revision, Some(1), vec![1, 0])
+            .unwrap();
+        let pinned = session.pinned_order(revision, token).unwrap();
+        let next = session
+            .set_display_order(revision, None, vec![0, 1])
+            .unwrap();
+        assert!(session.pinned_order(revision, token).is_none());
+        let resolve = |id| {
+            resolve_library_display(
+                LibraryOrder::Display(id),
+                Some(1),
+                snapshot.library(),
+                index,
+                Some(&pinned),
+            )
+        };
+        assert!(resolve(next).is_err());
+        let expected = resolve_library(
+            LibraryOrder::Positions(vec![1, 0]),
+            Some(1),
+            snapshot.library(),
+            index,
+        )
+        .unwrap();
+        assert_eq!(resolve(token).unwrap(), expected);
     }
 
     #[test]

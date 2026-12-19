@@ -1,3 +1,4 @@
+import { createOrderedView, prefixOrder } from './orderedView.ts'
 import type { BrowseView, ColumnKey, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -90,13 +91,6 @@ export const playlistLayoutFor = (id: string | undefined, settings: Pick<Setting
   columnWidths: id !== undefined ? settings.playlistColumnWidths[id] ?? {} : {},
 })
 
-export const staleSelectionFacet = (selection: Selection, facets: BrowseView['facets']): 'cat' | 'art' | null => {
-  const missing = (selected: string[] | undefined, available: string[]) => selected?.some((value) => !available.includes(value)) ?? false
-  if (missing(selection.cat, facets.cats)) return 'cat'
-  if (missing(selection.art, facets.arts) || missing(selection.alb, facets.albs)) return 'art'
-  return null
-}
-
 export const resizedColumnWidth = (startWidth: number, startX: number, clientX: number, scale = 1) =>
   Math.max(28, Math.round((startWidth + clientX - startX) / scale))
 
@@ -141,9 +135,7 @@ export const facetLabel = (title: string, value: string) =>
 
 type SortableTrack = Pick<Track, 'discNo' | 'trackNo' | 'name' | 'durationSecs' | 'art' | 'alb' | 'cat' | 'rating' | 'playCount' | 'kind' | 'bitrateKbps' | 'lastPlayedAt' | 'addedAt' | 'releaseDate'>
 
-const sortValue = (track: SortableTrack, column: ColumnKey): string | number | null => {
-  if (column === 'disc') return track.discNo ?? 1
-  if (column === 'track') return track.trackNo
+const sortValue = (track: SortableTrack, column: Exclude<ColumnKey, 'disc' | 'track'>): string | number | null => {
   if (column === 'name') return track.name
   if (column === 'time') return track.durationSecs
   if (column === 'artist') return track.art
@@ -160,10 +152,16 @@ const sortValue = (track: SortableTrack, column: ColumnKey): string | number | n
 
 const musicCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
 
+const withoutArticle = (value: string) => value.replace(/^the\s+(?=\S)/i, '')
+
 export const compareMusicText = (left: string, right: string, ignoreLeadingThe: boolean) => {
-  const key = (value: string) => ignoreLeadingThe ? value.replace(/^the\s+(?=\S)/i, '') : value
-  return musicCollator.compare(key(left), key(right))
-    || musicCollator.compare(left, right)
+  if (left === right) return 0
+  if (ignoreLeadingThe) {
+    const a = withoutArticle(left)
+    const b = withoutArticle(right)
+    if (a !== left || b !== right) return musicCollator.compare(a, b) || musicCollator.compare(left, right)
+  }
+  return musicCollator.compare(left, right)
 }
 
 export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, selection: Selection) => {
@@ -176,30 +174,122 @@ export const compareBrowseTracks = (left: SortableTrack, right: SortableTrack, s
     || (left.trackNo ?? Number.MAX_SAFE_INTEGER) - (right.trackNo ?? Number.MAX_SAFE_INTEGER)
 }
 
-// Build the primary and tie-break keys once per column, outside the sort loop.
-const sortColumns = new Map(LIBRARY_DEFAULT_COLUMN_ORDER.map(column => {
-  const ties: ColumnKey[] = ['disc', 'track', 'artist', 'album', 'genre']
-  const keys = column === 'track' ? ties : [column, ...ties.filter(key => key !== column)]
-  return [column, keys]
-}))
-
+// Track number is disc-major. A repeated primary in the tie chain is
+// already equal and can be skipped without changing stable source ties.
 export const compareTracks = (left: SortableTrack, right: SortableTrack, column: ColumnKey, desc: boolean, ignoreLeadingThe = false) => {
-  const columns = sortColumns.get(column)!
-  for (const key of columns) {
-    const a = sortValue(left, key)
-    const b = sortValue(right, key)
-    if (a === null && b === null) continue
-    if (a === null) return 1
-    if (b === null) return -1
-    const compared = typeof a === 'number' && typeof b === 'number'
-      ? a - b
-      : compareMusicText(String(a), String(b), ignoreLeadingThe && ['name', 'artist', 'album'].includes(key))
-    if (compared) return desc ? -compared : compared
+  const direction = desc ? -1 : 1
+  if (column !== 'track' && column !== 'disc') {
+    const a = sortValue(left, column)
+    const b = sortValue(right, column)
+    if (a !== b) {
+      if (a === null) return 1
+      if (b === null) return -1
+      const primary = typeof a === 'number' && typeof b === 'number' ? a - b
+        : compareMusicText(String(a), String(b), ignoreLeadingThe && (column === 'name' || column === 'artist' || column === 'album'))
+      if (primary) return direction * primary
+    }
   }
-  return 0
+  const disc = (left.discNo ?? 1) - (right.discNo ?? 1)
+  if (disc) return direction * disc
+  if (left.trackNo !== right.trackNo) {
+    if (left.trackNo === null) return 1
+    if (right.trackNo === null) return -1
+    return direction * (left.trackNo - right.trackNo)
+  }
+  return direction * ((column !== 'artist' && compareMusicText(left.art, right.art, ignoreLeadingThe))
+    || (column !== 'album' && compareMusicText(left.alb, right.alb, ignoreLeadingThe))
+    || (column !== 'genre' ? compareMusicText(left.cat, right.cat, false) : 0))
+}
+
+// Avoid allocating extra keys for inputs the adaptive sort can already
+// process in a single run. Sampling only affects the choice of algorithm.
+function hasInversions(rows: readonly SortableTrack[], column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+  let up = false
+  let down = false
+  for (let sample = 1; sample <= 32; sample++) {
+    const i = Math.floor(sample * (rows.length - 1) / 32)
+    const comparison = compareTracks(rows[i - 1], rows[i], column, desc, ignoreLeadingThe)
+    if (comparison > 0) down = true
+    if (comparison < 0) up = true
+    if (up && down) return true
+  }
+  return false
+}
+
+function titleOrder(rows: readonly SortableTrack[], desc: boolean, ignoreLeadingThe: boolean) {
+  if (rows.length < 1024 || !hasInversions(rows, 'name', desc, ignoreLeadingThe)) return
+  const titles = rows.map(row => ignoreLeadingThe ? withoutArticle(row.name) : row.name)
+  const order = prefixOrder(titles, desc)
+  const direction = desc ? -1 : 1
+  // The collator remains authoritative. Source positions restore stable
+  // ties even when the prefix pass split equivalent Unicode spellings.
+  return order.sort((a, b) => direction * musicCollator.compare(titles[a], titles[b])
+    || compareTracks(rows[a], rows[b], 'name', desc, ignoreLeadingThe) || a - b)
+}
+
+// Many numeric keys tie. Collate repeated artists once, and keep the
+// resulting ranks and numeric keys local to this rebuild.
+function numericOrder(rows: readonly SortableTrack[], column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+  if (rows.length < 4096) return
+  if (column !== 'plays' && column !== 'rating' && column !== 'time' && column !== 'bitrate'
+    && column !== 'disc' && column !== 'track') return
+  if (!hasInversions(rows, column, desc, ignoreLeadingThe)) return
+
+  const labels: string[] = []
+  const index = new Map<string, number>()
+  const artists = new Uint32Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const name = rows[i].art
+    let id = index.get(name)
+    if (id === undefined) {
+      // A separate label sort costs too much for near-unique artists.
+      if (labels.length >= rows.length / 8 || (i === 512 && labels.length === i)) return
+      id = labels.length
+      labels.push(name)
+      index.set(name, id)
+    }
+    artists[i] = id
+  }
+  if (labels.length < 2) return
+  const compare = (a: number, b: number) => compareMusicText(labels[a], labels[b], ignoreLeadingThe)
+  const sorted = labels.map((_, i) => i).sort(compare)
+  const ranks = new Uint32Array(labels.length)
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1]
+    const b = sorted[i]
+    ranks[b] = ranks[a] + Number(compare(a, b) !== 0)
+  }
+
+  const direction = desc ? -1 : 1
+  const primary = new Float64Array(rows.length)
+  const discs = new Float64Array(rows.length)
+  const tracks = new Float64Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    const value = column === 'track' || column === 'disc' ? 0 : sortValue(row, column)
+    primary[i] = value === null ? Number.MAX_VALUE : Number(value) * direction
+    discs[i] = (row.discNo ?? 1) * direction
+    tracks[i] = row.trackNo === null ? Number.MAX_VALUE : row.trackNo * direction
+  }
+  return rows.map((_, i) => i).sort((a, b) => primary[a] - primary[b]
+    || discs[a] - discs[b] || tracks[a] - tracks[b]
+    || direction * (ranks[artists[a]] - ranks[artists[b]])
+    || compareTracks(rows[a], rows[b], column, desc, ignoreLeadingThe))
+}
+
+export function createTrackOrder(column: ColumnKey, desc: boolean, ignoreLeadingThe: boolean) {
+  return createOrderedView<Track>(
+    (a, b) => compareTracks(a, b, column, desc, ignoreLeadingThe),
+    column === 'name' ? rows => titleOrder(rows, desc, ignoreLeadingThe)
+      : rows => numericOrder(rows, column, desc, ignoreLeadingThe),
+  )
 }
 
 export const playlistRows = <T extends SortableTrack>(tracks: readonly T[], column: ColumnKey | null, desc: boolean, ignoreLeadingThe = false) => {
+  if (column === 'name') {
+    const order = titleOrder(tracks, desc, ignoreLeadingThe)
+    if (order) return order.map(upstreamIndex => ({ track: tracks[upstreamIndex], upstreamIndex }))
+  }
   const rows = tracks.map((track, upstreamIndex) => ({ track, upstreamIndex }))
   return column ? rows.sort((left, right) => compareTracks(left.track, right.track, column, desc, ignoreLeadingThe)) : rows
 }
