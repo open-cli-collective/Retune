@@ -2,7 +2,7 @@
 
 Through [#159](https://github.com/open-cli-collective/Retune/pull/159) · 69 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30 ms** after Accept, down from **34 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**.
 
 ## Cumulative results
 
@@ -648,14 +648,14 @@ Timings include matching, synchronized match saves, durable enqueue, detail and 
 | Accept to next item | Before | After | Change |
 |---|---:|---:|---:|
 | Median click to new detail in DOM | 29 ms | 27 ms | 6.9% faster |
-| Median first animation frame with new detail | 34 ms | 30 ms | 11.8% faster |
-| p90 first animation frame with new detail | 42.9 ms | 35 ms | 18.4% faster |
-| Median following animation frame | 50 ms | 45 ms | 10% faster |
-| Advances with an empty review frame | 31/100 | 0/100 | 31 fewer |
+| Median first animation frame with new detail | 33 ms | 30.5 ms | 7.6% faster |
+| p90 first animation frame with new detail | 41 ms | 36 ms | 12.2% faster |
+| Median following animation frame | 50 ms | 46 ms | 8% faster |
+| Advances with an empty review frame | 27/100 | 0/100 | 27 fewer |
 | Separate detail opens after Accept | 100 | 0 | 100 fewer |
 | Queue focus requests | 100 | 0 | 100 fewer |
 | Queue opens | 200 | 100 | 50% fewer |
-| Median Rust apply handler including response construction | 13.35 ms | 15.38 ms | 2.03 ms more |
+| Median Rust apply handler including response construction | 13.39 ms | 15.53 ms | 2.14 ms more |
 
 Production React importer in headless WebKit with 10,000 single-track batches from `audit_review_progression`. A temporary Playwright bridge connected the UI to a release Rust test process over JSON lines. Each version ran ten times with fresh stores, reversing order between pairs. Each run discarded the first advance and measured ten prepared advances. Every run reached the expected artists in sequence. Timings pool the 100 measured clicks per version.
 
