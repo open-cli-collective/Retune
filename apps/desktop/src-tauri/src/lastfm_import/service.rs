@@ -1,6 +1,7 @@
 use super::cluster_store::ClusterStore;
 use super::*;
 use retune_app::lastfm::backlog::BacklogReconciler;
+use retune_app::lastfm::mutation::{self, SessionMutation};
 #[cfg(test)]
 use retune_app::lastfm::publication;
 use retune_app::lastfm::publication::{HistoryOwner, PublicationHost};
@@ -1296,68 +1297,29 @@ impl Service {
         ) -> Result<(Option<LastFmImportSessionV2>, R, QueueEdit), String>,
         R: Send + 'static,
     {
-        self.ensure_hydrated()?;
-        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-        let persistence_gate = self
-            .recover_pending_review_transaction(persistence_gate)
-            .await?;
-        let persistence_gate = self
-            .ensure_session_resident_under_gate(persistence_gate)
-            .await?;
-        let _session_lease = self.session_lease();
-        let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session, _) => session.as_deref().cloned(),
-            _ => unreachable!("Last.fm session must be resident under persistence gate"),
-        };
-        let (next, result, edit) = mutation(previous)?;
-        let unchanged = matches!(
-            &*self.session.lock().await,
-            SessionResidency::Resident(current, _) if current.as_deref() == next.as_ref()
-        );
-        if unchanged {
-            return Ok(result);
-        }
-        self.publish_session(persistence_gate, next, result, edit)
-            .await
-    }
-
-    async fn publish_session<R: Send + 'static>(
-        &self,
-        persistence_gate: tokio::sync::OwnedMutexGuard<()>,
-        next: Option<LastFmImportSessionV2>,
-        result: R,
-        edit: QueueEdit,
-    ) -> Result<R, String> {
-        let store = self.store.clone();
-        let current = Arc::clone(&self.session);
-        let restore_mutations = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn(async move {
-            let next = if let Some(session) = next {
-                let saved = match tauri::async_runtime::spawn_blocking(move || {
-                    store.save(&session).map(|()| session)
-                })
-                .await
-                {
-                    Ok(Ok(saved)) => saved,
-                    Ok(Err(error)) => {
-                        restore_mutations.mark_recovery_required();
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        restore_mutations.mark_recovery_required();
-                        return Err(format!("Last.fm import persistence task stopped: {error}"));
-                    }
-                };
-                Some(saved)
-            } else {
-                None
-            };
-            current.lock().await.publish(next, edit);
-            drop(persistence_gate);
-            Ok::<_, String>(result)
+        self.commit_session(|previous| {
+            let (next, result, edit) = mutation(previous.cloned())?;
+            Ok((SessionMutation::replacement(previous, next, edit), result))
         })
         .await
-        .map_err(|error| error.to_string())?
+    }
+
+    async fn commit_session<R: Send + 'static>(
+        &self,
+        prepare: impl FnOnce(
+            Option<&LastFmImportSessionV2>,
+        ) -> Result<(Option<SessionMutation>, R), String>,
+    ) -> Result<R, String> {
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let gate = self.ensure_session_resident_under_gate(gate).await?;
+        let _lease = self.session_lease();
+        let restore = Arc::clone(&self.restore_mutations);
+        mutation::commit(gate, &self.session, &self.store, prepare, move || {
+            restore.mark_recovery_required()
+        })
+        .await
     }
 
     async fn mutate_session_queued<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
@@ -1911,57 +1873,16 @@ impl Service {
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
     ) -> Result<(), String> {
-        self.mutate_session_edit(QueueEdit::Display(batch_id), |session| {
-            let Some(mut session) = session else {
-                return Err("No Last.fm import session is active.".into());
-            };
-            if session.lastfm_username != username
-                || (session.spotify_account_id.is_some()
-                    && session.spotify_account_id.as_deref() != Some(spotify_account_id))
-                || !review_phase_allowed(session.phase)
-            {
-                return Err(
-                    "The Last.fm import is no longer active for this account or phase.".into(),
-                );
-            }
-            if session.spotify_account_id.is_none() {
-                if let Some(mode) = persisted_default_count_mode {
-                    session.default_count_mode = mode;
-                }
-            }
-            let Some(batch) = review_batches(&session)
-                .into_iter()
-                .find(|batch| batch.page == batch_id)
-            else {
-                return Err("Unknown Last.fm import review batch.".into());
-            };
-            if results
-                .iter()
-                .any(|result| !batch.source_ids.iter().any(|id| id == &result.source_id))
-            {
-                return Err("A match does not belong to this review batch.".into());
-            }
-            if session.collection_album_matches.contains_key(&batch_id)
-                && results.iter().any(|result| {
-                    result
-                        .selected_uri
-                        .as_deref()
-                        .is_some_and(|uri| uri.starts_with("spotify:album:"))
-                        || result
-                            .candidates
-                            .iter()
-                            .any(|candidate| candidate.uri.starts_with("spotify:album:"))
-                })
-            {
-                return Err(
-                    "Release matching is unavailable after switching to album matches.".into(),
-                );
-            }
-            session.spotify_account_id = Some(spotify_account_id.to_owned());
-            for result in results {
-                session.matches.insert(result.source_id.clone(), result);
-            }
-            Ok((Some(session), ()))
+        self.commit_session(|previous| {
+            let change = SessionMutation::matches(
+                previous,
+                username,
+                spotify_account_id,
+                batch_id,
+                results,
+                persisted_default_count_mode,
+            )?;
+            Ok((change, ()))
         })
         .await
     }
