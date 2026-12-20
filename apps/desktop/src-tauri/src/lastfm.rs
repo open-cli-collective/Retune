@@ -2496,6 +2496,87 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "release timing of receipt matching and durable retirement"]
+    async fn audit_receipt_scaling() {
+        use retune_app::lastfm::reconciliation::{reconcile_incremental, ExternalScrobble};
+        use std::time::Instant;
+        for (n, extra) in [(8u64, 0), (500, 0), (500, 20_000), (5000, 0)] {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new_for_test(directory.path(), true, true);
+            service.runtime.lock().await.queue_owner = Some("user".into());
+            let make = |timestamp| {
+                let metadata = ScrobbleMetadata {
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    track: format!("Track {timestamp} "),
+                };
+                AcceptedScrobbleReceipt {
+                    corrected: metadata.clone(),
+                    submitted: metadata,
+                    timestamp,
+                }
+            };
+            let ledger = (1..=n + 1).map(make).collect::<Vec<_>>();
+            let events = (1..=n)
+                .rev()
+                .chain(n + 2..n + 2 + extra)
+                .map(|timestamp| ExternalScrobble {
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    track: format!("Track {timestamp} "),
+                    timestamp,
+                    submitted: None,
+                })
+                .collect::<Vec<_>>();
+            let mut matching = Vec::new();
+            let mut pruning = Vec::new();
+            let mut unchanged = Vec::new();
+            for _ in 0..12 {
+                *service.accepted_receipts.lock().await = ledger.clone();
+                let start = Instant::now();
+                service.prune_accepted_receipts(&[], Some(1)).await.unwrap();
+                unchanged.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let result = {
+                    let receipts = service.accepted_receipts().await;
+                    reconcile_incremental(
+                        &events,
+                        &receipts,
+                        &Default::default(),
+                        &Default::default(),
+                        0,
+                        u64::MAX,
+                    )
+                };
+                matching.push(start.elapsed().as_nanos());
+                assert_eq!(result.consumed_receipts.len(), n as usize);
+                assert_eq!(result.unresolved.len(), extra as usize);
+                let start = Instant::now();
+                service
+                    .prune_accepted_receipts(&result.consumed_receipts, Some(n + 1))
+                    .await
+                    .unwrap();
+                pruning.push(start.elapsed().as_nanos());
+                assert_eq!(
+                    service
+                        .queue_store
+                        .load_ledger_with_migration()
+                        .unwrap()
+                        .0
+                        .accepted,
+                    &ledger[n as usize..]
+                );
+            }
+            for (kind, mut times) in [("match", matching), ("prune", pruning), ("noop", unchanged)]
+            {
+                times.remove(0);
+                times.sort_unstable();
+                eprintln!("RECEIPT n={n} extra={extra} {kind} median_ns={}", times[5]);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn accepted_receipts_prune_through_a_checkpoint_as_a_multiset() {
         let directory = tempfile::tempdir().unwrap();
         let service = Service::new_for_test(directory.path(), true, true);
