@@ -299,6 +299,35 @@ mod lifecycle {
     }
 
     #[tokio::test]
+    async fn retry_during_failure_notification_restarts_after_release() {
+        let host = Arc::new(Host::default());
+        let job = claimed(1);
+        let plan = job.plan.clone();
+        host.queue.lock().unwrap().push(job);
+        let run = RunnerGuard::claim(&host.slot, &Arc::downgrade(&host)).unwrap();
+        let result = drain_apply(
+            &*host,
+            run,
+            |job| ready((job, Err("failed".into()))),
+            |event| {
+                assert!(matches!(event, ImportApplyFinished::Failed { .. }));
+                assert!(host.slot.load(Ordering::Acquire));
+                ReviewJobs {
+                    apply_queue: &mut host.queue.lock().unwrap(),
+                    accept_all: &mut None,
+                }
+                .retry(&plan)
+                .unwrap();
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Handoff::Restart);
+        assert!(!host.slot.load(Ordering::Acquire));
+        assert_eq!(host.queue.lock().unwrap()[0].status, ApplyJobStatus::Queued);
+    }
+
+    #[tokio::test]
     async fn bulk_cursor_drains_and_reports_current_page() {
         let host = Arc::new(Host::default());
         host.bulk.store(true, Ordering::Release);
