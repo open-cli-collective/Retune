@@ -467,6 +467,47 @@ mod tests {
     }
 
     #[test]
+    fn periodic_recount_repairs_in_place_growth_after_64_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "track.mp3", b"audio");
+        let root = dir.path().join("cache");
+        let image = artwork(b"cover");
+        let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+        let limit = 66 * bytes.len() as u64;
+        let cache = LocalArtworkCache::with_max_bytes(&root, limit);
+        let store = |i: usize| {
+            let uri = format!("track-{i}");
+            cache
+                .get_or_load(&uri, &path, |_| Ok(Some(image.clone())))
+                .unwrap();
+            assert!(cache.entry_path(&uri).is_file());
+        };
+        for i in 0..64 {
+            store(i);
+        }
+        let total = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        };
+        fs::write(cache.entry_path("track-0"), bytes.repeat(4)).unwrap();
+        assert!(total() > limit);
+        {
+            let mut budget = cache.io_gate.lock().unwrap();
+            let cached = budget.as_mut().unwrap();
+            assert_eq!(cached.writes, 64);
+            assert!(cached.bytes + (bytes.len() as u64) < limit);
+            // Isolate the periodic check even on filesystems which update
+            // directory timestamps for in-place edits.
+            cached.directory_modified = fs::metadata(&root).unwrap().modified().unwrap();
+        }
+        store(64);
+        assert!(total() <= limit);
+        assert_eq!(cache.io_gate.lock().unwrap().as_ref().unwrap().writes, 1);
+    }
+
+    #[test]
     fn same_uri_reuses_raw_artwork_without_a_width_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path(), "track.mp3", b"audio source");
