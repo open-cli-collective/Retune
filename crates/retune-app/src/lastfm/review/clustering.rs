@@ -217,7 +217,7 @@ struct SourceCandidateIndex {
 }
 
 /// Only tokens with an actual one-edit partner need typo index keys.
-type SourceTypoAvailability = HashSet<String>;
+type SourceTypoAvailability = HashMap<String, Vec<usize>>;
 
 impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
@@ -387,40 +387,79 @@ fn source_typo_availability(
         .flat_map(|group| normalized_word_sequences(&group.artist))
         .filter(|word| word.chars().count() >= 5 && !indexed.contains(word))
         .collect::<HashSet<_>>();
-    let mut eligible = HashSet::new();
+    // Give each actual pair a shared key. The key includes the other words
+    // at lookup time, so two edits in one title still cannot form a match.
+    let mut pairs = SourceTypoAvailability::new();
+    let mut next = 0;
+    let mut connect = |a: &str, b: &str| {
+        if indexed.contains(a) || indexed.contains(b) {
+            pairs.entry(a.to_owned()).or_default().push(next);
+            pairs.entry(b.to_owned()).or_default().push(next);
+            next += 1;
+        }
+    };
+    // Ordinary words have a small, bounded edit neighborhood. For long
+    // strings compare actual words of compatible lengths in a linear pass
+    // per pair instead of materializing O(length²) bytes of possible edits.
+    const LIMIT: usize = 32;
+    let mut long = HashMap::<usize, Vec<&str>>::new();
     for word in indexed.iter().chain(&query_only) {
-        let supplies_partner = indexed.contains(word);
-        let mut characters = word.chars().collect::<Vec<_>>();
+        let len = word.chars().count();
+        if len >= LIMIT {
+            long.entry(len).or_default().push(word);
+        }
+        if len > LIMIT {
+            continue;
+        }
         let mut edit = String::with_capacity(word.len());
-        if characters.len() > 5 {
+        if len > 5 {
+            let mut previous = None;
             for (start, ch) in word.char_indices() {
+                if previous == Some(ch) {
+                    continue;
+                }
+                previous = Some(ch);
                 edit.clear();
                 edit.push_str(&word[..start]);
                 edit.push_str(&word[start + ch.len_utf8()..]);
-                let shorter_indexed = indexed.contains(&edit);
-                if shorter_indexed {
-                    eligible.insert(word.clone());
-                }
-                if supplies_partner && (shorter_indexed || query_only.contains(&edit)) {
-                    eligible.insert(edit.clone());
+                if indexed.contains(&edit) || query_only.contains(&edit) {
+                    connect(word, &edit);
                 }
             }
         }
+        let mut characters = word.chars().collect::<Vec<_>>();
         for i in 1..characters.len() {
-            if characters[i - 1] == characters[i] {
+            // Visit a transposed pair only in descending character order.
+            if characters[i - 1] <= characters[i] {
                 continue;
             }
             characters.swap(i - 1, i);
             edit.clear();
             edit.extend(&characters);
             characters.swap(i - 1, i);
-            if indexed.contains(&edit) {
-                eligible.insert(word.clone());
-                break;
+            if indexed.contains(&edit) || query_only.contains(&edit) {
+                connect(word, &edit);
             }
         }
     }
-    eligible
+    for (&len, words) in &long {
+        if len <= LIMIT {
+            continue;
+        }
+        for (i, &word) in words.iter().enumerate() {
+            for &other in &words[..i] {
+                if differs_by_one_adjacent_transposition(word, other) {
+                    connect(word, other);
+                }
+            }
+            for &other in long.get(&(len - 1)).into_iter().flatten() {
+                if differs_by_one_inserted_character(word, other) {
+                    connect(word, other);
+                }
+            }
+        }
+    }
+    pairs
 }
 
 fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<String> {
@@ -429,93 +468,6 @@ fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<S
     for left in 0..tokens.len() {
         for right in (left + 1)..tokens.len() {
             keys.insert(format!("{prefix}:{}|{}", tokens[left], tokens[right]));
-        }
-    }
-    keys
-}
-
-fn source_index_typo_index_keys(
-    tokens: &BTreeSet<String>,
-    availability: &SourceTypoAvailability,
-) -> BTreeSet<String> {
-    let tokens = tokens.iter().collect::<Vec<_>>();
-    let mut keys = BTreeSet::new();
-    for typo_index in 0..tokens.len() {
-        let typo = tokens[typo_index];
-        if !availability.contains(typo) {
-            continue;
-        }
-        let characters = typo.chars().collect::<Vec<_>>();
-        let context = tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(index, token)| (index != typo_index).then_some(token.as_str()))
-            .collect::<Vec<_>>()
-            .join("|");
-        let length = characters.len();
-        keys.insert(format!("typo-token:{typo}|len:{length}|context:{context}"));
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(typo.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
-                }
-            }
-            keys.insert(format!(
-                "typo-delete:{deletion}|len:{length}|context:{context}"
-            ));
-        }
-    }
-    keys
-}
-
-fn source_index_typo_query_keys(
-    tokens: &BTreeSet<String>,
-    availability: &SourceTypoAvailability,
-) -> BTreeSet<String> {
-    let tokens = tokens.iter().collect::<Vec<_>>();
-    let mut keys = BTreeSet::new();
-    for typo_index in 0..tokens.len() {
-        let typo = tokens[typo_index];
-        if !availability.contains(typo) {
-            continue;
-        }
-        let characters = typo.chars().collect::<Vec<_>>();
-        let context = tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(index, token)| (index != typo_index).then_some(token.as_str()))
-            .collect::<Vec<_>>()
-            .join("|");
-        let length = characters.len();
-        keys.insert(format!(
-            "typo-delete:{typo}|len:{}|context:{context}",
-            length + 1
-        ));
-        if length > 5 {
-            for index in 0..characters.len() {
-                let mut deletion = String::with_capacity(typo.len());
-                for (position, character) in characters.iter().enumerate() {
-                    if position != index {
-                        deletion.push(*character);
-                    }
-                }
-                keys.insert(format!(
-                    "typo-token:{deletion}|len:{}|context:{context}",
-                    length - 1
-                ));
-            }
-        }
-        for index in 0..characters.len().saturating_sub(1) {
-            let mut swapped = characters.clone();
-            swapped.swap(index, index + 1);
-            if swapped == characters {
-                continue;
-            }
-            let swapped = swapped.into_iter().collect::<String>();
-            keys.insert(format!(
-                "typo-token:{swapped}|len:{length}|context:{context}"
-            ));
         }
     }
     keys
@@ -567,8 +519,21 @@ fn source_title_index_data(
         query_keys.extend(source_index_pair_keys("significant-pair", &significant));
     }
 
-    index_keys.extend(source_index_typo_index_keys(&words, typo_availability));
-    query_keys.extend(source_index_typo_query_keys(&words, typo_availability));
+    for word in &words {
+        if let Some(pairs) = typo_availability.get(word) {
+            let context = words
+                .iter()
+                .filter(|other| *other != word)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("|");
+            for pair in pairs {
+                let key = format!("typo:{pair}|context:{context}");
+                index_keys.insert(key.clone());
+                query_keys.insert(key);
+            }
+        }
+    }
     (index_keys, query_keys)
 }
 
@@ -1150,6 +1115,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual release timing for long typo partners"]
+    fn audit_long_typo_words() {
+        for len in [1024, 2048, 4096, 8192, 1024 * 1024] {
+            let mut rows = Vec::new();
+            let word = "ab".repeat(len / 2);
+            aggregate_scrobbles(
+                &mut rows,
+                &[
+                    scrobble(&word, "Album", "One", 1),
+                    scrobble(&format!("{word}x"), "Album", "Two", 2),
+                ],
+            );
+            let start = std::time::Instant::now();
+            let batches = build_review_batches(&rows);
+            eprintln!("TYPO {len} {:?}", start.elapsed());
+            assert_eq!(batches.len(), 1);
+        }
+    }
+
+    #[test]
+    fn typo_pairs_match_the_exact_predicate_across_the_length_boundary() {
+        let mut words = vec![
+            "hello".to_string(),
+            "helol".to_string(),
+            "helloo".to_string(),
+            "holle".to_string(),
+        ];
+        for n in [29, 30, 31, 32, 100] {
+            let prefix = "β".repeat(n);
+            for suffix in ["αδ", "δα", "α", "ααδ", "εε"] {
+                words.push(format!("{prefix}{suffix}"));
+            }
+        }
+        let groups = words
+            .iter()
+            .map(|artist| SourceGroup {
+                artist: artist.clone(),
+                album: "Album".into(),
+                row_indices: vec![],
+            })
+            .collect::<Vec<_>>();
+        let pairs = source_typo_availability(&groups, &(0..groups.len()).collect::<Vec<_>>(), &[]);
+        for (i, left) in words.iter().enumerate() {
+            for right in &words[..i] {
+                let linked = pairs
+                    .get(left)
+                    .zip(pairs.get(right))
+                    .is_some_and(|(a, b)| a.iter().any(|key| b.contains(key)));
+                assert_eq!(
+                    linked,
+                    titles_share_contained_words(left, right),
+                    "{left} vs {right}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn albumless_typo_can_find_its_only_named_partner() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Violin", "Album", "Song", 1),
+                scrobble("Violins", "", "Song", 2),
+            ],
+        );
+        assert_eq!(build_review_batches(&rows).len(), 1);
+    }
+
+    #[test]
     fn typo_partners_are_named_and_use_character_boundaries() {
         let group = |artist: &str, album: &str| SourceGroup {
             artist: artist.to_owned(),
@@ -1167,12 +1203,13 @@ mod tests {
         ];
         let eligible = source_typo_availability(&groups, &[0, 1, 2], &[]);
         assert_eq!(
-            eligible,
+            eligible.into_keys().collect::<HashSet<_>>(),
             [
                 "helios",
                 "heliso",
                 "αβγδεζ",
                 "αβγδε",
+                "violin",
                 "violins",
                 "violi",
                 "vioiln"

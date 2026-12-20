@@ -508,7 +508,7 @@ fn title_token_overlap(left: &str, right: &str) -> usize {
     left.intersection(&right).count()
 }
 
-fn differs_by_one_inserted_character(left: &str, right: &str) -> bool {
+pub(super) fn differs_by_one_inserted_character(left: &str, right: &str) -> bool {
     let (shorter, longer) = if left.chars().count() < right.chars().count() {
         (left, right)
     } else {
@@ -532,7 +532,7 @@ fn differs_by_one_inserted_character(left: &str, right: &str) -> bool {
     expected.is_none()
 }
 
-fn differs_by_one_adjacent_transposition(left: &str, right: &str) -> bool {
+pub(super) fn differs_by_one_adjacent_transposition(left: &str, right: &str) -> bool {
     if left.chars().count() != right.chars().count() {
         return false;
     }

@@ -143,6 +143,11 @@ numbered series entries never merge, including context-marked Roman numerals.
 An empty-album row joins a named cluster only when its artist and track identify
 exactly one cluster; otherwise it remains in `Singles`.
 
+The typo index connects actual one-character insertions and adjacent
+transpositions, including empty-album queries against named artists. Long
+words are compared directly within compatible character lengths to avoid
+copying a whole title for each possible edit.
+
 The highest-play exact group supplies the cluster's representative artist and
 album label. A cluster containing more than one exact group is collection-shaped
 and retains all source album labels for disclosure and album-level review
