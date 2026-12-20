@@ -349,8 +349,10 @@ download reuses the historical parser, 200-row pages, four-page downloader,
 manifest/cache, retry protections, and oldest-to-newest checkpoints.
 `retune-app` owns activation, window planning, the probe, ordered acknowledgements,
 resumption and retry decisions. The adapter supplies generation-bound fetches,
-interruptible waits and durable state publication. The source downloader never
-calls Spotify and does not aggregate until the range is complete.
+interruptible waits and durable state publication. An explicitly empty
+single-page probe (zero reported plays, no rows and no skips) persists the existing completed zero-page cursor. Resumed pages and
+nonempty responses still write the raw cache before acknowledgement.
+The source downloader never calls Spotify and does not aggregate until the range is complete.
 
 Retune-origin scrobbles are represented by accepted local receipts and are
 matched as a multiset, so they are not imported again. Every other accepted

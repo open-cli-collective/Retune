@@ -94,10 +94,7 @@ async fn probe(
             .fetch(user, 1, range.query_from, range.query_to)
             .await
         {
-            Ok(parsed) => {
-                host.problem(None).await?;
-                break parsed;
-            }
+            Ok(parsed) => break parsed,
             Err(FetchFailure::Retryable(message)) => {
                 wait_for_retry(host, source, user, message).await?
             }
@@ -113,12 +110,26 @@ async fn probe(
     if (total > 0 && parsed.page != 1) || (total == 0 && !parsed.tracks.is_empty()) {
         return Err("Last.fm incremental page metadata is invalid.".into());
     }
+    // Some responses use a single empty envelope for zero results. Its
+    // durable representation is the same completed zero-page cursor we
+    // already accept from the API. Never infer absence from counts alone.
+    let total = if total == 1
+        && parsed.total == Some(0)
+        && parsed.tracks.is_empty()
+        && parsed.skipped_undated == 0
+        && parsed.skipped_now_playing == 0
+    {
+        0
+    } else {
+        total
+    };
     let mut next = range.clone();
     next.total_pages = Some(total);
     next.total_scrobbles = parsed.total.unwrap_or_default();
     next.next_page = total;
     host.mutate(|state| {
         check_window(state, user, range)?;
+        state.sync_problem = None;
         state.active = Some(next.clone());
         Ok(())
     })

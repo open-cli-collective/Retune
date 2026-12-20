@@ -373,3 +373,75 @@ async fn a_stale_page_cannot_advance_a_replacement_window() {
     let session = incremental_cache_session(&state, "user").unwrap();
     assert!(host.store.read_manifest(&session).unwrap().is_none());
 }
+
+#[derive(Clone)]
+struct Probe(ParsedRecentTracksPage);
+impl PageSource for Probe {
+    async fn fetch(&self, _: &str, _: u32, _: u64, _: u64) -> SourcePageFetchResult {
+        Ok(self.0.clone())
+    }
+    async fn wait(&self, _: &str) -> Result<(), String> {
+        panic!("unexpected retry")
+    }
+}
+
+#[tokio::test]
+async fn only_a_confirmed_empty_probe_can_finish_without_a_page_cache() {
+    let empty = ParsedRecentTracksPage {
+        page: 1,
+        total_pages: Some(1),
+        total: Some(0),
+        ..Default::default()
+    };
+    for (page, cached) in [
+        (empty.clone(), false),
+        (
+            ParsedRecentTracksPage {
+                total: None,
+                ..empty.clone()
+            },
+            true,
+        ),
+        (
+            ParsedRecentTracksPage {
+                skipped_undated: 1,
+                ..empty.clone()
+            },
+            true,
+        ),
+        (
+            ParsedRecentTracksPage {
+                tracks: vec![ParsedScrobble {
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    track: "Song".into(),
+                    timestamp: 11,
+                }],
+                ..empty
+            },
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = download_host(&dir);
+        let rows = page.tracks.len();
+        download(&host, &Probe(page), "user", &window())
+            .await
+            .unwrap();
+        let state = host.committed().await;
+        let session = incremental_cache_session(&state, "user").unwrap();
+        assert_eq!(session.next_page, 0);
+        assert_eq!(session.downloaded_pages, u32::from(cached));
+        assert_eq!(
+            host.store.read_manifest(&session).unwrap().is_some(),
+            cached
+        );
+        assert_eq!(
+            read_incremental_events(host.store(), &state, "user")
+                .await
+                .unwrap()
+                .len(),
+            rows
+        );
+    }
+}
