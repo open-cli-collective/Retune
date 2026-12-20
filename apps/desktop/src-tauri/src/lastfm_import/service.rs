@@ -54,8 +54,15 @@ impl std::ops::Deref for SessionSnapshot {
     }
 }
 
-pub(super) struct SessionLease {
-    service: std::sync::Weak<Service>,
+use retune_app::lastfm::residency::{ReviewActivity, ReviewHost};
+pub(super) type SessionLease = retune_app::lastfm::residency::SessionLease<Service>;
+impl ReviewHost for Service {
+    fn activity(&self) -> &ReviewActivity {
+        &self.activity
+    }
+    fn request_park(&self) {
+        self.schedule_park_if_closed();
+    }
 }
 
 pub(crate) struct Service {
@@ -80,8 +87,7 @@ pub(crate) struct Service {
     pub(super) running: Arc<AtomicBool>,
     pub(super) apply_running: Arc<AtomicBool>,
     pub(super) sync_running: Arc<AtomicBool>,
-    importer_window_open: AtomicBool,
-    active_session_leases: std::sync::atomic::AtomicUsize,
+    activity: ReviewActivity,
     pub(super) restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     hydration: std::sync::atomic::AtomicU8,
 }
@@ -111,17 +117,6 @@ impl DirtyWriteQueue {
         Self {
             pending: Arc::new(Mutex::new(false)),
             running: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-impl Drop for SessionLease {
-    fn drop(&mut self) {
-        let Some(service) = self.service.upgrade() else {
-            return;
-        };
-        if service.active_session_leases.fetch_sub(1, Ordering::AcqRel) == 1 {
-            service.schedule_park_if_closed();
         }
     }
 }
@@ -199,8 +194,7 @@ impl Service {
             running: Arc::new(AtomicBool::new(false)),
             apply_running: Arc::new(AtomicBool::new(false)),
             sync_running: Arc::new(AtomicBool::new(false)),
-            importer_window_open: AtomicBool::new(false),
-            active_session_leases: std::sync::atomic::AtomicUsize::new(0),
+            activity: Default::default(),
             restore_mutations,
             hydration: std::sync::atomic::AtomicU8::new(0),
         })
@@ -217,7 +211,7 @@ impl Service {
     }
 
     pub(crate) fn set_importer_window_open(&self, open: bool) {
-        self.importer_window_open.store(open, Ordering::Release);
+        self.activity.set_visible(open);
         if !open {
             self.schedule_park_if_closed();
         }
@@ -225,12 +219,12 @@ impl Service {
 
     #[cfg(test)]
     pub(super) async fn close_importer_window_and_park(&self) -> Result<(), String> {
-        self.importer_window_open.store(false, Ordering::Release);
+        self.activity.set_visible(false);
         self.park_if_closed().await
     }
 
     fn schedule_park_if_closed(&self) {
-        if self.importer_window_open.load(Ordering::Acquire) {
+        if self.activity.visible() {
             return;
         }
         let Some(service) = self.self_weak.upgrade() else {
@@ -243,11 +237,13 @@ impl Service {
         });
     }
 
-    fn has_active_work(&self) -> bool {
-        self.running.load(Ordering::Acquire)
-            || self.apply_running.load(Ordering::Acquire)
-            || self.sync_running.load(Ordering::Acquire)
-            || self.active_session_leases.load(Ordering::Acquire) != 0
+    fn can_park(&self) -> bool {
+        self.activity.can_park(
+            self.running.load(Ordering::Acquire)
+                || self.apply_running.load(Ordering::Acquire)
+                || self.sync_running.load(Ordering::Acquire),
+            self.has_queued_writer(),
+        )
     }
 
     fn has_queued_writer(&self) -> bool {
@@ -272,17 +268,11 @@ impl Service {
     }
 
     pub(crate) async fn park_if_closed(&self) -> Result<(), String> {
-        if self.importer_window_open.load(Ordering::Acquire)
-            || self.has_active_work()
-            || self.has_queued_writer()
-        {
+        if !self.can_park() {
             return Ok(());
         }
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-        if self.importer_window_open.load(Ordering::Acquire)
-            || self.has_active_work()
-            || self.has_queued_writer()
-        {
+        if !self.can_park() {
             drop(persistence_gate);
             return Ok(());
         }
@@ -300,6 +290,15 @@ impl Service {
         let Some(service) = self.self_weak.upgrade() else {
             return Ok(());
         };
+        // A closed-window startup may already have a verified summary.
+        // Writers are excluded by the gate. Never skip on lock contention.
+        if self
+            .session
+            .try_lock()
+            .is_ok_and(|slot| !matches!(&*slot, SessionResidency::Resident(Some(_), _)))
+        {
+            return Ok(());
+        }
         // Computing the view and validating batch coverage can both scan the
         // full history. Keep the gate through publication even on cancellation.
         tauri::async_runtime::spawn_blocking(move || {
@@ -307,10 +306,7 @@ impl Service {
                 let mut slot = service.session.blocking_lock();
                 // Resident readers acquire their leases under this same lock. Recheck after taking
                 // it so a read that passed the earlier atomic preflight cannot race this eviction.
-                if service.importer_window_open.load(Ordering::Acquire)
-                    || service.has_active_work()
-                    || service.has_queued_writer()
-                {
+                if !service.can_park() {
                     return;
                 }
                 let Some(payload) =
@@ -385,15 +381,12 @@ impl Service {
     }
 
     fn session_lease(&self) -> SessionLease {
-        self.active_session_leases.fetch_add(1, Ordering::AcqRel);
-        SessionLease {
-            service: self.self_weak.clone(),
-        }
+        SessionLease::acquire(&self.self_weak.upgrade().expect("live importer"))
     }
 
     pub(crate) async fn hydrate(&self) -> Result<(), String> {
         let files = self.review_files();
-        let closed = !self.importer_window_open.load(Ordering::Acquire);
+        let closed = !self.activity.visible();
         let LoadedImport {
             session,
             sync_state,

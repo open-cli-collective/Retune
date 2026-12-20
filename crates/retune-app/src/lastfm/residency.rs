@@ -168,3 +168,79 @@ impl ImportSessionStore {
         Ok(session)
     }
 }
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Weak,
+};
+
+/// Shared by all readers of a review. Hosts check eligibility again under
+/// the session lock, where readers take their leases.
+#[derive(Default)]
+pub struct ReviewActivity {
+    visible: AtomicBool,
+    readers: AtomicUsize,
+}
+pub trait ReviewHost {
+    fn activity(&self) -> &ReviewActivity;
+    fn request_park(&self);
+}
+pub struct SessionLease<H: ReviewHost>(Weak<H>);
+
+impl ReviewActivity {
+    pub fn set_visible(&self, visible: bool) {
+        self.visible.store(visible, Ordering::Release);
+    }
+    pub fn visible(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
+    }
+    pub fn can_park(&self, running: bool, writing: bool) -> bool {
+        !self.visible() && !running && !writing && self.readers.load(Ordering::Acquire) == 0
+    }
+}
+
+impl<H: ReviewHost> SessionLease<H> {
+    pub fn acquire(host: &Arc<H>) -> Self {
+        host.activity().readers.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::downgrade(host))
+    }
+}
+impl<H: ReviewHost> Drop for SessionLease<H> {
+    fn drop(&mut self) {
+        if let Some(host) = self.0.upgrade() {
+            let activity = host.activity();
+            if activity.readers.fetch_sub(1, Ordering::AcqRel) == 1 && !activity.visible() {
+                host.request_park();
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_final_reader_of_a_hidden_review_requests_parking() {
+    #[derive(Default)]
+    struct Host(ReviewActivity, AtomicUsize);
+    impl ReviewHost for Host {
+        fn activity(&self) -> &ReviewActivity {
+            &self.0
+        }
+        fn request_park(&self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let host = Arc::new(Host::default());
+    host.0.set_visible(true);
+    drop(SessionLease::acquire(&host));
+    assert!(!host.0.can_park(false, false));
+    let a = SessionLease::acquire(&host);
+    let b = SessionLease::acquire(&host);
+    host.0.set_visible(false);
+    drop(a);
+    assert_eq!(host.1.load(Ordering::Relaxed), 0);
+    assert!(!host.0.can_park(false, false));
+    drop(b);
+    assert_eq!(host.1.load(Ordering::Relaxed), 1);
+    assert!(!host.0.can_park(true, false));
+    assert!(!host.0.can_park(false, true));
+    assert!(host.0.can_park(false, false));
+}
