@@ -12831,6 +12831,21 @@ async fn audit_unchanged_backlog() {
         start.elapsed(),
         longest.max(previous.elapsed())
     );
+    for track in ["Song 0", "New title"] {
+        service
+            .mutate_sync(|sync| {
+                sync.backlog.push(event("Artist", "Album", track, 801));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let start = std::time::Instant::now();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        eprintln!("BACKLOG {track} {:?}", start.elapsed());
+    }
     for _ in 0..5 {
         let start = std::time::Instant::now();
         service
@@ -12844,7 +12859,7 @@ async fn audit_unchanged_backlog() {
                 .await
                 .unwrap()
                 .0,
-            400
+            401
         );
     }
 }

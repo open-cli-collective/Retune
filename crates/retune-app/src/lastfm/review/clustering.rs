@@ -184,12 +184,20 @@ fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &Cluster
     matches >= minimum && matches * 5 >= smaller * 4
 }
 
-fn source_group_plays(group: &SourceGroup, rows: &[SourceRow]) -> u64 {
-    group
-        .row_indices
-        .iter()
-        .map(|index| rows[*index].play_count)
-        .fold(0, u64::saturating_add)
+/// Prefer a named release, then its total plays and finally its label.
+pub(crate) fn representative_label<'a>(
+    rows: impl Iterator<Item = &'a SourceRow>,
+) -> (&'a str, &'a str) {
+    let mut totals = BTreeMap::<(&str, &str), u64>::new();
+    for row in rows {
+        let count = totals.entry((&row.artist, &row.album)).or_default();
+        *count = count.saturating_add(row.play_count);
+    }
+    totals
+        .into_iter()
+        .max_by_key(|(label, count)| (!label.1.is_empty(), *count, *label))
+        .expect("source clusters always contain a row")
+        .0
 }
 
 fn source_group_sort_key(group: &SourceGroup) -> (&str, &str) {
@@ -917,23 +925,10 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
     for cluster in &mut clusters {
         cluster.row_indices = source_cluster_rows(cluster, &groups);
         cluster.collection_shaped |= cluster.group_indices.len() > 1;
-        let has_named_group = cluster
-            .group_indices
-            .iter()
-            .any(|index| !groups[*index].album.is_empty());
-        let representative = cluster
-            .group_indices
-            .iter()
-            .map(|index| &groups[*index])
-            .filter(|group| group.album.is_empty() != has_named_group)
-            .max_by(|left, right| {
-                source_group_plays(left, rows)
-                    .cmp(&source_group_plays(right, rows))
-                    .then_with(|| source_group_sort_key(left).cmp(&source_group_sort_key(right)))
-            })
-            .expect("source clusters always contain a group");
-        cluster.representative_artist = representative.artist.clone();
-        cluster.representative_album = representative.album.clone();
+        let (artist, album) =
+            representative_label(cluster.row_indices.iter().map(|&index| &rows[index]));
+        cluster.representative_artist = artist.to_owned();
+        cluster.representative_album = album.to_owned();
         cluster.album_labels = cluster
             .group_indices
             .iter()
