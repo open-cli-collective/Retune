@@ -55,14 +55,27 @@ impl HistoryCheckpoint {
         if parsed.total_pages.is_some_and(|n| n != total_pages) {
             return Err("Last.fm page metadata changed during the snapshot.".into());
         }
-        if before.next_page != 0 && page != before.next_page {
-            if page < before.next_page {
-                return Err("Last.fm import pages must be checkpointed sequentially.".into());
-            }
-            return Ok(None);
-        }
         if page == 0 || page > total_pages {
             return Err("Last.fm import page metadata is out of range.".into());
+        }
+        // Without metadata, next_page=1 denotes a probe. The first actual
+        // history page is the last page of the newly discovered range.
+        let expected = total_pages
+            .checked_sub(before.downloaded_pages)
+            .filter(|&n| {
+                n > 0
+                    && if before.total_pages.is_some() {
+                        n == before.next_page
+                    } else {
+                        before.next_page == 1 && before.downloaded_pages == 0
+                    }
+            })
+            .ok_or_else(|| "Invalid Last.fm import cursor.".to_string())?;
+        if page < expected {
+            return Err("Last.fm import pages must be checkpointed sequentially.".into());
+        }
+        if page > expected {
+            return Ok(None);
         }
         parsed.tracks.retain(|s| s.timestamp < before.history_to);
         Ok(Some(Self {
@@ -206,5 +219,36 @@ fn a_late_page_cannot_advance_a_replacement_at_the_same_cursor() {
             .unwrap();
         assert!(checkpoint.acknowledge(&mut replacement).is_err());
         assert_eq!(replacement, before);
+    }
+}
+
+#[test]
+fn a_probe_cannot_skip_history_pages_before_metadata_is_recorded() {
+    for recorded in [false, true] {
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 100);
+        if recorded {
+            session.record_history_metadata(3, 3).unwrap();
+        }
+        let before = session.clone();
+        let mut response = ParsedRecentTracksPage {
+            page: 1,
+            total_pages: Some(3),
+            ..Default::default()
+        };
+        assert!(HistoryCheckpoint::prepare(&session, 1, &mut response).is_err());
+        assert_eq!(session, before);
+        for page in (1..=3).rev() {
+            response.page = page;
+            HistoryCheckpoint::prepare(&session, page, &mut response)
+                .unwrap()
+                .unwrap()
+                .acknowledge(&mut session)
+                .unwrap();
+            assert_eq!(session.next_page, 3 - session.downloaded_pages);
+            assert!(HistoryCheckpoint::prepare(&session, page, &mut response)
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(session.phase, ImportPhase::Aggregating);
     }
 }
