@@ -148,6 +148,15 @@ URL is rebuilt when an image is requested. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 
+The single desktop cache owner shares a byte estimate across clones. It
+recounts on the first write, on budget pressure, after a failed write or
+directory timestamp change, and at least every 64 writes. Eviction reads
+current file timestamps. Cache entries are atomically replaced by the owner.
+Out-of-band in-place edits can escape directory timestamp detection until
+the next recount. During a concurrent miss, hits can read complete entries
+without waiting for the writer. Both paths recheck the source stamp. Only
+the serialized writer removes stale entries or extracts and stores artwork.
+
 Backup export clones the library, settings, and playlist cache under one owner
 lock at a time, releasing each before acquiring the next, then fetches Last.fm
 mappings and performs serialization and atomic replacement off the async

@@ -42,11 +42,19 @@ impl SourceStamp {
     }
 }
 
+// Shared by every clone of the desktop's single cache owner. A removal
+// can only overstate usage. Recount before evicting to use current hit times.
+struct CacheBudget {
+    bytes: u64,
+    directory_modified: SystemTime,
+    writes: u8,
+}
+
 #[derive(Clone)]
 pub(crate) struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
-    io_gate: Arc<Mutex<()>>,
+    io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
 
 impl LocalArtworkCache {
@@ -58,7 +66,7 @@ impl LocalArtworkCache {
         Self {
             root: root.into(),
             max_bytes,
-            io_gate: Arc::new(Mutex::new(())),
+            io_gate: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -71,22 +79,28 @@ impl LocalArtworkCache {
     where
         F: FnOnce(&Path) -> Result<Option<Artwork>, String>,
     {
-        let _guard = self
-            .io_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache_path = self.entry_path(uri);
+        // Atomic replacement lets a reader finish from a complete file while
+        // another miss owns the writer. Never remove anything on this path.
+        let mut budget = match self.io_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Ok(stamp) = SourceStamp::read(source_path) {
+                    if let Ok(artwork) = read_current(&cache_path, source_path, stamp) {
+                        return Ok(Some(artwork));
+                    }
+                }
+                // Recheck under the writer lock. A concurrent load may have
+                // filled this exact entry while we were waiting.
+                self.io_gate.lock().unwrap_or_else(|p| p.into_inner())
+            }
+        };
         let source_before = SourceStamp::read(source_path).ok();
 
         if let Some(source_before) = source_before {
-            match read_entry(&cache_path, source_before) {
-                Ok(artwork) if SourceStamp::read(source_path).ok() == Some(source_before) => {
-                    touch(&cache_path);
-                    return Ok(Some(artwork));
-                }
-                Ok(_) => {
-                    let _ = fs::remove_file(&cache_path);
-                }
+            match read_current(&cache_path, source_path, source_before) {
+                Ok(artwork) => return Ok(Some(artwork)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
                     let _ = fs::remove_file(&cache_path);
@@ -97,7 +111,7 @@ impl LocalArtworkCache {
         let artwork = load(source_path)?;
         if let (Some(source_before), Some(artwork)) = (source_before, artwork.as_ref()) {
             if SourceStamp::read(source_path).ok() == Some(source_before) {
-                self.store_entry(&cache_path, source_before, artwork);
+                self.store_entry(&mut budget, &cache_path, source_before, artwork);
             }
         }
         Ok(artwork)
@@ -108,26 +122,52 @@ impl LocalArtworkCache {
         self.root.join(format!("{digest:x}"))
     }
 
-    fn store_entry(&self, path: &Path, source: SourceStamp, artwork: &Artwork) {
+    fn store_entry(
+        &self,
+        budget: &mut Option<CacheBudget>,
+        path: &Path,
+        source: SourceStamp,
+        artwork: &Artwork,
+    ) {
         let Some(encoded) = encode_entry(source, artwork) else {
             return;
         };
         let entry_bytes = encoded.len() as u64;
-        if entry_bytes > self.max_bytes
-            || self
-                .prune_other_entries(self.max_bytes - entry_bytes, path)
-                .is_err()
-        {
+        let Some(limit) = self.max_bytes.checked_sub(entry_bytes) else {
             return;
+        };
+        // Also bound stale estimates after out-of-band changes that don't
+        // bump directory mtime (for example an in-place file edit).
+        let cached = budget.take().filter(|b| {
+            b.bytes <= limit
+                && b.writes < 64
+                && fs::metadata(&self.root).and_then(|m| m.modified()).ok()
+                    == Some(b.directory_modified)
+        });
+        let (used, writes) = match cached {
+            Some(b) => (b.bytes, b.writes),
+            None => match self.prune_other_entries(limit, path) {
+                Ok(bytes) => (bytes, 0),
+                Err(_) => return,
+            },
+        };
+        // A failed atomic write can leave the destination replaced. Recount
+        // on the next miss in that case, even if the timestamp looks current.
+        if persistence::atomic_write(path, &encoded, Some(0o600)).is_ok() {
+            if let Ok(directory_modified) = fs::metadata(&self.root).and_then(|m| m.modified()) {
+                *budget = Some(CacheBudget {
+                    bytes: used + entry_bytes,
+                    directory_modified,
+                    writes: writes + 1,
+                });
+            }
         }
-        let _ = persistence::atomic_write(path, &encoded, Some(0o600));
     }
 
-    fn prune_other_entries(&self, max_bytes: u64, replacing: &Path) -> io::Result<()> {
-        // ponytail: scan owned entries on writes; add an index only if profiling finds this hot.
+    fn prune_other_entries(&self, max_bytes: u64, replacing: &Path) -> io::Result<u64> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error),
         };
         let mut files = Vec::new();
@@ -140,7 +180,8 @@ impl LocalArtworkCache {
             }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.file_type().is_file() => metadata,
-                _ => continue,
+                Ok(_) => continue,
+                Err(error) => return Err(error),
             };
             let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
             let length = metadata.len();
@@ -148,7 +189,7 @@ impl LocalArtworkCache {
             files.push((path, length, modified));
         }
         if total <= max_bytes {
-            return Ok(());
+            return Ok(total);
         }
         files.sort_by_key(|(_, _, modified)| *modified);
         for (path, length, _) in files {
@@ -164,7 +205,7 @@ impl LocalArtworkCache {
                 "could not trim artwork cache to its byte limit",
             ));
         }
-        Ok(())
+        Ok(total)
     }
 }
 
@@ -195,6 +236,15 @@ fn encode_entry(source: SourceStamp, artwork: &Artwork) -> Option<Vec<u8>> {
     encoded.extend_from_slice(mime.as_bytes());
     encoded.extend_from_slice(&artwork.bytes);
     Some(encoded)
+}
+
+fn read_current(path: &Path, source_path: &Path, expected: SourceStamp) -> io::Result<Artwork> {
+    let artwork = read_entry(path, expected)?;
+    if SourceStamp::read(source_path).ok() != Some(expected) {
+        return Err(invalid_entry());
+    }
+    touch(path);
+    Ok(artwork)
 }
 
 fn read_entry(path: &Path, expected_source: SourceStamp) -> io::Result<Artwork> {
@@ -303,6 +353,158 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    #[ignore = "release local artwork cache writes"]
+    fn audit_artwork_writes() {
+        for count in [0, 1000, 5000] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = source(dir.path(), "source.mp3", b"audio");
+            let root = dir.path().join("artwork-cache");
+            fs::create_dir(&root).unwrap();
+            let image = artwork(&[7; 4096]);
+            let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+            for i in 0..count {
+                fs::write(root.join(format!("{i:032x}")), &bytes).unwrap();
+            }
+            let cache = LocalArtworkCache::new(root);
+            let mut times = vec![];
+            for i in 0..22 {
+                let start = std::time::Instant::now();
+                let uri = format!("file:///track-{i}");
+                cache
+                    .get_or_load(&uri, &path, |_| Ok(Some(image.clone())))
+                    .unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert!(cache.entry_path(&uri).exists());
+            }
+            let first = times.remove(0);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "ART entries={count} first={first:.4} median={:.4} p95={:.4}",
+                times[10], times[19]
+            );
+        }
+    }
+
+    #[test]
+    fn cloned_caches_share_usage_and_recount_after_directory_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "track.mp3", b"audio");
+        let root = dir.path().join("artwork-cache");
+        let image = artwork(b"cover");
+        let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+        let cache = LocalArtworkCache::with_max_bytes(&root, bytes.len() as u64 * 3);
+        let store = |cache: &LocalArtworkCache, uri: &str| {
+            cache
+                .get_or_load(uri, &path, |_| Ok(Some(image.clone())))
+                .unwrap();
+            assert!(cache.entry_path(uri).exists());
+        };
+        store(&cache, "one");
+        store(&cache.clone(), "two");
+        assert_eq!(
+            cache.io_gate.lock().unwrap().as_ref().unwrap().bytes,
+            bytes.len() as u64 * 2
+        );
+        fs::write(cache.entry_path("external"), &bytes).unwrap();
+        // Force a mismatch even on filesystems with coarse timestamps.
+        cache
+            .io_gate
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .directory_modified = UNIX_EPOCH;
+        store(&cache, "three");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        // The next owner also honors files already on disk.
+        store(
+            &LocalArtworkCache::with_max_bytes(&root, bytes.len() as u64 * 3),
+            "four",
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn cached_hit_does_not_wait_for_unrelated_extraction() {
+        use std::sync::mpsc::channel;
+        let dir = tempfile::tempdir().unwrap();
+        let source = source(dir.path(), "source.mp3", b"audio");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        cache
+            .get_or_load("hit", &source, |_| Ok(Some(artwork(b"hit"))))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let (started, wait) = channel();
+            let (release, resume) = channel();
+            let slow = cache.clone();
+            let path = &source;
+            scope.spawn(move || {
+                slow.get_or_load("miss", path, |_| {
+                    started.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(None)
+                })
+                .unwrap();
+            });
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (done, result) = channel();
+            let start = std::time::Instant::now();
+            scope.spawn(move || {
+                let hit = cache
+                    .get_or_load("hit", path, |_| panic!("warm hit"))
+                    .unwrap()
+                    .unwrap();
+                done.send(hit).unwrap();
+            });
+            let hit = result.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            assert_eq!(hit.unwrap().bytes, b"hit");
+            println!("HIT elapsed_us={}", start.elapsed().as_micros());
+        });
+    }
+
+    #[test]
+    fn periodic_recount_repairs_in_place_growth_after_64_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "track.mp3", b"audio");
+        let root = dir.path().join("cache");
+        let image = artwork(b"cover");
+        let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+        let limit = 66 * bytes.len() as u64;
+        let cache = LocalArtworkCache::with_max_bytes(&root, limit);
+        let store = |i: usize| {
+            let uri = format!("track-{i}");
+            cache
+                .get_or_load(&uri, &path, |_| Ok(Some(image.clone())))
+                .unwrap();
+            assert!(cache.entry_path(&uri).is_file());
+        };
+        for i in 0..64 {
+            store(i);
+        }
+        let total = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        };
+        fs::write(cache.entry_path("track-0"), bytes.repeat(4)).unwrap();
+        assert!(total() > limit);
+        {
+            let mut budget = cache.io_gate.lock().unwrap();
+            let cached = budget.as_mut().unwrap();
+            assert_eq!(cached.writes, 64);
+            assert!(cached.bytes + (bytes.len() as u64) < limit);
+            // Isolate the periodic check even on filesystems which update
+            // directory timestamps for in-place edits.
+            cached.directory_modified = fs::metadata(&root).unwrap().modified().unwrap();
+        }
+        store(64);
+        assert!(total() <= limit);
+        assert_eq!(cache.io_gate.lock().unwrap().as_ref().unwrap().writes, 1);
     }
 
     #[test]
