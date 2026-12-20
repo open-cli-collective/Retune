@@ -17,7 +17,10 @@ fn artist_key(value: &str) -> String {
     value
         .to_lowercase()
         .chars()
-        .filter(|c| c.is_alphanumeric())
+        // Keep Unicode letters and numbers. Alphabetic also includes
+        // combining marks and four ranges of enclosed Latin symbols.
+        .filter(|&c| c.is_alphanumeric() && !is_combining_mark(c)
+        && !matches!(c as u32, 0x24b6..=0x24e9 | 0x1f130..=0x1f149 | 0x1f150..=0x1f169 | 0x1f170..=0x1f189))
         .collect()
 }
 
@@ -149,5 +152,16 @@ pub fn project_picker_hints(
                 recommended: i == 0 && distinct,
             })
             .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artist_key;
+
+    #[test]
+    fn picker_artist_keys_keep_only_letters_and_numbers() {
+        assert_eq!(artist_key("काⓐ🅰"), artist_key("क"));
+        assert_eq!(artist_key("Écho Ⅲ²"), "échoⅲ²");
     }
 }

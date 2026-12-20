@@ -3043,9 +3043,9 @@ describe('mounted native interaction boundaries', () => {
     const candidate = { ...base.matchResult.candidates[0], uri: target, name: 'Song', artist: 'Artist', inLibrary: false, trackUris: [target], trackNames: ['Song'], trackArtists: ['Artist'], trackAlbums: ['Album'], relation: 'same-songs' }
     const rows = ['chosen', 'near'].map((id) => ({
       ...base,
-      suggestion: id === 'near' ? 0 : undefined,
+      suggestion: id === 'near' ? 1 : undefined,
       source: { ...base.source, stableId: id, artist: 'Artist', track: id === 'near' ? 'Song Live' : 'Song', variants: [] },
-      matchResult: { ...base.matchResult, sourceId: id, selectedUri: id === 'chosen' ? target : null, confidence: id === 'chosen' ? 'exact' : null, trackMatches: id === 'chosen' ? { [id]: target } : {}, candidates: [{ ...candidate, relation: id === 'chosen' ? 'best-match' : 'same-songs' }] },
+      matchResult: { ...base.matchResult, sourceId: id, selectedUri: id === 'chosen' ? target : null, confidence: id === 'chosen' ? 'exact' : null, trackMatches: id === 'chosen' ? { [id]: target } : {}, candidates: [{ ...candidate, uri: 'spotify:track:decoy', name: 'Other Song', trackUris: ['spotify:track:decoy'] }, { ...candidate, relation: id === 'chosen' ? 'best-match' : 'same-songs' }] },
     }))
     let page = { ...fixtures.collectionPage, rows, options: { ...fixtures.collectionPage.options, selectedTrackIds: ['chosen', 'near'] }, collection: collection ? { ...fixtures.collectionPage.collection, cachedAlbums: [], selectedAlbumUris: [] } : null }
     invokeMock.mockImplementation(async (command, args) => {
