@@ -418,6 +418,12 @@ A replacement snapshot starts with an empty index. Existing readers retain
 their original revision without holding either lock. Detail pages use these
 same indexes for live metadata and only consult Spotify for the page account.
 
+Queued album operations stage changes in `retune-app` against one batch,
+including its matching decisions, archived flags and conversion options.
+The desktop persistence gate keeps the source revision stable until publication.
+A no-op skips the writer. A concurrent reader keeps the old session via
+copy-on-write. Durable previews still checkpoint before publication.
+
 The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
 cached collection page never resolves `/me`. Its candidates and mappings remain
