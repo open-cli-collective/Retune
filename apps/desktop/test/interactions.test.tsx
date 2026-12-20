@@ -2279,7 +2279,8 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') {
         const request = args?.view as { kind: string; revision: number; query: string; pages: number[] }
-        if (request.kind === 'open') return { revision: 4, index: rows.map(item => [item.page, 3]), items: rows.slice(0, 64) }
+        if (request.kind === 'focus') return { revision: 4, items: [], cursor: { selected: 1, previous: null, next: 2 } }
+        if (request.kind === 'open') return { revision: 4, cursor: { selected: 1, previous: 500, next: 2 }, index: rows.map(item => [item.page, 3]), items: rows.slice(0, 64) }
         expect(request.revision).toBe(4)
         if (request.kind === 'sort') return { revision: 4, order: rows.map(row => row.page).reverse(), items: [] }
         if (request.kind === 'filter') {

@@ -1,5 +1,6 @@
 import { lastfmGateway } from './lastfmGateway.ts'
-import type { ImportQueueItem, QueueRequest, QueueSnapshot, QueueWindow } from './lastfmImportState.ts'
+import { reviewCursor } from './lastfmImportState.ts'
+import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow } from './lastfmImportState.ts'
 
 const importQueuePageLimit = 1000
 
@@ -15,23 +16,79 @@ export function queueMatches(ids?: number[]) {
   return { has: (id: number) => flags[id] === 1 }
 }
 
+function focusFor(window: QueueWindow, request: OpenQueue) {
+  const { cursor } = window
+  if (cursor) return { cursor, anchor: request.selected ?? cursor.selected, sort: request.sort, query: request.query, archived: request.archived }
+}
+
 function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   if (!window.index) throw new Error('Missing Last.fm queue index.')
   const snapshot: QueueSnapshot = {
-    revision: window.revision, sort: request.sort, query: request.query,
+    focus: focusFor(window, request), revision: window.revision, sort: request.sort, query: request.query,
     matches: queueMatches(window.matches),
     rows: new Map(window.items.map(item => [item.page, item])),
   }
-  return window.index.map(([page, playCount, importedPlayCount = 0, remainingPlayCount = playCount, status, archived = false, remaining = true], rank) => ({
+  return window.index.map((entry, rank) => navigationEntry(entry, rank, snapshot))
+}
+
+function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapshot): ImportQueueItem {
+  const [page, playCount, importedPlayCount = 0, remainingPlayCount = playCount, status, archived = false, remaining = true] = entry
+  return {
     snapshot, rank, page, playCount, importedPlayCount, remainingPlayCount, status, archived, remaining,
     artist: '', album: '', latest: 0, sourceCount: 0, albumEntities: 0, trackEntities: 0,
-  }))
+  }
+}
+
+function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
+  const patch = window.patch
+  if (!patch || patch.base !== base.revision) throw new Error('Last.fm queue snapshot expired.')
+  if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) return previous
+
+  const touched = new Set(patch.removed)
+  const hits = new Set<number>()
+  const snapshot = { ...base, focus: focusFor(window, request), revision: window.revision, rows: new Map(base.rows) }
+  for (const [, [page], matches] of patch.entries) {
+    touched.add(page)
+    if (matches) hits.add(page)
+  }
+  for (const page of touched) snapshot.rows.delete(page)
+  cacheQueueRows(snapshot, window.items)
+  // Changed rows already carry final ranks. Merge them into the untouched
+  // sequence without shifting the tail for every insertion.
+  const entries: ImportQueueItem[] = []
+  let changed = 0
+  const changes = patch.entries
+  function insertChanges() {
+    while (changes[changed]?.[0] === entries.length) {
+      entries.push(navigationEntry(changes[changed++][1], entries.length, snapshot))
+    }
+  }
+  for (const item of previous) {
+    if (touched.has(item.page)) continue
+    if (changed < changes.length) insertChanges()
+    entries.push({ ...item, rank: entries.length, snapshot })
+  }
+  insertChanges()
+  if (changed !== patch.entries.length) throw new Error('Invalid Last.fm queue rank.')
+  if (base.matches) snapshot.matches = queueMatches(entries.filter(({ page }) => touched.has(page) ? hits.has(page) : base.matches?.has(page)).map(item => item.page))
+  return entries
 }
 
 export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>): Promise<QueueWindow> {
   const response = await lastfmGateway.queueView(request)
   if (!('revision' in response) || request.revision !== response.revision) throw new Error('Last.fm queue snapshot expired.')
   return response
+}
+
+// A filtered archive can hide the anchor. Only the session knows whether
+// a matching row exists on the requested side of that hidden batch.
+export async function archiveNeighbor(snapshot: QueueSnapshot, selected: number, direction: 'next' | 'previous') {
+  const cached = reviewCursor(snapshot, selected, true)
+  if (cached) return cached[direction]
+  const { revision, sort, query } = snapshot
+  const { cursor } = await readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived: true })
+  if (!cursor) throw new Error('Missing Last.fm archive cursor.')
+  return cursor[direction]
 }
 
 export function displayQueueRow(item: ImportQueueItem): ImportQueueItem | undefined {
@@ -55,17 +112,23 @@ export async function resolveQueueRow(item: ImportQueueItem): Promise<ImportQueu
 }
 
 // Hosts without an exact cached Spotify identity keep the local paged reader.
-export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQueue): Promise<ImportQueueItem[]> {
+export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQueue, previous: ImportQueueItem[] = []): Promise<ImportQueueItem[]> {
+  // Capture the filter membership before an in-flight search can replace it.
+  const snapshot = previous[0]?.snapshot
+  const base = snapshot && request && snapshot.sort === request.sort && snapshot.query === request.query ? { ...snapshot } : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const items: ImportQueueItem[] = []
     let cursor = 0
     let total: number | undefined
     while (true) {
       if (!isCurrent()) return []
-      const page = cursor === 0 && request ? await lastfmGateway.queueView(request) : await lastfmGateway.queue(cursor, importQueuePageLimit)
+      const page = cursor === 0 && request ? await lastfmGateway.queueView(base ? { ...request, base: base.revision } : request) : await lastfmGateway.queue(cursor, importQueuePageLimit)
       if (!isCurrent()) return []
-      if ('revision' in page && request) return navigation(page, request)
-      if (!('cursor' in page)) throw new Error('Unexpected Last.fm queue response.')
+      if ('revision' in page && request) {
+        if (page.patch && base) return applyPatch(previous, base, page, request)
+        return navigation(page, request)
+      }
+      if (!('total' in page)) throw new Error('Unexpected Last.fm queue response.')
       if (page.cursor !== cursor || page.items.length > importQueuePageLimit) throw new Error('Last.fm import queue pagination is invalid.')
       if (total !== undefined && page.total !== total) break
       total ??= page.total

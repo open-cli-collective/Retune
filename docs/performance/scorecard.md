@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#119](https://github.com/open-cli-collective/Retune/pull/119) · 29 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#120](https://github.com/open-cli-collective/Retune/pull/120) · 30 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm backend queue refreshes take **0.41–0.43 ms** for common edits.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding.
 
 ## Cumulative results
 
@@ -186,6 +186,19 @@ A separate warm service benchmark for status and queue together took 0.264 ms
 including serialization. It ran without the intervening full rebuild, so its
 cache conditions differ. These figures exclude writes, account checks, native
 IPC and rendering. They do not change the cumulative actions.
+
+### [#120](https://github.com/open-cli-collective/Retune/pull/120) · Last.fm review session
+
+| Warm refresh | Full index | Session | Full JSON | Session JSON |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 0.2505 ms | 0.00038 ms | 237,542 B | 129 B |
+| Rename | 0.2499 ms | 0.0236 ms | 237,542 B | 475 B |
+| Play count and timestamp | 0.2549 ms | 0.0253 ms | 237,542 B | 475 B |
+| Archive toggle | 0.2595 ms | 0.0116 ms | 237,523 B | 439 B |
+
+Both paths used the same incremental projection and cursor code. The control requested a full index. Three paired release runs measured projection through JSON encoding on a copy of a 38,319-source, 20,445-batch review. Medians cover nine warm iterations per run. Each reconstructed index matched its full counterpart.
+
+Separately, parsing and applying a synthetic 20,445-entry index in Node took 1.100 ms versus 0.0021 ms for an acknowledgment and 0.646 ms for a rename (median of three run medians, 31 warm samples each). These timings exclude writes, native IPC and painting. Refreshes are supporting measurements outside the fixed action totals.
 
 ## Updating this record
 

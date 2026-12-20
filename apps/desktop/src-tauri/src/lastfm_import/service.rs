@@ -109,7 +109,7 @@ pub(crate) struct Service {
     pub(super) mappings_store: MappingsStore,
     pub(super) review_transaction_store: ReviewTransactionStore,
     session: Arc<Mutex<SessionResidency>>,
-    queue_views: std::sync::Mutex<QueueViews>,
+    review_session: std::sync::Mutex<ReviewSession>,
     queue_hints: std::sync::Mutex<QueueRowHints>,
     cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
@@ -280,7 +280,7 @@ impl Service {
             incremental_store,
             mappings_store,
             review_transaction_store,
-            queue_views: Default::default(),
+            review_session: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::resident(session))),
@@ -314,7 +314,7 @@ impl Service {
             incremental_store: IncrementalStore::new(app_data_dir),
             mappings_store: MappingsStore::new(app_data_dir),
             review_transaction_store: ReviewTransactionStore::new(app_data_dir),
-            queue_views: Default::default(),
+            review_session: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
@@ -465,9 +465,9 @@ impl Service {
                     state_view_with_progress(Some(session), changes.progress(session, &pending))
                 };
                 service
-                    .queue_views
+                    .review_session
                     .lock()
-                    .expect("queue views poisoned")
+                    .expect("review session poisoned")
                     .clear();
                 *service.queue_hints.lock().expect("queue hints poisoned") =
                     QueueRowHints::default();
@@ -2945,9 +2945,9 @@ impl Service {
                 let jobs = service.sync_state.blocking_lock().apply_queue.clone();
                 let mut hints = service.queue_hints.lock().expect("queue hints poisoned");
                 return service
-                    .queue_views
+                    .review_session
                     .lock()
-                    .expect("queue views poisoned")
+                    .expect("review session poisoned")
                     .refresh(
                         session,
                         &mut hints,
@@ -2959,9 +2959,9 @@ impl Service {
                     .map(Some);
             }
             service
-                .queue_views
+                .review_session
                 .lock()
-                .expect("queue views poisoned")
+                .expect("review session poisoned")
                 .read(session, request)
                 .map(Some)
         })

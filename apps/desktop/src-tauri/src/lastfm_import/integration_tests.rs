@@ -13640,7 +13640,7 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
         .unwrap()
         .items
         .remove(0);
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     let make = || {
         (1..=120)
             .map(|page| {
@@ -13723,7 +13723,7 @@ fn audit_queue_views() {
         serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
             .unwrap();
     let mut hints = QueueRowHints::default();
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     for _ in 0..10 {
         let start = Instant::now();
         let mut cursor = 0;
@@ -13772,7 +13772,7 @@ fn audit_queue_views() {
             .unwrap();
         let rowbytes = serde_json::to_vec(&rows).unwrap().len();
         let rows_elapsed = start.elapsed();
-        let sort = || {
+        let mut sort = || {
             let start = Instant::now();
             let order = views
                 .read(
@@ -13801,6 +13801,7 @@ async fn queue_view_publication_expires_previous_windows() {
         .install_session_for_test(unselected_cached_release())
         .await;
     let open = || QueueRequest::Open {
+        base: None,
         sort: QueueSort::Plays,
         query: String::new(),
         archived: false,
@@ -13831,6 +13832,7 @@ async fn queue_view_publication_expires_previous_windows() {
 
 fn projection_open() -> QueueRequest {
     QueueRequest::Open {
+        base: None,
         sort: QueueSort::Plays,
         query: String::new(),
         archived: false,
@@ -13841,7 +13843,7 @@ fn projection_open() -> QueueRequest {
 #[test]
 fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
     let mut session = apply_test_session_with_two_batches();
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     let mut changes = QueueChanges::default();
     let mut hints = QueueRowHints::default();
     for step in 0..5 {
@@ -13880,7 +13882,7 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
                 projection_open(),
             )
             .unwrap();
-        let mut rebuilt = QueueViews::default();
+        let mut rebuilt = ReviewSession::default();
         let expected = rebuilt.open(
             &session,
             QueueRowHints::default().all(&session, &[]).unwrap().items,
@@ -13895,15 +13897,15 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
             QueueSort::LastPlayed,
             QueueSort::Plays,
         ] {
-            let ordered = |view: &QueueViews, revision| {
+            let ordered = |view: &mut ReviewSession, revision| {
                 view.read(&session, QueueRequest::Sort { sort, revision })
                     .unwrap()
                     .order
                     .unwrap()
             };
             assert_eq!(
-                ordered(&views, actual.revision),
-                ordered(&rebuilt, expected.revision)
+                ordered(&mut views, actual.revision),
+                ordered(&mut rebuilt, expected.revision)
             );
         }
         actual.revision = expected.revision;
@@ -13923,8 +13925,8 @@ fn audit_incremental_projection() {
             .unwrap();
     let mut hints = QueueRowHints::default();
     let mut changes = QueueChanges::default();
-    let mut full = QueueViews::default();
-    let mut incremental = QueueViews::default();
+    let mut full = ReviewSession::default();
+    let mut incremental = ReviewSession::default();
     let i = s
         .rows
         .iter()
@@ -14031,8 +14033,12 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
         .await
         .unwrap();
     assert_eq!(service.state().await.remaining, 1);
-    let hidden = open().await.unwrap().unwrap();
-    assert_eq!(hidden.index.unwrap().len(), 1);
+    let hidden = service
+        .queue_view(resume_review(window.revision, ""), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hidden.patch.unwrap().removed, vec![1]);
     assert!(service
         .queue_view(
             QueueRequest::Rows {
@@ -14155,4 +14161,257 @@ async fn audit_incremental_projection_service() {
             start.elapsed().as_nanos()
         );
     }
+}
+
+fn resume_review(base: u64, query: &str) -> QueueRequest {
+    QueueRequest::Open {
+        base: Some(base),
+        sort: QueueSort::Plays,
+        query: query.into(),
+        archived: false,
+        selected: None,
+    }
+}
+
+#[test]
+fn review_patch_final_ranks_and_snapshot_cutoff() {
+    for count in [2, 64, 65] {
+        let mut s = apply_test_session_with_two_batches();
+        for page in 3..=68 {
+            let mut source = s.rows[1].clone();
+            source.stable_id = format!("id-{page}");
+            source.play_count = page.into();
+            let mut batch = s.batches[1].clone();
+            batch.page = page;
+            batch.source_ids = vec![source.stable_id.clone()];
+            s.rows.push(source);
+            s.batches.push(batch);
+        }
+        let mut hints = QueueRowHints::default();
+        let mut changes = QueueChanges::default();
+        let mut view = ReviewSession::default();
+        let first = view
+            .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+            .unwrap();
+        let mut index = first.index.unwrap();
+        for i in 0..count {
+            s.rows[i].play_count = 200 - i as u64;
+            changes.changed(s.batches[i].page);
+        }
+        let changed = view
+            .refresh(
+                &s,
+                &mut hints,
+                &[],
+                &mut changes,
+                None,
+                resume_review(first.revision, ""),
+            )
+            .unwrap();
+        let expected = ReviewSession::default()
+            .refresh(
+                &s,
+                &mut QueueRowHints::default(),
+                &[],
+                &mut QueueChanges::default(),
+                None,
+                projection_open(),
+            )
+            .unwrap();
+        if count > 64 {
+            assert!(changed.patch.is_none());
+            assert_eq!(changed.index, expected.index);
+            continue;
+        }
+        assert!(changed.index.is_none());
+        let patch = changed.patch.unwrap();
+        assert_eq!(patch.entries.len(), count);
+        index.retain(|row| !patch.entries.iter().any(|(_, entry, _)| entry.0 == row.0));
+        for (rank, entry, _) in patch.entries {
+            index.insert(rank, entry);
+        }
+        assert_eq!(Some(index), expected.index);
+    }
+}
+
+#[test]
+fn review_patches_track_filter_membership_and_stale_clients() {
+    let mut s = apply_test_session_with_two_batches();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut view = ReviewSession::default();
+    let open = |view: &mut ReviewSession,
+                s: &LastFmImportSessionV2,
+                hints: &mut QueueRowHints,
+                changes: &mut QueueChanges,
+                revision| {
+        view.refresh(
+            s,
+            hints,
+            &[],
+            changes,
+            None,
+            resume_review(revision, "custom"),
+        )
+        .unwrap()
+    };
+    let first = open(&mut view, &s, &mut hints, &mut changes, 0);
+    assert!(first.index.is_some());
+    let idle = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    assert_eq!(idle.revision, first.revision);
+    assert!(idle.index.is_none() && idle.patch.unwrap().entries.is_empty());
+    s.batches[1].presentation_name = Some("Custom".into());
+    s.rows[1].play_count = 9;
+    changes.changed(2);
+    let changed = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    let patch = changed.patch.unwrap();
+    assert_eq!(patch.base, first.revision);
+    let (rank, item, matched) = &patch.entries[0];
+    assert_eq!((*rank, item.0, *matched), (0, 2, true));
+    let missed = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    assert!(missed.index.is_some() && missed.patch.is_none());
+    let reset = open(
+        &mut view,
+        &s,
+        &mut hints,
+        &mut QueueChanges::default(),
+        missed.revision,
+    );
+    assert!(reset.index.is_some());
+}
+
+#[test]
+#[ignore = "private queue fixture, aggregate timing only"]
+fn audit_review_session() {
+    use std::time::Instant;
+    let mut s: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut patches = QueueChanges::default();
+    let mut full = ReviewSession::default();
+    let mut delta = ReviewSession::default();
+    let mut revision = 0;
+    let mut index = vec![];
+    let i = s
+        .rows
+        .iter()
+        .position(|row| is_actionable(&s, &row.stable_id))
+        .unwrap();
+    let b = s
+        .batches
+        .iter()
+        .position(|batch| batch.source_ids.contains(&s.rows[i].stable_id))
+        .unwrap();
+    let page = s.batches[b].page;
+    for n in 0..10 {
+        for action in ["idle", "rename", "play", "archive"] {
+            match action {
+                "rename" => s.batches[b].presentation_name = Some(format!("title {n}")),
+                "play" => {
+                    s.rows[i].play_count += 1;
+                    s.rows[i].latest += 1;
+                }
+                "archive" if !s.archived_source_ids.remove(&s.rows[i].stable_id) => {
+                    s.archived_source_ids.insert(s.rows[i].stable_id.clone());
+                }
+                _ => {}
+            }
+            if action != "idle" {
+                changes.changed(page);
+                patches.changed(page);
+            }
+            let start = Instant::now();
+            let before = full
+                .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+                .unwrap();
+            let bytes = serde_json::to_vec(&before).unwrap();
+            let old = start.elapsed();
+            let start = Instant::now();
+            let after = delta
+                .refresh(
+                    &s,
+                    &mut hints,
+                    &[],
+                    &mut patches,
+                    None,
+                    resume_review(revision, ""),
+                )
+                .unwrap();
+            let new_bytes = serde_json::to_vec(&after).unwrap();
+            let new = start.elapsed();
+            revision = after.revision;
+            if let Some(patch) = after.patch {
+                index.retain(|row: &QueueEntry| {
+                    !patch.removed.contains(&row.0)
+                        && !patch.entries.iter().any(|(_, entry, _)| entry.0 == row.0)
+                });
+                for (rank, item, _) in patch.entries {
+                    index.insert(rank, item);
+                }
+            } else {
+                index = after.index.unwrap();
+            }
+            assert!(before.index.unwrap() == index);
+            eprintln!(
+                "SESSION {action} old={} new={} bytes={} delta={}",
+                old.as_nanos(),
+                new.as_nanos(),
+                bytes.len(),
+                new_bytes.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
+    let session = apply_test_session_with_two_batches();
+    let mut view = ReviewSession::default();
+    let mut rows = QueueRowHints::default().all(&session, &[]).unwrap().items;
+    rows[1].name = "FilterThis".into();
+    let opened = view.open(&session, rows.clone(), QueueSort::Plays, "", false, None);
+    assert_eq!(
+        opened.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(1),
+            next: Some(2),
+            previous: Some(2)
+        }
+    );
+    let focus = |revision, selected, query: &str| QueueRequest::Focus {
+        revision,
+        selected,
+        query: query.into(),
+        archived: false,
+        sort: QueueSort::Plays,
+    };
+    let filtered = view
+        .read(&session, focus(opened.revision, 1, "filterthis"))
+        .unwrap();
+    assert_eq!(
+        filtered.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(2),
+            next: Some(2),
+            previous: Some(2)
+        }
+    );
+    let second = view.read(&session, focus(opened.revision, 2, "")).unwrap();
+    assert_eq!(second.cursor.unwrap().next, Some(1));
+    for row in &mut rows {
+        row.archived = true;
+        row.remaining = false;
+    }
+    let archive = view.open(&session, rows, QueueSort::Plays, "", true, Some(2));
+    assert_eq!(
+        archive.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(2),
+            previous: Some(1),
+            next: None
+        }
+    );
+    assert!(view.read(&session, focus(opened.revision, 2, "")).is_err());
 }

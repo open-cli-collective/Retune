@@ -33,10 +33,18 @@ impl QueueSort {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueRequest {
     Open {
+        base: Option<u64>,
         sort: QueueSort,
         query: String,
         archived: bool,
         selected: Option<u32>,
+    },
+    Focus {
+        revision: u64,
+        sort: QueueSort,
+        query: String,
+        archived: bool,
+        selected: u32,
     },
     Sort {
         revision: u64,
@@ -60,15 +68,43 @@ pub struct QueueWindow {
     pub revision: u64,
     pub items: Vec<ImportQueueItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<ReviewCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<Vec<QueueEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<QueuePatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matches: Option<Vec<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<u32>>,
 }
 
+/// Remove all touched pages from the prior order, then insert replacements
+/// at their final ranks in ascending order. The flag carries filter membership.
+#[derive(Serialize)]
+pub struct QueuePatch {
+    pub base: u64,
+    pub removed: Vec<u32>,
+    pub entries: Vec<(usize, QueueEntry, bool)>,
+}
+
 // Page, total plays, imported plays, remaining plays, status, archived, remaining.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueEntry(pub u32, u64, u64, u64, Option<QueueStatus>, bool, bool);
+
+impl From<&ImportQueueItem> for QueueEntry {
+    fn from(row: &ImportQueueItem) -> Self {
+        QueueEntry(
+            row.page,
+            row.play_count,
+            row.imported_play_count,
+            row.remaining_play_count,
+            row.status,
+            row.archived,
+            row.remaining,
+        )
+    }
+}
 
 // Most batches are pending with every play still outstanding.
 impl Serialize for QueueEntry {
@@ -116,6 +152,13 @@ fn prepare(item: &mut ImportQueueItem) {
             },
         );
     }
+}
+fn terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(folded)
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>()
 }
 fn matches(item: &ImportQueueItem, term: &str) -> bool {
     item.source_search.contains(term)
@@ -176,8 +219,13 @@ impl QueueChanges {
     }
 }
 
+mod navigation;
+pub use navigation::ReviewCursor;
+use navigation::ReviewFocus;
+
 #[derive(Default)]
-pub struct QueueViews {
+pub struct ReviewSession {
+    focus: Option<ReviewFocus>,
     revision: u64,
     owner: Option<(String, String, Option<String>)>,
     items: Vec<ImportQueueItem>,
@@ -186,7 +234,7 @@ pub struct QueueViews {
     hidden: BTreeSet<u32>,
     failed: BTreeSet<u32>,
 }
-impl QueueViews {
+impl ReviewSession {
     pub fn clear(&mut self) {
         *self = Self {
             revision: self.revision,
@@ -238,6 +286,7 @@ impl QueueViews {
         request: QueueRequest,
     ) -> Result<QueueWindow, String> {
         let QueueRequest::Open {
+            base,
             sort,
             query,
             archived,
@@ -277,7 +326,23 @@ impl QueueViews {
                 })
                 .collect::<Option<Vec<_>>>()
         });
+        let hidden = hidden_apply_batches(session, jobs);
+        let mut delta = None;
         if let Some(updates) = updates {
+            if base == Some(self.revision) {
+                let mut pages = hidden
+                    .symmetric_difference(&self.hidden)
+                    .copied()
+                    .collect::<BTreeSet<_>>();
+                for (index, row) in &updates {
+                    if !hidden.contains(&row.page) && self.items[*index] != *row {
+                        pages.insert(row.page);
+                    }
+                }
+                if pages.len() <= 64 {
+                    delta = Some(pages);
+                }
+            }
             // Reinsert a handful of moved rows. Large edits rebuild affected
             // orders lazily instead of repeatedly shifting a long vector.
             let small = updates.len() <= 8;
@@ -335,7 +400,7 @@ impl QueueViews {
             }
             self.install(session, page.items);
         }
-        self.hidden = hidden_apply_batches(session, jobs);
+        self.hidden = hidden;
         self.failed = failed.into_keys().collect();
         if self.positions.len() == session.batches.len()
             && self.items.len() == session.batches.len()
@@ -343,7 +408,57 @@ impl QueueViews {
         {
             changes.pages = Some(BTreeSet::new());
         }
+        if let Some(pages) = delta {
+            let mut window = self.patch(sort, &query, pages);
+            window.cursor = Some(self.focus(sort, &query, archived, selected));
+            return Ok(window);
+        }
         Ok(self.window(sort, &query, archived, selected))
+    }
+
+    fn patch(&mut self, sort: QueueSort, query: &str, pages: BTreeSet<u32>) -> QueueWindow {
+        let base = self.revision;
+        let mut patch = QueuePatch {
+            base,
+            removed: vec![],
+            entries: vec![],
+        };
+        if !pages.is_empty() {
+            self.revision += 1;
+        }
+        let mut window = self.filter("");
+        if !pages.is_empty() {
+            let terms = terms(query);
+            patch.removed = pages
+                .iter()
+                .filter(|id| self.hidden.contains(id))
+                .copied()
+                .collect();
+            let wanted = pages.len() - patch.removed.len();
+            if wanted > 0 {
+                for (rank, row) in self
+                    .order(sort)
+                    .iter()
+                    .map(|&i| &self.items[i])
+                    .filter(|row| !self.hidden.contains(&row.page))
+                    .enumerate()
+                {
+                    if pages.contains(&row.page) {
+                        patch.entries.push((
+                            rank,
+                            QueueEntry::from(row),
+                            terms.iter().all(|term| matches(row, term)),
+                        ));
+                        window.items.push(display(row));
+                        if patch.entries.len() == wanted {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        window.patch = Some(patch);
+        window
     }
 
     fn owns(&self, session: &LastFmImportSessionV2) -> bool {
@@ -374,15 +489,7 @@ impl QueueViews {
             if self.hidden.contains(&row.page) {
                 continue;
             }
-            index.push(QueueEntry(
-                row.page,
-                row.play_count,
-                row.imported_play_count,
-                row.remaining_play_count,
-                row.status,
-                row.archived,
-                row.remaining,
-            ));
+            index.push(QueueEntry::from(row));
             if Some(row.page) == selected
                 || (result.items.len() < 64
                     && row.archived == archived
@@ -394,6 +501,7 @@ impl QueueViews {
         }
 
         result.index = Some(index);
+        result.cursor = Some(self.focus(sort, query, archived, selected));
         result
     }
     fn order(&self, sort: QueueSort) -> &[usize] {
@@ -406,11 +514,7 @@ impl QueueViews {
         })
     }
     fn filter(&self, query: &str) -> QueueWindow {
-        let terms = query
-            .split_whitespace()
-            .map(folded)
-            .filter(|term| !term.is_empty())
-            .collect::<Vec<_>>();
+        let terms = terms(query);
         let matches = (!terms.is_empty()).then(|| {
             self.items
                 .iter()
@@ -422,20 +526,23 @@ impl QueueViews {
         QueueWindow {
             revision: self.revision,
             items: vec![],
+            cursor: None,
             matches,
             index: None,
+            patch: None,
             order: None,
         }
     }
     pub fn read(
-        &self,
+        &mut self,
         session: &LastFmImportSessionV2,
         request: QueueRequest,
     ) -> Result<QueueWindow, String> {
         let stale = "Last.fm queue snapshot expired.";
         let revision = match &request {
             QueueRequest::Open { .. } => return Err(stale.into()),
-            QueueRequest::Sort { revision, .. }
+            QueueRequest::Focus { revision, .. }
+            | QueueRequest::Sort { revision, .. }
             | QueueRequest::Filter { revision, .. }
             | QueueRequest::Rows { revision, .. } => *revision,
         };
@@ -446,6 +553,17 @@ impl QueueViews {
             return Err(stale.into());
         }
         match request {
+            QueueRequest::Focus {
+                sort,
+                query,
+                archived,
+                selected,
+                ..
+            } => {
+                let mut window = self.filter("");
+                window.cursor = Some(self.focus(sort, &query, archived, Some(selected)));
+                Ok(window)
+            }
             QueueRequest::Sort { sort, .. } => {
                 let mut window = self.filter("");
                 window.order = Some(

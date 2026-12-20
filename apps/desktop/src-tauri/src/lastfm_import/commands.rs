@@ -341,7 +341,9 @@ pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportS
 
 fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
     match view {
-        super::QueueRequest::Open { query, .. } | super::QueueRequest::Filter { query, .. }
+        super::QueueRequest::Open { query, .. }
+        | super::QueueRequest::Focus { query, .. }
+        | super::QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
         {
             Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
@@ -828,6 +830,7 @@ mod tests {
         ] {
             for request in [
                 QueueRequest::Open {
+                    base: None,
                     query: query.clone(),
                     sort: QueueSort::Artist,
                     archived: false,

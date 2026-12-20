@@ -100,14 +100,18 @@ export type ImportVariant = {
 }
 
 export type QueueRequest =
-  | { kind: 'open'; sort: ImportSort; query: string; archived: boolean; selected?: number }
+  | { kind: 'open'; base?: number; sort: ImportSort; query: string; archived: boolean; selected?: number }
+  | { kind: 'focus'; selected: number; sort: ImportSort; query: string; archived: boolean; revision: number }
   | { kind: 'sort'; sort: ImportSort; revision: number }
   | { kind: 'filter'; sort: ImportSort; revision: number; query: string; archived: boolean }
   | { kind: 'rows'; revision: number; pages: number[] }
 
-type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]
-export type QueueWindow = { revision: number; index?: QueueEntry[]; order?: number[]; matches?: number[]; items: ImportQueueItem[] }
+export type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]
+type QueuePatch = { base: number; removed: number[]; entries: [rank: number, entry: QueueEntry, matches: boolean][] }
+export type ReviewCursor = { selected: number | null; next: number | null; previous: number | null }
+export type QueueWindow = { revision: number; cursor?: ReviewCursor; patch?: QueuePatch; index?: QueueEntry[]; order?: number[]; matches?: number[]; items: ImportQueueItem[] }
 export type QueueSnapshot = {
+  focus?: { anchor: number | null; archived: boolean; sort: ImportSort; query: string; cursor: ReviewCursor }
   revision: number
   sort: ImportSort
   query: string
@@ -526,8 +530,20 @@ export function sortImportQueue(items: ImportQueueItem[], sort: ImportSort): Imp
   })
 }
 
+export function reviewCursor(snapshot: QueueSnapshot | undefined, page: number | undefined, archived: boolean) {
+  const focus = snapshot?.focus
+  return focus && focus.anchor === page && focus.archived === archived && focus.sort === snapshot?.sort && focus.query === snapshot.query ? focus.cursor : undefined
+}
+
 export function nextRemainingImportQueue(items: ImportQueueItem[], current: ImportQueueItem | null, sort: ImportSort): ImportQueueItem | null {
   if (items[0]?.snapshot) {
+    const next = reviewCursor(items[0].snapshot, current?.page, false)?.next
+    if (next === null) return null
+    if (next !== undefined) {
+      const row = items.find(item => item.page === next && item.remaining)
+      if (row) return row
+    }
+    // The optimistic list can already exclude the proposed neighbor.
     const rank = current ? items.find(item => item.page === current.page)?.rank ?? current.rank ?? -1 : -1
     return items.find(item => item.remaining && (item.rank ?? 0) > rank)
       ?? items.find(item => item.remaining && item.page !== current?.page) ?? null
