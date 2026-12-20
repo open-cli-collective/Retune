@@ -17,7 +17,7 @@ pub use queue::*;
 pub mod matching;
 pub mod model;
 pub(crate) use clustering::representative_label;
-pub use clustering::{build_review_batches, source_artists_compatible};
+pub use clustering::{build_review_batches, source_artists_compatible, ReviewClusterCache};
 use matching::*;
 use model::*;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
@@ -293,6 +293,14 @@ pub fn build_review_batches_preserving_names(
     rows: &[SourceRow],
     previous: &[ImportBatch],
 ) -> Vec<ImportBatch> {
+    batches_preserving_names(rows, previous, None)
+}
+
+pub(crate) fn batches_preserving_names(
+    rows: &[SourceRow],
+    previous: &[ImportBatch],
+    cache: Option<&mut ReviewClusterCache>,
+) -> Vec<ImportBatch> {
     let previous_names = previous
         .iter()
         .filter_map(|batch| {
@@ -308,7 +316,7 @@ pub fn build_review_batches_preserving_names(
                 })
         })
         .collect::<Vec<_>>();
-    build_review_batches(rows)
+    clustering::batches_with_cache(rows, cache)
         .into_iter()
         .map(|mut batch| {
             let source_ids = batch.source_ids.iter().cloned().collect::<BTreeSet<_>>();

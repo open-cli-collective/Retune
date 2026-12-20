@@ -541,4 +541,10 @@ When the ordered incremental source identities and original artist, album and
 track labels stay identical, repeat plays update totals, dates and variants
 in place. Automatic collections use the same representative selection as full
 clustering. Custom labels stay intact. Changed titles, additions, removals and
-incomplete batch membership take the full clustering path.
+incomplete batch membership still rebuild the review. The desktop service keeps
+one in-memory candidate graph in `retune-app` with an 8 MiB payload budget.
+Matching artist, album and ordered track labels allow reuse of candidate
+edges. Albumless rows query candidates by artist. Up to four changed groups
+can be reindexed with their possible partners. Larger changes or a cold cache
+build the complete index. Both paths run the same deterministic merge and
+Singles attachment passes and preserve custom pages and presentation names.

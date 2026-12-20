@@ -680,16 +680,175 @@ fn source_cluster_for_empty_row(
     (matches.len() == 1).then(|| *matches.first().expect("one match was inserted"))
 }
 
-fn source_clusters(rows: &[SourceRow]) -> Vec<SourceCluster> {
-    source_clusters_with_comparison_count(rows).0
+/// A single review's candidate graph, not its final clustering. Edges depend
+/// only on the two groups' labels and tracks. Re-run the ordered merge and
+/// ambiguous Singles attachment passes even when every edge is reused.
+#[derive(Default)]
+pub struct ReviewClusterCache {
+    labels: Vec<GroupLabels>,
+    edges: Vec<(usize, usize)>,
 }
 
-pub fn source_clusters_with_comparison_count(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize) {
-    let (clusters, comparisons, _) = source_clusters_with_stats(rows);
-    (clusters, comparisons)
+struct GroupLabels {
+    artist: String,
+    album: String,
+    tracks: Vec<String>,
 }
 
-pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize, usize) {
+impl ReviewClusterCache {
+    fn reuse(
+        &self,
+        groups: &[SourceGroup],
+        rows: &[SourceRow],
+        neighbors: &mut [BTreeSet<usize>],
+    ) -> Option<Vec<usize>> {
+        if self.labels.is_empty() {
+            return None;
+        }
+        let mut changed = Vec::new();
+        let mut remap = vec![None; self.labels.len()];
+        for (i, group) in groups.iter().enumerate() {
+            if let Ok(old) = self.labels.binary_search_by(|label| {
+                (label.artist.as_str(), label.album.as_str()).cmp(&source_group_sort_key(group))
+            }) {
+                // Albumless queries only use the artist to find candidates.
+                if group.album.is_empty()
+                    || self.labels[old]
+                        .tracks
+                        .iter()
+                        .map(String::as_str)
+                        .eq(group.row_indices.iter().map(|&j| rows[j].track.as_str()))
+                {
+                    remap[old] = Some(i);
+                    continue;
+                }
+            }
+            changed.push(i);
+            if changed.len() > 4 {
+                return None;
+            }
+        }
+        for &(a, b) in &self.edges {
+            if let (Some(i), Some(j)) = (remap[a], remap[b]) {
+                neighbors[i].insert(j);
+                if !groups[i].album.is_empty() {
+                    neighbors[j].insert(i);
+                }
+            }
+        }
+        Some(changed)
+    }
+
+    fn capture(
+        &mut self,
+        groups: &[SourceGroup],
+        rows: &[SourceRow],
+        neighbors: &[BTreeSet<usize>],
+    ) {
+        // Retain only inputs and sparse edges, never title indexes or rows.
+        // Skip retention entirely for dense graphs or unusually large labels.
+        let bytes = groups.len() * std::mem::size_of::<GroupLabels>()
+            + groups
+                .iter()
+                .map(|g| g.artist.len() + g.album.len())
+                .sum::<usize>()
+            + rows
+                .iter()
+                .map(|r| std::mem::size_of::<String>() + r.track.len())
+                .sum::<usize>()
+            + neighbors
+                .iter()
+                .map(|set| set.len() * std::mem::size_of::<(usize, usize)>())
+                .sum::<usize>();
+        if bytes > 8 * 1024 * 1024 {
+            *self = Self::default();
+            return;
+        }
+        self.labels = groups
+            .iter()
+            .map(|g| GroupLabels {
+                artist: g.artist.clone(),
+                album: g.album.clone(),
+                tracks: g
+                    .row_indices
+                    .iter()
+                    .map(|&j| rows[j].track.clone())
+                    .collect(),
+            })
+            .collect();
+        self.edges = neighbors
+            .iter()
+            .enumerate()
+            .flat_map(|(i, set)| {
+                set.iter()
+                    .copied()
+                    .filter(move |&j| groups[i].album.is_empty() || i < j)
+                    .map(move |j| (i, j))
+            })
+            .collect();
+    }
+}
+
+fn candidate_graph(
+    groups: &[SourceGroup],
+    named: &[usize],
+    rows: &[SourceRow],
+    cache: Option<&mut ReviewClusterCache>,
+    visits: &mut usize,
+) -> Vec<BTreeSet<usize>> {
+    let mut neighbors = vec![BTreeSet::new(); groups.len()];
+    let changed = cache
+        .as_ref()
+        .and_then(|c| c.reuse(groups, rows, &mut neighbors));
+    // No pair involving the changed group can merge without artist support
+    // or (for different artists) album support and three tracks on each side.
+    let subset;
+    let selected = if let Some(changed) = &changed {
+        subset = named
+            .iter()
+            .copied()
+            .filter(|&i| {
+                changed.iter().any(|&j| {
+                    let (a, b) = (&groups[i], &groups[j]);
+                    i == j
+                        || source_artists_compatible(&a.artist, &b.artist)
+                        || (!b.album.is_empty()
+                            && a.row_indices.len().min(b.row_indices.len()) >= 3
+                            && source_album_support(&a.album, &b.album))
+                })
+            })
+            .collect::<Vec<_>>();
+        &subset[..]
+    } else {
+        named
+    };
+    if !selected.is_empty() {
+        let index = SourceCandidateIndex::new(groups, selected, rows);
+        for &i in selected {
+            for j in index.group_neighbors(i, groups, visits) {
+                neighbors[i].insert(j);
+                neighbors[j].insert(i);
+            }
+        }
+        for (i, group) in groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.album.is_empty())
+        {
+            let (_, keys) = source_artist_index_data(&group.artist, &index.typo_availability);
+            neighbors[i].extend(index.artist_candidates(&keys, visits));
+        }
+    }
+    if let Some(cache) = cache {
+        cache.capture(groups, rows, &neighbors);
+    }
+    neighbors
+}
+
+fn source_clusters_with_stats(
+    rows: &[SourceRow],
+    cache: Option<&mut ReviewClusterCache>,
+) -> (Vec<SourceCluster>, usize, usize) {
     let mut grouped = BTreeMap::<(String, String), Vec<usize>>::new();
     for (index, row) in rows.iter().enumerate() {
         grouped
@@ -710,15 +869,9 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .enumerate()
         .filter_map(|(index, group)| (!group.album.is_empty()).then_some(index))
         .collect::<Vec<_>>();
-    let index = SourceCandidateIndex::new(&groups, &named, rows);
     let mut candidate_bucket_visits = 0;
-    let mut candidate_neighbors = vec![BTreeSet::new(); groups.len()];
-    for &group_index in &named {
-        for neighbor in index.group_neighbors(group_index, &groups, &mut candidate_bucket_visits) {
-            candidate_neighbors[group_index].insert(neighbor);
-            candidate_neighbors[neighbor].insert(group_index);
-        }
-    }
+    let candidate_neighbors =
+        candidate_graph(&groups, &named, rows, cache, &mut candidate_bucket_visits);
     let initial_clusters = named
         .iter()
         .copied()
@@ -827,13 +980,12 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .collect::<Vec<_>>();
     for empty_group_index in empty_group_indices {
         let group = groups[empty_group_index].clone();
-        let (_, query_keys) = source_artist_index_data(&group.artist, &index.typo_availability);
-        let artist_candidates = index.artist_candidates(&query_keys, &mut candidate_bucket_visits);
+
         let mut residual = Vec::new();
         for row_index in group.row_indices {
             let Some(cluster_index) = source_cluster_for_empty_row(
                 &rows[row_index],
-                &artist_candidates,
+                &candidate_neighbors[empty_group_index],
                 &cluster_for_group,
                 &clusters,
                 &groups,
@@ -891,7 +1043,15 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
 }
 
 pub fn build_review_batches(rows: &[SourceRow]) -> Vec<ImportBatch> {
-    source_clusters(rows)
+    batches_with_cache(rows, None)
+}
+
+pub(super) fn batches_with_cache(
+    rows: &[SourceRow],
+    cache: Option<&mut ReviewClusterCache>,
+) -> Vec<ImportBatch> {
+    source_clusters_with_stats(rows, cache)
+        .0
         .into_iter()
         .enumerate()
         .map(|(index, cluster)| ImportBatch {
@@ -1049,6 +1209,42 @@ mod tests {
                 BTreeSet::from(["Artist C"]),
             ]
         );
+    }
+
+    #[test]
+    fn cached_candidates_follow_merges_splits_and_ambiguous_singles() {
+        let mut cache = ReviewClusterCache::default();
+        let mut rows = Vec::new();
+        let check = |rows: &[SourceRow], cache: &mut ReviewClusterCache| {
+            assert_eq!(
+                batches_with_cache(rows, Some(cache)),
+                build_review_batches(rows)
+            );
+        };
+        for (artist, album, track) in [
+            ("Orchestra", "Concert", "Overture"),
+            ("Orchestra", "Concert", "Finale"),
+            ("Orchestras", "", "Overture"),
+            ("Orchestra", "Live", "Overture"),
+            ("Orchestra", "Live", "Finale"),
+            ("Orchestra", "Live", "Encore"),
+            ("Ensemble", "Live", "Overture"),
+            ("Ensemble", "Live", "Finale"),
+            ("Ensemble", "Live", "Encore"),
+            ("Ensemble", "", "Overture"),
+            ("A", "B", "First"),
+        ] {
+            aggregate_scrobbles(&mut rows, &[scrobble(artist, album, track, 1)]);
+            check(&rows, &mut cache);
+        }
+        rows.reverse();
+        check(&rows, &mut cache);
+        rows[2].track = "Other".into();
+        check(&rows, &mut cache);
+        while !rows.is_empty() {
+            rows.pop();
+            check(&rows, &mut cache);
+        }
     }
 
     #[test]
@@ -1243,7 +1439,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let (clusters, comparisons, candidate_bucket_visits) = source_clusters_with_stats(&rows);
+        let (clusters, comparisons, candidate_bucket_visits) =
+            source_clusters_with_stats(&rows, None);
 
         assert_eq!(clusters.len(), GROUPS);
         assert!(comparisons <= GROUPS);

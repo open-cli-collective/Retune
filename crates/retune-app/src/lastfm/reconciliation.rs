@@ -2,7 +2,7 @@
 use super::review::{
     add_variant,
     model::{LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
-    normalize_for_match, source_album_key, source_id,
+    normalize_for_match, source_album_key, source_id, ReviewClusterCache,
 };
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
@@ -228,7 +228,15 @@ impl ReviewBacklog {
     }
 
     pub fn replace(self, session: &mut LastFmImportSessionV2) {
-        replace_rows(session, self.rows, self.keys);
+        replace_rows(session, self.rows, self.keys, None);
+    }
+
+    pub fn replace_cached(
+        self,
+        session: &mut LastFmImportSessionV2,
+        cache: &mut ReviewClusterCache,
+    ) {
+        replace_rows(session, self.rows, self.keys, Some(cache));
     }
 }
 
@@ -406,8 +414,9 @@ fn replace_rows(
     session: &mut LastFmImportSessionV2,
     rows: Vec<SourceRow>,
     keys: BTreeMap<String, String>,
+    cache: Option<&mut ReviewClusterCache>,
 ) {
-    use super::review::{build_review_batches_preserving_names, model::ImportPhase};
+    use super::review::{batches_preserving_names, model::ImportPhase};
     let existing_incremental_keys = std::mem::take(&mut session.incremental_source_keys);
     session
         .rows
@@ -456,7 +465,7 @@ fn replace_rows(
         .map(|batch| batch.page)
         .collect::<BTreeSet<_>>();
     let mut next_page = 1;
-    let mut next_batches = build_review_batches_preserving_names(&regular_rows, &previous_batches);
+    let mut next_batches = batches_preserving_names(&regular_rows, &previous_batches, cache);
     for batch in &mut next_batches {
         while reserved_pages.contains(&next_page) {
             next_page += 1;
@@ -545,18 +554,28 @@ fn audit_cluster_changes() {
         submitted: None,
     };
     let mut backlog = (0..800).map(play).collect::<Vec<_>>();
-    for change in ["replace", "repeat", "new title"] {
+    let mut cache = ReviewClusterCache::default();
+    for change in ["replace", "repeat", "new title", "new album"] {
         match change {
             "repeat" => backlog.push(play(800)),
+            "new album" => backlog.push(ExternalScrobble {
+                album: "Different Album".into(),
+                ..play(803)
+            }),
             "new title" => backlog.push(ExternalScrobble {
                 track: "New title".into(),
                 ..play(801)
             }),
             _ => {}
         }
+        let mut rebuilt = session.clone();
         let start = std::time::Instant::now();
-        rebuild_backlog(&mut session, &backlog);
+        if let Err(p) = ReviewBacklog::aggregate(&backlog).refresh(&mut session) {
+            p.replace_cached(&mut session, &mut cache);
+        }
         let elapsed = start.elapsed();
+        ReviewBacklog::aggregate(&backlog).replace(&mut rebuilt);
+        assert!(rebuilt == session, "{change} differs from full rebuild");
         let mut hash = DefaultHasher::new();
         serde_json::to_vec(&session).unwrap().hash(&mut hash);
         eprintln!(
@@ -591,7 +610,7 @@ fn repeats_match_full_reclustering_when_the_representative_changes() {
     let mut rows = Vec::new();
     let mut keys = BTreeMap::new();
     aggregate_incremental_scrobbles(&mut rows, &mut keys, &events);
-    replace_rows(&mut full, rows.clone(), keys);
+    replace_rows(&mut full, rows.clone(), keys, None);
     assert!(refresh_play_totals(&mut session, &mut rows));
     assert_eq!(session, full);
     assert_eq!(
