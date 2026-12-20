@@ -125,17 +125,7 @@ impl PageSource for History {
 #[tokio::test]
 async fn download_retries_before_aggregating_and_stops_in_review() {
     let dir = tempfile::tempdir().unwrap();
-    let host = History {
-        session: Arc::new(Mutex::new(LastFmImportSessionV2::new(
-            "user".into(),
-            "account".into(),
-            100,
-        ))),
-        calls: Arc::default(),
-        store: ImportSessionStore::new(dir.path()),
-        gate: Arc::default(),
-        clusters: Arc::default(),
-    };
+    let host = history_fixture(&dir);
     drive_history(
         &host,
         &host,
@@ -218,4 +208,76 @@ async fn late_window_cannot_write_to_replacement_with_same_cutoff_and_user() {
         assert_eq!(*host.session.lock().unwrap(), before);
         assert!(host.calls.lock().unwrap().is_empty());
     }
+}
+
+fn history_fixture(dir: &tempfile::TempDir) -> History {
+    History {
+        session: Arc::new(Mutex::new(LastFmImportSessionV2::new(
+            "user".into(),
+            "account".into(),
+            100,
+        ))),
+        calls: Arc::default(),
+        store: ImportSessionStore::new(dir.path()),
+        gate: Arc::default(),
+        clusters: Arc::default(),
+    }
+}
+
+#[tokio::test]
+async fn late_aggregation_error_cannot_mark_a_restarted_download_or_rebound_account() {
+    for rebind in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = history_fixture(&dir);
+        host.session
+            .lock()
+            .unwrap()
+            .record_history_metadata(0, 0)
+            .unwrap();
+        let mut replacement = host.session.lock().unwrap().clone();
+        if rebind {
+            replacement.spotify_account_id = Some("new-account".into());
+        } else {
+            replacement = LastFmImportSessionV2::new("user".into(), "account".into(), 100);
+        }
+        let outcome = drive_history(
+            &host,
+            &host,
+            "user",
+            |_| {
+                *host.session.lock().unwrap() = replacement.clone();
+                std::future::ready(Err("old worker failed".into()))
+            },
+            || std::future::ready(()),
+        )
+        .await;
+        assert_eq!(*host.session.lock().unwrap(), replacement);
+        assert!(outcome.is_err());
+    }
+}
+
+#[tokio::test]
+async fn rebound_spotify_account_cannot_be_aggregated_by_the_original_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = history_fixture(&dir);
+    let mut switched = false;
+    let result = drive_history(
+        &host,
+        &host,
+        "user",
+        |_| async { panic!("stale worker reached aggregation") },
+        || {
+            let mut s = host.session.lock().unwrap();
+            if s.phase == ImportPhase::Aggregating && !switched {
+                s.spotify_account_id = Some("new-account".into());
+                switched = true;
+            }
+            std::future::ready(())
+        },
+    )
+    .await;
+    assert!(switched && result.is_err());
+    let saved = host.session.lock().unwrap();
+    assert_eq!(saved.phase, ImportPhase::Aggregating);
+    assert!(saved.retryable_error.is_none());
 }

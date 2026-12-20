@@ -324,7 +324,8 @@ exact spellings and their date ranges,
 then sorts distinct variants and rows by their first occurrence with deterministic
 ties. Failure on any page discards the provisional counts. Review is entered atomically (or Done when no rows remain)
 and the cache is best-effort deleted. The `retune-app` publisher uses the
-worker's leased snapshot. The connector holds its account lock through the
+worker's leased snapshot. The worker checks the original Spotify binding as
+well as Last.fm identity and cutoff. Errors apply only in the phase that failed. The connector holds its account lock through the
 durable review write. An owner mismatch suspends only that same aggregating
 snapshot. Graph installation and raw cache cleanup share the persistence gate
 and require the committed review to still be active. A saved Downloading or Aggregating session

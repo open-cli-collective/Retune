@@ -60,6 +60,7 @@ pub trait HistoryHost: Sync {
 pub struct HistoryDownload<'a, H> {
     host: &'a H,
     user: Arc<str>,
+    spotify_account_id: Option<String>,
     cache_id: String,
     cutoff: u64,
 }
@@ -68,6 +69,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         Self {
             host,
             user: session.lastfm_username.as_str().into(),
+            spotify_account_id: session.spotify_account_id.clone(),
             cache_id: session.cache_id.clone(),
             cutoff: session.history_to,
         }
@@ -75,6 +77,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
     fn check(&self, s: &LastFmImportSessionV2) -> Result<(), String> {
         if s.cache_id != self.cache_id
             || s.lastfm_username != self.user.as_ref()
+            || s.spotify_account_id != self.spotify_account_id
             || s.history_to != self.cutoff
         {
             return Err("Last.fm history snapshot changed during download.".into());
@@ -83,12 +86,13 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
     }
     async fn edit(
         &self,
+        phase: ImportPhase,
         change: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
     ) -> Result<(), String> {
         self.host
             .update(|s| {
                 self.check(s)?;
-                if !matches!(s.phase, ImportPhase::Downloading | ImportPhase::Aggregating) {
+                if s.phase != phase {
                     return Err("Last.fm history download is no longer active.".into());
                 }
                 change(s)
@@ -112,10 +116,11 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         self.host
             .cache(before, checkpoint.total_pages(), parsed)
             .await?;
-        self.edit(|s| checkpoint.acknowledge(s)).await
+        self.edit(ImportPhase::Downloading, |s| checkpoint.acknowledge(s))
+            .await
     }
     async fn suspend(&self) -> Result<(), String> {
-        self.edit(|s| {
+        self.edit(ImportPhase::Downloading, |s| {
             s.suspend_for_account_change();
             Ok(())
         })
@@ -129,7 +134,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                 Ok(SourceWindowOutcome::Suspended)
             }
             FetchFailure::Retryable(message) => {
-                self.edit(|s| {
+                self.edit(ImportPhase::Downloading, |s| {
                     let attempt = s
                         .retryable_error
                         .as_ref()
@@ -174,8 +179,10 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         if (total > 0 && parsed.page != 1) || (total == 0 && !parsed.tracks.is_empty()) {
             return Err("Last.fm history probe has inconsistent page metadata.".into());
         }
-        self.edit(|s| s.record_history_metadata(total, parsed.total.unwrap_or_default()))
-            .await?;
+        self.edit(ImportPhase::Downloading, |s| {
+            s.record_history_metadata(total, parsed.total.unwrap_or_default())
+        })
+        .await?;
         // Persist metadata first so a crash during the cache write leaves a
         // valid cursor. With one page the probe is already the whole window.
         if total == 1 {
@@ -184,13 +191,14 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         }
         Ok(SourceWindowOutcome::Complete(Vec::new()))
     }
-    async fn run<F: Future<Output = ()>, A: Future<Output = Result<(), String>>>(
+    // Return the exact leased snapshot once. A completed or failed
+    // aggregation must never loop into a replacement download.
+    async fn download<F: Future<Output = ()>>(
         &self,
         first: H::Snapshot,
         source: &impl PageSource,
-        mut aggregate: impl FnMut(H::Snapshot) -> A,
         changed: &mut impl FnMut() -> F,
-    ) -> Result<(), String> {
+    ) -> Result<Option<H::Snapshot>, String> {
         let mut first = Some(first);
         loop {
             let session = match first.take() {
@@ -217,14 +225,12 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                         .await?
                     }
                     SourceRunnerStep::Aggregate => {
-                        aggregate(session).await?;
-                        continue;
+                        return Err(
+                            "Last.fm download has no remaining page but is not aggregating.".into(),
+                        )
                     }
                 },
-                ImportPhase::Aggregating => {
-                    aggregate(session).await?;
-                    continue;
-                }
+                ImportPhase::Aggregating => return Ok(Some(session)),
                 _ => break,
             };
             if outcome == SourceWindowOutcome::Suspended {
@@ -236,7 +242,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                 break;
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -248,7 +254,7 @@ pub async fn drive_history<
     host: &H,
     source: &impl PageSource,
     username: &str,
-    aggregate: impl FnMut(H::Snapshot) -> A,
+    aggregate: impl FnOnce(H::Snapshot) -> A,
     mut changed: impl FnMut() -> F,
 ) -> Result<(), String> {
     let result = async {
@@ -259,8 +265,13 @@ pub async fn drive_history<
         if username != job.user.as_ref() {
             return Err("Last.fm history runner belongs to another account.".into());
         }
-        if let Err(message) = job.run(session, source, aggregate, &mut changed).await {
-            job.edit(|s| {
+        let (phase, result) = match job.download(session, source, &mut changed).await {
+            Ok(Some(ready)) => (ImportPhase::Aggregating, aggregate(ready).await),
+            Ok(None) => return Ok(()),
+            Err(error) => (ImportPhase::Downloading, Err(error)),
+        };
+        if let Err(message) = result {
+            job.edit(phase, |s| {
                 s.retryable_error = Some(RetryableError {
                     message,
                     attempt: 0,
