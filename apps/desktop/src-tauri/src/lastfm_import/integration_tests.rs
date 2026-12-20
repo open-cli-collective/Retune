@@ -14530,3 +14530,86 @@ fn scoped_detail_matches_full_lookup_and_checks_identity() {
         assert!(detail_rows(&session, &batch, "Artist", "Album").is_none());
     }
 }
+
+#[test]
+fn draft_edit_checks_owner_and_batch_before_binding_or_mutation() {
+    let mut session = apply_test_session();
+    session.spotify_account_id = None;
+    let mut session = Arc::new(session);
+    let original = session.clone();
+    let edit = || DraftEdit::Options(PageOptions::default());
+    assert!(edit()
+        .publish(&mut session, "other", "account", 1, "Artist", "Album")
+        .is_err());
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Other", "Album")
+        .is_err());
+    assert!(DraftEdit::Rename(" ")
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .is_err());
+    assert_eq!(session, original);
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .unwrap());
+    assert_eq!(session.spotify_account_id.as_deref(), Some("account"));
+    assert!(!edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .unwrap());
+    let saved = session.clone();
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "other", 1, "Artist", "Album")
+        .is_err());
+    assert_eq!(session, saved);
+}
+
+#[tokio::test]
+async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service.install_session_for_test(apply_test_session()).await;
+    let before = service.snapshot_for_work().await.unwrap().unwrap();
+    let other = service.snapshot_for_work().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&before.session, &other.session));
+    let options = PageOptions {
+        rating: Some(3),
+        ..PageOptions::default()
+    };
+    service
+        .update_options_queued(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "Artist",
+            "Album",
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(before.page_options.is_empty());
+    let after = service.snapshot_for_work().await.unwrap().unwrap();
+    assert_eq!(
+        after.page_options.get(&batch_options_key(1)),
+        Some(&options)
+    );
+    service.wait_for_queued_writes().await;
+    for artist in ["Other", "Artist"] {
+        let result = service
+            .update_options_queued(
+                "lastfm-user",
+                "spotify-user",
+                1,
+                artist,
+                "Album",
+                options.clone(),
+            )
+            .await;
+        assert_eq!(result.is_ok(), artist == "Artist");
+        let current = service.snapshot_for_work().await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&after.session, &current.session));
+    }
+    assert_eq!(
+        service.store.load().unwrap().as_ref(),
+        Some(after.session.as_ref())
+    );
+}

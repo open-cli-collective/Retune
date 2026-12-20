@@ -236,7 +236,7 @@ where
                         let attempt = service
                             .snapshot_for_work()
                             .await?
-                            .and_then(|snapshot| snapshot.session.retryable_error)
+                            .and_then(|snapshot| snapshot.session.retryable_error.clone())
                             .filter(|error| error.retryable)
                             .map(|error| error.attempt.saturating_add(1))
                             .unwrap_or(1);
@@ -490,7 +490,7 @@ async fn fetch_import_page_with_retry(
                 let attempt = service
                     .snapshot_for_work()
                     .await?
-                    .and_then(|snapshot| snapshot.session.retryable_error)
+                    .and_then(|snapshot| snapshot.session.retryable_error.clone())
                     .map(|error| error.attempt.saturating_add(1))
                     .unwrap_or(1);
                 service

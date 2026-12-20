@@ -1,7 +1,7 @@
 #[cfg(test)]
 use retune_app::lastfm::review::{
     apply_review_action, ignore_artist,
-    model::{ReviewAction, RowDecision},
+    model::{PageOptions, ReviewAction, RowDecision},
     queue_item, queue_page_view, source_album_key,
 };
 pub(crate) use retune_app::lastfm::review::{
@@ -23,15 +23,14 @@ use super::model::{
     CollectionAlbumPreviewCoverage, CollectionCoverage, CollectionMatchView,
     CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch, ImportPageView, ImportPhase,
     LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo, MatchResult,
-    PageOptions, PersistedLastFmMappings, RowStatus, SourceRow,
+    PersistedLastFmMappings, RowStatus, SourceRow,
 };
 use super::{
     batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,
-    derived_batch_projection, empty_track_match, exact_album_match_for_rows,
-    is_converted_collection_batch, locked_count_modes, matched_track_uri, normalize_catalog_text,
-    requested_batch, resolved_batch_name, review_batches, review_batches_for_read,
-    select_match_in_session, selected_batch_track_candidates, source_row_map,
-    LASTFM_MAPPINGS_VERSION,
+    derived_batch_projection, empty_track_match, exact_album_match_for_rows, locked_count_modes,
+    matched_track_uri, normalize_catalog_text, requested_batch, resolved_batch_name,
+    review_batches, review_batches_for_read, select_match_in_session,
+    selected_batch_track_candidates, source_row_map, LASTFM_MAPPINGS_VERSION,
 };
 
 pub(super) fn page_view(
@@ -231,78 +230,6 @@ pub(super) fn project_library_matches(
         );
     }
     page.library_matches = matches;
-}
-
-pub(super) fn update_options_in_session(
-    mut session: LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-    album: &str,
-    options: PageOptions,
-) -> Result<LastFmImportSessionV2, String> {
-    options.validate()?;
-    let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
-    };
-    let rows_by_id = source_row_map(&session);
-    let rows = batch_rows(&batch, &rows_by_id);
-    let collection_shaped = batch_is_collection_shaped(&session, &batch, &rows);
-    if is_converted_collection_batch(&session, batch_id, album) && options.whole_album {
-        return Err("Whole-album import is unavailable after switching to album matches.".into());
-    }
-    if collection_shaped
-        && options.whole_album
-        && !exact_album_match_for_rows(&session, batch_id, &rows)
-    {
-        if !session.collection_album_matches.contains_key(&batch_id) {
-            return Err(
-                "Choose one supported Spotify album match before importing a collection as a whole album."
-                    .into(),
-            );
-        }
-        return Err(
-            "Choose one coherent Spotify album before importing a collection as a whole album."
-                .into(),
-        );
-    }
-    session
-        .page_options
-        .insert(batch_options_key(batch_id), options);
-    Ok(session)
-}
-
-pub(super) fn rename_batch_in_session(
-    mut session: LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-    album: &str,
-    name: &str,
-) -> Result<LastFmImportSessionV2, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Batch name cannot be empty.".into());
-    }
-    if name
-        .chars()
-        .any(|character| character == '\n' || character == '\r')
-    {
-        return Err("Batch name cannot contain line breaks.".into());
-    }
-    if name.chars().count() > 120 {
-        return Err("Batch name must be 120 characters or fewer.".into());
-    }
-    let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
-        return Err("Unknown Last.fm import review batch.".into());
-    };
-    let Some(batch) = session
-        .batches
-        .iter_mut()
-        .find(|candidate| candidate.page == batch.page)
-    else {
-        return Err("Unknown Last.fm import review batch.".into());
-    };
-    batch.presentation_name = Some(name.to_owned());
-    Ok(session)
 }
 
 fn share_selected_batch_tracks(session: &mut LastFmImportSessionV2, batch_id: u32) {
@@ -1246,21 +1173,30 @@ mod tests {
             album_labels: Vec::new(),
         }];
 
+        session.phase = ImportPhase::Review;
+        let mut session = std::sync::Arc::new(session);
+        let mut rename = |name: &str| {
+            super::super::DraftEdit::Rename(name).publish(
+                &mut session,
+                "user",
+                "spotify",
+                1,
+                "Artist",
+                "Album",
+            )
+        };
+        assert_eq!(rename("  ").unwrap_err(), "Batch name cannot be empty.");
         assert_eq!(
-            rename_batch_in_session(session.clone(), 1, "Artist", "Album", "  ").unwrap_err(),
-            "Batch name cannot be empty."
-        );
-        assert_eq!(
-            rename_batch_in_session(session.clone(), 1, "Artist", "Album", "A\nB").unwrap_err(),
+            rename("A\nB").unwrap_err(),
             "Batch name cannot contain line breaks."
         );
         assert_eq!(
-            rename_batch_in_session(session.clone(), 1, "Artist", "Album", &"a".repeat(121))
-                .unwrap_err(),
+            rename(&"a".repeat(121)).unwrap_err(),
             "Batch name must be 120 characters or fewer."
         );
-        let renamed =
-            rename_batch_in_session(session, 1, "Artist", "Album", "  Renamed  ").unwrap();
+        assert!(rename("  Renamed  ").unwrap());
+        assert!(!rename("Renamed").unwrap());
+        let renamed = session;
         assert_eq!(
             renamed.batches[0].presentation_name.as_deref(),
             Some("Renamed")
@@ -1662,14 +1598,18 @@ mod tests {
             selected_track_ids: ["one".to_owned()].into_iter().collect(),
             ..PageOptions::default()
         };
-        let session = update_options_in_session(
-            session,
-            item.page,
-            &item.artist,
-            &item.album,
-            options.clone(),
-        )
-        .unwrap();
+        let mut session = std::sync::Arc::new(session);
+        super::super::DraftEdit::Options(options.clone())
+            .publish(
+                &mut session,
+                "user",
+                "spotify",
+                item.page,
+                &item.artist,
+                &item.album,
+            )
+            .unwrap();
+        let session = std::sync::Arc::unwrap_or_clone(session);
         assert_eq!(
             session.page_options.get(&batch_options_key(item.page)),
             Some(&options)

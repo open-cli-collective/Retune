@@ -8,6 +8,10 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Review drafts
 
+The portable draft edit validates the active account, phase and requested batch
+before changing its options or name. It reports whether anything changed,
+including an initial account binding. Rejected edits leave the session intact.
+
 Importer progress is read through the status command. Detail pages carry
 only the requested review and keep the owner ID private to the Rust library
 metadata check. Opening or prefetching a detail never recalculates progress.
