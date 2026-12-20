@@ -528,15 +528,15 @@ The 50,000-track empty window improved in every pair. The mapped result was with
 
 | Incremental runner | Before | After | Less time | Faster pairs |
 | --- | ---: | ---: | ---: | ---: |
-| First activation | 19.88 ms | 9.75 ms | 50.9% | 12/12 |
-| Fresh poll, one explicitly empty page | 68.93 ms | 33.72 ms | 51.1% | 12/12 |
-| Resume one pending page, empty response | 46.38 ms | 47.72 ms | −2.9% | 2/12 |
+| First activation | 18.29 ms | 9.68 ms | 47.1% | 12/12 |
+| Fresh poll, one explicitly empty page | 63.95 ms | 32.69 ms | 48.9% | 12/12 |
+| Resume one pending page, empty response | 45.49 ms | 45.05 ms | 1.0% | 8/12 |
 
 Release `audit_incremental_download` with a fake Last.fm executor, temporary files and real durable writes. Twelve pairs of before/after binaries alternated which ran first. Each figure is the median of the twelve run medians, with one warmup and 11 timed syncs per case. The timer covers the incremental runner through completion, including parsing, cache I/O, reconciliation and checkpoint publication where applicable. Fixture setup and network latency are excluded.
 
 Activation issues no request. Each poll issues one request. The resume fixture already has a persisted page total, so it exercises the ordinary cache path. These background operations overlap the transaction measurements in #151 and stay separate from the interactive totals.
 
-Resumption was 1.34 ms slower in this sample. The cause is unresolved. The raw page, manifest and durable cursor are still written on that path.
+These measurements include the account lock added during review. A previous 12-pair run before that fix measured 46.38 → 47.72 ms on resumption. Given the reversal and wide filesystem variation, there is no clear speedup for that path.
 
 ## Updating this record
 
