@@ -51,13 +51,7 @@ pub(super) struct ApplyFailure {
     pub(super) ambiguous_outcome: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ImportPageItem {
-    pub source: SourceRow,
-    pub decision: RowDecision,
-    pub match_result: Option<MatchResult>,
-}
+pub(crate) use retune_app::lastfm::review::{ImportPageItem, ReviewDraft};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +78,7 @@ pub(crate) struct ImportPageView {
     pub page_number: usize,
     pub page_count: usize,
     pub rows: Vec<ImportPageItem>,
+    pub draft: ReviewDraft,
     pub options: PageOptions,
     pub fuzzy_groups: BTreeMap<String, Vec<String>>,
     pub count_modes: BTreeMap<String, CountMode>,

@@ -7,7 +7,7 @@ import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../s
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
-import { activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
+import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
 import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
@@ -63,9 +63,7 @@ const importRows = (): ImportSourceRow[] => [
   { stableId: 'b', artist: 'Alpha', album: 'Album', track: 'Two', playCount: 2, earliest: 20, latest: 40, variants: [{ artist: 'Alpha', album: 'Album', track: 'Two', playCount: 2, earliest: 20, latest: 40 }] },
 ]
 
-const reviewState = (rows: ImportSourceRow[]): ReviewState => ({
-  rows,
-  decisions: Object.fromEntries(rows.map((row) => [row.stableId, { status: 'pending' as const }])),
+const reviewState = (): ReviewState => ({
   importContent: true,
   includeHistoricalPlayCounts: true,
   wholeAlbum: false,
@@ -420,7 +418,7 @@ test('Last.fm collection dialog preserves results after preview Add and on failu
 })
 
 test('Last.fm content and history intents remain independent and require one choice', () => {
-  const state = reviewState(importRows())
+  const state = reviewState()
   assert.equal(state.importContent, true)
   assert.equal(state.includeHistoricalPlayCounts, true)
   assert.equal(state.wholeAlbum, false)
@@ -1000,26 +998,20 @@ test('artist album pages append without duplicate releases', () => {
   assert.deepEqual(mergeByUri([{ uri: 'a' }], [{ uri: 'a' }, { uri: 'b' }]), [{ uri: 'a' }, { uri: 'b' }])
 })
 
-test('same-batch importer refresh preserves draft options while accepting authoritative rows', () => {
-  const rows = importRows()
-  const current = { ...reviewState(rows), genre: 'Focused edit', rating: 4 }
-  const incoming = { ...reviewState(rows), decisions: { a: { status: 'done' as const }, b: { status: 'pending' as const } } }
+test('review selection drops vanished rows and keeps explicit selection order', () => {
+  assert.deepEqual([...reviewSelection(['a', 'b'], ['b']).accepted], ['b'])
+  assert.deepEqual([...reviewSelection(['a', 'b'], ['b'], new Set(['b', 'gone', 'a'])).accepted], ['b', 'a'])
+  assert.equal(reviewSelection(['a'], ['a'], new Set()).accepted.size, 0)
+})
+
+test('a same-batch refresh keeps only option edits and switching batches resets them', () => {
+  const current = { ...reviewState(), genre: 'Focused edit', rating: 4 }
+  const incoming = reviewState()
   const key = { batchId: 7, artist: 'Artist', album: 'Album' }
   const merged = mergeReviewBatchDraft(current, key, incoming, { ...key })
   assert.equal(merged.genre, 'Focused edit')
   assert.equal(merged.rating, 4)
-  assert.equal(merged.decisions.a.status, 'done')
   assert.equal(mergeReviewBatchDraft(current, key, incoming, { ...key, batchId: 8 }).genre, '')
-})
-
-test('same-batch importer refresh reconciles removed, surviving, and new source rows', () => {
-  const [rowA, rowB] = importRows()
-  const rowC = { ...rowB, stableId: 'c', track: 'Three' }
-  const current = { ...reviewState([rowA, rowB]) }
-  const incoming = reviewState([rowB, rowC])
-  const key = { batchId: 7, artist: 'Artist', album: 'Album' }
-  const merged = mergeReviewBatchDraft(current, key, incoming, key)
-  assert.deepEqual(merged.rows.map((row) => row.stableId), ['b', 'c'])
 })
 
 test('entity pending state is independent and blocks duplicate submission', () => {

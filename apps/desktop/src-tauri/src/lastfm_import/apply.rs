@@ -76,7 +76,7 @@ impl Service {
         &self,
         plan: ApplyPlan,
         bulk_index: Option<usize>,
-    ) -> Result<ImportStateView, String> {
+    ) -> Result<(), String> {
         log::info!(
             target: "lastfm_import",
             "apply enqueue batch={} account={}",
@@ -84,8 +84,7 @@ impl Service {
             plan.spotify_account_id
         );
         self.mutate_sync(|state| state.review_jobs().enqueue(plan, bulk_index))
-            .await?;
-        Ok(self.state().await)
+            .await
     }
 
     pub(super) async fn retry_failed_apply(
@@ -113,10 +112,9 @@ impl Service {
         Ok(self.state().await)
     }
 
-    async fn resume_failed_plan(&self, plan: &ApplyPlan) -> Result<ImportStateView, String> {
+    async fn resume_failed_plan(&self, plan: &ApplyPlan) -> Result<(), String> {
         self.mutate_sync(|state| state.review_jobs().retry(plan))
-            .await?;
-        Ok(self.state().await)
+            .await
     }
 
     // Events address the current view. The persisted ID and frozen plan stay unchanged.
@@ -203,11 +201,11 @@ pub(super) async fn apply_page(
     archive_batch: bool,
     archive_remainder: bool,
     options: PageOptions,
-) -> Result<ImportStateView, String> {
+) -> Result<super::ReviewStep, String> {
     let _transition = service.begin_review_transition().await?;
-    let (plan, _lease) = service
+    let ((plan, step), _lease) = service
         .with_review_jobs(|session, jobs| {
-            prepare_apply(
+            let plan = prepare_apply(
                 session,
                 jobs,
                 batch_id,
@@ -216,10 +214,12 @@ pub(super) async fn apply_page(
                 archive_batch,
                 archive_remainder,
                 options,
-            )
+            )?;
+            let step = plan.next_step(session);
+            Ok((plan, step))
         })
         .await?;
-    let view = match plan {
+    match plan {
         super::PreparedApply::Enqueue(plan) => service.enqueue_apply_plan(plan, None).await?,
         super::PreparedApply::Retry(plan) => service.resume_failed_plan(&plan).await?,
     };
@@ -227,7 +227,7 @@ pub(super) async fn apply_page(
         target: "lastfm_import",
         "apply enqueued batch={}",batch_id
     );
-    Ok(view)
+    Ok(step)
 }
 
 pub(super) fn retire_displaced_decisions(

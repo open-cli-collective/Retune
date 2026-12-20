@@ -686,7 +686,7 @@ pub(crate) async fn lastfm_import_apply(
     archive_batch: bool,
     archive_remainder: bool,
     options: PageOptions,
-) -> Result<ImportStateView, String> {
+) -> Result<super::ReviewStep, String> {
     let state = app.state::<crate::AppState>();
     let worker_app = app.clone();
     let changed_app = app.clone();

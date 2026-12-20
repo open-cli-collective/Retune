@@ -7,10 +7,10 @@ import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './s
 import { ErrorNotice, ModalDialog } from './viewShared.tsx'
 import type { Appearance, LastFmImportDefaults, LastFmImportState } from './types.ts'
 import { libraryGateway } from './libraryGateway.ts'
-import { lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImportPageOptions, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction } from './lastfmGateway.ts'
+import { lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImportPageOptions, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewStep } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
+import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { archiveNeighbor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
@@ -56,18 +56,13 @@ function SpotifyLimitNotice({ code, retryAt }: { code: ImportApplyErrorCode; ret
 
 
 function reviewForPage(page: PageView): ReviewState {
-  const rows = page.rows.map((item) => item.source)
-  const decisions = Object.fromEntries(page.rows.map((item) => [item.source.stableId, item.decision]))
-  const review = {
-    rows,
-    decisions,
+  return {
     importContent: page.options.importContent,
     includeHistoricalPlayCounts: page.options.includeHistoricalPlayCounts,
     wholeAlbum: page.options.wholeAlbum && Boolean(selectedAlbumRow(page)),
     genre: page.options.genre ?? page.suggestedGenre ?? '',
     rating: page.options.rating,
   }
-  return review
 }
 
 const reviewBatchKey = (page: PageView): ReviewBatchKey => ({ batchId: page.batchId, artist: page.artist, album: page.album })
@@ -83,12 +78,8 @@ function pageOptions(review: ReviewState, page: PageView, selectedIds?: Readonly
     wholeAlbum: review.wholeAlbum,
     genre: review.genre || null,
     rating: review.rating,
-    selectedTrackIds: page.rows.filter((item) => {
-      const decision = review.decisions[item.source.stableId] ?? item.decision
-      return (decision.status === 'done'
-        ? page.options.selectedTrackIds.includes(item.source.stableId)
-        : ['pending', 'skipped'].includes(decision.status) && Boolean(matchedTrack(item)) && (!selectedIds || selectedIds.has(item.source.stableId)))
-    }).map((item) => item.source.stableId),
+    selectedTrackIds: [...page.draft.retained, ...page.draft.mapped.filter(i => !selectedIds || selectedIds.has(page.rows[i].source.stableId))]
+      .sort((a, b) => a - b).map(i => page.rows[i].source.stableId),
   }
 }
 
@@ -207,7 +198,7 @@ function importerTargetElement(kind: Exclude<ImportNavigationTarget, 'queue'>, r
   return document.querySelector<HTMLElement>(`[data-import-nav="${kind}"][data-import-row="${row}"]`)
 }
 
-const selectedAlbumRow = (page: PageView) => page.rows.find((item) => item.matchResult?.selectedUri?.startsWith('spotify:album:'))
+const selectedAlbumRow = (page: PageView) => page.draft.albumRow === null ? undefined : page.rows[page.draft.albumRow]
 
 function selectedAlbumAdvisory(page: PageView) {
   const selectedItem = selectedAlbumRow(page)
@@ -489,7 +480,7 @@ function BatchNameEditor({ value, target, surface, editing, error, disabled, onB
   return <span className="import-batch-name-display"><span>{value}</span><button type="button" className="import-batch-name-pencil" aria-label={`Rename ${value}`} title="Rename batch" disabled={disabled} onClick={(event) => { event.stopPropagation(); onBegin() }}>✎</button></span>
 }
 
-function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, onNext, onApplied, onPrevious, onArchiveBatch, onIgnoreBatch, onError, onCollectionPage, onTabToQueue, onShortcuts, onStatus, onMutation, batchNameEdit, batchNameError, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { playback: ImporterPlayback | null; page: PageView; onApply: (page: PageView, ids: string[], options: ImportPageOptions, archiveRemainder: boolean) => Promise<void>; failed: boolean; showQueries: boolean; onRefresh: (strict?: boolean) => Promise<ImportQueueItem[]>; onNext: (queue?: ImportQueueItem[], focusQueue?: boolean) => void; onApplied: (archiveRemainder: boolean, keepCurrentBatch: boolean) => Promise<void>; onPrevious: () => void; onArchiveBatch: () => void; onIgnoreBatch: () => void; onError: (error: unknown) => void; onCollectionPage: (page: PageView) => void; onTabToQueue: () => boolean; onShortcuts: () => void; onStatus: ShortcutStatus; onMutation: (running: boolean) => void; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
+function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, onNext, onApplied, onPrevious, onArchiveBatch, onIgnoreBatch, onError, onCollectionPage, onTabToQueue, onShortcuts, onStatus, onMutation, batchNameEdit, batchNameError, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { playback: ImporterPlayback | null; page: PageView; onApply: (page: PageView, ids: string[], options: ImportPageOptions, archiveRemainder: boolean) => Promise<ReviewStep>; failed: boolean; showQueries: boolean; onRefresh: (strict?: boolean) => Promise<ImportQueueItem[]>; onNext: (queue?: ImportQueueItem[], focusQueue?: boolean) => void; onApplied: (step: ReviewStep) => Promise<void>; onPrevious: () => void; onArchiveBatch: () => void; onIgnoreBatch: () => void; onError: (error: unknown) => void; onCollectionPage: (page: PageView) => void; onTabToQueue: () => boolean; onShortcuts: () => void; onStatus: ShortcutStatus; onMutation: (running: boolean) => void; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
   const selectedAlbumItem = selectedAlbumRow(page)
   const selectedAlbumUri = selectedAlbumItem?.matchResult?.selectedUri
   const [reviewDraft, setReview] = useState<ReviewState>(() => reviewForPage(page))
@@ -590,12 +581,10 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       return next
     } catch (error) { onError(error); return null } finally { onMutation(false); setBusy(false) }
   }
-  const projectedRows = page.rows.map((item) => ({ ...item, decision: review.decisions[item.source.stableId] ?? item.decision }))
-  const projectedPage = { ...page, rows: projectedRows }
-  const reviewableAlbumRows = page.archived ? [] : projectedRows.filter((item) => item.decision.status === 'pending' || item.decision.status === 'skipped')
-  const canResumeAlbum = reviewableAlbumRows.length > 0 && reviewableAlbumRows.every((item) => item.decision.status === 'skipped')
+  const canResumeAlbum = page.draft.toggle === 'restore'
   const toggleAlbumSkip = async () => {
-    const action = canResumeAlbum ? 'restore' : 'skip-album'
+    const action = page.draft.toggle
+    if (!action) return
     await run(() => lastfmGateway.review({ batchId: page.batchId, action, artist: page.artist, album: page.album }), (nextQueue) => {
       onStatus(action === 'restore' ? `${page.customBatch ? 'Batch' : 'Album'} resumed.` : `${page.customBatch ? 'Batch' : 'Album'} skipped. Press S again to resume it.`)
       if (importAlbumActionAdvances(action)) onNext(nextQueue)
@@ -619,7 +608,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     }
     setBusy(true)
     onMutation(true)
-    let accepted = false
+    let step: ReviewStep | undefined
     try {
       const currentReview = withGenreDraft(review)
       setArchiveRemainder(shouldArchiveRemainder)
@@ -630,14 +619,10 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       // Apply carries the complete latest options; only an already-started save must finish.
       optionWrites.current.pending.delete(page.batchId)
       await optionSaves.current.catch(() => {})
-      await onApply(page, selectedMappedIds, pageOptions(currentReview, page, new Set(selectedMappedIds)), shouldArchiveRemainder)
-      accepted = true
+      step = await onApply(page, selectedMappedIds, pageOptions(currentReview, page, new Set(selectedMappedIds)), shouldArchiveRemainder)
       setApplyState('loading')
     } catch (error) { setApplyState('error'); setPageError('Couldn’t apply this batch. Your library is unchanged. Try again.'); onError(error) } finally { optionWrites.current.accepting = false; onMutation(false); setBusy(false) }
-    if (accepted) {
-      const hasRemainder = selectedMappedIds.length < reviewableAlbumRows.length
-      await onApplied(shouldArchiveRemainder && hasRemainder, !shouldArchiveRemainder && hasRemainder)
-    }
+    if (step) await onApplied(step)
   }
   const retry = async () => {
     setBusy(true)
@@ -780,18 +765,18 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       return
     }
     if (event.key.toLowerCase() === 's') {
-      if (!reviewableAlbumRows.length) onStatus('This album is done or ignored; nothing changed.')
+      if (!page.draft.toggle) onStatus('This album is done or ignored; nothing changed.')
       else void toggleAlbumSkip()
       return
     }
     if (event.key.toLowerCase() === 'a') void apply()
   }
   const selectedAlbumCandidate = selectedAlbumItem?.matchResult?.candidates.find((candidate) => candidate.uri === selectedAlbumUri)
-  const albumAdvisory = selectedAlbumAdvisory(projectedPage)
+  const albumAdvisory = selectedAlbumAdvisory(page)
   const selectedAlbumName = selectedAlbumCandidate?.name ?? 'Choose a release'
-  const mappedIds = reviewableAlbumRows.filter((item) => matchedTrack(item)).map((item) => item.source.stableId)
+  const mappedIds = useMemo(() => page.draft.mapped.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const selectedMappedIds = selectionTouched ? mappedIds.filter((id) => rowSelection.ids.has(id)) : mappedIds
-  const requiredMatchIds = reviewableAlbumRows.filter((item) => !matchedTrack(item)).map((item) => item.source.stableId)
+  const requiredMatchIds = useMemo(() => page.draft.missing.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const requiredMatches = new Set(requiredMatchIds)
   const collection = page.collection !== null
   const collectionMatches = page.collection
@@ -807,7 +792,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const uri = chosen?.startsWith('spotify:track:') ? chosen : chosen ? item.matchResult?.trackMatches[item.source.stableId] : null
     if (uri) selectedCollectionTrackUris.add(uri)
   }
-  const orderedRows = sortImportRows(projectedRows, requiredMatchIds, rowSort)
+  const orderedRows = sortImportRows(page.rows, requiredMatchIds, rowSort)
   const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
   const mergeGroups = new Map<string, PageItem[]>()
   for (const item of orderedRows) {
@@ -827,12 +812,12 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const mergedIds = (id: string) => mergedRows.get(id)?.map((item) => item.source.stableId) ?? [id]
   const visibleRows = orderedRows.filter((item) => !mergedRows.has(item.source.stableId) || mergedRows.get(item.source.stableId)![0] === item)
   const selectableIds = orderedRows.filter((item) => ['pending', 'skipped'].includes(item.decision.status)).map((item) => item.source.stableId)
-  const acceptedRowIds = (selectionTouched ? [...rowSelection.ids] : mappedIds).filter((id) => selectableIds.includes(id))
-  const selectedRowIds = selectionTouched ? acceptedRowIds : []
-  const allRowsSelected = selectableIds.length > 0 && acceptedRowIds.length === selectableIds.length
+  const { selectable, accepted } = reviewSelection(selectableIds, mappedIds, selectionTouched ? rowSelection.ids : undefined)
+  const selectedRowIds = selectionTouched ? [...accepted] : []
+  const allRowsSelected = selectableIds.length > 0 && accepted.size === selectableIds.length
   const selectRow = (id: string, event: ReactMouseEvent<HTMLDivElement>) => {
     if (busy || failed) return
-    const visibleIds = visibleRows.filter((item) => selectableIds.includes(item.source.stableId)).map((item) => item.source.stableId)
+    const visibleIds = visibleRows.filter((item) => selectable.has(item.source.stableId)).map((item) => item.source.stableId)
     const selected = new Set(visibleIds.filter((sourceId) => mergedIds(sourceId).some((member) => rowSelection.ids.has(member))))
     const next = selectImportRows(visibleIds, selected, rowSelection.anchor, id, event)
     setSelectionTouched(true)
@@ -858,7 +843,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const item = page.rows.find((entry) => entry.source.stableId === sourceId)
     if (sourceId && item) setPicker({ kind: 'track', sourceId, sourceIds: selectedRowIds, query: trackPickerQuery(item.source) })
   }
-  const summary = collection ? collectionSummary(projectedPage, selectedCollectionTrackUris) : null
+  const summary = collection ? collectionSummary(page, selectedCollectionTrackUris) : null
   const suggestedMatches = collection ? orderedRows.flatMap((item) => {
     if (!['pending', 'skipped'].includes(item.decision.status)) return []
     const suggestion = collectionSuggestion(item.source, item.matchResult, selectedCollectionTrackUris)
@@ -884,7 +869,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       const target = matchedTrack(item)?.uri
       const source = group ? { ...item.source, playCount: group.reduce((total, entry) => total + entry.source.playCount, 0), latest: group.reduce((latest, entry) => Math.max(latest, entry.source.latest), 0) } : item.source
       const ambiguousChoices = collectionMatches ? collectionAmbiguousChoices(item.source.stableId, item.matchResult, collectionMatches.cachedAlbums, selectedCollectionUris, collectionMatches.coverage.selectedAlbums) : []
-      const rowSelected = mergedIds(item.source.stableId).some((id) => acceptedRowIds.includes(id))
+      const rowSelected = mergedIds(item.source.stableId).some((id) => accepted.has(id))
       const row = <ImporterRow playback={playback} key={item.source.stableId} item={{ ...item, source }} rowNumber={index + 1} selected={rowSelected} highlighted={selectionTouched && rowSelected} needsMatch={requiredMatches.has(item.source.stableId)} collection={collection} selectedTrackUris={selectedCollectionTrackUris} ambiguousChoices={ambiguousChoices} libraryMatches={page.libraryMatches} onError={onError} showQuery={showQueries} onSelect={(event) => selectRow(item.source.stableId, event)} onToggle={() => toggleRow(item.source.stableId)} onChangeTrack={() => openTrackPicker(item.source.stableId)} onUseTrack={(uri) => void runPageMutation(() => lastfmGateway.selectMatch(page.batchId, item.source.stableId, uri)).then((next) => { if (next && selectionTouched) setRowSelection((current) => ({ ids: new Set([...current.ids, ...mergedIds(item.source.stableId)]), anchor: current.anchor })) })} locked={failed || busy} />
       return group && target ? <FuzzyPanel key={item.source.stableId} rows={group.map((entry) => entry.source)} targetUri={target} resultCount={page.resolvedCounts[target]} mode={page.countModes[target] ?? 'sum'} locked={failed || busy || page.lockedCountModes.includes(target)} expanded={!collapsedFuzzy.has(target)} onMode={(mode) => void run(() => lastfmGateway.countMode(target, mode))} onToggle={() => setCollapsedFuzzy((current) => { const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next })} onSeparate={separateRows}>{row}</FuzzyPanel> : row
     })}</div>
@@ -1306,7 +1291,7 @@ export default function LastFmImporter() {
     return () => { filterGeneration.current += 1 }
   }, [applyFilter])
   const submitApply = async (target: PageView, ids: string[], options: ImportPageOptions, archiveRemainder: boolean) => {
-    await lastfmGateway.apply(target, ids, true, archiveRemainder, options)
+    return lastfmGateway.apply(target, ids, true, archiveRemainder, options)
   }
   const beginBatchRename = useCallback((target: BatchNameTarget, surface: BatchNameSurface) => {
     const current = queue.find((item) => item.page === target.batchId)
@@ -1583,12 +1568,12 @@ export default function LastFmImporter() {
     }
     else { setSelected(null); setPage(null); void refresh() }
   }
-  const appliedAndAdvance = async (archiveRemainder = false, keepCurrentBatch = false) => {
+  const appliedAndAdvance = async (step: ReviewStep) => {
     const appliedPage = selected?.page
-    if (appliedPage === undefined || keepCurrentBatch) return
+    if (appliedPage === undefined || step === 'stay') return
     focusQueueAfterOpen.current = true
     advancingApply.current = true
-    const projection = projectAcknowledgedImportApply(queue, appliedPage, sort, archiveRemainder)
+    const projection = projectAcknowledgedImportApply(queue, appliedPage, sort, step === 'archive-remainder')
     const navigableProjection = filterImportQueue(activeImportQueue(sortImportQueue(projection.queue, sort), pendingIgnores.current), queueFilter)
     const next = nextRemainingImportQueue(navigableProjection, selected, sort)
     setQueue(projection.queue)

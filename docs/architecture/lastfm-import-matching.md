@@ -6,6 +6,25 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Review drafts
+
+The portable review draft classifies original page rows once. Mapped and
+unmapped work, retained history, the selected album and skip or restore intent
+travel as page-relative indices and an action. A host resolves indices before
+sorting. Row decisions always come from the latest page. Local controls keep
+uncommitted option edits without copying the page into a second decision map.
+
+After validating an apply, retune-app derives the next step from actionable
+membership in the frozen plan. Partial acceptance stays on the batch unless
+the user archives the remainder. Full acceptance advances. The desktop
+returns that step only after durable enqueue or retry. Completion and
+failure continue to arrive independently through importer events.
+
+History aggregation limits batch lookups to current rows and saved history
+selections that could match a requested track. It still checks the owning
+batch's options, completed status and legacy album fallback. An explicit
+collection conversion suppresses implicit release matches.
+
 ## Local review search
 
 The portable `ReviewSession` owns the selected batch and its neighbors for

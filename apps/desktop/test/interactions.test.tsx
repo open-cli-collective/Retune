@@ -8,10 +8,32 @@ import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
 const invokeMock = vi.hoisted(() => vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => null))
+// Existing fixtures describe rows. Supply the corresponding page projection
+// at the mocked transport boundary, including when a test edits its rows.
+function withFixtureDraft(value: unknown) {
+  if (!value || typeof value !== 'object' || !('rows' in value) || !('options' in value) || 'draft' in value) return value
+  const page = value as Omit<import('../src/lastfmGateway.ts').PageView, 'draft'>
+  const draft: import('../src/lastfmGateway.ts').ReviewDraft = { mapped: [], missing: [], retained: [], albumRow: null, toggle: null }
+  page.rows.forEach(({ source, matchResult: match, decision }, index) => {
+    if (match?.selectedUri?.startsWith('spotify:album:')) draft.albumRow ??= index
+    if (decision.status === 'done' && page.options.selectedTrackIds.includes(source.stableId)) draft.retained.push(index)
+    if (page.archived || !['pending', 'skipped'].includes(decision.status)) return
+    draft.toggle = decision.status === 'pending' ? 'skip-album' : draft.toggle ?? 'restore'
+    const uri = match?.trackMatches[source.stableId] ?? match?.selectedUri
+    if (uri && match?.candidates.some(candidate => candidate.trackUris.includes(uri))) draft.mapped.push(index)
+    else draft.missing.push(index)
+  })
+  return { ...page, draft }
+}
+
 const closeWindowMock = vi.hoisted(() => vi.fn(async () => {}))
 const nativeEventHandlers = vi.hoisted(() => new Map<string, Set<(payload: unknown) => void>>())
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: invokeMock,
+  invoke: (command: string, args?: Record<string, unknown>) => {
+    const response = invokeMock(command, args)
+    if (command === 'lastfm_import_apply') return response.then(value => typeof value === 'string' ? value : 'advance')
+    return command.startsWith('lastfm_import_') ? response.then(withFixtureDraft) : response
+  },
   Channel: class { onmessage: (event: unknown) => void; constructor(onmessage: (event: unknown) => void) { this.onmessage = onmessage } },
 }))
 vi.mock('@tauri-apps/api/event', () => ({
@@ -1170,7 +1192,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: accepted ? [fixtures.queue[1], { ...fixtures.queue[0], importedPlayCount: 902, remainingPlayCount: 1 }] : fixtures.queue, total: 2, nextCursor: null }
       if (command === 'lastfm_import_page') return args?.batchId === 1 ? page : fixtures.pages.get(2)
-      if (command === 'lastfm_import_apply') accepted = true
+      if (command === 'lastfm_import_apply') { accepted = true; return 'stay' }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
       return null
@@ -1233,7 +1255,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue.map((item) => item.page === 1 ? { ...item, archived, remaining: !archived } : item), total: 2, nextCursor: null }
       if (command === 'lastfm_import_page') return args?.batchId === 1 ? page : fixtures.pages.get(2)
-      if (command === 'lastfm_import_apply') { await acknowledgement.promise; archived = true }
+      if (command === 'lastfm_import_apply') { await acknowledgement.promise; archived = true; return 'archive-remainder' }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
       return null

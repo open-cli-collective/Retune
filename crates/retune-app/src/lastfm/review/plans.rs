@@ -390,21 +390,52 @@ pub fn historical_counts_for_targets(
         .flat_map(|rows| rows.iter().map(|row| row.stable_id.as_str()))
         .collect::<BTreeSet<_>>();
     let batches = review_batches_for_read(session);
+    // Only current rows and previously selected history can contribute.
+    // This is a candidate filter. Check the owning batch's actual options
+    // below, including precedence over legacy artist/album settings.
+    let mut candidates = current_ids.iter().copied().collect::<HashSet<_>>();
+    for options in session
+        .page_options
+        .values()
+        .filter(|o| o.include_historical_play_counts)
+    {
+        for id in &options.selected_track_ids {
+            let Some(result) = session.matches.get(id) else {
+                continue;
+            };
+            // Keep unresolved album matches for shape-dependent title fallback.
+            if matched_track_uri(result, id).is_none_or(|uri| current_by_target.contains_key(&uri))
+            {
+                candidates.insert(id.as_str());
+            }
+        }
+    }
     // Modern batches carry shape. Only legacy batches require rebuilding row membership.
     let mut legacy_rows = None;
-    let mut source_batches = HashMap::with_capacity(session.rows.len());
+    let mut source_batches = HashMap::with_capacity(candidates.len());
     for batch in batches.iter() {
+        let mut wanted = batch
+            .source_ids
+            .iter()
+            .filter(|id| candidates.contains(id.as_str()))
+            .peekable();
+        if wanted.peek().is_none() {
+            continue;
+        }
         let collection = session.collection_album_matches.contains_key(&batch.page)
             || batch.collection_shaped.unwrap_or_else(|| {
                 let rows = legacy_rows.get_or_insert_with(|| source_row_map(session));
                 derived_batch_projection(&batch_rows(batch, rows)).collection_shaped
             });
-        for id in &batch.source_ids {
+        for id in wanted {
             source_batches.insert(id.as_str(), (batch.page, collection));
         }
     }
     let mut relevant = BTreeMap::<String, Vec<&SourceRow>>::new();
     for row in &session.rows {
+        if !candidates.contains(row.stable_id.as_str()) {
+            continue;
+        }
         let decision = default_decision(session, &row.stable_id);
         let included = current_ids.contains(row.stable_id.as_str())
             || (decision.status == RowStatus::Done

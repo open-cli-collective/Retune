@@ -571,7 +571,7 @@ where
         options: PageOptions,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<ImportStateView, String>
+    ) -> Result<super::ReviewStep, String>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -589,7 +589,7 @@ where
         )
         .await?;
         drop(membership);
-        let view = apply_page(
+        let step = apply_page(
             self.service,
             key.batch_id,
             (&key.artist, &key.album),
@@ -601,7 +601,7 @@ where
         .await?;
         start_worker();
         changed();
-        Ok(view)
+        Ok(step)
     }
 
     pub(super) async fn retry_apply<StartWorker, Changed>(

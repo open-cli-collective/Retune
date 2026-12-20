@@ -8394,6 +8394,23 @@ fn historical_target_counts_preserve_release_fallback_and_collection_boundaries(
         ("spotify:track:two".to_owned(), 1),
     ]);
     assert_eq!(historical_counts_for_targets(&session, &targets), expected);
+    // A stale legacy selection cannot override the owning batch's opt-out.
+    let legacy = format!("{}\u{1f}{}", rows[1].artist, rows[1].album);
+    let saved = session.page_options[&batch_options_key(1)].clone();
+    session.page_options.insert(legacy.clone(), saved.clone());
+    session
+        .page_options
+        .get_mut(&batch_options_key(1))
+        .unwrap()
+        .include_historical_play_counts = false;
+    assert_eq!(
+        historical_counts_for_targets(&session, &targets)["spotify:track:two"],
+        0
+    );
+    session.page_options.remove(&batch_options_key(1));
+    assert_eq!(historical_counts_for_targets(&session, &targets), expected);
+    session.page_options.remove(&legacy);
+    session.page_options.insert(batch_options_key(1), saved);
     // Legacy batches derive their shape from source rows.
     session.batches[0].collection_shaped = None;
     assert_eq!(historical_counts_for_targets(&session, &targets), expected);
@@ -14414,4 +14431,79 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
         }
     );
     assert!(view.read(&session, focus(opened.revision, 2, "")).is_err());
+}
+
+#[test]
+fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
+    let source = collection_row("Artist", "Song");
+    let uri = "spotify:track:one";
+    let mut result = collection_result(
+        &source,
+        vec![collection_candidate(uri, "Song", "Artist", false)],
+    );
+    result.selected_uri = Some("spotify:album:release".into());
+    result
+        .track_matches
+        .insert(source.stable_id.clone(), uri.into());
+    let mapped = ImportPageItem {
+        source,
+        decision: RowDecision::default(),
+        match_result: Some(result),
+    };
+    let mut missing = mapped.clone();
+    missing.source.stable_id = "missing".into();
+    missing.decision.status = RowStatus::Skipped;
+    let mut done = missing.clone();
+    done.source.stable_id = "done".into();
+    done.decision.status = RowStatus::Done;
+    let mut options = PageOptions::default();
+    options.selected_track_ids.insert("done".into());
+    let mut rows = [missing, mapped, done];
+    let draft = ReviewDraft::project(&rows, &options, false);
+    assert_eq!(draft.mapped, [1]);
+    assert_eq!(draft.missing, [0]);
+    assert_eq!(draft.retained, [2]);
+    assert_eq!(draft.album_row, Some(0));
+    assert_eq!(draft.toggle, Some(ReviewAction::SkipAlbum));
+    rows[1].decision.status = RowStatus::Skipped;
+    assert_eq!(
+        ReviewDraft::project(&rows, &options, false).toggle,
+        Some(ReviewAction::Restore)
+    );
+    let archived = ReviewDraft::project(&rows, &options, true);
+    assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
+    assert_eq!(archived.retained, [2]);
+}
+
+#[test]
+fn review_step_follows_frozen_work_and_excludes_completed_history() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    session.batches.truncate(1);
+    session.batches[0].source_ids.push("source-two".into());
+    assert_eq!(
+        PreparedApply::Retry(plan.clone()).next_step(&session),
+        ReviewStep::Stay
+    );
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
+    plan.archive_batch = true;
+    assert_eq!(
+        PreparedApply::Enqueue(plan.clone()).next_step(&session),
+        ReviewStep::Stay
+    );
+    plan.archive_remainder = true;
+    assert_eq!(
+        PreparedApply::Retry(plan.clone()).next_step(&session),
+        ReviewStep::ArchiveRemainder
+    );
+    session.decisions.insert(
+        "source-two".into(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    assert_eq!(
+        PreparedApply::Enqueue(plan).next_step(&session),
+        ReviewStep::Advance
+    );
 }
