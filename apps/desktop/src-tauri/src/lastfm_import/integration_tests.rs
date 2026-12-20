@@ -17430,6 +17430,11 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
 
 #[tokio::test]
 async fn review_receipt_only_attaches_ready_visible_neighbors() {
+    check_review_receipt(false).await;
+    check_review_receipt(true).await;
+}
+
+async fn check_review_receipt(contended: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (_, service, state) = test_app_state(dir.path(), Library::new(), &[]);
     let mut session = apply_test_session_with_two_batches();
@@ -17473,7 +17478,8 @@ async fn review_receipt_only_attaches_ready_visible_neighbors() {
             Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
         },
         || Ok(true),
-    );
+    )
+    .with_receipt_budget(Duration::from_secs(10));
 
     let key = |batch_id| {
         Some(ReviewBatchKey {
@@ -17483,8 +17489,6 @@ async fn review_receipt_only_attaches_ready_visible_neighbors() {
         })
     };
     let catalog = || review::collection_membership_from(&state.library, &state.spotify_membership);
-    let ready = service.ready_neighbor(key(2).unwrap(), "user", catalog());
-    assert_eq!(ready.unwrap().batch_id, 2);
     assert!(service
         .ready_neighbor(key(2).unwrap(), "other", catalog())
         .is_none());
@@ -17507,15 +17511,25 @@ async fn review_receipt_only_attaches_ready_visible_neighbors() {
             controls,
             key(2),
             || {
-                held = Some(service.sync_state.clone().try_lock_owned().unwrap());
+                if contended {
+                    held = Some(service.sync_state.clone().try_lock_owned().unwrap());
+                }
             },
             || {},
         )
         .await
         .unwrap();
     assert_eq!(receipt.step, ReviewStep::Advance);
-    assert!(receipt.prepared.is_none());
-    assert_eq!(held.unwrap().apply_queue.len(), 1);
+    if contended {
+        assert!(receipt.prepared.is_none());
+    } else {
+        assert_eq!(receipt.prepared.unwrap().batch_id, 2);
+    }
+    drop(held);
+    assert_eq!(
+        service.incremental_store.load().unwrap().apply_queue.len(),
+        1
+    );
     assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 

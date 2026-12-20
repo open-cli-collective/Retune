@@ -22,6 +22,7 @@ pub(super) struct UseCases<'a, Provider, Connected> {
     cooldown_store: &'a crate::store::FsCooldownStore,
     provider: Provider,
     connected: Connected,
+    receipt_budget: std::time::Duration,
 }
 
 pub(super) struct Owners<'a> {
@@ -126,7 +127,14 @@ where
             cooldown_store: owners.cooldown_store,
             provider,
             connected,
+            receipt_budget: std::time::Duration::from_millis(5),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_receipt_budget(mut self, budget: std::time::Duration) -> Self {
+        self.receipt_budget = budget;
+        self
     }
 
     async fn readable(&self) -> Result<bool, String> {
@@ -632,7 +640,7 @@ where
             return Ok(receipt);
         };
         // Never report a failed enqueue because the optional read missed its budget.
-        receipt.prepared = tokio::time::timeout(std::time::Duration::from_millis(5), async {
+        receipt.prepared = tokio::time::timeout(self.receipt_budget, async {
             let user = lastfm_username(self.lastfm).await.ok()?;
             // Acquiring the catalog and projecting a large batch can both
             // block. Keep them off the accepting task, even on a cache hit.
