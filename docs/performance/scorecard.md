@@ -1,0 +1,123 @@
+# Retune performance scorecard
+
+Through [#114](https://github.com/open-cli-collective/Retune/pull/114) · 25 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds.
+
+## Cumulative results
+
+| Workload | Actions | Before (ms) | After (ms) | Saved (ms) | Less time | Before / after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Music player | 11 | 3,577.94 | 815.62 | **2,762.32** | **77.2%** | 4.39× |
+| Last.fm importer | 9 | 21,896.82 | 282.09 | **21,614.73** | **98.7%** | 77.62× |
+
+Each total counts **one of each action** in its section's first table. These are illustrative sums of published timings across different revisions and harnesses. Actual savings depend on what you do and how often. For example, the importer total includes three separate sync scenarios that each used to rebuild the queue. A normal poll takes only one path.
+
+Use the linked PRs for sample counts, methodology and original measurements. Each row starts with its earliest comparable baseline. Later measurements replace earlier endpoints only for the same operation. The totals exclude component costs, alternate configurations and repeated measurements below the action tables. Percent saved is `100 × (before − after) / before`.
+
+## Music player
+
+| Action | Before (ms) | After (ms) | Time saved (ms) | Reduction | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Start to visible rows, Spotify configured and signed out | 635.5 | 435 | 200.5 | 31.5% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Sort by song title in WebKit | 1,620.5 | 125 | 1,495.5 | 92.3% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Return to library | 459 | 50 | 409 | 89.1% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Type first letter, 10,000 matches, to presentation | 114 | 33 | 81 | 71.1% | [#88](https://github.com/open-cli-collective/Retune/pull/88) |
+| Clear search to presentation | 50 | 29 | 21 | 42.0% | [#88](https://github.com/open-cli-collective/Retune/pull/88) |
+| Select artist, 100 tracks, to DOM | 16 | 2 | 14 | 87.5% | [#89](https://github.com/open-cli-collective/Retune/pull/89) |
+| Rate in title order to DOM | 94.5 | 1 | 93.5 | 98.9% | [#87](https://github.com/open-cli-collective/Retune/pull/87) |
+| Toggle enabled in title order to DOM | 92.5 | 1 | 91.5 | 98.9% | [#87](https://github.com/open-cli-collective/Retune/pull/87) |
+| Open 10,000-track playlist on row cache miss to first matching frame callback | 37 | 8.5 | 28.5 | 77.0% | [#93](https://github.com/open-cli-collective/Retune/pull/93) |
+| Start local playback from 50,000 tracks to first sample | 45.32 | 9.34 | 35.98 | 79.4% | [#90](https://github.com/open-cli-collective/Retune/pull/90) |
+| Switch cached Spotify tracks manually to first sample | 413.62 | 121.78 | 291.84 | 70.6% | [#90](https://github.com/open-cli-collective/Retune/pull/90) |
+
+Most library tests used 50,000 synthetic tracks on macOS. The original WebKit test used a synthetic adapter. Later native runs used release builds. DOM timing ends when the expected rows appear in the document. Presentation uses the second animation callback after the matching DOM update. A frame callback estimates a display opportunity. First sample ends at the audio engine, before speaker output.
+
+### Where the time went
+
+| Measurement | Before | After | Change | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| Native search, 10,000 matches | 4.388 ms | 0.513 ms | 88.3% | [#88](https://github.com/open-cli-collective/Retune/pull/88) |
+| Last key to presentation, 32 ms between keys | 112 ms | 26 ms | 76.8% | [#88](https://github.com/open-cli-collective/Retune/pull/88) |
+| Narrow to one result | 61 ms | 28 ms | 54.1% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Initial title sort in the ordering benchmark | 56.48 ms | 5.7 ms | 89.9% | [#102](https://github.com/open-cli-collective/Retune/pull/102) |
+| First column clicks to first frame callback | 31 ms | 11 ms | 64.5% | [#103](https://github.com/open-cli-collective/Retune/pull/103) |
+| Repeat column clicks to first frame callback | 19 ms | 4 ms | 78.9% | [#103](https://github.com/open-cli-collective/Retune/pull/103) |
+| Select all | 1,574 µs | 130 µs | 91.7% | [#102](https://github.com/open-cli-collective/Retune/pull/102) |
+| Visible play count update to DOM | 88 ms | 1 ms | 98.9% | [#87](https://github.com/open-cli-collective/Retune/pull/87) |
+| 30 consecutive play count updates to DOM | 2,697.5 ms | 3 ms | 99.9% | [#87](https://github.com/open-cli-collective/Retune/pull/87) |
+| Durable play count and timestamp | 25.151 ms | 5.06 ms | 79.9% | [#88](https://github.com/open-cli-collective/Retune/pull/88) |
+| Play count with populated URI index | 72.295 µs | 0.14 µs | 99.8% | [#104](https://github.com/open-cli-collective/Retune/pull/104) |
+| Immediate Spotify sync recovery, 10,000 tracks | 89.92 ms | 80.31 ms | 10.7% | [#104](https://github.com/open-cli-collective/Retune/pull/104) |
+| 10,000-track playlist, complete list ready on miss | 30 ms | 16 ms | 46.7% | [#93](https://github.com/open-cli-collective/Retune/pull/93) |
+| Sorted playlist, queue ready | 13.19 ms | 7.62 ms | 42.2% | [#94](https://github.com/open-cli-collective/Retune/pull/94) |
+| Playlist queue preparation, mapping hit | 861 µs | 20.9 µs | 97.6% | [#100](https://github.com/open-cli-collective/Retune/pull/100) |
+| Spotify Connect URI window | 672.07 µs | 3.66 µs | 99.5% | [#95](https://github.com/open-cli-collective/Retune/pull/95) |
+| Playlist prediction and dispatch, release to first sample | 144.26 ms | 29.76 ms | 79.4% | [#91](https://github.com/open-cli-collective/Retune/pull/91) |
+| Warm Spotify replay, prediction disabled | 119.645 ms | 57.185 ms | 52.2% | [#92](https://github.com/open-cli-collective/Retune/pull/92) |
+| Metadata lookup through file selection on replay | 58.203 ms | 0.135 ms | 99.8% | [#92](https://github.com/open-cli-collective/Retune/pull/92) |
+
+Library navigation had matching rows at the first callback in **80/80** trials ([#89](https://github.com/open-cli-collective/Retune/pull/89)). On 10,000-track playlist cache misses the corresponding count rose from **0/36 to 36/36**. The preview is inert until the complete list arrives ([#93](https://github.com/open-cli-collective/Retune/pull/93)).
+
+The three Spotify switch experiments used different starting events and cache conditions. The prediction trial had four samples per mode. Warm metadata reuse eliminated six metadata requests while all six audio-key requests remained. A first play still needs metadata. Combining these timings into a single playback speedup would count overlapping work.
+
+### CPU, memory and data transfer
+
+| Measurement | Before | After | Change | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| Startup peak native memory | 360 MiB | 202 MiB | 43.9% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Idle native CPU after playback stops | 0.352 % of one core | 0.037 % of one core | 89.5% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Idle WebContent CPU with sync footer | 0.502 % | 0.088 % | 82.5% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Paused native wakeups per second | 12.46 /s | 2.77 /s | 77.8% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Native and WebContent physical footprint | 172.81 MiB | 160.08 MiB | 7.4% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Rust catalog allocations retained | 18.57 MiB | 14.98 MiB | 19.3% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| JavaScriptCore gateway heap | 19.64 MiB | 15.4 MiB | 21.6% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Playlist cache retained | 14.03 MiB | 8.24 MiB | 41.3% | [#96](https://github.com/open-cli-collective/Retune/pull/96) |
+| Warm Spotify queue start | 120,213 allocations | 201 allocations | 99.8% | [#95](https://github.com/open-cli-collective/Retune/pull/95) |
+| Sorted playback request after confirmation | 288,964 B | 72 B | >99.9% | [#102](https://github.com/open-cli-collective/Retune/pull/102) |
+| Full library JSON | 20.91 MB | 11.71 MB | 44.0% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+
+Cached search results for 10,000 matches shrank from **4.23 MB to 48.9 KB**. A rating update shrank from **7.23 MB to 163 bytes** ([#86](https://github.com/open-cli-collective/Retune/pull/86)). React stopped building **10,000 playback records** on playlist render ([#94](https://github.com/open-cli-collective/Retune/pull/94)). Peak memory, retained allocations and process footprint measure different things.
+
+**Tradeoffs.** Single-row selection took 2 → 3 ms to reach the DOM with the second frame unchanged at 33 ms ([#87](https://github.com/open-cli-collective/Retune/pull/87)). Playlist cache decoding took 7.88 → 8.37 ms ([#96](https://github.com/open-cli-collective/Retune/pull/96)). Saving a changed default setting took 8.97 → 10.01 ms ([#104](https://github.com/open-cli-collective/Retune/pull/104)). The playlist queue moved more work into Rust while reducing total preparation time.
+
+## Last.fm importer
+
+| Action | Before (ms) | After (ms) | Time saved (ms) | Reduction | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Filter importer in WebKit | 154 | 50 | 104 | 67.5% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
+| Project all 20,445 batches across 21 pages, cold | 86.7 | 30.4 | 56.3 | 64.9% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#106](https://github.com/open-cli-collective/Retune/pull/106) |
+| Construct cached release detail | 155.34 | 20.71 | 134.63 | 86.7% | [#108](https://github.com/open-cli-collective/Retune/pull/108) |
+| Accept a matched row through durable enqueue | 175.92 | 30.04 | 145.88 | 82.9% | [#105](https://github.com/open-cli-collective/Retune/pull/105) |
+| Prepare offline match requests and distinct counts | 1,207.09 | 42.81 | 1,164.28 | 96.5% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
+| Skip 20 completed batches and clear durable cursor | 1,354.09 | 8.99 | 1,345.1 | 99.3% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
+| Check unchanged backlog | 6,485.68 | 1.51 | 6,484.17 | >99.9% | [#109](https://github.com/open-cli-collective/Retune/pull/109) |
+| Update resident review for one unresolved repeat † | 6,170 | 4.34 | 6,165.66 | 99.9% | [#110](https://github.com/open-cli-collective/Retune/pull/110) [#111](https://github.com/open-cli-collective/Retune/pull/111) [#113](https://github.com/open-cli-collective/Retune/pull/113) |
+| Add a new title to an existing release in a warm review † | 6,108 | 93.29 | 6,014.71 | 98.5% | [#110](https://github.com/open-cli-collective/Retune/pull/110) [#112](https://github.com/open-cli-collective/Retune/pull/112) [#113](https://github.com/open-cli-collective/Retune/pull/113) |
+
+The review benchmarks used isolated copies of a 38,319-row session with 20,445 batches. They measure local work. Accept ends at durable enqueue, before Spotify calls. The filter row comes from the earlier frontend fixture. For mapped plays, three remote listens now add three plays directly to the library without opening review. Polling and the submission grace period still affect when the change appears ([#109](https://github.com/open-cli-collective/Retune/pull/109)).
+
+† These two comparisons span releases of the same backlog audit. The runs start with 800 plays across 400 sources. Later runs process seven repeats before adding a new title instead of one. Treat these as directional endpoint comparisons. The repeat fell from 6,170 → 156.6 → 4.61 → 4.34 ms. The new title fell from 6,108 → 1,974 → 302.07 → 93.29 ms. Both exclude the separate sync checkpoint.
+
+### Persistence, restart and edge cases
+
+| Measurement | Before | After | Change | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| First 1,000 batches, warm | 3.24 ms | 0.55 ms | 83.0% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#106](https://github.com/open-cli-collective/Retune/pull/106) |
+| All pages, warm | 86.7 ms | 27.29 ms | 68.5% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#106](https://github.com/open-cli-collective/Retune/pull/106) |
+| Repeat including durable sync | 160.63 ms | 14.35 ms | 91.1% | [#111](https://github.com/open-cli-collective/Retune/pull/111) |
+| Repeat with importer closed, review only | 208.31 ms | 0.7 ms | 99.7% | [#111](https://github.com/open-cli-collective/Retune/pull/111) [#113](https://github.com/open-cli-collective/Retune/pull/113) |
+| New title including sync checkpoint | 1,824.94 ms | 102.72 ms | 94.4% | [#112](https://github.com/open-cli-collective/Retune/pull/112) [#113](https://github.com/open-cli-collective/Retune/pull/113) |
+| Typo comparison, 8,192-character artist labels | 728 ms | 1.23 ms | 99.8% | [#112](https://github.com/open-cli-collective/Retune/pull/112) |
+| First new title after service restart | 1,176 ms | 90 ms | 92.3% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
+| First new title when a full checkpoint is required | 1,320.33 ms | 226.01 ms | 82.9% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
+| Review hydration | 229.34 ms | 220.82 ms | 3.7% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
+| Peak process memory in backlog audit | 992 MiB | 846 MiB | 14.7% | [#110](https://github.com/open-cli-collective/Retune/pull/110) |
+
+Restart figures cover nine service restarts per build. The first structural update reads a 3.84 MB graph on demand. Saving the graph during initial import cost 16 ms. Missing or invalid graphs still require a cold build of about 1.3 seconds. Review hydration changed little. The warm new-title and post-restart tests have separate baselines.
+
+## Updating this record
+
+For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
+
+Sum the before and after columns separately, subtract for time saved, then divide the totals for the ratio. Round only at the end. Update the coverage line and first paragraph. CI and release work, standalone upstream changes and unmeasured claims are outside this scorecard.

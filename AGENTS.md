@@ -17,6 +17,7 @@ the behavior you are changing:
 | Install, upgrade, uninstall, Spotify setup | [Installation](docs/INSTALL.md) |
 | Completed SOLID audit evidence | [SOLID audit record](docs/SOLID.md) |
 | Completed Rust audit evidence | [Rust audit record](docs/rust.md) |
+| Cumulative player and Last.fm measurements | [Performance scorecard](docs/performance/scorecard.md) |
 | Current responsiveness work | [Responsiveness plan](docs/plans/responsiveness-burndown.md) |
 | Staged Tauri performance experiments | [Experiment measurements](docs/performance/tauri-experiments/README.md) |
 | Responsiveness audit evidence | [Rust performance audit](docs/rust-slop-performance-audit.md), [Last.fm interaction audit](docs/lastfm-interaction-audit.md), [type-ahead audit](docs/typeahead-performance-audit.md) |
@@ -44,6 +45,10 @@ the behavior you are changing:
 4. Run the relevant checks in [Development](docs/DEVELOPMENT.md).
 5. Update the owning architecture document in the same commit when a boundary,
    invariant, persisted format, or external API contract changes.
+6. For each performance PR, include before/after measurements in the PR body
+   and update the [performance scorecard](docs/performance/scorecard.md) in
+   the same PR. Add its link once the PR number is available. Follow the
+   scorecard's rules for comparable endpoints and recompute affected totals.
 
 Plans are temporary working material. Move durable decisions into the current
 architecture docs and delete the completed plan; Git is the history.
