@@ -8,6 +8,14 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Local review search
 
+The portable queue view owns a read-only snapshot, ordered navigation entries
+and bounded row lookups by batch ID. Entries include counts and eligibility so
+selection and progress cover offscreen results. A revision and the session and
+account identities scope each lookup. Mutations still check the live session.
+The four orders use lowercase Unicode artist keys, album for artist ties,
+and finally batch ID. This makes ordering deterministic across hosts and can
+differ from WebKit locale collation.
+
 `retune-app` projects a space-delimited `sourceSearch` string for each queue
 entry. It includes representative labels and the titles, alternate artists,
 albums and scrobble variants of pending or skipped tracks in active batches.
