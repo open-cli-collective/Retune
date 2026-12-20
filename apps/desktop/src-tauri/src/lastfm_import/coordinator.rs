@@ -452,17 +452,17 @@ where
     let batch_id = key.batch_id;
     let artist = key.artist.as_str();
     let album = key.album.as_str();
-    let Some((work, _lease)) = service.classify_detail(&key).await? else {
+    let Some((
+        DetailWork {
+            seed,
+            needs_match,
+            collection_owner,
+        },
+        _lease,
+    )) = service.classify_detail(&key).await?
+    else {
         return Ok((None, false, false));
     };
-    if !intent.allows(&work) {
-        return Ok((None, false, false));
-    }
-    let DetailWork {
-        seed,
-        needs_match,
-        collection_owner,
-    } = work;
     let (changed, network_search) = if seed {
         lazy_seed_collection_page(
             service,
@@ -535,9 +535,7 @@ where
         )
     };
     let page = match intent {
-        DetailIntent::Open | DetailIntent::ReadyOnly => {
-            service.page_for_work(batch_id, artist, album).await?
-        }
+        DetailIntent::Open => service.page_for_work(batch_id, artist, album).await?,
         DetailIntent::Prepare => None,
     };
     Ok((page, changed, network_search))

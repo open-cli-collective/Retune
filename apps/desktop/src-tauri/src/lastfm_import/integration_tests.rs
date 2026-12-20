@@ -17437,10 +17437,21 @@ async fn review_receipt_only_attaches_ready_visible_neighbors() {
     session.cache_id =
         retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
     session.spotify_account_id = Some("spotify".into());
-    let row = &session.rows[0];
-    session
-        .matches
-        .insert(row.stable_id.clone(), collection_match(row));
+    assert!(QueueRowHints::default()
+        .ready_detail_page(&session, &[], 2, "Artist", "Album")
+        .is_none());
+    for row in &session.rows {
+        let mut matched = collection_match(row);
+        matched
+            .candidates
+            .push(exact_collection_track(row, "spotify:track:shared"));
+        matched.confidence = Some(Confidence::Exact);
+        matched.selected_uri = Some("spotify:track:shared".into());
+        matched
+            .track_matches
+            .insert(row.stable_id.clone(), "spotify:track:shared".into());
+        session.matches.insert(row.stable_id.clone(), matched);
+    }
     service.save(session).await.unwrap();
     state.spotify_membership.set_for_test(SpotifyLibraryState {
         account_id: "spotify".into(),
@@ -17471,17 +17482,40 @@ async fn review_receipt_only_attaches_ready_visible_neighbors() {
             album: "Album".into(),
         })
     };
-    let ready = use_cases.receipt(ReviewStep::Advance, key(1)).await;
-    assert_eq!(ready.prepared.unwrap().batch_id, 1);
-    for (step, batch) in [
-        (ReviewStep::Stay, 1),
-        (ReviewStep::Advance, 2),
-        (ReviewStep::ArchiveRemainder, 3),
-    ] {
-        let receipt = use_cases.receipt(step, key(batch)).await;
-        assert_eq!(receipt.step, step);
-        assert!(receipt.prepared.is_none());
-    }
+    let catalog = || review::collection_membership_from(&state.library, &state.spotify_membership);
+    let ready = service.ready_neighbor(key(2).unwrap(), "user", catalog());
+    assert_eq!(ready.unwrap().batch_id, 2);
+    assert!(service
+        .ready_neighbor(key(2).unwrap(), "other", catalog())
+        .is_none());
+    assert!(service
+        .ready_neighbor(key(3).unwrap(), "user", catalog())
+        .is_none());
+    let controls = service
+        .page_for_work(1, "Artist", "Album")
+        .await
+        .unwrap()
+        .unwrap()
+        .controls;
+    let mut held = None;
+    let receipt = use_cases
+        .apply(
+            key(1).unwrap(),
+            &["source".into()],
+            true,
+            false,
+            controls,
+            key(2),
+            || {
+                held = Some(service.sync_state.clone().try_lock_owned().unwrap());
+            },
+            || {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.step, ReviewStep::Advance);
+    assert!(receipt.prepared.is_none());
+    assert_eq!(held.unwrap().apply_queue.len(), 1);
     assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
@@ -17591,6 +17625,7 @@ async fn audit_review_progression() {
             true,
             false,
             page.controls,
+            None,
             || {},
             || {},
         )

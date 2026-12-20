@@ -825,9 +825,10 @@ queue position, review controls and library metadata.
 On Accept the host may send the predicted neighbor's batch ID, artist and
 album. After durable enqueue, the receipt carries the authoritative review
 step and optionally a fresh projection of that neighbor. The ready-only
-intent in `retune-app` excludes search, seeding and collection reranking.
-Desktop requires an exact membership cache and uses the normal ownership
-checks with a five-millisecond timeout for this optional read. A missing
+projection in `retune-app` excludes search, seeding and collection reranking.
+Desktop verifies both owners against an exact membership snapshot, skips
+busy locks and gives the optional read five milliseconds. A blocking worker
+projects from shared snapshots outside the session and sync locks. A missing
 page never changes the result of an enqueue. React verifies the destination
 against the projected queue and falls back to normal navigation on a miss.
 

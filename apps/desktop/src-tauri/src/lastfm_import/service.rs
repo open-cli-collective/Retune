@@ -2329,6 +2329,38 @@ impl Service {
         .map(|work| (work, lease)))
     }
 
+    pub(super) fn ready_neighbor(
+        &self,
+        key: ReviewBatchKey,
+        username: &str,
+        catalog: super::review::CollectionSnapshot,
+    ) -> Option<ImportPageView> {
+        // An optional read never reloads the importer or queues behind a writer.
+        let (session, sync) = {
+            let slot = self.session.try_lock().ok()?;
+            let SessionResidency::Resident(Some(session), _) = &*slot else {
+                return None;
+            };
+            if !review_phase_allowed(session.phase)
+                || session.lastfm_username != username
+                || !catalog.matches_owner(session.spotify_account_id.as_deref()?)
+            {
+                return None;
+            }
+            let sync = self.sync_state.try_lock().ok()?;
+            (session.clone(), sync.clone())
+        };
+        let mut page = self.queue_hints.try_lock().ok()?.ready_detail_page(
+            &session,
+            &sync.apply_queue,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+        )?;
+        super::review::project_snapshot_matches(&mut page, &catalog);
+        Some(page)
+    }
+
     pub(crate) async fn page_for_work(
         &self,
         batch_id: u32,

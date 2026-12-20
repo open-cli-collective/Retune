@@ -591,9 +591,10 @@ where
         archive_batch: bool,
         archive_remainder: bool,
         options: ReviewControls,
+        next: Option<ReviewBatchKey>,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<super::ReviewStep, String>
+    ) -> Result<retune_app::lastfm::review::ReviewReceipt, String>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -623,32 +624,31 @@ where
         .await?;
         start_worker();
         changed();
-        Ok(step)
-    }
-
-    pub(super) async fn receipt(
-        &self,
-        step: super::ReviewStep,
-        next: Option<ReviewBatchKey>,
-    ) -> retune_app::lastfm::review::ReviewReceipt {
         let mut receipt = retune_app::lastfm::review::ReviewReceipt {
             step,
             prepared: None,
         };
-        let Some(key) = next else { return receipt };
-        if step == super::ReviewStep::Stay || !self.membership.inspect(|m| m.is_exact()) {
-            return receipt;
-        }
-        // Contention or an unreadable neighbor must never fail a committed enqueue.
-        if let Ok(Ok((page, _, _))) = tokio::time::timeout(
-            std::time::Duration::from_millis(5),
-            self.detail(key, super::DetailIntent::ReadyOnly),
-        )
+        let Some(key) = next.filter(|_| step != super::ReviewStep::Stay) else {
+            return Ok(receipt);
+        };
+        // Never report a failed enqueue because the optional read missed its budget.
+        receipt.prepared = tokio::time::timeout(std::time::Duration::from_millis(5), async {
+            let user = lastfm_username(self.lastfm).await.ok()?;
+            // Acquiring the catalog and projecting a large batch can both
+            // block. Keep them off the accepting task, even on a cache hit.
+            let service = self.service.clone();
+            let library = self.library.clone();
+            let membership = self.membership.clone();
+            tokio::task::spawn_blocking(move || {
+                let catalog = super::review::collection_membership_from(&library, &membership);
+                service.ready_neighbor(key, &user, catalog)
+            })
+            .await
+            .ok()?
+        })
         .await
-        {
-            receipt.prepared = page;
-        }
-        receipt
+        .unwrap_or_default();
+        Ok(receipt)
     }
 
     pub(super) async fn retry_apply<StartWorker, Changed>(

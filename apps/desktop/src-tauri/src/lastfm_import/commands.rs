@@ -653,7 +653,7 @@ pub(crate) async fn lastfm_import_apply(
     let worker_app = app.clone();
     let changed_app = app.clone();
     let cases = use_cases(&state);
-    let step = cases
+    cases
         .apply(
             ReviewBatchKey {
                 batch_id,
@@ -664,6 +664,7 @@ pub(crate) async fn lastfm_import_apply(
             archive_batch,
             archive_remainder,
             options,
+            next,
             || {
                 start_apply_worker(
                     worker_app.clone(),
@@ -674,8 +675,7 @@ pub(crate) async fn lastfm_import_apply(
                 let _ = emit_import_invalidated(&changed_app);
             },
         )
-        .await?;
-    Ok(cases.receipt(step, next).await)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
