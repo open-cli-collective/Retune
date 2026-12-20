@@ -88,7 +88,9 @@ updates state, advances the queue, and records threshold-based play counts.
 ### Last.fm import
 
 The shell exposes historical import and incremental reconciliation behind one
-`lastfm_import` facade. The `retune-app` download module coordinates fixed incremental windows,
+`lastfm_import` facade. The `retune-app` history worker and incremental downloader share the
+recent-tracks parser, account-bound page source and ordered request window.
+The incremental downloader coordinates fixed windows,
 page checkpoints, retries and resumption. Its transaction module coordinates completed
 windows, mapping sweeps, library writes, recovery and receipt retirement.
 `retune-core` remains deterministic and Last.fm-free.

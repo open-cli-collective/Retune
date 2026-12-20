@@ -3152,7 +3152,7 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         tokio::spawn(async move {
             retune_app::lastfm::download::wait_for_retry(
                 service.as_ref(),
-                &IncrementalSource {
+                &super::source::LastFmPageSource {
                     lastfm,
                     generation,
                     delay: Duration::from_secs(300),

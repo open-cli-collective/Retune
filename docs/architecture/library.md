@@ -298,7 +298,9 @@ selected album-match union. Wrong-artist, low-confidence, and multiple-target
 near matches use the same album-labelled chooser; low-confidence matches remain
 unresolved.
 
-The source importer is V2. It records a fixed profile-bound `historyTo`, probes
+The source importer is V2. The historical worker in `retune-app` owns the probe,
+retry policy and ordered cursor updates. Desktop provides session leases, atomic
+publication, page storage and connector I/O. It records a fixed profile-bound `historyTo`, probes
 Last.fm metadata once, downloads pages at the documented 200-row limit; Last.fm's
 page total is oldest, so Retune moves toward page 1, and stores parsed raw pages under a snapshot-specific
 machine cache. The metadata probe remains sequential; after the total is known,
