@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#156](https://github.com/open-cli-collective/Retune/pull/156) · 66 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#157](https://github.com/open-cli-collective/Retune/pull/157) · 67 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**.
 
 ## Cumulative results
 
@@ -606,6 +606,26 @@ Each step improved changed matches in all six runs. The final save replaced 3,02
 | 4,000 | 11,956,033 | 22.03 ms |
 
 Release `audit_match_overlay_growth`, median of five run medians with one warmup and eleven timed saves per size. The fixture groups the target sources into one batch and seeds the changes before timing edits to its first source. Each case checks the complete session after reload. This separate experiment varies both batch size and overlay size.
+
+### [#157](https://github.com/open-cli-collective/Retune/pull/157) · Last.fm match journal and periodic compaction
+
+| Single match save after distinct changes | Previous | Journal | Time change |
+| --- | ---: | ---: | ---: |
+| 1 | 9.97 ms | 9.95 ms | −0.2% |
+| 100 | 10.00 ms | 10.08 ms | +0.8% |
+| 1,000 | 13.03 ms | 10.00 ms | −23.3% |
+| 4,000 | 21.96 ms | 9.98 ms | −54.6% |
+
+| Work including compaction | Previous | Full checkpoint experiment | Match journal |
+| --- | ---: | ---: | ---: |
+| Initial 4,000-source batch | 25.32 ms | 42.10 ms | 25.38 ms |
+| 64 batches of 64 changes, summed | 1,102.71 ms | 933.98 ms | 833.73 ms |
+| 95th percentile batch | 21.99 ms | 51.30 ms | 23.95 ms |
+| Slowest batch | 24.33 ms | 54.17 ms | 27.03 ms |
+
+Release `audit_match_overlay_growth` and `audit_match_overlay_growth_sequence`. Six runs per binary across all six orders. Each value is the median of the six run statistics. Synthetic resident sessions have 50,000 cached candidates. Timings include validation, durable writes and publication. Setup, reload verification, provider calls and UI are excluded.
+
+The first test seeds one batch then changes the first source eleven times after one warmup. The 4,000-source save replaced 3,008 journal bytes versus 11,956,033 layout bytes. The second test changes 4,096 distinct sources. The journal compacted 16 times per sequence, with a median of run-level upper medians of 20.82 ms. Both the 4,000-source edit and the sequence total improved in every run. The sequence took 24.4% less time overall, with an 8.9% higher p95 and 11.1% higher maximum. The discarded full checkpoint experiment compacted at 1,024 sources or 2 MiB. These growth tests stay outside the fixed interactive totals.
 
 ## Updating this record
 
