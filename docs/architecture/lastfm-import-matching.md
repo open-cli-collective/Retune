@@ -551,5 +551,8 @@ edges and pairwise merge decisions. Albumless artist queries are streamed
 one at a time. Only compatible links fit for reuse count toward the budget.
 Overflow drops the whole cache and leaves the current clustering intact. Up to four changed groups
 can be reindexed with their possible partners. Larger changes or a cold cache
-build the complete index. Both paths run the same deterministic merge and
-Singles attachment passes and preserve custom pages and presentation names.
+build the complete index. Both paths run the same deterministic named merge. Singles attachments
+are reusable only with identical group labels, named membership and ordered
+Singles titles. Changed named tracks invalidate their cluster and all other
+candidates of any affected Singles artist, in processing order. Both paths
+preserve custom pages and presentation names.

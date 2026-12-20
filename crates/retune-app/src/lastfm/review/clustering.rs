@@ -676,11 +676,12 @@ fn source_row_matches_cluster(
     prepared_release_match(row, &targets).is_some()
 }
 
-/// A single review's candidate graph, not its final clustering. Edges depend
-/// only on the two groups' labels and tracks. Re-run the ordered merge and
-/// ambiguous Singles attachment passes even when every edge is reused.
+/// A single review's candidate graph and ordered Singles attachments.
+/// The ordered named-cluster merge always runs before replaying attachments.
 #[derive(Default)]
 pub struct ReviewClusterCache {
+    named: Vec<usize>,
+    targets: Vec<Option<usize>>,
     labels: Vec<GroupLabels>,
     edges: Vec<(usize, usize)>,
     support: Vec<((usize, usize), bool)>,
@@ -690,6 +691,58 @@ struct GroupLabels {
     artist: String,
     album: String,
     tracks: Vec<String>,
+}
+
+// A Singles row can join a named cluster and become evidence for later
+// rows. Invalidate every candidate of an affected artist before continuing.
+struct SinglesReplay {
+    dirty: HashSet<usize>,
+    targets: std::vec::IntoIter<Option<usize>>,
+}
+
+impl ReviewClusterCache {
+    fn take_singles(
+        &mut self,
+        groups: &[SourceGroup],
+        rows: &[SourceRow],
+        named: &[usize],
+    ) -> Option<SinglesReplay> {
+        if self.named != named || self.labels.len() != groups.len() {
+            return None;
+        }
+        let mut dirty = HashSet::new();
+        let mut count = 0;
+        for ((group, label), &cluster) in groups.iter().zip(&self.labels).zip(named) {
+            if group.artist != label.artist || group.album != label.album {
+                return None;
+            }
+            if group.album.is_empty() {
+                count += group.row_indices.len();
+            }
+            if !label.matches_tracks(group, rows) {
+                if group.album.is_empty() {
+                    return None;
+                }
+                dirty.insert(cluster);
+            }
+        }
+        if self.targets.len() != count {
+            return None;
+        }
+        Some(SinglesReplay {
+            dirty,
+            targets: std::mem::take(&mut self.targets).into_iter(),
+        })
+    }
+}
+
+impl GroupLabels {
+    fn matches_tracks(&self, group: &SourceGroup, rows: &[SourceRow]) -> bool {
+        self.tracks
+            .iter()
+            .map(String::as_str)
+            .eq(group.row_indices.iter().map(|&j| rows[j].track.as_str()))
+    }
 }
 
 impl ReviewClusterCache {
@@ -710,13 +763,7 @@ impl ReviewClusterCache {
                 (label.artist.as_str(), label.album.as_str()).cmp(&source_group_sort_key(group))
             }) {
                 // Albumless queries only use the artist to find candidates.
-                if group.album.is_empty()
-                    || self.labels[old]
-                        .tracks
-                        .iter()
-                        .map(String::as_str)
-                        .eq(group.row_indices.iter().map(|&j| rows[j].track.as_str()))
-                {
+                if group.album.is_empty() || self.labels[old].matches_tracks(group, rows) {
                     remap[old] = Some(i);
                     continue;
                 }
@@ -748,10 +795,18 @@ impl ReviewClusterCache {
         rows: &[SourceRow],
         neighbors: &[BTreeSet<usize>],
         support: HashMap<(usize, usize), bool>,
+        named: &[usize],
     ) -> usize {
         // Retain only inputs and sparse edges, never title indexes or rows.
         // Skip retention entirely for dense graphs or unusually large labels.
-        let bytes = support.len() * std::mem::size_of::<((usize, usize), bool)>()
+        let singles = groups
+            .iter()
+            .filter(|g| g.album.is_empty())
+            .map(|g| g.row_indices.len())
+            .sum::<usize>();
+        let bytes = std::mem::size_of_val(named)
+            + singles * std::mem::size_of::<Option<usize>>()
+            + support.len() * std::mem::size_of::<((usize, usize), bool)>()
             + groups.len() * std::mem::size_of::<GroupLabels>()
             + groups
                 .iter()
@@ -772,6 +827,8 @@ impl ReviewClusterCache {
             *self = Self::default();
             return 0;
         }
+        self.named = named.to_vec();
+        self.targets = Vec::with_capacity(singles);
         self.support = support.into_iter().collect();
         self.labels = groups
             .iter()
@@ -976,9 +1033,6 @@ fn source_clusters_with_stats(
         }
     }
 
-    let mut remaining = cache.as_deref_mut().map_or(0, |c| {
-        c.capture(&groups, rows, &candidate_neighbors, support_cache)
-    });
     let mut stable_to_compact = vec![usize::MAX; active.len()];
     let mut clusters = Vec::new();
     for (stable_index, cluster) in active.into_iter().enumerate() {
@@ -994,6 +1048,18 @@ fn source_clusters_with_stats(
         }
     }
 
+    let mut replay = cache
+        .as_deref_mut()
+        .and_then(|c| c.take_singles(&groups, rows, &cluster_for_group));
+    let mut remaining = cache.as_deref_mut().map_or(0, |c| {
+        c.capture(
+            &groups,
+            rows,
+            &candidate_neighbors,
+            support_cache,
+            &cluster_for_group,
+        )
+    });
     let empty_group_indices = groups
         .iter()
         .enumerate()
@@ -1023,12 +1089,30 @@ fn source_clusters_with_stats(
             .into_iter()
             .map(|i| cluster_for_group[i])
             .collect::<BTreeSet<_>>();
+        let reuse = replay.as_mut().is_some_and(|prior| {
+            if candidates.iter().any(|i| prior.dirty.contains(i)) {
+                prior.dirty.extend(candidates.iter().copied());
+                false
+            } else {
+                true
+            }
+        });
         let mut residual = Vec::new();
         for row_index in group.row_indices {
-            let mut matches = candidates.iter().copied().filter(|&i| {
-                source_row_matches_cluster(&rows[row_index], &clusters[i], &groups, &prepared)
+            let prior = replay.as_mut().and_then(|r| r.targets.next());
+            let target = prior.filter(|_| reuse).unwrap_or_else(|| {
+                let mut matches = candidates.iter().copied().filter(|&i| {
+                    source_row_matches_cluster(&rows[row_index], &clusters[i], &groups, &prepared)
+                });
+                match (matches.next(), matches.next()) {
+                    (Some(i), None) => Some(i),
+                    _ => None,
+                }
             });
-            let (Some(cluster_index), None) = (matches.next(), matches.next()) else {
+            if let Some(c) = cache.as_deref_mut().filter(|c| !c.labels.is_empty()) {
+                c.targets.push(target);
+            }
+            let Some(cluster_index) = target else {
                 residual.push(row_index);
                 continue;
             };
@@ -1299,6 +1383,31 @@ mod tests {
         let (reused, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
         assert_eq!(comparisons, 0);
         assert_eq!(original, reused);
+    }
+
+    #[test]
+    fn singles_replay_rechecks_a_newly_ambiguous_release() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Orchestra", "First", "Overture", 1),
+                scrobble("Orchestra", "Second", "Finale", 2),
+                scrobble("Orchestra", "", "Overture", 3),
+                scrobble("Elsewhere", "Live", "Song", 4),
+                scrobble("Elsewhere", "", "Song", 5),
+            ],
+        );
+        let mut cache = ReviewClusterCache::default();
+        let before = batches_with_cache(&rows, Some(&mut cache));
+        assert_eq!(before.len(), 3);
+        assert_eq!(cache.targets.len(), 2);
+        aggregate_scrobbles(&mut rows, &[scrobble("Orchestra", "Second", "Overture", 6)]);
+        let after = batches_with_cache(&rows, Some(&mut cache));
+        assert_eq!(after, build_review_batches(&rows));
+        assert_eq!(after.len(), 4);
+        rows.pop();
+        assert_eq!(batches_with_cache(&rows, Some(&mut cache)), before);
     }
 
     #[test]
