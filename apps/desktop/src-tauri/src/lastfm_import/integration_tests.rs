@@ -16239,3 +16239,40 @@ async fn unchanged_sync_problem_keeps_the_durable_checkpoint() {
     set_sync_problem(&service, None).await.unwrap();
     assert_eq!(service.incremental_store.load().unwrap().sync_problem, None);
 }
+
+#[tokio::test]
+#[ignore = "release importer progress notification preparation"]
+async fn audit_progress_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, _state) = test_app_state(dir.path(), Library::new(), &[]);
+    let mut session = apply_test_session();
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    service.save(session).await.unwrap();
+    let mut times = vec![];
+    for _ in 0..31 {
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            check_progress_owner(&service, &lastfm).await.unwrap();
+        }
+        times.push(start.elapsed().as_nanos() / 100);
+    }
+    times.sort_unstable();
+    assert_eq!(
+        service.owner_phase().await.unwrap().phase,
+        ImportPhase::Review
+    );
+    println!("NOTIFY median_ns={}", times[15]);
+}
+
+#[tokio::test]
+async fn progress_only_notification_still_suspends_a_changed_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, _state) = test_app_state(dir.path(), Library::new(), &[]);
+    service.save(apply_test_session()).await.unwrap();
+    check_progress_owner(&service, &lastfm).await.unwrap();
+    assert_eq!(
+        service.owner_phase().await.unwrap().phase,
+        ImportPhase::Suspended
+    );
+}

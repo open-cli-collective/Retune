@@ -4,7 +4,7 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use super::application::{Owners, UseCases};
 use super::model::{ApplyFailure, ImportApplyFinished};
 use super::{
-    apply::execute_apply_job, current_import_view, lastfm_username, recover_before_apply_job,
+    apply::execute_apply_job, check_progress_owner, lastfm_username, recover_before_apply_job,
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
     ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob,
     ReviewBatchKey, ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
@@ -40,10 +40,9 @@ async fn emit_import_changed(
     app: &tauri::AppHandle,
     service: &Service,
     lastfm: &crate::lastfm::Service,
-) -> Result<ImportStateView, String> {
-    let view = current_import_view(service, lastfm).await?;
-    emit_import_invalidated(app)?;
-    Ok(view)
+) -> Result<(), String> {
+    check_progress_owner(service, lastfm).await?;
+    emit_import_invalidated(app)
 }
 
 pub(super) fn use_cases(
