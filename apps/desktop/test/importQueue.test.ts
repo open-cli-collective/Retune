@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
-import { loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
+import { archiveNeighbor, loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
 import { applyCurrentImportRefresh, nextRemainingImportQueue, nextArchivedImportQueue } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
@@ -81,6 +81,16 @@ test('a patch can replace every batch and rejects gaps in final ranks', async ()
   const edited = await loadImportQueue(() => true, request, initial)
   expect(edited.map(row => row.page)).toEqual([2, 3])
   await expect(loadImportQueue(() => true, request, edited)).rejects.toThrow('Invalid Last.fm queue rank')
+})
+
+test('archive navigation waits for the hidden anchor instead of wrapping to the first result', async () => {
+  const read = vi.spyOn(lastfmGateway, 'queueView')
+    .mockResolvedValueOnce({ revision: 1, index: [[1, 1]], items: [] })
+    .mockResolvedValue({ revision: 1, items: [], cursor: { selected: 1, next: null, previous: 1 } })
+  const [item] = await loadImportQueue(() => true, { ...request, archived: true })
+  expect(await archiveNeighbor(item.snapshot!, 2, 'next')).toBeNull()
+  expect(await archiveNeighbor(item.snapshot!, 2, 'previous')).toBe(1)
+  expect(read).toHaveBeenLastCalledWith({ ...request, kind: 'focus', archived: true, revision: 1, selected: 2 })
 })
 
 test('cursor respects the search scope and skips optimistically hidden neighbors', async () => {

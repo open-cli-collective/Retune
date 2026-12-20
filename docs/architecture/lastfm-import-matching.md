@@ -11,7 +11,8 @@ in the React importer and Spotify transport policy belongs in the
 The portable `ReviewSession` owns the selected batch and its neighbors for
 the current revision, sort, query and archive view. An active cursor wraps and
 skips completed rows. Archive navigation stops at either end. When a filter
-hides the selection, its rank still anchors movement. The UI can use the
+hides the selection, its rank still anchors movement. Archive actions wait
+for the matching cursor and discard superseded replies. The UI can use the
 returned neighbors immediately while optimistically hiding pending edits.
 
 The portable queue view owns a read-only snapshot, ordered navigation entries

@@ -1,4 +1,5 @@
 import { lastfmGateway } from './lastfmGateway.ts'
+import { reviewCursor } from './lastfmImportState.ts'
 import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow } from './lastfmImportState.ts'
 
 const importQueuePageLimit = 1000
@@ -77,6 +78,17 @@ export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>)
   const response = await lastfmGateway.queueView(request)
   if (!('revision' in response) || request.revision !== response.revision) throw new Error('Last.fm queue snapshot expired.')
   return response
+}
+
+// A filtered archive can hide the anchor. Only the session knows whether
+// a matching row exists on the requested side of that hidden batch.
+export async function archiveNeighbor(snapshot: QueueSnapshot, selected: number, direction: 'next' | 'previous') {
+  const cached = reviewCursor(snapshot, selected, true)
+  if (cached) return cached[direction]
+  const { revision, sort, query } = snapshot
+  const { cursor } = await readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived: true })
+  if (!cursor) throw new Error('Missing Last.fm archive cursor.')
+  return cursor[direction]
 }
 
 export function displayQueueRow(item: ImportQueueItem): ImportQueueItem | undefined {

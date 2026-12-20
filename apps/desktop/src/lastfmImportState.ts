@@ -556,8 +556,6 @@ export function nextRemainingImportQueue(items: ImportQueueItem[], current: Impo
 }
 
 export function nextArchivedImportQueue(items: ImportQueueItem[], current: ImportQueueItem | null): ImportQueueItem | null {
-  const cursor = reviewCursor(items[0]?.snapshot, current?.page, true)
-  if (cursor) return items.find(item => item.page === cursor.next) ?? null
   const currentIndex = current ? items.findIndex((item) => item.page === current.page) : -1
   return items[currentIndex + 1] ?? (currentIndex < 0 ? items[0] : null) ?? null
 }
