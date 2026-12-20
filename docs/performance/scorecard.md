@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#118](https://github.com/open-cli-collective/Retune/pull/118) · 28 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#119](https://github.com/open-cli-collective/Retune/pull/119) · 29 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm backend queue refreshes take **0.41–0.43 ms** for common edits.
 
 ## Cumulative results
 
@@ -164,6 +164,28 @@ mock gateway in jsdom. Twelve paired runs alternate which path goes first.
 Each path has 12 opens, 12 first searches and 108 further edits. Rust execution,
 native IPC and WebKit paint are excluded. The new JSON parsing boundary differs
 from #117. These measurements stay separate from the cumulative actions.
+
+### Incremental review projection · [#119](https://github.com/open-cli-collective/Retune/pull/119)
+
+| Resident review operation | Full rebuild | Incremental | Less time |
+| --- | ---: | ---: | ---: |
+| Queue refresh with no edits | 34.06 ms | 0.412 ms | 98.8% |
+| Rename one batch | 33.67 ms | 0.418 ms | 98.8% |
+| Update one play count and timestamp | 33.69 ms | 0.421 ms | 98.7% |
+| Archive or unarchive one batch | 33.59 ms | 0.428 ms | 98.7% |
+| Recompute progress after invalidation | 12.51 ms | 4.34 ms | 65.3% |
+
+The queue rows measure projection through JSON encoding **after** each edit.
+Three release runs used an isolated 38,319-source, 20,445-batch review.
+Medians include nine warm samples per case per run. Each incremental response
+matched the paired full rebuild byte for byte. First opens and structural
+replacements still rebuild. The progress row compares the previous three
+scans with one pass. Unchanged reads reuse the counts.
+
+A separate warm service benchmark for status and queue together took 0.264 ms
+including serialization. It ran without the intervening full rebuild, so its
+cache conditions differ. These figures exclude writes, account checks, native
+IPC and rendering. They do not change the cumulative actions.
 
 ## Updating this record
 
