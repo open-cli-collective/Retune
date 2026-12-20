@@ -2310,6 +2310,98 @@ async fn backlog_mapping_sweep_checks_both_owners_before_applying_counts() {
     }
 }
 
+#[tokio::test]
+#[ignore = "release timing from complete page cache through durable sync"]
+async fn audit_incremental_transaction() {
+    for (tracks, plays) in [(10_000usize, 0u64), (50_000, 0), (10_000, 3)] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = library_with_count(100);
+        library.add_all((1..tracks).map(|i| retune_core::model::NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Track {i}"),
+            source: SourceId::Music,
+            ..Default::default()
+        }));
+        let (_, service, state) = test_app_state(directory.path(), library, &[]);
+        service
+            .save_mappings_for(
+                "user",
+                None,
+                LastFmMappings {
+                    track_mappings: BTreeMap::from([(
+                        source_id("Artist", "Album", "Song"),
+                        "spotify:track:one".into(),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut times = Vec::new();
+        for n in 1..=12u64 {
+            let from = n * 10;
+            let to = from + 10;
+            service
+                .mutate_sync(|sync| {
+                    sync.lastfm_username = Some("user".into());
+                    sync.synced_through = Some(from);
+                    sync.active = Some(IncrementalRange {
+                        from,
+                        to,
+                        query_from: from - 1,
+                        query_to: to + 1,
+                        cache_id: incremental_cache_id("user", from, to),
+                        next_page: 1,
+                        total_pages: Some(1),
+                        ..Default::default()
+                    });
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .checkpoint_incremental_page(
+                    "user",
+                    1,
+                    parsed_page(
+                        1,
+                        1,
+                        (0..plays)
+                            .map(|i| scrobble("Artist", "Album", "Song", from + i))
+                            .collect(),
+                    ),
+                )
+                .await
+                .unwrap();
+            let start = std::time::Instant::now();
+            apply_completed_incremental_range(
+                &state.library,
+                &state.lastfm,
+                &state.spotify_membership,
+                &service,
+                "user",
+            )
+            .await
+            .unwrap();
+            times.push(start.elapsed().as_nanos());
+            assert_eq!(
+                state.library.read_snapshot().tracks()[0].play_count,
+                100 + (n * plays) as u32
+            );
+            let saved = service.incremental_store.load().unwrap();
+            assert_eq!(saved.synced_through, Some(to));
+            assert!(saved.journal.is_none() && saved.active.is_none() && saved.backlog.is_empty());
+            assert!(!service.has_session().await);
+        }
+        times.remove(0);
+        times.sort_unstable();
+        eprintln!(
+            "RANGE_TX tracks={tracks} plays={plays} median_ns={}",
+            times[5]
+        );
+    }
+}
+
 async fn recover_persisted_journal(library: Library) -> (Library, Value) {
     let directory = tempfile::tempdir().unwrap();
     let accepted = receipt(("Artist", "Album", "Song"), ("Artist", "Album", "Song"), 20);
