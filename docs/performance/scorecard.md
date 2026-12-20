@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#140](https://github.com/open-cli-collective/Retune/pull/140) · 50 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#141](https://github.com/open-cli-collective/Retune/pull/141) · 51 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -399,6 +399,15 @@ Release medians after warmup. `audit_sync_control_reads` measures worker, accoun
 | Explicit full-page clones from history checkpoint entry through cache serialization | 3 | 0 |
 
 Release `audit_fresh_status`, median of 21 samples after warmup with 100 projections apiece. The shortcut applies to undecided reviews without archives or pending jobs. Excludes queue population, disk, networking and rendering. Page copies are source-level counts. The host now moves the owned page and serializes a borrowed reference. File and directory sync are unchanged. Fixed workload totals are unchanged.
+
+### [#141](https://github.com/open-cli-collective/Retune/pull/141) · Borrowed Last.fm worker plans
+
+| Frozen rows | Four plan copies | Borrowed dispatch | Full plan copies per run |
+| ---: | ---: | ---: | ---: |
+| 12 | 6.176 µs | 0.013 µs | 4 → 0 |
+| 1,000 | 178.393 µs | 0.007 µs | 4 → 0 |
+
+Release `audit_plan_dispatch`, median of 31 groups of 100. Compares the previous clone loop with portable dispatch using ready effects and checkpoints. Nanosecond timings are near the measurement floor. Excludes claim, persistence, network and effect work. No change to durable acceptance totals.
 
 ## Updating this record
 

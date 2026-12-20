@@ -124,22 +124,15 @@ async fn run_apply_job(
         &service,
     )
     .await?;
-    if job.plan.session_id.is_empty() {
-        return Err("Last.fm apply job has no session identity.".into());
-    }
-    let worker_app = app.clone();
-    execute_apply_job(&service, job, move |stage, plan| {
-        let app = worker_app.clone();
-        Box::pin(async move {
-            let state = app.state::<crate::AppState>();
-            let result = use_cases(&state)
-                .run_apply_effect(stage, &plan, || {
-                    app.emit_to("main", "library-changed", ())
-                        .map_err(|error| error.to_string())
-                })
-                .await;
-            result
-        })
+    execute_apply_job(&service, job, |stage, plan| async move {
+        let state = app.state::<crate::AppState>();
+        let result = use_cases(&state)
+            .run_apply_effect(stage, plan, || {
+                app.emit_to("main", "library-changed", ())
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+        result
     })
     .await?;
     log::info!(target: "lastfm_import", "apply complete job={}", job.id);

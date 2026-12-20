@@ -83,6 +83,12 @@ the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
 
+The portable worker borrows the claimed plan from its saved stage through
+upstream, local, mappings and decision effects. The host validates accounts,
+runs effects and durably checkpoints each success before the worker proceeds.
+A failed effect or checkpoint stops execution. Only a completed decision
+permits removal. A retry resumes at the persisted stage.
+
 Detail reads, acceptance and frozen-job verification use the same scoped
 source lookup. It validates every requested ID and the representative
 artist and album before returning rows in batch order.
