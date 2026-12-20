@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
+#[cfg(test)]
 pub(crate) use retune_app::lastfm::reconciliation::apply_incremental_updates;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::reconciliation::reconcile_incremental;
@@ -17,6 +18,7 @@ use super::model::{JournalRecovery, JournalRecoveryError, LastFmApplicationJourn
 #[cfg(test)]
 use super::source::source_id;
 
+#[cfg(test)]
 pub(crate) use retune_app::lastfm::recover_application_journal;
 
 pub(crate) fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {

@@ -22,6 +22,71 @@ pub(super) async fn set_sync_problem(
         .await
 }
 
+use retune_app::lastfm::{
+    reconciliation::AcceptedScrobbleReceipt,
+    transaction::{self, ReceiptHost, SyncHost},
+};
+
+impl SyncHost for Service {
+    fn gate(&self) -> &Mutex<()> {
+        &self.reconciliation_lock
+    }
+    fn store(&self) -> &ImportSessionStore {
+        &self.store
+    }
+    fn now(&self) -> u64 {
+        crate::unix_now()
+    }
+    async fn committed(&self) -> Arc<LastFmSyncState> {
+        self.committed_sync().await
+    }
+    async fn mutate(
+        &self,
+        change: impl FnOnce(&mut LastFmSyncState) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        self.mutate_sync(change).await
+    }
+    async fn mappings(
+        &self,
+        username: &str,
+        account: Option<&str>,
+    ) -> Result<LastFmMappings, String> {
+        self.mappings_for(username, account).await
+    }
+    async fn refresh(&self, username: &str, account: Option<&str>) -> Result<(), String> {
+        self.sync_backlog_into_review(username, account).await
+    }
+}
+
+struct Connector<'a> {
+    lastfm: &'a Arc<crate::lastfm::Service>,
+    spotify_membership: &'a crate::spotify_membership::SpotifyMembership,
+}
+impl ReceiptHost for Connector<'_> {
+    async fn accounts(&self) -> (Option<String>, Option<String>) {
+        (
+            self.lastfm.state().await.username,
+            cached_spotify_account(self.spotify_membership),
+        )
+    }
+    async fn settle_and_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lastfm.settle_before_import().await;
+        self.lastfm.reconciliation_guard().await
+    }
+    async fn receipts(&self) -> Arc<Vec<AcceptedScrobbleReceipt>> {
+        self.lastfm.accepted_receipts().await
+    }
+    async fn prune(
+        &self,
+        consumed: &[AcceptedScrobbleReceipt],
+        through: Option<u64>,
+    ) -> Result<(), String> {
+        self.lastfm
+            .prune_accepted_receipts_locked(consumed, through)
+            .await
+    }
+}
+
 pub(super) async fn apply_completed_incremental_range(
     library: &crate::library_state::LibraryState,
     lastfm: &Arc<crate::lastfm::Service>,
@@ -29,119 +94,16 @@ pub(super) async fn apply_completed_incremental_range(
     service: &Service,
     username: &str,
 ) -> Result<(), String> {
-    let _reconciliation_guard = service.reconciliation_lock.lock().await;
-    let sync_before = service.committed_sync().await;
-    let Some(range) = sync_before.active.as_ref() else {
-        return Ok(());
-    };
-    if range.next_page != 0 {
-        return Err("Last.fm incremental range is not complete.".into());
-    }
-    let downloaded = retune_app::lastfm::transaction::read_incremental_events(
-        &service.store,
-        &sync_before,
+    transaction::apply_completed_range(
+        library,
+        service,
+        &Connector {
+            lastfm,
+            spotify_membership,
+        },
         username,
     )
-    .await?;
-    if lastfm.state().await.username.as_deref() != Some(username) {
-        return Err("The Last.fm account changed during incremental reconciliation.".into());
-    }
-    let cached_spotify_account = cached_spotify_account(spotify_membership);
-    if sync_before
-        .spotify_account_id
-        .as_deref()
-        .is_some_and(|expected| cached_spotify_account.as_deref() != Some(expected))
-    {
-        return Err("The Spotify account changed during incremental reconciliation.".into());
-    }
-    if sync_before.spotify_account_id.is_none() && cached_spotify_account.is_some() {
-        return Err(
-            "Spotify account identity became available during incremental download; retry the sync."
-                .into(),
-        );
-    }
-    lastfm.settle_before_import().await;
-    let _receipt_guard = lastfm.reconciliation_guard().await;
-    let receipts = lastfm.accepted_receipts().await;
-    let mut library_transaction = library.begin_transaction()?;
-    let spotify_account_id = sync_before.spotify_account_id.as_deref();
-    let mappings = service.mappings_for(username, spotify_account_id).await?;
-    // A single pass preserves receipt consumption across the boundary.
-    let events = sync_before.backlog.iter().chain(&downloaded);
-    let result = retune_app::lastfm::reconciliation::reconcile_history(
-        events,
-        &receipts,
-        &mappings,
-        &library.browse_snapshot(None),
-    );
-    drop(downloaded);
-    // With no library writes the sync file alone is the transaction.
-    // Never serialize two full libraries for an empty poll.
-    let valid = |state: &super::model::LastFmSyncState| {
-        state.active.as_ref() == Some(range)
-            && state.lastfm_username.as_deref() == Some(username)
-            && state.lastfm_username == sync_before.lastfm_username
-            && state.spotify_account_id == sync_before.spotify_account_id
-            && state.synced_through == sync_before.synced_through
-            && state.backlog == sync_before.backlog
-    };
-    let changed = !result.increments.is_empty();
-    if changed {
-        let (before_library, after_library) = {
-            let current = library.lock().expect("library mutex poisoned");
-            let before = current.clone();
-            let mut after = before.clone();
-            apply_incremental_updates(&mut after, &result.increments, &result.latest);
-            (before, after)
-        };
-        let journal = LastFmApplicationJournal {
-            before_library,
-            after_library: after_library.clone(),
-            checkpoint_before: sync_before.synced_through,
-            checkpoint_after: Some(range.to),
-            backlog_before: sync_before.backlog.clone(),
-            backlog_after: result.unresolved.clone(),
-            consumed_receipts: result.consumed_receipts.clone(),
-        };
-        service
-            .mutate_sync(|state| {
-                if !valid(state) || state.journal.is_some() {
-                    return Err("Last.fm incremental state changed before applying.".into());
-                }
-                state.journal = Some(journal);
-                Ok(())
-            })
-            .await?;
-        let (transaction, ()) = library
-            .replace_in_transaction(library_transaction, after_library, ())
-            .await?;
-        library_transaction = transaction;
-    }
-    service
-        .mutate_sync(|state| {
-            if !valid(state) || state.journal.is_some() != changed {
-                return Err("Last.fm incremental state changed before checkpointing.".into());
-            }
-            state.synced_through = Some(range.to);
-            state.last_synced_at = Some(crate::unix_now());
-            state.backlog = result.unresolved;
-            state.active = None;
-            state.journal = None;
-            state.sync_problem = None;
-            Ok(())
-        })
-        .await?;
-    drop(library_transaction);
-    lastfm
-        .prune_accepted_receipts_locked(&result.consumed_receipts, Some(range.to))
-        .await?;
-    if let Err(error) = service.remove_snapshot(&range.cache_id).await {
-        log::warn!("Could not remove completed Last.fm incremental cache: {error}");
-    }
-    service
-        .sync_backlog_into_review(username, sync_before.spotify_account_id.as_deref())
-        .await?;
-    Ok(())
+    .await
 }
 
 pub(super) async fn recover_pending_incremental_journal(
@@ -150,66 +112,15 @@ pub(super) async fn recover_pending_incremental_journal(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
 ) -> Result<(), String> {
-    let _reconciliation_guard = service.reconciliation_lock.lock().await;
-    let (mut journal, username, account) = {
-        let state = service.sync_state.lock().await;
-        let Some(journal) = state.journal.as_ref() else {
-            return Ok(());
-        };
-        if !journal.matches_checkpoint(state.synced_through, &state.backlog) {
-            return Err("Last.fm application journal conflicts with the saved sync state.".into());
-        }
-        (
-            journal.clone(),
-            state.lastfm_username.clone(),
-            state.spotify_account_id.clone(),
-        )
-    };
-    if lastfm.state().await.username != username {
-        return Err("The Last.fm account changed before journal recovery.".into());
-    }
-    if account.as_deref().is_some_and(|expected| {
-        cached_spotify_account(spotify_membership).as_deref() != Some(expected)
-    }) {
-        return Err("The Spotify account changed before journal recovery.".into());
-    }
-    lastfm.settle_before_import().await;
-    let _receipt_guard = lastfm.reconciliation_guard().await;
-    let library_transaction = library.begin_transaction()?;
-    let mut recovered = library.lock().expect("library mutex poisoned").clone();
-    let outcome =
-        recover_application_journal(&mut recovered, &journal).map_err(|error| error.to_string())?;
-    let library_transaction = if outcome == JournalRecovery::AppliedBefore {
-        let (transaction, ()) = library
-            .replace_in_transaction(library_transaction, recovered, ())
-            .await?;
-        transaction
-    } else {
-        library_transaction
-    };
-    service
-        .mutate_sync(|sync| {
-            if sync.journal.as_ref() != Some(&journal)
-                || !journal.matches_checkpoint(sync.synced_through, &sync.backlog)
-                || sync.lastfm_username != username
-                || sync.spotify_account_id != account
-            {
-                return Err("Last.fm sync state changed during journal recovery.".into());
-            }
-            sync.synced_through = journal.checkpoint_after;
-            sync.last_synced_at = Some(crate::unix_now());
-            sync.backlog = std::mem::take(&mut journal.backlog_after);
-            sync.active = None;
-            sync.journal = None;
-            sync.sync_problem = None;
-            Ok(())
-        })
-        .await?;
-    lastfm
-        .prune_accepted_receipts_locked(&journal.consumed_receipts, journal.checkpoint_after)
-        .await?;
-    drop(library_transaction);
-    Ok(())
+    transaction::recover_pending_journal(
+        library,
+        service,
+        &Connector {
+            lastfm,
+            spotify_membership,
+        },
+    )
+    .await
 }
 
 pub(super) async fn run_incremental_sync(
