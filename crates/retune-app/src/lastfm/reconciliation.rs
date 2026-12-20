@@ -807,3 +807,47 @@ fn parked_exact_counts_require_the_same_order_and_spelling() {
         None
     );
 }
+
+#[test]
+#[ignore = "release timing of mapping after a receipt miss"]
+fn audit_receipt_misses() {
+    let events = (0..20_000)
+        .map(|i| ExternalScrobble {
+            artist: "Artist".into(),
+            album: "Album".into(),
+            track: format!("Track {}", i % 1000),
+            timestamp: i,
+            submitted: None,
+        })
+        .collect::<Vec<_>>();
+    let mut mappings = LastFmMappings::default();
+    let mut uris = BTreeSet::new();
+    for e in &events[..500] {
+        let uri = format!("spotify:track:{}", e.timestamp);
+        mappings
+            .track_mappings
+            .insert(source_id(&e.artist, &e.album, &e.track), uri.clone());
+        uris.insert(uri);
+    }
+    mappings.ignored_artists.insert("elsewhere".into());
+    mappings.ignored_albums.insert("other".into());
+    mappings.album_mappings.insert(
+        super::review::source_album_key("Artist", "Album"),
+        super::review::model::LastFmAlbumMapping {
+            spotify_album_uri: "spotify:album:1".into(),
+            track_uris_by_name: BTreeMap::from([("track500".into(), "spotify:track:0".into())]),
+        },
+    );
+    let mut times = Vec::new();
+    for _ in 0..22 {
+        let start = std::time::Instant::now();
+        let result = reconcile_incremental(&events, &[], &mappings, &uris, 0, u64::MAX);
+        times.push(start.elapsed().as_nanos());
+        assert_eq!(result.increments["spotify:track:0"], 40);
+        assert_eq!(result.latest["spotify:track:0"], 19500);
+        assert_eq!(result.unresolved.len(), 9980);
+    }
+    times.remove(0);
+    times.sort_unstable();
+    eprintln!("MISSES median_ns={} p95_ns={}", times[10], times[19]);
+}
