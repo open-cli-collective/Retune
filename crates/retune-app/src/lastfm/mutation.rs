@@ -14,9 +14,26 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+impl MatchResult {
+    pub(crate) fn includes_release(&self) -> bool {
+        self.selected_uri
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("spotify:album:"))
+            || self
+                .candidates
+                .iter()
+                .any(|candidate| candidate.uri.starts_with("spotify:album:"))
+    }
+}
+
 pub struct SessionMutation {
-    next: Option<Session>,
+    change: Change,
     edit: QueueEdit,
+}
+
+enum Change {
+    Replace(Option<Box<Session>>),
+    Matches(BTreeMap<String, MatchResult>),
 }
 
 impl SessionMutation {
@@ -57,16 +74,7 @@ impl SessionMutation {
             return Err("A match does not belong to this review batch.".into());
         }
         if session.collection_album_matches.contains_key(&batch_id)
-            && results.iter().any(|result| {
-                result
-                    .selected_uri
-                    .as_deref()
-                    .is_some_and(|uri| uri.starts_with("spotify:album:"))
-                    || result
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.uri.starts_with("spotify:album:"))
-            })
+            && results.iter().any(MatchResult::includes_release)
         {
             return Err("Release matching is unavailable after switching to album matches.".into());
         }
@@ -75,23 +83,22 @@ impl SessionMutation {
         for result in results {
             updates.insert(result.source_id.clone(), result);
         }
-        if session.spotify_account_id.is_some()
-            && updates
-                .iter()
-                .all(|(id, value)| session.matches.get(id) == Some(value))
-        {
-            return Ok(None);
-        }
-        let mut next = session.clone();
-        if next.spotify_account_id.is_none() {
+        updates.retain(|id, result| session.matches.get(id) != Some(result));
+        let change = if session.spotify_account_id.is_none() {
+            let mut next = session.clone();
             next.spotify_account_id = Some(spotify_account_id.to_owned());
             if let Some(mode) = persisted_default_count_mode {
                 next.default_count_mode = mode;
             }
-        }
-        next.matches.extend(updates);
+            next.matches.extend(updates);
+            Change::Replace(Some(Box::new(next)))
+        } else if updates.is_empty() {
+            return Ok(None);
+        } else {
+            Change::Matches(updates)
+        };
         Ok(Some(Self {
-            next: Some(next),
+            change,
             edit: QueueEdit::Display(batch_id),
         }))
     }
@@ -101,7 +108,10 @@ impl SessionMutation {
         next: Option<Session>,
         edit: QueueEdit,
     ) -> Option<Self> {
-        (next.as_ref() != previous).then_some(Self { next, edit })
+        (next.as_ref() != previous).then(|| Self {
+            change: Change::Replace(next.map(Box::new)),
+            edit,
+        })
     }
 }
 
@@ -119,23 +129,36 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
         _ => unreachable!("Last.fm session must be resident under persistence gate"),
     };
     let (change, result) = prepare(previous.as_deref())?;
-    drop(previous);
-    let Some(SessionMutation { next, edit }) = change else {
+    let Some(SessionMutation { change, edit }) = change else {
         return Ok(result);
     };
     let current = Arc::clone(current);
     let store = store.clone();
     tokio::spawn(async move {
-        let next = if let Some(session) = next {
-            let saved = tokio::task::spawn_blocking(move || store.save(&session).map(|()| session))
-                .await
-                .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
-                .and_then(|saved| saved)
-                .inspect_err(|_| recovery_required())?;
-            Some(saved)
-        } else {
-            None
-        };
+        let next = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            match change {
+                Change::Replace(next) => {
+                    if let Some(session) = &next {
+                        store.save(session)?;
+                    }
+                    Ok(next.map(|session| *session))
+                }
+                Change::Matches(updates) => {
+                    let session = previous.expect("validated resident match session");
+                    let incremental = store.save_matches(&session, &updates)?;
+                    let mut next = (*session).clone();
+                    next.matches.extend(updates);
+                    if !incremental {
+                        store.save(&next)?;
+                    }
+                    Ok(Some(next))
+                }
+            }
+        })
+        .await
+        .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
+        .and_then(|saved| saved)
+        .inspect_err(|_| recovery_required())?;
         current.lock().await.publish(next, edit);
         drop(gate);
         Ok::<_, String>(result)

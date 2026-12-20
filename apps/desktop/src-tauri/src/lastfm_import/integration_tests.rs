@@ -17007,3 +17007,97 @@ async fn abandoned_match_save_publishes_before_next_writer() {
     assert_eq!(saved.matches[&changed.source_id], changed);
     assert!(saved.search_terms);
 }
+
+#[tokio::test]
+async fn match_overlay_accumulates_across_restarts_and_compacts_with_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut expected = collection_edit_fixture(8);
+    let store = ImportSessionStore::new(dir.path());
+    store.save(&expected).unwrap();
+    let base = fs::read(store.path()).unwrap();
+    for (i, label) in [(1, "first"), (2, "second"), (1, "updated")] {
+        let service = Service::new(dir.path());
+        let batch = &expected.batches[i];
+        let result = expected.matches.get_mut(&batch.source_ids[0]).unwrap();
+        result.search_term = label.into();
+        service
+            .set_match("user", "spotify", batch.page, result.clone())
+            .await
+            .unwrap();
+        assert_eq!(fs::read(store.path()).unwrap(), base);
+        assert!(store.layout_path().is_file());
+        assert_eq!(store.load().unwrap().unwrap(), expected);
+    }
+    let stale = fs::read(store.layout_path()).unwrap();
+    expected.batches[0].presentation_name = Some("new draft".into());
+    store.save_drafts_or_checkpoint(&expected).unwrap();
+    assert!(!store.layout_path().exists());
+    fs::write(store.layout_path(), stale).unwrap();
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+    expected.batches[0].presentation_name = Some("second draft".into());
+    store.save_drafts_or_checkpoint(&expected).unwrap();
+    assert!(store.layout_path().exists());
+    let service = Service::new(dir.path());
+    let batch = &expected.batches[1];
+    let result = expected.matches.get_mut(&batch.source_ids[0]).unwrap();
+    result.search_term = "after draft".into();
+    service
+        .set_match("user", "spotify", batch.page, result.clone())
+        .await
+        .unwrap();
+    assert!(!store.layout_path().exists());
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn match_overlay_rejects_corrupt_changes_and_failed_writes_preserve_the_prior_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_edit_fixture(4);
+    service.save(session.clone()).await.unwrap();
+    let batch = &session.batches[1];
+    let mut result = session.matches[&batch.source_ids[0]].clone();
+    result.search_term = "committed".into();
+    service
+        .set_match("user", "spotify", batch.page, result.clone())
+        .await
+        .unwrap();
+    session
+        .matches
+        .insert(result.source_id.clone(), result.clone());
+    let hook = crate::store::SaveHook::new(true);
+    service.store.arm_save(Arc::clone(&hook));
+    result.search_term = "failed".into();
+    let page = batch.page;
+    let task = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move { service.set_match("user", "spotify", page, result).await })
+    };
+    while !hook.is_reached() {
+        assert!(!task.is_finished());
+        tokio::task::yield_now().await;
+    }
+    hook.wait_until_reached();
+    hook.release();
+    assert!(task.await.unwrap().is_err());
+    assert!(service
+        .set_search_terms("user", "spotify", true)
+        .await
+        .unwrap_err()
+        .contains("recovery"));
+    let store = ImportSessionStore::new(dir.path());
+    assert_eq!(store.load().unwrap().unwrap(), session);
+    let path = store.layout_path();
+    let overlay: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut foreign = overlay.clone();
+    foreign["matches"][0]["sourceId"] = "foreign".into();
+    let mut duplicate = overlay.clone();
+    duplicate["matches"]
+        .as_array_mut()
+        .unwrap()
+        .push(overlay["matches"][0].clone());
+    for invalid in [foreign, duplicate] {
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(store.load().is_err());
+    }
+}

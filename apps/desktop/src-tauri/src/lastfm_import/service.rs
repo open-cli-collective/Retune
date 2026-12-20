@@ -1882,6 +1882,11 @@ impl Service {
                 results,
                 persisted_default_count_mode,
             )?;
+            // A draft can already be visible while its writer awaits this gate.
+            // Include it in the durable match save before returning success.
+            if change.is_some() && self.session_writes.running.load(Ordering::Acquire) {
+                self.store.require_full_checkpoint();
+            }
             Ok((change, ()))
         })
         .await
