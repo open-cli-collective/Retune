@@ -4,6 +4,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
 mod actions;
+mod collection;
+pub use collection::collection_match_view;
 mod draft;
 mod edits;
 pub use draft::*;
