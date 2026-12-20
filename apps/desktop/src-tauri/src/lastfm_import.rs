@@ -44,6 +44,7 @@ mod model;
 use matching::is_album_search_term;
 #[cfg(test)]
 use model::SourceVariant;
+mod checkpoint;
 mod cluster_store;
 mod reconciliation;
 mod review;

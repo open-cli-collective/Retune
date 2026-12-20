@@ -13506,7 +13506,7 @@ fn audit_review_hydration() {
         let start = Instant::now();
         let bytes = crate::persistence::read_limited(&path, 256 * 1024 * 1024).unwrap();
         let read = start.elapsed();
-        let mut session: LastFmImportSessionV2 = serde_json::from_slice(&bytes).unwrap();
+        let mut session = checkpoint::decode(&bytes).unwrap();
         let decode = start.elapsed() - read;
         let changed = refresh_cached_album_matches(&mut session);
         let refresh = start.elapsed() - read - decode;

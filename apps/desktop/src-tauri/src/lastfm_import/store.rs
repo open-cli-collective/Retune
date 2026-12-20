@@ -544,7 +544,7 @@ impl ImportSessionStore {
             }
             Err(_) => return Err("Could not read the Last.fm import session.".into()),
         };
-        let mut session = match serde_json::from_slice::<LastFmImportSessionV2>(&bytes) {
+        let mut session = match super::checkpoint::decode(&bytes) {
             Ok(session) => session,
             Err(_) => {
                 self.quarantine()?;
