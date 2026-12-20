@@ -368,6 +368,17 @@ sync state and receipts but preserves owner-bound mappings; Spotify identity
 mismatches suspend safe application. Unreadable or unsupported sync state is
 quarantined with a timestamped sibling, then reset to a fresh no-checkpoint
 state so the next sync starts at its current activation time.
+For unresolved repeats, the committed backlog in `lastfm-sync.json` is the
+source of current review totals. The session file can lag those totals.
+Startup and parked reload project absolute counts, dates, variants and
+automatic representatives from the backlog for the exact Last.fm and Spotify
+identities and unchanged source membership. Replaying twice is idempotent.
+Changed membership, account binding and review edits still write a full
+session checkpoint. A parked importer keeps up to 1 MiB of incremental
+source labels and completion flags so repeat plays can refresh the matched
+count without loading the session. Larger or invalid summaries fall back to
+normal reload. No extra log or file format is required.
+
 The portable `retune-app::lastfm` journal checks checkpoint and backlog
 identity and decides whether to replay a library update. Recovery checks the
 saved transaction and account identities again before clearing it. The host
