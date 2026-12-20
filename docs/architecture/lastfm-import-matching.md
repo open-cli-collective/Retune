@@ -6,6 +6,13 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Collection review
+
+The portable review layer computes coverage, ambiguity, unique contributions
+and per-track preview statuses from cached albums and the review session.
+The desktop adapter loads provider and library data and attaches the results
+to the detail page.
+
 ## Review drafts
 
 The page sends editable controls instead of persisted options. The host
