@@ -20,7 +20,6 @@ use tokio::sync::Mutex;
 #[cfg(test)]
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
-const LASTFM_PAGE_WINDOW_SIZE: u32 = 4;
 pub(crate) const MAX_SERIALIZED_SESSION_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RAW_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 const LASTFM_SYNC_VERSION: u8 = 1;
@@ -120,8 +119,7 @@ use source::{
 };
 #[cfg(test)]
 use source::{
-    download_page_window, source_id, source_page_window, source_runner_step, SourcePageFetchResult,
-    SourceRunnerStep,
+    download_page_window, source_id, source_page_window, source_runner_step, SourceRunnerStep,
 };
 pub(crate) use source::{normalize_for_match, parse_recent_tracks_page};
 use store::{

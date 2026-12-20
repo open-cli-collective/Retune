@@ -5,6 +5,7 @@ use crate::{
     spotify_membership::SpotifyMembership,
     store::{FsSpotifyLibraryStore, SavedAlbumRecord, SpotifyLibraryState},
 };
+use retune_app::lastfm::page_window::FetchFailure;
 use retune_core::model::SourceId;
 use retune_spotify::{
     client::{fake_client, Response},
@@ -2738,7 +2739,7 @@ async fn source_page_window_overlaps_fetches_and_checkpoints_in_descending_order
                 barrier.wait().await;
                 release.notified().await;
                 completed.lock().await.push(page);
-                SourcePageFetchResult::Success(parsed_page(
+                Ok(parsed_page(
                     page,
                     4,
                     vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2793,9 +2794,9 @@ async fn source_page_window_keeps_only_the_contiguous_prefix_and_resumes_at_fail
                 requested.lock().await.push(page);
                 barrier.wait().await;
                 if page == 3 {
-                    SourcePageFetchResult::Permanent("failed page 3".into())
+                    Err(FetchFailure::Permanent("failed page 3".into()))
                 } else {
-                    SourcePageFetchResult::Success(parsed_page(
+                    Ok(parsed_page(
                         page,
                         4,
                         vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2830,7 +2831,7 @@ async fn source_page_window_keeps_only_the_contiguous_prefix_and_resumes_at_fail
         partial.next_page,
         4,
         move |page| async move {
-            SourcePageFetchResult::Success(parsed_page(
+            Ok(parsed_page(
                 page,
                 4,
                 vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2860,9 +2861,9 @@ async fn source_page_window_retryable_failure_preserves_prefix_and_retry_owner()
             async move {
                 barrier.wait().await;
                 if page == 3 {
-                    SourcePageFetchResult::Retryable("rate limited page 3".into())
+                    Err(FetchFailure::Retryable("rate limited page 3".into()))
                 } else {
-                    SourcePageFetchResult::Success(parsed_page(
+                    Ok(parsed_page(
                         page,
                         4,
                         vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -16299,7 +16300,7 @@ async fn audit_page_handoff() {
             4,
             move |n| {
                 let page = pages[n as usize - 1].lock().unwrap().take().unwrap();
-                std::future::ready(SourcePageFetchResult::Success(page))
+                std::future::ready(Ok(page))
             },
             |n, page| {
                 assert_eq!(n, page.page);

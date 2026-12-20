@@ -236,6 +236,11 @@ host retains a session lease per step, validates credentials and owns the
 generation-aware request and timer effects. Progress-only events check the
 live owner without projecting an unused status view.
 
+The portable page coordinator owns up to four concurrent fetch tasks and
+moves each parsed page directly into a descending checkpoint. Dropping
+the coordinator aborts unfinished fetches, including the currently awaited
+task. A failed fetch or checkpoint stops the window.
+
 The portable import service orders history startup and sync preflight.
 A concurrent sync observes status without starting another runner. The
 active runner holds its claim through error publication and releases it
