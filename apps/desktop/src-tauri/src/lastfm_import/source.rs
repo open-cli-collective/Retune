@@ -574,18 +574,28 @@ pub(super) async fn read_incremental_events(
     service: &Service,
     username: &str,
 ) -> Result<Vec<ExternalScrobble>, String> {
-    let state = service.sync_snapshot().await;
-    let Some(range) = state.active.as_ref() else {
+    let Some((from, to, session)) = service
+        .inspect_sync(|state| {
+            state.active.as_ref().map(|range| {
+                (
+                    range.from,
+                    range.to,
+                    incremental_cache_session(state, username),
+                )
+            })
+        })
+        .await
+    else {
         return Ok(Vec::new());
     };
-    let session = incremental_cache_session(&state, username)?;
+    let session = session?;
     let store = service.store.clone();
     let parsed = tauri::async_runtime::spawn_blocking(move || store.read_pages(&session))
         .await
         .map_err(|_| "Last.fm incremental aggregation task stopped.".to_string())??;
     let mut events = parsed
         .into_iter()
-        .filter(|scrobble| scrobble.timestamp >= range.from && scrobble.timestamp < range.to)
+        .filter(|scrobble| scrobble.timestamp >= from && scrobble.timestamp < to)
         .map(|scrobble| ExternalScrobble {
             artist: scrobble.artist,
             album: scrobble.album,

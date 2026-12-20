@@ -124,3 +124,57 @@ fn resume_preserves_the_fixed_window_and_checks_owner_before_work() {
         (0, 1100, 0, 1101)
     );
 }
+
+impl IncrementalRange {
+    pub fn validate_page(&self, page: u32, received: u32) -> Result<(), String> {
+        let total = self
+            .total_pages
+            .ok_or_else(|| "Last.fm incremental metadata is not available yet.".to_string())?;
+        if page == 0 || page > total || page != received {
+            return Err("Last.fm incremental page metadata is invalid.".into());
+        }
+        if self.next_page != page {
+            return Err("Last.fm incremental pages must be checkpointed sequentially.".into());
+        }
+        Ok(())
+    }
+
+    /// Called only after the host has durably written this page.
+    pub fn acknowledge(&mut self, expected: &Self, page: u32) -> Result<(), String> {
+        if self != expected {
+            return Err("Last.fm incremental range changed before acknowledgement.".into());
+        }
+        self.validate_page(page, page)?;
+        self.downloaded_pages = self.downloaded_pages.saturating_add(1);
+        self.next_page = if self
+            .total_pages
+            .is_some_and(|total| self.downloaded_pages >= total)
+        {
+            0
+        } else {
+            page - 1
+        };
+        Ok(())
+    }
+}
+
+#[test]
+fn stale_page_acknowledgements_cannot_advance_a_replaced_range() {
+    let original = IncrementalRange {
+        next_page: 2,
+        total_pages: Some(2),
+        ..Default::default()
+    };
+    let mut current = original.clone();
+    current.query_to = 10;
+    assert!(current.acknowledge(&original, 2).is_err());
+    assert_eq!(current.downloaded_pages, 0);
+    current = original.clone();
+    assert!(current.validate_page(2, 1).is_err());
+    assert!(current.acknowledge(&original, 1).is_err());
+    current.acknowledge(&original, 2).unwrap();
+    assert!(current.acknowledge(&original, 2).is_err());
+    let next = current.clone();
+    current.acknowledge(&next, 1).unwrap();
+    assert_eq!((current.downloaded_pages, current.next_page), (2, 0));
+}

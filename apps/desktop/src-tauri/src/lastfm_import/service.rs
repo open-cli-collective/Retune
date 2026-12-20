@@ -2330,45 +2330,35 @@ impl Service {
         page: u32,
         parsed: ParsedRecentTracksPage,
     ) -> Result<(), String> {
-        let before = self.sync_snapshot().await;
-        let Some(range) = before.active.as_ref() else {
-            return Err("No Last.fm incremental range is active.".into());
-        };
-        if before.lastfm_username.as_deref() != Some(username) {
-            return Err("The Last.fm incremental account changed during download.".into());
-        }
-        let total_pages = range
-            .total_pages
-            .ok_or_else(|| "Last.fm incremental metadata is not available yet.".to_string())?;
-        if parsed.page != page || page == 0 || page > total_pages {
-            return Err("Last.fm incremental page metadata is invalid.".into());
-        }
-        if range.next_page != page {
-            return Err("Last.fm incremental pages must be checkpointed sequentially.".into());
-        }
+        let (range, cache_session) = self
+            .inspect_sync(|state| {
+                let range = state
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| "No Last.fm incremental range is active.".to_string())?;
+                if state.lastfm_username.as_deref() != Some(username) {
+                    return Err(
+                        "The Last.fm incremental account changed during download.".to_string()
+                    );
+                }
+                range.validate_page(page, parsed.page)?;
+                Ok((range.clone(), incremental_cache_session(state, username)?))
+            })
+            .await?;
         let mut filtered = parsed;
         discard_post_cutoff(&mut filtered, range.to);
-        let cache_session = incremental_cache_session(&before, username)?;
         let store = self.store.clone();
-        let page_for_cache = filtered.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            store.write_page(&cache_session, &page_for_cache)
-        })
-        .await
-        .map_err(|_| "Last.fm incremental cache task stopped.".to_string())??;
+        tauri::async_runtime::spawn_blocking(move || store.write_page(&cache_session, &filtered))
+            .await
+            .map_err(|_| "Last.fm incremental cache task stopped.".to_string())??;
         self.mutate_sync(|state| {
+            if state.lastfm_username.as_deref() != Some(username) {
+                return Err("The Last.fm incremental account changed during download.".into());
+            }
             let Some(active) = state.active.as_mut() else {
                 return Err("Last.fm incremental range changed during page write.".into());
             };
-            if active.cache_id != range.cache_id || active.next_page != page {
-                return Err("Last.fm incremental range changed before acknowledgement.".into());
-            }
-            active.downloaded_pages = active.downloaded_pages.saturating_add(1);
-            active.next_page = page.saturating_sub(1);
-            if active.downloaded_pages >= total_pages {
-                active.next_page = 0;
-            }
-            Ok(())
+            active.acknowledge(&range, page)
         })
         .await
     }
