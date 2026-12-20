@@ -149,9 +149,12 @@ from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 
 The single desktop cache owner shares a byte estimate across clones. It
-recounts on the first write, on budget pressure, after a failed write or
-directory timestamp change, and at least every 64 writes. Eviction reads
-current file timestamps. Cache entries are atomically replaced by the owner.
+recounts on the first write, after invalidation, a failed write or a directory
+timestamp change, and at least every 64 writes. When eviction requires a
+scan, it remembers the next 64 candidates in oldest-first order. Before removing a
+candidate the writer checks its file type, size and modification time.
+A changed or exhausted list triggers a fresh scan if space is still needed.
+Cache entries are atomically replaced by the owner.
 Out-of-band in-place edits can escape directory timestamp detection until
 the next recount. During a concurrent miss, hits can read complete entries
 without waiting for the writer. Both paths recheck the source stamp. Only

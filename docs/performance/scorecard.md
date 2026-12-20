@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#142](https://github.com/open-cli-collective/Retune/pull/142) · 52 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#143](https://github.com/open-cli-collective/Retune/pull/143) · 53 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -99,6 +99,16 @@ Release medians for `audit_current_diagnostics`, 11 samples after one warmup per
 | 5,000 | 96.78 → 99.41 | 94.08 → 9.95 | 89.4% faster |
 
 Release `audit_artwork_writes` uses distinct cache misses, synthetic 4 KiB covers, one initial write and a median of 21 subsequent writes with atomic replacement and sync. Excludes image decoding and UI. First writes, periodic recounts and eviction still scan. Small-cache times vary with filesystem sync. A cached hit during a deliberately blocked extraction previously timed out after two seconds and now completes in 0.181 ms (11-run median including thread startup). The timeout is a contention test, not a typical user wait.
+
+### [#143](https://github.com/open-cli-collective/Retune/pull/143) · Local artwork eviction at capacity
+
+| Full cache entries | Median before → after (ms) | p95 before → after (ms) | Mean before → after (ms) | Median reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 14.97 → 10.85 | 16.92 → 12.15 | 14.31 → 10.78 | 27.5% |
+| 1,000 | 24.98 → 10.17 | 28.00 → 12.78 | 25.23 → 11.00 | 59.3% |
+| 5,000 | 89.86 → 9.94 | 96.98 → 11.92 | 90.71 → 11.72 | 88.9% |
+
+Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic covers and forces one eviction per write. Each row covers 129 consecutive misses after the initial scan, including two scheduled recounts, atomic replacement and sync. At 5,000 entries the first write took 100.99 → 98.11 ms and the maximum subsequent write took 100.66 → 131.13 ms. Full scans still cost time. This workload excludes image decoding and presentation and stays separate from the under-budget measurements in #142.
 
 ## Last.fm importer
 
