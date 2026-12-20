@@ -62,7 +62,7 @@ function importPageTitle(page: Pick<PageView, 'name' | 'customBatch' | 'album'>)
 function pageWithQueuePosition(page: PageView | null, orderedQueue: ImportQueueItem[]): PageView | null {
   if (!page) return null
   const index = orderedQueue.findIndex((item) => item.page === page.batchId)
-  if (index < 0) return page
+  if (index < 0 || (page.pageNumber === index + 1 && page.pageCount === orderedQueue.length)) return page
   return { ...page, pageNumber: index + 1, pageCount: orderedQueue.length }
 }
 
@@ -1107,9 +1107,10 @@ export default function LastFmImporter() {
   queueViewRef.current = queueView
   // Optimistic edits must never become the base of a server patch.
   const confirmedQueue = useRef<ImportQueueItem[]>([])
-  const loadQueue = useCallback((generation: number) => loadImportQueue(
+  const [applyProjections] = useState(() => new WeakSet<ImportQueueItem[]>())
+  const loadQueue = useCallback((generation: number, anchor = selectedPageRef.current) => loadImportQueue(
     () => isCurrentImportRefresh(generation, refreshGeneration),
-    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current },
+    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: anchor },
     confirmedQueue.current,
   ), [])
   const refresh = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
@@ -1167,10 +1168,10 @@ export default function LastFmImporter() {
     const target = importQueueTabTarget(shiftKey)
     return importerTargetElement(target.kind, target.row)
   }
-  const refreshQueueOnly = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
+  const refreshQueueOnly = useCallback(async (strict = false, anchor?: number): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     try {
-      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration)]), ([nextState, currentQueue]) => {
+      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration, anchor)]), ([nextState, currentQueue]) => {
         setState(nextState)
         setShowQueries(nextState.searchTerms)
         confirmedQueue.current = currentQueue
@@ -1213,6 +1214,9 @@ export default function LastFmImporter() {
   }, [snapshot, sort, handleQueueError])
   useEffect(() => {
     const archived = queueView === 'archives'
+    // Acknowledged projections still carry the previous revision. The
+    // following queue refresh supplies the new selection's cursor.
+    if (applyProjections.has(queue)) return
     if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
     let active = true
     const request = { kind: 'focus', revision: snapshot.revision, selected: selectedPage, sort: snapshot.sort, query: queueFilter, archived } as const
@@ -1220,7 +1224,7 @@ export default function LastFmImporter() {
       if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
     }).catch(error => { if (active) handleQueueError(error) })
     return () => { active = false }
-  }, [snapshot, selectedPage, queueView, queueFilter, handleQueueError])
+  }, [applyProjections, queue, snapshot, selectedPage, queueView, queueFilter, handleQueueError])
   const applyFilter = useCallback((query: string) => {
     filterDraft.current = query
     const generation = ++filterGeneration.current
@@ -1540,6 +1544,7 @@ export default function LastFmImporter() {
     const projection = projectAcknowledgedImportApply(queue, appliedPage, step === 'archive-remainder')
     const navigableProjection = filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     const next = nextRemainingImportQueue(navigableProjection, selected, sort)
+    applyProjections.add(projection)
     setQueue(projection)
     setSelectedBatchPages(current => {
       if (!current.has(appliedPage)) return current
@@ -1565,7 +1570,7 @@ export default function LastFmImporter() {
     } finally {
       advancingApply.current = false
     }
-    void refreshQueueOnly(true).catch(() => {})
+    void refreshQueueOnly(true, next?.page).catch(() => {})
   }
   const previousQueueItem = () => {
     const cursor = reviewCursor(snapshot, selectedPage, false)

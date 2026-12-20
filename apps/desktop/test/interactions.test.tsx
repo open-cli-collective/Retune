@@ -1368,11 +1368,19 @@ describe('mounted native interaction boundaries', () => {
 
   it.each([false, true])('uses only the prepared neighbor that matches the destination (stale=%s)', async (stale) => {
     const fixtures = importerFixtures()
+    const requests: unknown[] = []
+    let applied = false
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
-      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
+      if (command === 'lastfm_import_queue') {
+        requests.push(args?.view)
+        return applied
+          ? { revision: 2, items: fixtures.queue.slice(1), index: [[2, 2]], cursor: { selected: 2, previous: null, next: null } }
+          : { revision: 1, items: fixtures.queue, index: [[1, 3], [2, 2]], cursor: { selected: 1, previous: null, next: 2 } }
+      }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
       if (command === 'lastfm_import_apply') {
+        applied = true
         const page = fixtures.pages.get(2)!
         return { step: 'advance', prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
       }
@@ -1387,6 +1395,7 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.find(([command]) => command === 'lastfm_import_apply')?.[1]?.next)
       .toEqual({ batchId: 2, artist: 'Artist', album: 'Release Two' })
     expect(invokeMock.mock.calls.filter(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && !args.prepareOnly)).toHaveLength(stale ? 1 : 0)
+    expect(requests).toMatchObject([{ kind: 'open' }, { kind: 'open', base: 1, selected: 2 }])
     expect(view.textContent).not.toContain('Another artist')
   })
 
