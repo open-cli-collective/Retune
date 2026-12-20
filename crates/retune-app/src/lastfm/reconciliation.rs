@@ -41,19 +41,6 @@ pub struct ReconciliationResult {
     pub unresolved: Vec<ExternalScrobble>,
     pub consumed_receipts: Vec<AcceptedScrobbleReceipt>,
 }
-fn metadata_matches_event(metadata: &ScrobbleMetadata, event: &ExternalScrobble) -> bool {
-    let matches = |candidate: &ScrobbleMetadata| {
-        normalize_for_match(&metadata.artist) == normalize_for_match(&candidate.artist)
-            && normalize_for_match(&metadata.album) == normalize_for_match(&candidate.album)
-            && normalize_for_match(&metadata.track) == normalize_for_match(&candidate.track)
-    };
-    matches(&ScrobbleMetadata {
-        artist: event.artist.clone(),
-        album: event.album.clone(),
-        track: event.track.clone(),
-    }) || event.submitted.as_ref().is_some_and(matches)
-}
-
 fn mapped_target(event: &ExternalScrobble, mappings: &LastFmMappings) -> Option<Option<String>> {
     let track_key = source_id(&event.artist, &event.album, &event.track);
     if mappings
@@ -89,20 +76,13 @@ pub fn reconcile_incremental<'a>(
     to: u64,
 ) -> ReconciliationResult {
     let mut result = ReconciliationResult::default();
-    let mut consumed = vec![false; receipts.len()];
+    let mut matcher = super::receipts::ReceiptMatcher::new(receipts);
     for event in events
         .into_iter()
         .filter(|event| event.timestamp >= from && event.timestamp < to)
     {
-        if let Some(index) = receipts.iter().enumerate().find_map(|(index, receipt)| {
-            (!consumed[index]
-                && receipt.timestamp == event.timestamp
-                && (metadata_matches_event(&receipt.corrected, event)
-                    || metadata_matches_event(&receipt.submitted, event)))
-            .then_some(index)
-        }) {
-            consumed[index] = true;
-            result.consumed_receipts.push(receipts[index].clone());
+        if let Some(receipt) = matcher.take(event) {
+            result.consumed_receipts.push(receipt.clone());
             continue;
         }
         let Some(target) = mapped_target(event, mappings) else {
