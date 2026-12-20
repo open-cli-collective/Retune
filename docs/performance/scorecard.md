@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#147](https://github.com/open-cli-collective/Retune/pull/147) · 57 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#148](https://github.com/open-cli-collective/Retune/pull/148) · 58 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**.
 
 ## Cumulative results
 
@@ -467,6 +467,19 @@ Release `audit_page_handoff`, 51 synthetic windows. The benchmark dispatches fou
 | 100 pages, p95 | 27.041 ms | 15.936 ms | 41.1% |
 
 Release `audit_storage_reads`, one warmup and 21 timed reads per size on synthetic files with 200 plays per page. Half the rows precede the history cutoff. Includes manifest and page validation, JSON decoding and filtered collection. Excludes writes, networking and rendering. The 100-page median was 12.958 ms before relocating the optimized reader to `retune-app`. This separate fixture leaves the cumulative action sets unchanged.
+
+### [#148](https://github.com/open-cli-collective/Retune/pull/148) · Last.fm review parking and reopening
+
+| Warm review, median | Before | Reuse spellings | Portable residency | Three quiet reruns |
+| --- | ---: | ---: | ---: | ---: |
+| Reopen, 20,000 plays over 1,000 titles | 8.222 ms | 3.062 ms | 2.165 ms | 2.175–2.257 ms |
+| Reopen, 20,000 plays of one title | 6.825 ms | 1.797 ms | 0.717 ms | 0.851–0.914 ms |
+| Reopen, empty | 0.144 ms | 0.141 ms | 0.132 ms | 0.171–0.310 ms |
+| Park, 1,000 titles | 0.769 ms | 0.635 ms | 0.667 ms | 0.686–0.708 ms |
+| Park, one title | 0.094 ms | 0.086 ms | 0.074 ms | 0.087–0.137 ms |
+| Park, empty | 0.075 ms | 0.073 ms | 0.069 ms | 0.090–0.137 ms |
+
+Release `audit_residency`, synthetic files, one warmup then 31 cycles per fixture. Reopening runs through the first leased snapshot, including checkpoint read and restoring counts. Parking includes summary persistence. The initial final run overlapped compilation. On three reruns after compilation, mixed reopen p95 was 2.508–2.717 ms (baseline 8.571 ms) and parking p95 was 0.766–0.845 ms (baseline 0.837 ms). Empty-review times varied and sometimes regressed. No claim of faster scheduling, UI rendering or cold startup. The fixed cumulative workloads are unchanged.
 
 ## Updating this record
 
