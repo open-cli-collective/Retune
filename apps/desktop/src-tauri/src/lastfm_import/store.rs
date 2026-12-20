@@ -544,7 +544,33 @@ impl ImportSessionStore {
             }
             Err(_) => return Err("Could not read the Last.fm import session.".into()),
         };
-        let mut session = match serde_json::from_slice::<LastFmImportSessionV2>(&bytes) {
+        let generation = checkpoint_id(&bytes);
+        let read_layout = || match generation {
+            Some(id) => self.read_layout(id, bytes.len()),
+            None => Ok(None),
+        };
+        // Only overlap independent reads. Apply the layout after checking
+        // the base session so corruption and quarantine keep their precedence.
+        let (decoded, layout) = std::thread::scope(|scope| {
+            let worker = (generation.is_some()
+                && bytes.len() >= 8 * 1024 * 1024
+                && self.layout_path().is_file())
+            .then(|| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, read_layout)
+                    .ok()
+            })
+            .flatten();
+            let decoded = super::checkpoint::decode(&bytes);
+            let layout = match worker {
+                Some(task) => task
+                    .join()
+                    .unwrap_or_else(|_| Err("Last.fm layout load task stopped.".into())),
+                None => read_layout(),
+            };
+            (decoded, layout)
+        });
+        let mut session = match decoded {
             Ok(session) => session,
             Err(_) => {
                 self.quarantine()?;
@@ -577,7 +603,10 @@ impl ImportSessionStore {
             self.quarantine_snapshot(&session.cache_id)?;
             return Ok(None);
         }
-        self.restore_layout(&bytes, &mut session)?;
+        *self.checkpoint.lock().unwrap() = generation;
+        if let Some(layout) = layout? {
+            layout.restore(&mut session)?;
+        }
         Ok(Some(session))
     }
 
@@ -589,29 +618,24 @@ impl ImportSessionStore {
         self.path.with_file_name("lastfm-import-layout.json")
     }
 
-    fn restore_layout(
+    fn read_layout(
         &self,
-        bytes: &[u8],
-        session: &mut LastFmImportSessionV2,
-    ) -> Result<(), String> {
-        let generation = checkpoint_id(bytes);
-        *self.checkpoint.lock().unwrap() = generation;
-        let Some(generation) = generation else {
-            return Ok(());
-        };
+        generation: u128,
+        base_size: usize,
+    ) -> Result<Option<ReviewLayout>, String> {
         let path = self.layout_path();
         let data = match read_limited(&path, MAX_LAYOUT_BYTES as u64) {
             Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("Could not read the Last.fm review layout.".into()),
         };
         let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
         if layout.checkpoint == format!("{generation:032x}") {
-            validate_session_size(bytes.len() + data.len())?;
-            layout.layout.restore(session)?;
+            validate_session_size(base_size + data.len())?;
+            return Ok(Some(layout.layout));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn save_layout(&self, layout: &ReviewLayout) -> Result<bool, String> {

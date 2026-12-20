@@ -18,6 +18,7 @@ pub mod matching;
 pub mod model;
 pub(crate) use clustering::representative_label;
 pub use clustering::{build_review_batches, source_artists_compatible, ReviewClusterCache};
+pub use matching::refresh_cached_album_matches;
 use matching::*;
 use model::*;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
@@ -184,6 +185,13 @@ impl LastFmImportSessionV2 {
 }
 
 pub fn normalize_catalog_text(value: &str) -> String {
+    if value.is_ascii() {
+        let mut text = String::with_capacity(value.len());
+        for byte in value.bytes().filter(u8::is_ascii_alphanumeric) {
+            text.push(byte.to_ascii_lowercase() as char);
+        }
+        return text;
+    }
     value
         .nfd()
         .filter(|character| !is_combining_mark(*character) && character.is_alphanumeric())
