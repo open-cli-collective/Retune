@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#141](https://github.com/open-cli-collective/Retune/pull/141) · 51 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#142](https://github.com/open-cli-collective/Retune/pull/142) · 52 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -89,6 +89,16 @@ Cached search results for 10,000 matches shrank from **4.23 MB to 48.9 KB**. A r
 | 50,000 | 138.364 | 0.476 | 0.263 |
 
 Release medians for `audit_current_diagnostics`, 11 samples after one warmup per case. Both synthetic logs end with 100 current entries. The first after run overlapped workspace checks. The isolated rerun shows how little prior history now affects parsing. Timings exclude reading the file and rendering Preferences. This component stays outside the fixed action totals.
+
+### [#142](https://github.com/open-cli-collective/Retune/pull/142) · Local artwork cache writes and concurrent hits
+
+| Starting entries | First write before → after (ms) | Next writes before → after (ms) | Median change |
+| ---: | ---: | ---: | ---: |
+| 0 | 9.93 → 10.87 | 8.02 → 8.94 | 11.4% slower |
+| 1,000 | 28.20 → 26.68 | 26.86 → 8.98 | 66.6% faster |
+| 5,000 | 96.78 → 99.41 | 94.08 → 9.95 | 89.4% faster |
+
+Release `audit_artwork_writes` uses distinct cache misses, synthetic 4 KiB covers, one initial write and a median of 21 subsequent writes with atomic replacement and sync. Excludes image decoding and UI. First writes, periodic recounts and eviction still scan. Small-cache times vary with filesystem sync. A cached hit during a deliberately blocked extraction previously timed out after two seconds and now completes in 0.181 ms (11-run median including thread startup). The timeout is a contention test, not a typical user wait.
 
 ## Last.fm importer
 
