@@ -428,6 +428,20 @@ pub struct CollectionMembership {
     pub album_uris: BTreeSet<String>,
 }
 
+/// The host supplies a consistent read view for one matching operation.
+pub trait CollectionLookup: Sync {
+    fn contains(&self, uri: &str) -> bool;
+    fn contains_album(&self, uri: &str) -> bool;
+}
+
+impl CollectionLookup for CollectionMembership {
+    fn contains(&self, uri: &str) -> bool {
+        self.contains(uri)
+    }
+    fn contains_album(&self, uri: &str) -> bool {
+        self.contains_album(uri)
+    }
+}
 impl CollectionMembership {
     pub fn contains(&self, uri: &str) -> bool {
         self.track_uris.contains(uri)
@@ -440,7 +454,7 @@ impl CollectionMembership {
 
 pub fn collection_track_candidates(
     albums: &[&CollectionAlbumCandidate],
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
 ) -> Vec<AlbumCandidate> {
     let mut candidates = Vec::new();
     let mut seen = BTreeSet::new();
@@ -835,7 +849,7 @@ fn collection_mapping_uri(row: &SourceRow, mappings: &LastFmMappings) -> Option<
 fn mapping_candidate(
     row: &SourceRow,
     uri: &str,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
 ) -> AlbumCandidate {
     AlbumCandidate {
         uri: uri.to_owned(),
@@ -854,7 +868,7 @@ fn mapping_candidate(
 pub fn rank_collection_candidates(
     row: &SourceRow,
     candidates: &mut Vec<AlbumCandidate>,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
 ) {
     for candidate in candidates.iter_mut() {
         candidate.in_library = membership.contains(&candidate.uri);
@@ -887,7 +901,7 @@ pub fn rank_collection_candidates(
 pub fn ratify_collection_result(
     row: &SourceRow,
     mut result: MatchResult,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> MatchResult {
     result
@@ -968,7 +982,7 @@ pub fn ratify_collection_result_with_selected_albums(
     row: &SourceRow,
     result: MatchResult,
     albums: &[&CollectionAlbumCandidate],
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> MatchResult {
     ratify_collection_result_with_selected_albums_and_injected(
@@ -986,7 +1000,7 @@ pub fn ratify_collection_result_with_selected_albums_and_injected(
     result: MatchResult,
     albums: &[&CollectionAlbumCandidate],
     injected_candidate_uris: &BTreeSet<String>,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> MatchResult {
     let tracks = collection_track_candidates(albums, membership);
@@ -1006,7 +1020,7 @@ pub(super) fn ratify_with_selection(
     mut result: MatchResult,
     selected: Option<&super::collection::SelectedTracks<'_>>,
     injected_candidate_uris: &BTreeSet<String>,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> MatchResult {
     result

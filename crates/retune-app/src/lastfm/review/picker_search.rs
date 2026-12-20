@@ -62,7 +62,7 @@ impl<'a> TrackPickerSearch<'a> {
     pub fn finish(
         self,
         candidates: Vec<AlbumCandidate>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
     ) -> (MatchResult, BatchProjection) {
         let Self {
             row,

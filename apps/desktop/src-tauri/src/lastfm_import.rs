@@ -69,7 +69,7 @@ use incremental::*;
 pub(crate) use matching::classify_album_candidates_by_name;
 use matching::{
     album_search_term, album_tracks_complete, collection_album_candidate, preserve_match_selection,
-    CollectionMembership,
+    CollectionLookup, CollectionMembership,
 };
 #[cfg(test)]
 use matching::{

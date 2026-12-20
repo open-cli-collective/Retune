@@ -10,9 +10,9 @@ use retune_app::lastfm::review::{
 pub(crate) use retune_app::lastfm::review::{
     collection_match_view, has_archived_review_work, hidden_apply_batches, review_phase_allowed,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::matching::CollectionMembership;
+use super::matching::CollectionLookup;
 use super::model::{
     CollectionAlbumMatchState, ImportBatch, ImportPageView, ImportPhase, LastFmImportSessionV2,
     LastFmSyncState, LibraryMatchInfo, PersistedLastFmMappings,
@@ -82,12 +82,26 @@ pub(super) fn page_view(
 
 // Library metadata is a live view, never cached in a matching candidate or imported
 // into the review draft until the user accepts/saves its options.
+#[cfg(test)]
 pub(super) fn project_library_matches(
     page: &mut ImportPageView,
     library: &retune_core::Library,
     spotify: &crate::store::SpotifyLibraryState,
 ) {
+    project_snapshot_matches(
+        page,
+        &CollectionSnapshot {
+            catalog: retune_app::library::LibrarySession::new(library.clone())
+                .browse_snapshot(None),
+            spotify: crate::spotify_membership::PublishedMembership::new(spotify.clone()),
+        },
+    );
+}
+pub(super) fn project_snapshot_matches(page: &mut ImportPageView, snapshot: &CollectionSnapshot) {
     use retune_core::{AlbumKey, Rating, TrackRecord, UNCATEGORIZED};
+    let library = snapshot.catalog.library();
+    let spotify = &snapshot.spotify.state;
+    let local = |uri: &str| snapshot.catalog.track_at_uri(library.canonical_uri(uri));
 
     let albums = if let Some(collection) = &page.collection {
         collection
@@ -118,31 +132,9 @@ pub(super) fn project_library_matches(
         .iter()
         .filter_map(|item| matched_track_uri(item.match_result.as_ref()?, &item.source.stable_id))
         .collect::<BTreeSet<_>>();
-    let wanted = target_uris
-        .iter()
-        .map(String::as_str)
-        .chain(
-            albums
-                .values()
-                .flat_map(|album| album.track_uris.iter().map(String::as_str)),
-        )
-        .collect::<HashSet<_>>();
-    let local = library
-        .tracks_by_uri()
-        .into_iter()
-        .filter(|(uri, _)| wanted.contains(uri))
-        .collect::<HashMap<_, _>>();
     let exact = spotify.is_exact()
         && page.spotify_account_id.as_deref() == Some(spotify.account_id.as_str());
-    let mut album_tracks = if exact {
-        spotify
-            .saved_albums
-            .values()
-            .flat_map(|album| album.track_uris.iter().cloned())
-            .collect::<BTreeSet<_>>()
-    } else {
-        BTreeSet::new()
-    };
+    let mut album_tracks = BTreeSet::new();
     let genres = |tracks: &[&TrackRecord]| {
         tracks
             .iter()
@@ -158,7 +150,7 @@ pub(super) fn project_library_matches(
         let uris = album.track_uris.iter().collect::<BTreeSet<_>>();
         let tracks = uris
             .iter()
-            .filter_map(|uri| local.get(uri.as_str()).copied())
+            .filter_map(|uri| local(uri.as_str()))
             .collect::<Vec<_>>();
         let in_library = if exact {
             spotify.saved_albums.contains_key(*uri)
@@ -205,8 +197,9 @@ pub(super) fn project_library_matches(
     page.controls
         .prefill_genre(&page.options, page.suggested_genre.as_deref());
     for uri in target_uris {
-        let track = local.get(uri.as_str()).copied();
-        let album_in_library = album_tracks.contains(&uri);
+        let track = local(uri.as_str());
+        let album_in_library =
+            album_tracks.contains(&uri) || (exact && snapshot.spotify.album_contains(&uri));
         matches.insert(
             uri.clone(),
             LibraryMatchInfo {
@@ -444,32 +437,33 @@ pub(super) fn combine_review_batches(
     Ok((target_page, representative_artist, String::new()))
 }
 
+pub(super) struct CollectionSnapshot {
+    catalog: retune_app::library::BrowseSnapshot,
+    spotify: std::sync::Arc<crate::spotify_membership::PublishedMembership>,
+}
+
+impl CollectionLookup for CollectionSnapshot {
+    fn contains(&self, uri: &str) -> bool {
+        let spotify = &self.spotify.state;
+        self.catalog
+            .track_at_uri(self.catalog.library().canonical_uri(uri))
+            .is_some()
+            || (spotify.is_exact()
+                && (spotify.saved_tracks.contains_key(uri) || self.spotify.album_contains(uri)))
+    }
+
+    fn contains_album(&self, uri: &str) -> bool {
+        self.spotify.state.is_exact() && self.spotify.state.saved_albums.contains_key(uri)
+    }
+}
+
 pub(super) fn collection_membership_from(
     library: &crate::library_state::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-) -> CollectionMembership {
-    let mut track_uris = library
-        .lock()
-        .expect("library mutex poisoned")
-        .tracks_by_uri()
-        .keys()
-        .map(|uri| (*uri).to_owned())
-        .collect::<BTreeSet<_>>();
-    let spotify_library = spotify_membership.snapshot();
-    let mut album_uris = BTreeSet::new();
-    if spotify_library.is_exact() {
-        album_uris.extend(spotify_library.saved_albums.keys().cloned());
-        track_uris.extend(spotify_library.saved_tracks.into_keys());
-        track_uris.extend(
-            spotify_library
-                .saved_albums
-                .into_values()
-                .flat_map(|album| album.track_uris),
-        );
-    }
-    CollectionMembership {
-        track_uris,
-        album_uris,
+) -> CollectionSnapshot {
+    CollectionSnapshot {
+        catalog: library.browse_snapshot(None),
+        spotify: spotify_membership.published(),
     }
 }
 

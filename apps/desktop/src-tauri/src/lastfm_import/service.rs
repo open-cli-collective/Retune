@@ -2563,7 +2563,7 @@ impl Service {
     pub(super) async fn rerank_cached_detail(
         &self,
         owner: &CollectionDetail,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
         let _transition = self.begin_collection_edit(owner.batch_id).await?;
@@ -2581,7 +2581,7 @@ impl Service {
     pub(super) async fn rerank_collection_batch(
         &self,
         batch_id: u32,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
         self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
@@ -2602,7 +2602,7 @@ impl Service {
         batch_id: u32,
         artist: &str,
         album: &str,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
         let _transition = self.begin_collection_edit(batch_id).await?;
@@ -2643,7 +2643,7 @@ impl Service {
         binding: &AccountBinding,
         request: AlbumRequest,
         candidate: Option<CollectionAlbumCandidate>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
         let batch_id = request.batch_id();
@@ -2710,7 +2710,7 @@ impl Service {
         artist: &str,
         uri: &str,
         candidate: Option<CollectionAlbumCandidate>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
         let (request, _lease) = self
@@ -2738,7 +2738,7 @@ impl Service {
         target: CollectionTarget,
         candidates: Vec<CollectionAlbumCandidate>,
         selected_uri: Option<String>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
         let batch_id = target.batch_id();
@@ -2761,7 +2761,7 @@ impl Service {
         batch_id: u32,
         artist: &str,
         uri: &str,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
         let _transition = self.begin_collection_edit(batch_id).await?;

@@ -457,7 +457,7 @@ impl<'a> SelectedTracks<'a> {
         &self,
         row: &SourceRow,
         baseline: &[AlbumCandidate],
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
     ) -> (Vec<AlbumCandidate>, Vec<&'a AlbumCandidate>) {
         let titles = source_titles(row);
         let artists = std::iter::once(&row.artist)

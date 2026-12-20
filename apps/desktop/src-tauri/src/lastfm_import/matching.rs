@@ -2,7 +2,7 @@ use super::{AlbumCandidate, CollectionAlbumCandidate};
 pub(crate) use retune_app::lastfm::review::matching::*;
 pub(super) fn collection_album_candidate(
     album: &retune_spotify::client::Album,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
 ) -> CollectionAlbumCandidate {
     let artist = album
         .artists
