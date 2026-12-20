@@ -332,18 +332,25 @@ impl Service {
         Ok(())
     }
 
-    async fn ensure_session_resident_under_gate(&self) -> Result<(), String> {
+    async fn ensure_session_resident_under_gate(
+        &self,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
         let Some(owner) = self.session.lock().await.reload_owner()? else {
-            return Ok(());
+            return Ok(gate);
         };
         let store = self.store.clone();
         let sync = self.sync_state.clone();
-        let session = tauri::async_runtime::spawn_blocking(move || {
-            store.reopen(&owner, || sync.blocking_lock())
+        // A legacy checkpoint can need a write. Cancellation must not release
+        // the gate while the blocking task can still publish that upgrade.
+        let (session, gate) = tauri::async_runtime::spawn_blocking(move || {
+            let session = store.reopen(&owner, || sync.blocking_lock())?;
+            Ok::<_, String>((session, gate))
         })
         .await
         .map_err(|error| format!("Last.fm import reload task stopped: {error}"))??;
-        self.session.lock().await.install(session)
+        self.session.lock().await.install(session)?;
+        Ok(gate)
     }
 
     async fn lock_resident_session(
@@ -363,7 +370,9 @@ impl Service {
             // Reads of resident state never wait for a persistence queue's disk I/O. Only a
             // parked session needs the gate, so it cannot be reloaded from beneath a writer.
             let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-            self.ensure_session_resident_under_gate().await?;
+            let persistence_gate = self
+                .ensure_session_resident_under_gate(persistence_gate)
+                .await?;
             let slot = Arc::clone(&self.session).lock_owned().await;
             if matches!(&*slot, SessionResidency::Resident(_, _)) {
                 // Keep the slot locked across this handoff. Callers acquire their lease before
@@ -774,7 +783,9 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
         let _session_lease = self.session_lease();
         let previous_session = match &*self.session.lock().await {
             SessionResidency::Resident(session, _) => session.as_deref().cloned(),
@@ -842,7 +853,9 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
         let _session_lease = self.session_lease();
         let previous_session = match &*self.session.lock().await {
             SessionResidency::Resident(session, _) => session.as_deref().cloned(),
@@ -1055,7 +1068,7 @@ impl Service {
                 }
             }
         }
-        self.ensure_session_resident_under_gate().await?;
+        let gate = self.ensure_session_resident_under_gate(gate).await?;
         let _lease = self.session_lease();
         let slot = Arc::clone(&self.session);
         let username = username.to_owned();
@@ -1457,7 +1470,9 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
             SessionResidency::Resident(session, _) => session.as_deref().cloned(),
@@ -1549,7 +1564,9 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
             SessionResidency::Resident(session, _) => session.clone(),
@@ -1751,8 +1768,13 @@ impl Service {
                 return Ok(());
             }
         }
+        let persistence_gate = if migrate_session {
+            self.ensure_session_resident_under_gate(persistence_gate)
+                .await?
+        } else {
+            persistence_gate
+        };
         let next_session = if migrate_session {
-            self.ensure_session_resident_under_gate().await?;
             let current = self.session.lock().await;
             let SessionResidency::Resident(Some(session), _) = &*current else {
                 unreachable!("session loaded under persistence gate")
@@ -2076,7 +2098,9 @@ impl Service {
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
-        self.ensure_session_resident_under_gate().await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
         let _session_lease = self.session_lease();
         let same_source = match &*self.session.lock().await {
             SessionResidency::Resident(Some(current), _) => {
@@ -2744,8 +2768,8 @@ impl Service {
     ) -> Result<(), String> {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-        let _gate = self.recover_pending_review_transaction(gate).await?;
-        self.ensure_session_resident_under_gate().await?;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let _gate = self.ensure_session_resident_under_gate(gate).await?;
         let _lease = self.session_lease();
         // Acquire both guards before publication. Cancellation cannot separate
         // a visible edit from invalidation and scheduling its durable write.
@@ -3589,6 +3613,47 @@ mod hydration_tests {
             SessionResidency::Parked { .. }
         ));
         assert!(!service.store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn cancelled_reopen_keeps_writers_out_until_quarantine_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.phase = ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.close_importer_window_and_park().await.unwrap();
+        service.set_importer_window_open(true);
+        std::fs::write(service.store.path(), b"{").unwrap();
+        let hook = crate::store::SaveHook::new(false);
+        service.store.arm_quarantine(hook.clone());
+        let reader = tokio::spawn({
+            let service = service.clone();
+            async move {
+                let _ = service.snapshot_for_work().await;
+            }
+        });
+        let reached = tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        reached.unwrap();
+        hook.wait_until_reached();
+        reader.abort();
+        let cancelled = reader.await;
+        let blocked = service.persistence_gate.try_lock().is_err();
+        hook.release();
+        assert!(cancelled.unwrap_err().is_cancelled());
+        assert!(blocked);
+        let _guard = tokio::time::timeout(Duration::from_secs(5), service.persistence_gate.lock())
+            .await
+            .unwrap();
+        assert!(matches!(
+            *service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
     }
 
     #[tokio::test]
