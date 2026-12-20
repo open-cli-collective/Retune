@@ -17429,6 +17429,63 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
 }
 
 #[tokio::test]
+async fn review_receipt_only_attaches_ready_visible_neighbors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    let mut session = apply_test_session_with_two_batches();
+    session.lastfm_username = "user".into();
+    session.cache_id =
+        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    let row = &session.rows[0];
+    session
+        .matches
+        .insert(row.stable_id.clone(), collection_match(row));
+    service.save(session).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let provider_calls = std::sync::atomic::AtomicUsize::new(0);
+    let use_cases = application::UseCases::new(
+        application::Owners {
+            service: &state.lastfm_import,
+            lastfm: &state.lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || {
+            provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+        },
+        || Ok(true),
+    );
+
+    let key = |batch_id| {
+        Some(ReviewBatchKey {
+            batch_id,
+            artist: "Artist".into(),
+            album: "Album".into(),
+        })
+    };
+    let ready = use_cases.receipt(ReviewStep::Advance, key(1)).await;
+    assert_eq!(ready.prepared.unwrap().batch_id, 1);
+    for (step, batch) in [
+        (ReviewStep::Stay, 1),
+        (ReviewStep::Advance, 2),
+        (ReviewStep::ArchiveRemainder, 3),
+    ] {
+        let receipt = use_cases.receipt(step, key(batch)).await;
+        assert_eq!(receipt.step, step);
+        assert!(receipt.prepared.is_none());
+    }
+    assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 #[ignore = "release successive review actions with synthetic Spotify responses"]
 async fn audit_review_progression() {
     use std::time::Instant;

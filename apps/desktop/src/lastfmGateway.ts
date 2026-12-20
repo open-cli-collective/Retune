@@ -19,6 +19,8 @@ export type PageView = { draft: ReviewDraft; batchId: number; name?: string; art
 export type ReviewStep = 'stay' | 'advance' | 'archive-remainder'
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 
+export type ReviewReceipt = { step: ReviewStep; prepared: PageView | null }
+
 type Batch = { batchId: number; artist: string; album: string }
 
 export type ImporterPlayback = { uri: string | null; isPlaying: boolean }
@@ -42,7 +44,7 @@ export function createLastFmGateway(invoke: Invoker) {
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),
     saveOptions: ({ batchId, artist, album }: Batch, options: ReviewState) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
-    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState) => invoke<ReviewStep>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options }),
+    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch) => invoke<ReviewReceipt>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) }),
     retryApply: (batchId: number) => invoke<void>('lastfm_import_retry_apply', { batchId }),
     countMode: (targetUri: string, mode: CountMode) => invoke<void>('lastfm_import_count_mode', { targetUri, mode }),
     activateCollection: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_activate_collection', { batchId, artist, album }),

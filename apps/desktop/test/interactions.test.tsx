@@ -33,7 +33,7 @@ const nativeEventHandlers = vi.hoisted(() => new Map<string, Set<(payload: unkno
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: Record<string, unknown>) => {
     const response = invokeMock(command, args)
-    if (command === 'lastfm_import_apply') return response.then(value => typeof value === 'string' ? value : 'advance')
+    if (command === 'lastfm_import_apply') return response.then(value => value && typeof value === 'object' && 'step' in value ? value : { step: typeof value === 'string' ? value : 'advance', prepared: null })
     return command.startsWith('lastfm_import_') ? response.then(withFixtureDraft) : response
   },
   Channel: class { onmessage: (event: unknown) => void; constructor(onmessage: (event: unknown) => void) { this.onmessage = onmessage } },
@@ -1364,6 +1364,30 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => [...view.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Unarchive Batch')!.click())
     await waitFor(() => expect(view.textContent).toContain('No archived batches'))
     expect(invokeMock.mock.calls.filter(([command]) => command === 'lastfm_import_review').map(([, args]) => args?.action)).toEqual(['archive-batch', 'unarchive-batch'])
+  })
+
+  it.each([false, true])('uses only the prepared neighbor that matches the destination (stale=%s)', async (stale) => {
+    const fixtures = importerFixtures()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
+      if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') {
+        const page = fixtures.pages.get(2)!
+        return { step: 'advance', prepared: withFixtureDraft(stale ? { ...page, artist: 'Another artist' } : page) }
+      }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept')!.click())
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
+    expect(invokeMock.mock.calls.find(([command]) => command === 'lastfm_import_apply')?.[1]?.next)
+      .toEqual({ batchId: 2, artist: 'Artist', album: 'Release Two' })
+    expect(invokeMock.mock.calls.filter(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && !args.prepareOnly)).toHaveLength(stale ? 1 : 0)
+    expect(view.textContent).not.toContain('Another artist')
   })
 
   it.each([false, true])('archives the accepted batch and keeps failure recoverable (failure=%s)', async (fail) => {

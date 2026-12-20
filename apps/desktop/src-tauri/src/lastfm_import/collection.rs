@@ -65,8 +65,9 @@ pub(super) struct AccountBinding {
     pub(super) spotify_account_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ReviewBatchKey {
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewBatchKey {
     pub(super) batch_id: u32,
     pub(super) artist: String,
     pub(super) album: String,

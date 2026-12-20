@@ -231,6 +231,14 @@ pub fn collection_album_seed_rows(
 pub enum DetailIntent {
     Open,
     Prepare,
+    ReadyOnly,
+}
+
+impl DetailIntent {
+    pub fn allows(&self, work: &DetailWork) -> bool {
+        !matches!(self, Self::ReadyOnly)
+            || (!work.seed && !work.needs_match && work.collection_owner.is_none())
+    }
 }
 
 pub struct DetailWork {

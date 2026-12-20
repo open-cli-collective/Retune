@@ -822,6 +822,15 @@ All use the prepare-only intent. They run matching and report invalidations
 without projecting or transferring a page. A subsequent open reads current
 queue position, review controls and library metadata.
 
+On Accept the host may send the predicted neighbor's batch ID, artist and
+album. After durable enqueue, the receipt carries the authoritative review
+step and optionally a fresh projection of that neighbor. The ready-only
+intent in `retune-app` excludes search, seeding and collection reranking.
+Desktop requires an exact membership cache and uses the normal ownership
+checks with a five-millisecond timeout for this optional read. A missing
+page never changes the result of an enqueue. React verifies the destination
+against the projected queue and falls back to normal navigation on a miss.
+
 ### Incremental plays
 
 `retune-app::lastfm::reconciliation` consumes accepted local receipts once each,

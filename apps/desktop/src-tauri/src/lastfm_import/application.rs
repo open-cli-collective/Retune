@@ -626,6 +626,31 @@ where
         Ok(step)
     }
 
+    pub(super) async fn receipt(
+        &self,
+        step: super::ReviewStep,
+        next: Option<ReviewBatchKey>,
+    ) -> retune_app::lastfm::review::ReviewReceipt {
+        let mut receipt = retune_app::lastfm::review::ReviewReceipt {
+            step,
+            prepared: None,
+        };
+        let Some(key) = next else { return receipt };
+        if step == super::ReviewStep::Stay || !self.membership.inspect(|m| m.is_exact()) {
+            return receipt;
+        }
+        // Contention or an unreadable neighbor must never fail a committed enqueue.
+        if let Ok(Ok((page, _, _))) = tokio::time::timeout(
+            std::time::Duration::from_millis(5),
+            self.detail(key, super::DetailIntent::ReadyOnly),
+        )
+        .await
+        {
+            receipt.prepared = page;
+        }
+        receipt
+    }
+
     pub(super) async fn retry_apply<StartWorker, Changed>(
         &self,
         batch_id: u32,
