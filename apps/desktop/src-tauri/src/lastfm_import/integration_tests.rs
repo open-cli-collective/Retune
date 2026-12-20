@@ -15724,3 +15724,71 @@ fn membership_snapshots_pin_aliases_and_album_indexes_until_replaced() {
         assert!(!new.contains(uri));
     }
 }
+
+fn collection_edit_fixture(size: usize) -> LastFmImportSessionV2 {
+    let rows = release_test_rows();
+    let mut session = collection_session(&rows);
+    let page = session.batches[0].page;
+    let uri = "spotify:album:one";
+    session.collection_album_matches.insert(
+        page,
+        CollectionAlbumMatchState {
+            cached_candidates: vec![collection_album_for_rows(uri, &rows, &[0, 1, 2])],
+            selected_album_uris: vec![uri.into()],
+            ..Default::default()
+        },
+    );
+    for i in 0..size {
+        let mut row = rows[0].clone();
+        row.artist = format!("Other artist {i}");
+        row.stable_id = source_id(&row.artist, &row.album, &row.track);
+        let mut batch = session.batches[0].clone();
+        batch.page = 100 + i as u32;
+        batch.source_ids = vec![row.stable_id.clone()];
+        batch.representative_artist = Some(row.artist.clone());
+        session.batches.push(batch);
+        let candidates = (0..10)
+            .map(|j| {
+                collection_candidate(
+                    &format!("spotify:track:{i:018}{j:04}"),
+                    "One",
+                    &row.artist,
+                    false,
+                )
+            })
+            .collect();
+        session
+            .matches
+            .insert(row.stable_id.clone(), collection_result(&row, candidates));
+        session.rows.push(row);
+    }
+    session
+}
+
+#[test]
+#[ignore = "release single album edit"]
+fn audit_collection_session_edit() {
+    let mut session = std::sync::Arc::new(collection_edit_fixture(5000));
+    let page = session.batches[0].page;
+    let uri = "spotify:album:one";
+    let mut samples = vec![];
+    for i in 0..12 {
+        let enabled = i % 2 == 0;
+        let start = std::time::Instant::now();
+        let (next, _) =
+            set_collection_import((*session).clone(), page, "Artist", uri, enabled).unwrap();
+        assert!(next != *session);
+        session = std::sync::Arc::new(next);
+        samples.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(
+            session.collection_album_matches[&page].full_album_choices[uri],
+            enabled
+        );
+    }
+    samples.remove(0);
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "SESSION_EDIT median_ms={:.6} min={} max={}",
+        samples[5], samples[0], samples[10]
+    );
+}
