@@ -203,6 +203,11 @@ Spotify-membership, settings, cooldown, provider, and connection owners plus
 narrow worker/event callbacks. Lower stages never receive `AppHandle` or
 `AppState`.
 
+The portable incremental sync planner decides whether to initialize,
+pause on an account mismatch, resume a fixed window, start a padded range,
+or update the poll timestamp. The host inspects only the required fields
+under the sync lock and releases it before any network or filesystem work.
+
 The Last.fm connector owns recent-track pagination policy and accepted-scrobble
 receipt metadata. The importer depends on those connector models; the connector
 does not depend on importer state. The application shell coordinates incremental

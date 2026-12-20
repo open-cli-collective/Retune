@@ -88,19 +88,7 @@ pub(super) struct CachedRawPage {
     pub(super) parsed: ParsedRecentTracksPage,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct IncrementalRange {
-    pub(super) from: u64,
-    pub(super) to: u64,
-    pub(super) query_from: u64,
-    pub(super) query_to: u64,
-    pub(super) cache_id: String,
-    pub(super) next_page: u32,
-    pub(super) total_pages: Option<u32>,
-    pub(super) downloaded_pages: u32,
-    pub(super) total_scrobbles: u64,
-}
+pub(super) use retune_app::lastfm::sync::IncrementalRange;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

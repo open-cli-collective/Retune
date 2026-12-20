@@ -50,6 +50,8 @@ mod checkpoint;
 mod cluster_store;
 mod reconciliation;
 mod review;
+#[cfg(test)]
+use retune_app::lastfm::sync::{incremental_cache_id, IncrementalRange};
 mod service;
 mod source;
 mod store;
@@ -81,8 +83,7 @@ use matching::{
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
 use model::{
-    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, IncrementalRange, LastFmSyncState,
-    ReviewAction, ReviewApplyJob,
+    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, LastFmSyncState, ReviewAction, ReviewApplyJob,
 };
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
@@ -123,8 +124,8 @@ use source::{
     SourceRunnerStep,
 };
 use store::{
-    incremental_cache_id, incremental_cache_session, suspended_source_phase, ImportSessionStore,
-    IncrementalStore, MappingsStore, ReviewTransaction, ReviewTransactionStore,
+    incremental_cache_session, suspended_source_phase, ImportSessionStore, IncrementalStore,
+    MappingsStore, ReviewTransaction, ReviewTransactionStore,
 };
 pub(crate) use store::{
     load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,

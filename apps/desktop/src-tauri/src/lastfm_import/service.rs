@@ -871,6 +871,11 @@ impl Service {
         )
     }
 
+    pub(super) async fn inspect_sync<T>(&self, read: impl FnOnce(&LastFmSyncState) -> T) -> T {
+        let state = self.sync_state.lock().await;
+        read(&state)
+    }
+
     pub(super) async fn sync_snapshot(&self) -> LastFmSyncState {
         self.sync_state.lock().await.clone()
     }

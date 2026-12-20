@@ -213,15 +213,18 @@ pub(super) async fn run_incremental_sync(
     let generation = lastfm.import_generation();
     let now = crate::unix_now();
     let spotify_account_id = cached_spotify_account(spotify_membership);
-    let current = service.sync_snapshot().await;
-    if current.lastfm_username.as_deref() == Some(username) {
+    use retune_app::lastfm::sync::{SyncPlan, Window};
+    let (same, previous_cache_id) = service
+        .inspect_sync(|s| {
+            (
+                s.lastfm_username.as_deref() == Some(username),
+                s.active.as_ref().map(|r| r.cache_id.clone()),
+            )
+        })
+        .await;
+    if same {
         recover_pending_incremental_journal(library, lastfm, spotify_membership, service).await?;
-    }
-    if current.lastfm_username.as_deref() != Some(username) {
-        let previous_cache_id = current
-            .active
-            .as_ref()
-            .map(|active| active.cache_id.clone());
+    } else {
         if let Some(cache_id) = previous_cache_id {
             service.remove_snapshot(&cache_id).await.map_err(|error| {
                 format!("Could not remove the previous Last.fm account cache: {error}")
@@ -241,32 +244,41 @@ pub(super) async fn run_incremental_sync(
             })
             .await?;
     }
-    let current = service.sync_snapshot().await;
-    if current.synced_through.is_none() {
-        service
-            .mutate_sync(|state| {
-                state.synced_through = Some(now);
-                state.last_synced_at = Some(now);
-                state.spotify_account_id = spotify_account_id.clone();
-                Ok(())
-            })
-            .await?;
-        return Ok(());
-    }
-    if current
-        .spotify_account_id
-        .as_deref()
-        .is_some_and(|expected| spotify_account_id.as_deref() != Some(expected))
-    {
-        let message = if spotify_account_id.is_none() {
-            "Last.fm sync is paused until Spotify account identity is available. Connect Spotify and sync your library, then retry here."
-        } else {
-            "Last.fm sync is paused because a different Spotify account is connected. Reconnect the Spotify account used for this import, then retry. Your saved progress is preserved."
-        };
-        set_sync_problem(service, Some(message.into())).await?;
-        return Err(message.into());
-    }
-    if current.spotify_account_id.is_none() && spotify_account_id.is_some() {
+    let plan = service
+        .inspect_sync(|state| {
+            SyncPlan::prepare(
+                username,
+                now,
+                state.synced_through,
+                state.active.is_some(),
+                state.spotify_account_id.as_deref(),
+                spotify_account_id.as_deref(),
+            )
+        })
+        .await;
+    let (bind, window) = match plan {
+        SyncPlan::Initialize => {
+            service
+                .mutate_sync(|state| {
+                    state.synced_through = Some(now);
+                    state.last_synced_at = Some(now);
+                    state.spotify_account_id = spotify_account_id.clone();
+                    Ok(())
+                })
+                .await?;
+            return Ok(());
+        }
+
+        SyncPlan::Pause(message) => {
+            set_sync_problem(service, Some(message.into())).await?;
+            return Err(message.into());
+        }
+        SyncPlan::Continue {
+            bind_spotify,
+            window,
+        } => (bind_spotify, window),
+    };
+    if bind {
         service
             .mutate_sync(|state| {
                 state.spotify_account_id = spotify_account_id.clone();
@@ -275,7 +287,7 @@ pub(super) async fn run_incremental_sync(
             .await?;
     }
     if let Some(spotify_account_id) = spotify_account_id.as_deref() {
-        if service.sync_snapshot().await.active.is_some() {
+        if service.inspect_sync(|state| state.active.is_some()).await {
             service
                 .sync_backlog_into_review(username, Some(spotify_account_id))
                 .await?;
@@ -287,42 +299,30 @@ pub(super) async fn run_incremental_sync(
     } else {
         service.sync_backlog_into_review(username, None).await?;
     }
-    let cutoff = retune_app::lastfm::reconciliation::settled_through(now);
-    let from = current.synced_through.unwrap_or(now);
-    if from >= cutoff && current.active.is_none() {
-        service
-            .mutate_sync(|state| {
-                state.last_synced_at = Some(now);
-                Ok(())
-            })
-            .await?;
-        return Ok(());
-    }
-    if current.active.is_none() {
-        let query_from = from.saturating_sub(1);
-        let query_to = cutoff.saturating_add(1);
-        service
-            .mutate_sync(|state| {
-                state.active = Some(IncrementalRange {
-                    from,
-                    to: cutoff,
-                    query_from,
-                    query_to,
-                    cache_id: incremental_cache_id(username, from, cutoff),
-                    next_page: 1,
-                    total_pages: None,
-                    downloaded_pages: 0,
-                    total_scrobbles: 0,
-                });
-                Ok(())
-            })
-            .await?;
+    match window {
+        Window::Current => {
+            service
+                .mutate_sync(|state| {
+                    state.last_synced_at = Some(now);
+                    Ok(())
+                })
+                .await?;
+            return Ok(());
+        }
+        Window::Start(range) => {
+            service
+                .mutate_sync(|state| {
+                    state.active = Some(range);
+                    Ok(())
+                })
+                .await?
+        }
+        Window::Resume => {}
     }
     loop {
-        let current = service.sync_snapshot().await;
-        let range = current
-            .active
-            .clone()
+        let range = service
+            .inspect_sync(|state| state.active.clone())
+            .await
             .ok_or_else(|| "Last.fm incremental range disappeared.".to_string())?;
         if range.total_pages.is_none() {
             let lastfm = Arc::clone(lastfm);
