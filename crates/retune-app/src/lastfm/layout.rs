@@ -14,12 +14,21 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub struct ReviewDrafts {
     options: BTreeMap<String, PageOptions>,
     names: BTreeMap<u32, String>,
+    // Older overlays have no choices and inherit them from the checkpoint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    album_choices: BTreeMap<u32, BTreeMap<String, bool>>,
 }
 
 impl ReviewDrafts {
     pub fn capture(s: &LastFmImportSessionV2) -> Self {
         Self {
             options: s.page_options.clone(),
+            album_choices: s
+                .collection_album_matches
+                .iter()
+                .filter(|(_, state)| !state.full_album_choices.is_empty())
+                .map(|(&page, state)| (page, state.full_album_choices.clone()))
+                .collect(),
             names: s
                 .batches
                 .iter()
@@ -65,6 +74,25 @@ impl ReviewDrafts {
         }
         if !added.is_empty() || matched != self.names.len() {
             return Err("Unknown Last.fm review draft batch.".into());
+        }
+        for (page, choices) in &self.album_choices {
+            let state = s
+                .collection_album_matches
+                .get(page)
+                .ok_or("Unknown Last.fm album draft batch.")?;
+            if choices.iter().any(|(uri, enabled)| {
+                state.full_album_choices.get(uri) != Some(enabled)
+                    && !state.selected_album_uris.contains(uri)
+            }) {
+                return Err("Invalid Last.fm album draft choice.".into());
+            }
+        }
+        for (page, choices) in self.album_choices {
+            s.collection_album_matches
+                .get_mut(&page)
+                .expect("validated collection")
+                .full_album_choices
+                .extend(choices);
         }
         for batch in &mut s.batches {
             batch.presentation_name = self.names.remove(&batch.page);

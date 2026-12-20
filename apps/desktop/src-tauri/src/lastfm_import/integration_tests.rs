@@ -15854,7 +15854,6 @@ fn audit_collection_choice_save() {
             .full_album_choices
             .insert("spotify:album:one".into(), i % 2 == 0);
         let start = std::time::Instant::now();
-        store.require_full_checkpoint();
         store.save_drafts_or_checkpoint(&session).unwrap();
         times.push(start.elapsed().as_secs_f64() * 1000.);
     }
@@ -15869,4 +15868,98 @@ fn audit_collection_choice_save() {
         times[5], times[0], times[10], base, bytes
     );
     assert!(ImportSessionStore::new(dir.path()).load().unwrap().unwrap() == session);
+}
+
+#[tokio::test]
+async fn album_choice_overlay_survives_restart_and_compacts_on_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let session = collection_edit_fixture(3);
+    let page = session.batches[0].page;
+    let uri = "spotify:album:one";
+    service.save(session).await.unwrap();
+    let base = fs::read(&service.store.path).unwrap();
+    let path = service.store.layout_path();
+    service
+        .set_collection_album_import("user", "spotify", page, "Artist", uri, true)
+        .await
+        .unwrap();
+    service.wait_for_queued_writes().await;
+    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    let restart = Service::new(dir.path());
+    restart.set_importer_window_open(true);
+    assert!(
+        restart.snapshot().await.unwrap().collection_album_matches[&page].full_album_choices[uri]
+    );
+    restart
+        .set_collection_album_import("user", "spotify", page, "Artist", uri, false)
+        .await
+        .unwrap();
+    restart.wait_for_queued_writes().await;
+    restart
+        .rename_batch("user", "spotify", page, "Artist", "Release", "Edited")
+        .await
+        .unwrap();
+    restart.wait_for_queued_writes().await;
+    let persisted = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert_eq!(
+        persisted.batches[0].presentation_name.as_deref(),
+        Some("Edited")
+    );
+    assert!(!persisted.collection_album_matches[&page].full_album_choices[uri]);
+    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    let stale = fs::read(&path).unwrap();
+    restart
+        .remove_collection_album(
+            "user",
+            "spotify",
+            page,
+            "Artist",
+            uri,
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .await
+        .unwrap();
+    restart.wait_for_queued_writes().await;
+    assert!(!path.exists());
+    fs::write(path, stale).unwrap();
+    let persisted = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert!(persisted.collection_album_matches[&page]
+        .selected_album_uris
+        .is_empty());
+    assert!(persisted.collection_album_matches[&page]
+        .full_album_choices
+        .is_empty());
+}
+
+#[test]
+fn legacy_drafts_inherit_choices_and_invalid_targets_fail_before_changes() {
+    use retune_app::lastfm::layout::ReviewDrafts;
+    let mut session = collection_edit_fixture(1);
+    let page = session.batches[0].page;
+    session
+        .collection_album_matches
+        .get_mut(&page)
+        .unwrap()
+        .full_album_choices
+        .insert("spotify:album:one".into(), true);
+    let original = session.clone();
+    let legacy = serde_json::json!({"options":{},"names":{}});
+    serde_json::from_value::<ReviewDrafts>(legacy.clone())
+        .unwrap()
+        .restore(&mut session)
+        .unwrap();
+    assert_eq!(original, session);
+    for (batch, uri) in [(page, "spotify:album:other"), (999, "spotify:album:one")] {
+        let mut invalid = legacy.clone();
+        invalid["names"][page.to_string()] = serde_json::json!("Do not publish");
+        invalid["album_choices"][batch.to_string()][uri] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ReviewDrafts>(invalid)
+            .unwrap()
+            .restore(&mut session)
+            .is_err());
+        assert_eq!(original, session);
+    }
 }

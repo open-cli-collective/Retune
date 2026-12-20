@@ -323,6 +323,41 @@ impl CollectionPatch {
         ))
     }
 
+    /// The overlay can only carry toggles on existing selections. Compare
+    /// every other collection field explicitly so new fields require review.
+    pub fn is_choice_only(&self, current: &LastFmImportSessionV2) -> bool {
+        if current.spotify_account_id.as_deref() != Some(&self.account)
+            || !self.matches.is_empty()
+            || !self.options.is_empty()
+        {
+            return false;
+        }
+        let (Some(old), Some(next)) = (
+            current.collection_album_matches.get(&self.batch_id),
+            &self.state,
+        ) else {
+            return false;
+        };
+        let CollectionAlbumMatchState {
+            cached_candidates,
+            selected_album_uris,
+            automatic_selection_disabled,
+            injected_candidate_uris,
+            full_album_choices,
+        } = next;
+        old.cached_candidates == *cached_candidates
+            && old.selected_album_uris == *selected_album_uris
+            && old.automatic_selection_disabled == *automatic_selection_disabled
+            && old.injected_candidate_uris == *injected_candidate_uris
+            && old
+                .full_album_choices
+                .keys()
+                .all(|k| full_album_choices.contains_key(k))
+            && full_album_choices.iter().all(|(uri, value)| {
+                old.full_album_choices.get(uri) == Some(value) || selected_album_uris.contains(uri)
+            })
+    }
+
     pub fn apply(self, session: &mut LastFmImportSessionV2) {
         session.spotify_account_id = Some(self.account);
         if let Some(state) = self.state {
