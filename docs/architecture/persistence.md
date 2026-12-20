@@ -54,7 +54,8 @@ Removed recordings still use the checkpoint path.
 | `lastfm-pending-token.json` | Short-lived Last.fm authorization token; mode 0600 on Unix |
 | `lastfm-scrobbles.json` | V2 ordered pending queue plus accepted local-scrobble receipts; excluded from backup |
 | `lastfm-import.json` | Versioned, account-bound Last.fm snapshot/review session; excluded from backup |
-| `lastfm-import-layout.json` | Optional structural review projection tied to one import checkpoint, excluded from backup |
+| `lastfm-import-layout.json` | Structural edits, drafts or match data tied to one import checkpoint, excluded from backup |
+| `lastfm-import-matches.json` | Optional match journal tied to a compacted match generation, excluded from backup |
 | `lastfm-import-summary.cache` | Disposable parked Last.fm review status and incremental source labels, capped at 2 MiB and excluded from backup |
 | `lastfm-import-clusters.cache` | Disposable account- and snapshot-scoped clustering index, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
@@ -430,12 +431,29 @@ choices, and older clients ignore pending album toggles. The application validat
 draft before applying it. A switch between structural and draft changes
 writes a full checkpoint, so neither can discard the other. Older builds
 that expect structural layouts cannot read a pending draft overlay.
-Match edits use a third, mutually exclusive variant of the same file. It
-contains the latest complete result for every source changed since the tagged
-checkpoint. Reload validates source membership, uniqueness and collection
-restrictions, then rebuilds the changed key set. Earlier clients reject this
-variant. Switching variants or saving matches with an outstanding queued
-draft compacts the session into a new checkpoint.
+Match edits use a third, mutually exclusive variant of the same file. Small
+edits retain the latest complete result for each changed source. At 256
+distinct sources the layout becomes a compacted match snapshot with its own
+random generation. Later changes go into `lastfm-import-matches.json`, a
+journal of absolute results bound to that generation. Repeated edits to one
+source replace its entry. Each save atomically replaces one file with the
+same file and directory synchronization as a checkpoint.
+
+At 256 distinct pending sources, or when the combined sizes would exceed
+the overlay limits, the writer merges the current edit and prior results
+into a fresh match snapshot. The old journal stays authoritative until the
+layout commits. Its generation then becomes stale. It can be overwritten by
+the next edit or removed with the layout on a full save. A journal for the
+active generation replays after the compacted results. Both layers validate
+membership, uniqueness and collection restrictions. A malformed journal
+blocks hydration. If a save fails, including after rename during parent
+sync, the service blocks further mutations before releasing the writer gate.
+Restart reloads the surviving generation. Closed-window summaries include
+the journal identity.
+
+Earlier clients reject the compacted variant. Switching variants or saving
+matches with an outstanding queued draft compacts the session into a new
+checkpoint. The journal and layout share the existing overlay size budget.
 Legacy untagged sessions, account binding, other queued edits and layouts larger than
 16 MiB or the base fall back to a full checkpoint. The combined files stay
 within the session size limit. A parked importer keeps up to 1 MiB of incremental

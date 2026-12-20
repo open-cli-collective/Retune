@@ -516,7 +516,8 @@ same indexes for live metadata and only consult Spotify for the page account.
 
 For durable match results, `retune_app::lastfm::mutation` validates the owner,
 phase, batch membership and album restrictions against a shared snapshot.
-Changed matches use a cumulative atomic overlay when possible.
+Changed matches use a generation-bound journal with periodic compaction
+when possible.
 First account binding always writes a full checkpoint. Picker and lazy
 matching retain residency leases after releasing their source snapshots.
 After a successful overlay save the worker can publish just the changed
