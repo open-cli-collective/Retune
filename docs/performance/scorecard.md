@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#157](https://github.com/open-cli-collective/Retune/pull/157) · 67 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#158](https://github.com/open-cli-collective/Retune/pull/158) · 68 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies.
 
 ## Cumulative results
 
@@ -626,6 +626,22 @@ Release `audit_match_overlay_growth`, median of five run medians with one warmup
 Release `audit_match_overlay_growth` and `audit_match_overlay_growth_sequence`. Six runs per binary across all six orders. Each value is the median of the six run statistics. Synthetic resident sessions have 50,000 cached candidates. Timings include validation, durable writes and publication. Setup, reload verification, provider calls and UI are excluded.
 
 The first test seeds one batch then changes the first source eleven times after one warmup. The 4,000-source save replaced 3,008 journal bytes versus 11,956,033 layout bytes. The second test changes 4,096 distinct sources. The journal compacted 16 times per sequence, with a median of run-level upper medians of 20.82 ms. Both the 4,000-source edit and the sequence total improved in every run. The sequence took 24.4% less time overall, with an 8.9% higher p95 and 11.1% higher maximum. The discarded full checkpoint experiment compacted at 1,024 sources or 2 MiB. These growth tests stay outside the fixed interactive totals.
+
+### [#158](https://github.com/open-cli-collective/Retune/pull/158) · Successive Last.fm review actions
+
+| Successive Last.fm review actions | Before | After | Less time |
+| --- | ---: | ---: | ---: |
+| Match and prepare next batch | 13.185 ms | 10.797 ms | 18.1% |
+| Accept through durable enqueue | 13.309 ms | 10.854 ms | 18.4% |
+| Open prepared page | 1.190 ms | 0.460 ms | 61.3% |
+| Refresh queue window | 0.544 ms | 0.273 ms | 49.9% |
+| Complete backend cycle | 28.17 ms | 22.45 ms | 20.3% |
+
+Release `audit_review_progression` with 10,000 single-track album batches, fake Spotify search and album responses, and a fresh temporary store per run. Each run starts with the first page open, then advances 12 times. The first advance warms up the sequence. Pending jobs accumulate to exercise review while the worker is busy. Each run verifies 26 provider requests and 12 persisted jobs.
+
+The six builds ran 12 times each in rotating forward and reverse order. Each figure is the median of run medians. Stage medians are independent. The cycle is measured directly, with lookahead, acceptance, next open and queue refresh serialized. All four stages and the full cycle improved in all 12 baseline-to-final comparisons. Cycle medians after each change were 27.25 ms for scoped search planning, 25.58 ms with borrowed pending history, 24.98 ms with prepare-only lookahead, 24.76 ms with scoped visibility checks and 22.45 ms with grouped job resolution.
+
+Timings include matching, synchronized match saves, durable enqueue, detail and queue response encoding. They exclude live network delays, background apply effects, IPC transport, React rendering and WebKit paint. Lookahead can overlap user activity, so this is a backend workload measurement. It stays separate from the fixed interactive totals.
 
 ## Updating this record
 
