@@ -2208,7 +2208,7 @@ describe('mounted native interaction boundaries', () => {
     expect(queueRows[1].querySelector('.import-queue-copy small')?.textContent).toBe('Artist · 1 tracks · skipped')
     expect(view.querySelectorAll('.import-queue-select input[type="checkbox"]')).toHaveLength(2)
     expect(view.querySelector('.import-status-dot')).toBeNull()
-    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2)).toBe(true)
+    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && args.prepareOnly === true)).toBe(true)
 
     const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     expect(filter.placeholder).toBe('Filter')
@@ -3117,6 +3117,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: 2, nextCursor: null }
+      if (command === 'lastfm_import_page' && args?.prepareOnly) return null
       if (command === 'lastfm_import_page') return applying && args?.batchId === 2 ? nextPage.promise : fixtures.pages.get(Number(args?.batchId))
       if (command === 'lastfm_import_apply') { applying = true; await acknowledgement.promise; if (fail) throw new Error('Disk is full'); return fixtures.state }
       if (command === 'genre_values') return []

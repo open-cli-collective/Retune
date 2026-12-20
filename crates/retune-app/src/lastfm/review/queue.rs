@@ -4,13 +4,7 @@ pub fn hidden_apply_batches(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
 ) -> BTreeSet<u32> {
-    jobs.iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
-        .filter_map(|job| decision_batch(session, &job.plan).map(|batch| batch.page))
-        .collect()
+    QueueRowHints::default().hidden(session, jobs)
 }
 
 pub fn queue_page_view(
@@ -31,6 +25,17 @@ pub struct QueueRowHints {
     positions: Vec<usize>,
 }
 impl QueueRowHints {
+    pub(super) fn hidden(
+        &self,
+        session: &LastFmImportSessionV2,
+        jobs: &[ReviewApplyJob],
+    ) -> BTreeSet<u32> {
+        plans::pending_batches(session, jobs, Some(self))
+            .into_iter()
+            .filter_map(|(_, page)| page)
+            .collect()
+    }
+
     fn rebuild(&mut self, session: &LastFmImportSessionV2, batches: &[ImportBatch]) {
         let by_id = if batches.len() < session.batches.len() {
             // A single-page read needs no index for later pages.
@@ -122,7 +127,7 @@ impl QueueRowHints {
                 total: 0,
             });
         };
-        let hidden = hidden_apply_batches(session, jobs);
+        let hidden = self.hidden(session, jobs);
         let batches = review_batches_for_read(session);
         let visible = || {
             batches

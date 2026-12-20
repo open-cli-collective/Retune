@@ -274,6 +274,7 @@ test('Last.fm gateway preserves every command name and camel-case argument', asy
   await lastfm.state()
   await lastfm.queue(100, 25)
   await lastfm.page(batch)
+  await lastfm.preparePage(batch)
   await lastfm.combineBatches([7, 8])
   await lastfm.renameBatch(batch, 'Renamed batch')
   await lastfm.review({ ...batch, action: 'skip-album' })
@@ -307,6 +308,7 @@ test('Last.fm gateway preserves every command name and camel-case argument', asy
     ['lastfm_import_state', undefined],
     ['lastfm_import_queue', { cursor: 100, limit: 25 }],
     ['lastfm_import_page', batch],
+    ['lastfm_import_page', { ...batch, prepareOnly: true }],
     ['lastfm_import_combine_batches', { batchIds: [7, 8] }],
     ['lastfm_import_rename_batch', { ...batch, name: 'Renamed batch' }],
     ['lastfm_import_review', { ...batch, action: 'skip-album' }],

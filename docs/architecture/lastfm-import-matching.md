@@ -210,7 +210,10 @@ and all counts, matches and decisions are projected from live data.
 
 The portable FIFO owns enqueue, claim, checkpoint, failure, retry and bulk
 cursor transitions. The planner freezes selections, memberships, history
-and mappings and validates final decisions. The host lends it a coherent session and job
+and mappings and validates final decisions. Successive accepts borrow pending
+source decisions and batch options from earlier queued and running jobs.
+The planner uses those overrides when selecting rows and resolving history
+without copying unrelated matches. The host lends it a coherent session and job
 queue, retains a residency lease through enqueue, and executes durable effects.
 
 A host can call `retune_app::lastfm::storage::ImportStorage::new(root).load()`
@@ -811,7 +814,13 @@ When matching behavior changes:
 
 `retune-app` validates the visible batch and classifies matching work on borrowed
 rows. Desktop keeps a residency lease across account checks and projects the
-current page only when returning it. No session lock spans provider work.
+current page only when returning it. After acquiring the shared matching
+lock, desktop asks `retune-app` to recheck visibility, frozen jobs and
+matches against the latest revision. Only rows needed for the search
+leave the session. No session lock spans provider work. Lookahead and Accept
+All use the prepare-only intent. They run matching and report invalidations
+without projecting or transferring a page. A subsequent open reads current
+queue position, review controls and library metadata.
 
 ### Incremental plays
 

@@ -2298,22 +2298,35 @@ impl Service {
         &self,
         key: &ReviewBatchKey,
     ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+        self.inspect_detail(key, detail_work).await
+    }
+
+    pub(super) async fn prepare_detail_search(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailSearch, SessionLease)>, String> {
+        self.inspect_detail(key, detail_search).await
+    }
+
+    async fn inspect_detail<T>(
+        &self,
+        key: &ReviewBatchKey,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob], u32, &str, &str) -> Option<T>,
+    ) -> Result<Option<(T, SessionLease)>, String> {
         let slot = self.lock_resident_session().await?;
         let lease = self.session_lease();
-        let work = if let SessionResidency::Resident(Some(session), _) = &*slot {
-            let sync = self.sync_state.lock().await;
-            detail_work(
-                session,
-                &sync.apply_queue,
-                key.batch_id,
-                &key.artist,
-                &key.album,
-            )
-        } else {
-            None
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return Ok(None);
         };
-        drop(slot);
-        Ok(work.map(|work| (work, lease)))
+        let sync = self.sync_state.lock().await;
+        Ok(read(
+            session,
+            &sync.apply_queue,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+        )
+        .map(|work| (work, lease)))
     }
 
     pub(crate) async fn page_for_work(
@@ -3329,6 +3342,24 @@ mod hydration_tests {
             .await
             .unwrap();
         assert_eq!(service.store.load().unwrap().unwrap().rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_detail_search_reparks_a_closed_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        let key = super::ReviewBatchKey {
+            batch_id: 42,
+            artist: "missing".into(),
+            album: "missing".into(),
+        };
+        assert!(service.prepare_detail_search(&key).await.unwrap().is_none());
+        wait_until_parked(&service).await;
     }
 
     #[tokio::test]

@@ -37,6 +37,7 @@ export function createLastFmGateway(invoke: Invoker) {
     queueView: (view: QueueRequest) => invoke<QueueWindow | ImportQueuePage>('lastfm_import_queue', { cursor: 0, view }),
     queue: (cursor: number, limit: number) => invoke<ImportQueuePage>('lastfm_import_queue', { cursor, limit }),
     page: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_page', { batchId, artist, album }),
+    preparePage: ({ batchId, artist, album }: Batch) => invoke<null>('lastfm_import_page', { batchId, artist, album, prepareOnly: true }),
     combineBatches: (batchIds: number[]) => invoke<PageView | null>('lastfm_import_combine_batches', { batchIds }),
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),

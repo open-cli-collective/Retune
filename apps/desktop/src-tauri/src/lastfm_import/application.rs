@@ -227,6 +227,14 @@ where
         &self,
         key: ReviewBatchKey,
     ) -> Result<(Option<ImportPageView>, bool, bool), String> {
+        self.detail(key, super::DetailIntent::Open).await
+    }
+
+    pub(super) async fn detail(
+        &self,
+        key: ReviewBatchKey,
+        intent: super::DetailIntent,
+    ) -> Result<(Option<ImportPageView>, bool, bool), String> {
         if !self.readable().await? {
             return Ok((None, false, false));
         }
@@ -239,6 +247,7 @@ where
             &self.provider,
             &self.connected,
             key,
+            intent,
         )
         .await
         .map(|(page, changed, searched)| (self.with_library_metadata(page), changed, searched))
@@ -680,11 +689,14 @@ where
             let network_search_any = &network_search_any;
             async move {
                 let (_, changed, network_search) = self
-                    .page(ReviewBatchKey {
-                        batch_id,
-                        artist,
-                        album,
-                    })
+                    .detail(
+                        ReviewBatchKey {
+                            batch_id,
+                            artist,
+                            album,
+                        },
+                        super::DetailIntent::Prepare,
+                    )
                     .await?;
                 changed_any.fetch_or(changed, std::sync::atomic::Ordering::Relaxed);
                 network_search_any.fetch_or(network_search, std::sync::atomic::Ordering::Relaxed);

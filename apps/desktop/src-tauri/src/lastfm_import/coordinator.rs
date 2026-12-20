@@ -197,7 +197,7 @@ where
     F: FnOnce(Vec<SourceRow>) -> FFut,
     FFut: Future<Output = Result<Vec<MatchResult>, String>>,
 {
-    lazy_match_page_with_search_source(
+    let prepared = lazy_match_page_with_search_source(
         service,
         lastfm,
         spotify_membership,
@@ -210,8 +210,13 @@ where
                 .map(|matches| (matches, retune_spotify::client::SearchSource::Cache))
         },
     )
-    .await
-    .map(|(page, _)| page)
+    .await?;
+    if prepared.is_none() {
+        return Ok(None);
+    }
+    service
+        .page_for_work(key.batch_id, &key.artist, &key.album)
+        .await
 }
 
 pub(super) async fn lazy_match_page_with_search_source<T, F, FFut>(
@@ -222,47 +227,19 @@ pub(super) async fn lazy_match_page_with_search_source<T, F, FFut>(
     connection_state: &impl Fn() -> Result<bool, String>,
     key: &ReviewBatchKey,
     search: F,
-) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
+) -> Result<Option<(bool, retune_spotify::client::SearchSource)>, String>
 where
     T: retune_spotify::client::Transport,
     F: FnOnce(Vec<SourceRow>) -> FFut,
     FFut: Future<Output = Result<(Vec<MatchResult>, retune_spotify::client::SearchSource), String>>,
 {
     let batch_id = key.batch_id;
-    let artist = key.artist.as_str();
     let album = key.album.as_str();
-    let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
-        return Ok((None, retune_spotify::client::SearchSource::Cache));
-    };
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
-        let membership_guard = spotify_membership.lock().await;
-        current_matching_account(
-            service,
-            lastfm,
-            &membership_guard,
-            provider,
-            connection_state,
-            false,
-        )
-        .await?;
-        return Ok((Some(page), retune_spotify::client::SearchSource::Cache));
-    }
-
-    let _initial_lease = session.into_lease();
-    // ponytail: one importer-wide lock; use per-batch locks only if throughput requires it.
     let _match_guard = service.lazy_match_lock.lock().await;
-    let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
-        return Ok((None, retune_spotify::client::SearchSource::Cache));
+    let Some((work, _lease)) = service.prepare_detail_search(key).await? else {
+        return Ok(None);
     };
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
+    let DetailSearch::Search(rows) = work else {
         let membership_guard = spotify_membership.lock().await;
         current_matching_account(
             service,
@@ -273,8 +250,9 @@ where
             false,
         )
         .await?;
-        return Ok((Some(page), retune_spotify::client::SearchSource::Cache));
-    }
+        drop(membership_guard);
+        return Ok(Some((false, retune_spotify::client::SearchSource::Cache)));
+    };
     let initial_account = {
         let membership_guard = spotify_membership.lock().await;
         current_matching_account(
@@ -288,26 +266,13 @@ where
         .await?
         .0
     };
-    let batch = requested_batch(&session, batch_id, artist, album)
-        .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
-    let rows_by_id = source_row_map(&session);
-    let mut rows = batch_rows(&batch, &rows_by_id)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    if album.is_empty() {
-        rows.retain(|row| {
-            session
-                .matches
-                .get(&row.stable_id)
-                .is_none_or(|result| is_album_search_term(&result.search_term))
-        });
-    }
-    let row_tracks = rows
-        .iter()
-        .map(|row| (row.stable_id.clone(), row.track.clone()))
-        .collect::<HashMap<_, _>>();
-    let _lease = session.into_lease();
+    let row_tracks = if album.is_empty() {
+        rows.iter()
+            .map(|row| (row.stable_id.clone(), row.track.clone()))
+            .collect::<HashMap<_, _>>()
+    } else {
+        HashMap::new()
+    };
     let (results, source) = search(rows).await?;
     let results = if album.is_empty() {
         let current_session = service
@@ -363,10 +328,7 @@ where
             Some(default_count_mode),
         )
         .await?;
-    Ok((
-        service.page_for_work(batch_id, artist, album).await?,
-        source,
-    ))
+    Ok(Some((true, source)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -379,7 +341,7 @@ pub(super) async fn lazy_seed_collection_page<T>(
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     key: &ReviewBatchKey,
-) -> Result<(Option<ImportPageView>, bool), String>
+) -> Result<(bool, bool), String>
 where
     T: retune_spotify::client::Transport,
 {
@@ -403,7 +365,7 @@ where
             false,
         )
         .await?;
-        return Ok((service.page_for_work(batch_id, artist, album).await?, false));
+        return Ok((false, false));
     };
     let (initial_account, resolved_provider) = {
         let membership_guard = spotify_membership.lock().await;
@@ -467,7 +429,7 @@ where
         )
         .await?;
     Ok((
-        service.page_for_work(batch_id, artist, album).await?,
+        true,
         source == retune_spotify::client::SearchSource::Network,
     ))
 }
@@ -482,6 +444,7 @@ pub(super) async fn lazy_match_page<T>(
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     key: ReviewBatchKey,
+    intent: DetailIntent,
 ) -> Result<(Option<ImportPageView>, bool, bool), String>
 where
     T: retune_spotify::client::Transport,
@@ -500,8 +463,8 @@ where
     else {
         return Ok((None, false, false));
     };
-    if seed {
-        let (page, network_search) = lazy_seed_collection_page(
+    let (changed, network_search) = if seed {
+        lazy_seed_collection_page(
             service,
             lastfm,
             spotify_membership,
@@ -511,11 +474,8 @@ where
             connection_state,
             &key,
         )
-        .await?;
-        let changed = page.is_some();
-        return Ok((page, changed, network_search));
-    }
-    if !needs_match {
+        .await?
+    } else if !needs_match {
         if cached_spotify_binding_is_current(service, lastfm, spotify_membership).await?
             == Some(false)
         {
@@ -549,38 +509,36 @@ where
                     .rerank_cached_detail(&owner, &membership, &mappings)
                     .await?;
             }
-            return Ok((
-                service.page_for_work(batch_id, artist, album).await?,
-                false,
-                false,
-            ));
         }
-        return Ok((
-            service.page_for_work(batch_id, artist, album).await?,
-            false,
-            false,
-        ));
-    }
-    let (page, source) = lazy_match_page_with_search_source(
-        service,
-        lastfm,
-        spotify_membership,
-        provider,
-        connection_state,
-        &key,
-        |rows| async move {
-            let provider = provider()?;
-            match_batch_with_source(provider.as_ref(), artist, album, false, &rows).await
-        },
-    )
-    .await?;
-    clear_search_quota(cooldown_store, source)?;
-    let changed = page.is_some();
-    Ok((
-        page,
-        changed,
-        source == retune_spotify::client::SearchSource::Network,
-    ))
+        (false, false)
+    } else {
+        let Some((changed, source)) = lazy_match_page_with_search_source(
+            service,
+            lastfm,
+            spotify_membership,
+            provider,
+            connection_state,
+            &key,
+            |rows| async move {
+                let provider = provider()?;
+                match_batch_with_source(provider.as_ref(), artist, album, false, &rows).await
+            },
+        )
+        .await?
+        else {
+            return Ok((None, false, false));
+        };
+        clear_search_quota(cooldown_store, source)?;
+        (
+            changed,
+            source == retune_spotify::client::SearchSource::Network,
+        )
+    };
+    let page = match intent {
+        DetailIntent::Open => service.page_for_work(batch_id, artist, album).await?,
+        DetailIntent::Prepare => None,
+    };
+    Ok((page, changed, network_search))
 }
 
 #[cfg(test)]

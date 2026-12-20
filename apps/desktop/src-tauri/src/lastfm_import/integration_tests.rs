@@ -5287,6 +5287,7 @@ async fn cached_collection_page_reranks_with_unknown_spotify_membership() {
             artist: "Artist".into(),
             album: "Closer".into(),
         },
+        DetailIntent::Open,
     )
     .await
     .unwrap();
@@ -11436,6 +11437,12 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
         .unwrap();
 
     assert_eq!(service.queue_page(0, 10).await.unwrap().total, 0);
+    let key = ReviewBatchKey {
+        batch_id: 1,
+        artist: "Artist".into(),
+        album: "Album".into(),
+    };
+    assert!(service.prepare_detail_search(&key).await.unwrap().is_none());
     service
         .fail_apply_job_with(
             &format!("{}:1", session.cache_id),
@@ -11453,6 +11460,10 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
     assert_eq!(queue.total, 1);
     assert_eq!(queue.items[0].status, Some(QueueStatus::Failed));
     assert_eq!(queue.items[0].error.as_deref(), Some("try again"));
+    assert!(matches!(
+        service.prepare_detail_search(&key).await.unwrap(),
+        Some((DetailSearch::Cached, _))
+    ));
     assert_eq!(
         queue.items[0].error_code,
         Some(ApplyFailureCode::SpotifyRateLimited)
@@ -12385,9 +12396,23 @@ async fn later_queued_plan_uses_prior_queued_history_for_sum_and_highest_modes()
             "Album",
             &["source-two".into()],
             false,
-            second_options,
+            second_options.clone(),
         )
         .unwrap();
+        let PreparedApply::Enqueue(projected) = prepare_apply(
+            &session,
+            &sync.apply_queue,
+            2,
+            ("Artist", "Album"),
+            &["source-two".into()],
+            false,
+            false,
+            second_options,
+        )
+        .unwrap() else {
+            panic!("expected new plan")
+        };
+        assert_eq!(projected, second);
         assert_eq!(second.updates[0].play_count, Some(expected));
     }
 }
@@ -17400,5 +17425,203 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
             .unwrap();
         let disk = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
         assert_eq!(disk.matches[&next.source_id], later);
+    }
+}
+
+#[tokio::test]
+#[ignore = "release successive review actions with synthetic Spotify responses"]
+async fn audit_review_progression() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    service.set_importer_window_open(true);
+    let mut session = apply_test_session();
+    session.lastfm_username = lastfm_username(&lastfm).await.unwrap();
+    session.cache_id =
+        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    let template = session.rows.pop().unwrap();
+    let batch = session.batches.pop().unwrap();
+    let mut keys = vec![];
+    let mut responses = vec![];
+    for i in 1..=10_000 {
+        let artist = format!("Artist {i:05}");
+        let mut row = template.clone();
+        row.artist = artist.clone();
+        row.variants[0].artist = artist.clone();
+        row.stable_id = source_id(&artist, &row.album, &row.track);
+        let mut b = batch.clone();
+        b.source_ids = vec![row.stable_id.clone()];
+        b.page = i;
+        b.collection_shaped = Some(false);
+        if i <= 13 {
+            let id = format!("{i:022}");
+            responses.push(album_search_response(vec![album_summary_json(
+                &id, "Album", &artist, 1,
+            )]));
+            responses.push(album_response(&id, "Album", &artist, &["Song"]));
+            keys.push((
+                ReviewBatchKey {
+                    batch_id: i,
+                    artist,
+                    album: "Album".into(),
+                },
+                row.stable_id.clone(),
+            ));
+        }
+        session.rows.push(row);
+        session.batches.push(b);
+    }
+    service.save(session).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let client = Arc::new(fake_client(responses, ""));
+    let app = application::UseCases::new(
+        application::Owners {
+            service: &service,
+            lastfm: &lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        || Ok(true),
+    );
+    let provider = || Ok(client.clone());
+    let connected = || Ok(true);
+    let fetch = |key, intent| {
+        lazy_match_page(
+            &service,
+            &lastfm,
+            &state.spotify_membership,
+            &state.library,
+            &state.cooldown_store,
+            &provider,
+            &connected,
+            key,
+            intent,
+        )
+    };
+    let mut revision = app
+        .queue_view(projection_open())
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut page = fetch(keys[0].0.clone(), DetailIntent::Open)
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    for n in 0..12 {
+        let (key, id) = &keys[n];
+        assert_eq!(page.batch_id, key.batch_id);
+        let next = keys[n + 1].0.clone();
+        let start = Instant::now();
+        let (prefetch, changed, _) = fetch(next.clone(), DetailIntent::Prepare).await.unwrap();
+        assert!(prefetch.is_none());
+        assert!(changed);
+        std::hint::black_box(serde_json::to_vec(&prefetch).unwrap());
+        let matched = start.elapsed().as_nanos();
+        app.apply(
+            key.clone(),
+            std::slice::from_ref(id),
+            true,
+            false,
+            page.controls,
+            || {},
+            || {},
+        )
+        .await
+        .unwrap();
+        let accepted = start.elapsed().as_nanos();
+        let (opened, changed, _) = app.page(next).await.unwrap();
+        assert!(!changed);
+        std::hint::black_box(serde_json::to_vec(&opened).unwrap());
+        page = opened.unwrap();
+        let shown = start.elapsed().as_nanos();
+        let window = app
+            .queue_view(resume_review(revision, ""))
+            .await
+            .unwrap()
+            .unwrap();
+        revision = window.revision;
+        std::hint::black_box(serde_json::to_vec(&window).unwrap());
+        let total = start.elapsed().as_nanos();
+        if n > 0 {
+            for (sample, value) in samples.iter_mut().zip([
+                matched,
+                accepted - matched,
+                shown - accepted,
+                total - shown,
+                total,
+            ]) {
+                sample.push(value);
+            }
+        }
+    }
+    assert_eq!(client.transport().requests().len(), 26);
+    assert_eq!(
+        service.incremental_store.load().unwrap().apply_queue.len(),
+        12
+    );
+    for (stage, mut values) in ["match", "accept", "open", "refresh", "cycle"]
+        .into_iter()
+        .zip(samples)
+    {
+        let last = values[10];
+        values.sort_unstable();
+        eprintln!("PROGRESSION {stage} median_ns={} last_ns={last}", values[5]);
+    }
+}
+
+#[test]
+fn pending_batch_lookup_preserves_ambiguity_and_moved_source_identity() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = vec!["source".into()];
+    let mut jobs = Vec::new();
+    ReviewJobs {
+        apply_queue: &mut jobs,
+        accept_all: &mut None,
+    }
+    .enqueue(plan, None)
+    .unwrap();
+    jobs.resize(5, jobs[0].clone());
+    jobs[1].plan.committed_ids = vec!["source-two".into()];
+    jobs[1].plan.batch_source_ids.clear();
+    jobs[2].plan.committed_ids.clear();
+    jobs[3].plan.batch_source_ids.push("source-two".into());
+    let mut hints = QueueRowHints::default();
+    hints.all(&session, &[]).unwrap();
+    session.rows.reverse();
+    session.batches[0].page = 8;
+    let mut duplicate = session.batches[0].clone();
+    duplicate.page = 9;
+    for ambiguous in [false, true] {
+        if ambiguous {
+            session.batches.push(duplicate.clone());
+        }
+        let expected = jobs
+            .iter()
+            .filter_map(|job| decision_batch(&session, &job.plan).map(|batch| batch.page))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(hidden_apply_batches(&session, &jobs), expected);
+        let page = hints.page(Some(&session), &jobs, 0, 10).unwrap();
+        let remaining = session
+            .batches
+            .iter()
+            .filter(|b| !expected.contains(&b.page))
+            .map(|b| b.page)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            page.items.iter().map(|item| item.page).collect::<Vec<_>>(),
+            remaining
+        );
     }
 }

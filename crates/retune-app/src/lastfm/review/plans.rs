@@ -93,6 +93,57 @@ pub fn build_apply_plan(
     archive_batch: bool,
     options: PageOptions,
 ) -> Result<ApplyPlan, String> {
+    plan_with_pending(
+        session,
+        spotify_account_id,
+        batch_id,
+        artist,
+        album,
+        selected_ids,
+        archive_batch,
+        options,
+        &PendingHistory::default(),
+    )
+}
+
+/// Only these inputs differ while earlier jobs await their durable effects.
+/// Queued count modes fill missing entries with the session default, which
+/// is already the fallback used by historical_counts_with_pending.
+#[derive(Default)]
+struct PendingHistory<'a> {
+    done: HashSet<&'a str>,
+    options: HashMap<String, &'a PageOptions>,
+}
+
+impl<'a> PendingHistory<'a> {
+    fn capture(session: &LastFmImportSessionV2, jobs: &'a [ReviewApplyJob]) -> Self {
+        let mut pending = Self::default();
+        for (plan, page) in pending_batches(session, jobs, None) {
+            pending
+                .done
+                .extend(plan.committed_ids.iter().map(String::as_str));
+            if let Some(page) = page {
+                pending
+                    .options
+                    .insert(batch_options_key(page), &plan.options);
+            }
+        }
+        pending
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_with_pending(
+    session: &LastFmImportSessionV2,
+    spotify_account_id: &str,
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+    selected_ids: &[String],
+    archive_batch: bool,
+    options: PageOptions,
+    pending: &PendingHistory<'_>,
+) -> Result<ApplyPlan, String> {
     options.validate()?;
     if session
         .spotify_account_id
@@ -101,10 +152,13 @@ pub fn build_apply_plan(
     {
         return Err("The Last.fm review belongs to another Spotify account.".into());
     }
-    let Some((batch, all_batch_rows)) = requested_detail(session, batch_id, artist, album) else {
+    let Some((batch, mut all_batch_rows)) = requested_detail(session, batch_id, artist, album)
+    else {
         return Err("Unknown Last.fm import review batch.".into());
     };
     let collection_shaped = batch_is_collection_shaped(session, &batch, &all_batch_rows);
+    // Determine legacy batch shape before excluding already committed rows.
+    all_batch_rows.retain(|row| !pending.done.contains(row.stable_id.as_str()));
     let converted_collection = is_converted_collection_batch(session, batch_id, album);
     if converted_collection && options.whole_album {
         return Err("Whole-album import is unavailable after switching to album matches.".into());
@@ -261,7 +315,7 @@ pub fn build_apply_plan(
     }
     let historical_counts = options
         .include_historical_play_counts
-        .then(|| historical_counts_for_targets(session, &by_target));
+        .then(|| historical_counts_with_pending(session, &by_target, pending));
     let updates = by_target
         .iter()
         .map(|(uri, rows)| {
@@ -379,6 +433,14 @@ pub fn historical_counts_for_targets(
     session: &LastFmImportSessionV2,
     current_by_target: &BTreeMap<String, Vec<&SourceRow>>,
 ) -> BTreeMap<String, u64> {
+    historical_counts_with_pending(session, current_by_target, &PendingHistory::default())
+}
+
+fn historical_counts_with_pending(
+    session: &LastFmImportSessionV2,
+    current_by_target: &BTreeMap<String, Vec<&SourceRow>>,
+    pending: &PendingHistory<'_>,
+) -> BTreeMap<String, u64> {
     if current_by_target.is_empty() {
         return BTreeMap::new();
     }
@@ -393,7 +455,10 @@ pub fn historical_counts_for_targets(
     let mut candidates = current_ids.iter().copied().collect::<HashSet<_>>();
     for options in session
         .page_options
-        .values()
+        .iter()
+        .filter(|(key, _)| !pending.options.contains_key(*key))
+        .map(|(_, options)| options)
+        .chain(pending.options.values().copied())
         .filter(|o| o.include_historical_play_counts)
     {
         for id in &options.selected_track_ids {
@@ -435,11 +500,17 @@ pub fn historical_counts_for_targets(
         }
         let decision = default_decision(session, &row.stable_id);
         let included = current_ids.contains(row.stable_id.as_str())
-            || (decision.status == RowStatus::Done
+            || ((decision.status == RowStatus::Done
+                || pending.done.contains(row.stable_id.as_str()))
                 && source_batches
                     .get(row.stable_id.as_str())
                     .and_then(|(batch_id, _)| {
-                        session.page_options.get(&batch_options_key(*batch_id))
+                        let key = batch_options_key(*batch_id);
+                        pending
+                            .options
+                            .get(&key)
+                            .copied()
+                            .or_else(|| session.page_options.get(&key))
                     })
                     .or_else(|| {
                         session
@@ -522,9 +593,88 @@ fn locate_plan_batch(
         return None;
     }
     let batches = super::review_batches_for_read(session);
+    resolve_batch(
+        session,
+        plan,
+        allow_partial,
+        batches.iter().enumerate(),
+        None,
+    )
+    .cloned()
+}
+
+/// Every valid candidate must contain the first committed source. For a
+/// backlog, narrow the input once and keep every candidate so ambiguity
+/// checks, recycled page IDs and moved batches retain identical semantics.
+pub(super) fn pending_batches<'a>(
+    session: &LastFmImportSessionV2,
+    jobs: &'a [ReviewApplyJob],
+    hints: Option<&QueueRowHints>,
+) -> Vec<(&'a ApplyPlan, Option<u32>)> {
+    let plans = jobs
+        .iter()
+        .filter(|job| {
+            job.plan.session_id == session.cache_id
+                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
+        })
+        .map(|job| &job.plan)
+        .collect::<Vec<_>>();
+    if plans.is_empty() {
+        return Vec::new();
+    }
+    let batches = review_batches_for_read(session);
+    let candidates = (plans.len() >= 4).then(|| {
+        let mut wanted = plans
+            .iter()
+            .filter_map(|plan| plan.committed_ids.first())
+            .map(|id| (id.as_str(), Vec::new()))
+            .collect::<HashMap<_, _>>();
+        for (index, batch) in batches.iter().enumerate() {
+            for id in &batch.source_ids {
+                if let Some(found) = wanted.get_mut(id.as_str()) {
+                    if found.last().is_none_or(|(last, _)| *last != index) {
+                        found.push((index, batch));
+                    }
+                }
+            }
+        }
+        wanted
+    });
+    plans
+        .into_iter()
+        .map(|plan| {
+            let page = plan
+                .committed_ids
+                .first()
+                .and_then(|first| {
+                    if let Some(wanted) = &candidates {
+                        resolve_batch(
+                            session,
+                            plan,
+                            false,
+                            wanted.get(first.as_str())?.iter().copied(),
+                            hints,
+                        )
+                    } else {
+                        resolve_batch(session, plan, false, batches.iter().enumerate(), hints)
+                    }
+                })
+                .map(|b| b.page);
+            (plan, page)
+        })
+        .collect()
+}
+
+fn resolve_batch<'a>(
+    session: &LastFmImportSessionV2,
+    plan: &ApplyPlan,
+    allow_partial: bool,
+    batches: impl Iterator<Item = (usize, &'a ImportBatch)>,
+    hints: Option<&QueueRowHints>,
+) -> Option<&'a ImportBatch> {
     let committed = plan.committed_ids.iter().collect::<BTreeSet<_>>();
     let frozen = plan.batch_source_ids.iter().collect::<BTreeSet<_>>();
-    let mut candidates = batches.iter().filter(|batch| {
+    let mut candidates = batches.filter(|(_, batch)| {
         if batch.source_ids.len() < committed.len()
             || !batch.source_ids.contains(&plan.committed_ids[0])
         {
@@ -540,12 +690,16 @@ fn locate_plan_batch(
                 ids == frozen
             }
     });
-    let batch = candidates.next()?;
+    let (index, batch) = candidates.next()?;
     if candidates.next().is_some() {
         return None;
     }
-    detail_rows(session, batch, &plan.artist, &plan.album)?;
-    Some(batch.clone())
+    if let Some(rows) = hints.and_then(|h| h.lookup(session, index, batch)) {
+        preview::validate_detail(batch, &rows, &plan.artist, &plan.album)?;
+    } else {
+        detail_rows(session, batch, &plan.artist, &plan.album)?;
+    }
+    Some(batch)
 }
 
 pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {
@@ -695,9 +849,8 @@ pub fn prepare_apply(
         }
         PreparedApply::Retry(failed.plan.clone())
     } else {
-        let effective_session = effective_apply_session(session, jobs);
-        let mut plan = build_apply_plan(
-            &effective_session,
+        let mut plan = plan_with_pending(
+            session,
             &spotify_account_id,
             batch_id,
             artist,
@@ -705,6 +858,7 @@ pub fn prepare_apply(
             selected_ids,
             archive_batch,
             options,
+            &PendingHistory::capture(session, jobs),
         )?;
         plan.archive_remainder = archive_remainder;
         PreparedApply::Enqueue(plan)

@@ -41,6 +41,7 @@ mod coordinator;
 mod incremental;
 mod matching;
 mod model;
+#[cfg(test)]
 use matching::is_album_search_term;
 #[cfg(test)]
 use model::{CollectionAlbumMatchState, SourceVariant};

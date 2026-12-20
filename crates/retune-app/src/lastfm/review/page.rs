@@ -54,7 +54,7 @@ impl QueueRowHints {
         if session.phase == ImportPhase::Suspended {
             return None;
         }
-        let hidden = hidden_apply_batches(session, jobs);
+        let hidden = self.hidden(session, jobs);
         let batches = review_batches_for_read(session);
         let mut visible = batches
             .iter()
