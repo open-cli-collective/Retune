@@ -621,3 +621,36 @@ pub struct AcceptAllCursor {
     pub spotify_account_id: String,
     pub next_batch_index: usize,
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyFailure {
+    pub code: ApplyFailureCode,
+    pub message: String,
+    pub endpoint_family: Option<String>,
+    pub retry_at: Option<u64>,
+    pub ambiguous_outcome: bool,
+}
+
+impl ApplyFailure {
+    pub fn apply_failed(message: impl Into<String>) -> Self {
+        Self {
+            code: ApplyFailureCode::ApplyFailed,
+            message: message.into(),
+            endpoint_family: None,
+            retry_at: None,
+            ambiguous_outcome: false,
+        }
+    }
+}
+
+impl From<String> for ApplyFailure {
+    fn from(message: String) -> Self {
+        Self::apply_failed(message)
+    }
+}
+
+impl From<&str> for ApplyFailure {
+    fn from(message: &str) -> Self {
+        Self::apply_failed(message)
+    }
+}

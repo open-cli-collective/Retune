@@ -16188,9 +16188,17 @@ async fn audit_worker_controls() {
     let mut clear = vec![];
     for _ in 0..23 {
         let start = std::time::Instant::now();
-        assert!(service.apply_work().await.is_none());
-        assert!(!enqueue_next_accept_all_job(&service).await.unwrap());
-        assert!(!apply_work_pending(&service).await);
+        use retune_app::lastfm::worker::{drain_apply, Handoff};
+        let run = service.claim_apply_runner().unwrap();
+        let handoff = drain_apply(
+            service.as_ref(),
+            run,
+            |_| async { panic!("idle") },
+            |_| panic!("idle"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(handoff, Handoff::Idle);
         idle.push(start.elapsed().as_nanos());
         let start = std::time::Instant::now();
         set_sync_problem(&service, None).await.unwrap();

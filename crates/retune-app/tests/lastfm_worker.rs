@@ -202,3 +202,123 @@ async fn failed_checkpoint_stops_before_the_next_effect() {
     assert_eq!(result.unwrap_err(), "disk full");
     assert_eq!(seen, [ApplyJobStage::Upstream]);
 }
+
+mod lifecycle {
+    use super::*;
+    use retune_app::lastfm::{
+        review::{work_pending, ApplyWork},
+        worker::*,
+    };
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+
+    #[derive(Default)]
+    struct Host {
+        slot: Arc<AtomicBool>,
+        queue: Mutex<Vec<ReviewApplyJob>>,
+        enqueue_on_release: AtomicBool,
+        bulk: AtomicBool,
+    }
+
+    impl RunnerOwner for Host {
+        fn runner_released(&self) {
+            assert!(!self.slot.load(Ordering::Acquire));
+            if self.enqueue_on_release.swap(false, Ordering::AcqRel) {
+                self.queue.lock().unwrap().push(claimed(1));
+            }
+        }
+    }
+    impl ApplyHost for Host {
+        async fn work(&self) -> Option<ApplyWork> {
+            let q = self.queue.lock().unwrap();
+            let bulk = self.bulk.load(Ordering::Acquire);
+            work_pending(&q, bulk).then(|| ApplyWork::read(&q, bulk))
+        }
+        async fn plan_bulk(&self) -> Result<bool, String> {
+            assert!(self.bulk.swap(false, Ordering::AcqRel));
+            self.queue.lock().unwrap().push(claimed(2));
+            Ok(true)
+        }
+        async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {
+            Ok(ReviewJobs {
+                apply_queue: &mut self.queue.lock().unwrap(),
+                accept_all: &mut None,
+            }
+            .claim(id))
+        }
+        async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), String> {
+            ReviewJobs {
+                apply_queue: &mut self.queue.lock().unwrap(),
+                accept_all: &mut None,
+            }
+            .fail(id, error.message, error.code, error.retry_at);
+            Ok(())
+        }
+        async fn page(&self, _: &ApplyPlan) -> u32 {
+            7
+        }
+        async fn pending(&self) -> bool {
+            self.work().await.is_some()
+        }
+    }
+
+    #[tokio::test]
+    async fn work_arriving_during_release_restarts_then_failure_parks_before_notification() {
+        let host = Arc::new(Host::default());
+        let claim = || RunnerGuard::claim(&host.slot, &Arc::downgrade(&host)).unwrap();
+        host.enqueue_on_release.store(true, Ordering::Release);
+        let result = drain_apply(
+            &*host,
+            claim(),
+            |_| async { panic!("empty") },
+            |_| panic!("empty"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Handoff::Restart);
+        let mut events = 0;
+        let result = drain_apply(
+            &*host,
+            claim(),
+            |job| async move { (job, Err("failed".into())) },
+            |event| {
+                assert!(matches!(
+                    event,
+                    ImportApplyFinished::Failed { batch_id: 7, .. }
+                ));
+                assert_eq!(host.queue.lock().unwrap()[0].status, ApplyJobStatus::Failed);
+                events += 1;
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+        assert_eq!(result, Handoff::Idle);
+    }
+
+    #[tokio::test]
+    async fn bulk_cursor_drains_and_reports_current_page() {
+        let host = Arc::new(Host::default());
+        host.bulk.store(true, Ordering::Release);
+        let run = RunnerGuard::claim(&host.slot, &Arc::downgrade(&host)).unwrap();
+        let mut pages = vec![];
+        let result = drain_apply(
+            &*host,
+            run,
+            |job| {
+                host.queue.lock().unwrap().clear();
+                ready((job, Ok(())))
+            },
+            |event| match event {
+                ImportApplyFinished::Succeeded { batch_id } => pages.push(batch_id),
+                _ => panic!("unexpected failure"),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Handoff::Idle);
+        assert_eq!(pages, [7]);
+    }
+}

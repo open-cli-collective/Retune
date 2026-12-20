@@ -60,10 +60,7 @@ mod store;
 mod summary;
 
 #[cfg(test)]
-use apply::{
-    apply_failure_event, apply_work_pending, commit_apply_plan, execute_apply_job,
-    run_apply_upstream_effect,
-};
+use apply::{apply_work_pending, commit_apply_plan, execute_apply_job, run_apply_upstream_effect};
 
 use collection::*;
 pub(crate) use commands::{resume_persisted_apply, resume_persisted_import};
@@ -108,6 +105,8 @@ pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_
 pub(crate) use reconciliation::{
     apply_incremental_updates, reconcile_incremental, recover_application_journal,
 };
+#[cfg(test)]
+use retune_app::lastfm::worker::apply_failure_event;
 use review::*;
 #[cfg(test)]
 use service::requires_spotify_ownership;

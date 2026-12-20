@@ -236,6 +236,15 @@ under the sync lock and releases it before any network or filesystem work.
 The planner validates descending page order before caching. After the durable
 write, the host rechecks the username and the planner verifies that the
 entire fixed range is unchanged before advancing the checkpoint.
+The portable runner guard releases each exclusive slot on return, panic or
+cancellation and then notifies the host to check for idle session parking.
+The apply driver claims queued IDs, runs effects, reports completion against
+the current page and checks for newly queued work after releasing its slot.
+Failed jobs block automatic replay. A durable failure can be explicitly
+retried during handoff. Storage errors stop the runner without a restart loop.
+An idle queue skips bulk planning. Sync status writes skip identical values
+only under the writer gates after recovery and version validation.
+
 The portable job planner decides whether Accept All should stop, let the
 queue drain, or plan another batch. Only the last case copies the cursor. The worker reads the job ID before claiming the frozen plan.
 
@@ -251,7 +260,7 @@ when their identity inputs are available, must equal the recomputed ID. Cache
 reads, writes, renames, cleanup, invalidation, and quarantine independently
 reject absolute, parent, root, empty, and symlink targets, so persisted state
 cannot escape `lastfm-import-cache`. Invalid state is quarantined without
-touching the referenced cache. `Service` owns the single runner claim and
+touching the referenced cache. `Service` supplies the runner slots and owns the
 serialized session transition; React observes progress and never starts a
 parallel importer runner. Import and incremental retry waits remain owned by
 that runner and select between their timer and the Last.fm service lifecycle

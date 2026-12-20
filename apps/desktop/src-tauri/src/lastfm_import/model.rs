@@ -10,16 +10,6 @@ pub(crate) type ImportStateView =
     retune_app::lastfm::status::ImportStateView<crate::store::Cooldown>;
 pub(crate) use retune_app::lastfm::status::{SyncProgress, SyncStatus};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ApplyFailure {
-    pub(super) code: ApplyFailureCode,
-    pub(super) message: String,
-    pub(super) endpoint_family: Option<String>,
-    pub(super) retry_at: Option<u64>,
-    pub(super) ambiguous_outcome: bool,
-}
-
 pub(crate) use retune_app::lastfm::review::ImportPageView;
 
 pub(crate) use retune_app::lastfm::history::ParsedRecentTracksPage;

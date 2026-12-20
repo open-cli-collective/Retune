@@ -135,9 +135,12 @@ pub(crate) struct Service {
     hydration: std::sync::atomic::AtomicU8,
 }
 
-pub(super) struct RunnerGuard {
-    running: Arc<AtomicBool>,
-    service: std::sync::Weak<Service>,
+pub(super) type RunnerGuard = retune_app::lastfm::worker::RunnerGuard<Service>;
+
+impl retune_app::lastfm::worker::RunnerOwner for Service {
+    fn runner_released(&self) {
+        self.schedule_park_if_closed();
+    }
 }
 
 // ponytail: one coalescing writer is enough for local importer metadata.
@@ -157,27 +160,6 @@ impl DirtyWriteQueue {
         Self {
             pending: Arc::new(Mutex::new(false)),
             running: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-impl RunnerGuard {
-    pub(super) fn claim(
-        running: &Arc<AtomicBool>,
-        service: &std::sync::Weak<Service>,
-    ) -> Option<Self> {
-        (!running.swap(true, Ordering::AcqRel)).then(|| Self {
-            running: Arc::clone(running),
-            service: service.clone(),
-        })
-    }
-}
-
-impl Drop for RunnerGuard {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Release);
-        if let Some(service) = self.service.upgrade() {
-            service.schedule_park_if_closed();
         }
     }
 }
