@@ -135,9 +135,12 @@ pub(crate) struct Service {
     hydration: std::sync::atomic::AtomicU8,
 }
 
-pub(super) struct RunnerGuard {
-    running: Arc<AtomicBool>,
-    service: std::sync::Weak<Service>,
+pub(super) type RunnerGuard = retune_app::lastfm::worker::RunnerGuard<Service>;
+
+impl retune_app::lastfm::worker::RunnerOwner for Service {
+    fn runner_released(&self) {
+        self.schedule_park_if_closed();
+    }
 }
 
 // ponytail: one coalescing writer is enough for local importer metadata.
@@ -157,27 +160,6 @@ impl DirtyWriteQueue {
         Self {
             pending: Arc::new(Mutex::new(false)),
             running: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-impl RunnerGuard {
-    pub(super) fn claim(
-        running: &Arc<AtomicBool>,
-        service: &std::sync::Weak<Service>,
-    ) -> Option<Self> {
-        (!running.swap(true, Ordering::AcqRel)).then(|| Self {
-            running: Arc::clone(running),
-            service: service.clone(),
-        })
-    }
-}
-
-impl Drop for RunnerGuard {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Release);
-        if let Some(service) = self.service.upgrade() {
-            service.schedule_park_if_closed();
         }
     }
 }
@@ -866,13 +848,30 @@ impl Service {
         F: FnOnce(&mut LastFmSyncState) -> Result<R, String>,
         R: Send + 'static,
     {
+        self.mutate_sync_unless(|_| None, mutation).await
+    }
+
+    // Check for a no-op only after recovery and serialization with other writers.
+    pub(super) async fn mutate_sync_unless<R: Send + 'static>(
+        &self,
+        unchanged: impl FnOnce(&LastFmSyncState) -> Option<R>,
+        mutation: impl FnOnce(&mut LastFmSyncState) -> Result<R, String>,
+    ) -> Result<R, String> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let mutation_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
-        let mut next = self.sync_state.lock().await.clone();
+        let mut next = {
+            let state = self.sync_state.lock().await;
+            if state.version == LASTFM_SYNC_VERSION {
+                if let Some(result) = unchanged(&state) {
+                    return Ok(result);
+                }
+            }
+            state.clone()
+        };
         let result = mutation(&mut next)?;
         next.version = LASTFM_SYNC_VERSION;
         let store = self.incremental_store.clone();

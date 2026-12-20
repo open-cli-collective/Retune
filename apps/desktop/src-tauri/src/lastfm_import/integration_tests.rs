@@ -16174,3 +16174,68 @@ fn audit_fresh_status() {
         times[10], times[0], times[20]
     );
 }
+
+#[tokio::test]
+#[ignore = "release timing for an idle apply worker and unchanged sync status"]
+async fn audit_worker_controls() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    set_sync_problem(&service, Some("previous error".into()))
+        .await
+        .unwrap();
+    set_sync_problem(&service, None).await.unwrap();
+    let mut idle = vec![];
+    let mut clear = vec![];
+    for _ in 0..23 {
+        let start = std::time::Instant::now();
+        use retune_app::lastfm::worker::{drain_apply, Handoff};
+        let run = service.claim_apply_runner().unwrap();
+        let handoff = drain_apply(
+            service.as_ref(),
+            run,
+            |_| async { panic!("idle") },
+            |_| panic!("idle"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(handoff, Handoff::Idle);
+        idle.push(start.elapsed().as_nanos());
+        let start = std::time::Instant::now();
+        set_sync_problem(&service, None).await.unwrap();
+        set_sync_problem(&service, None).await.unwrap();
+        clear.push(start.elapsed().as_nanos());
+    }
+    idle.sort_unstable();
+    clear.sort_unstable();
+    println!("WORKER idle_ns={} clear_pair_ns={}", idle[11], clear[11]);
+}
+
+#[tokio::test]
+async fn unchanged_sync_problem_keeps_the_durable_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    set_sync_problem(&service, Some("paused".into()))
+        .await
+        .unwrap();
+    let path = dir.path().join("lastfm-sync.json");
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000))
+        .unwrap();
+    drop(file);
+    let before = fs::metadata(&path).unwrap().modified().unwrap();
+    set_sync_problem(&service, Some("paused".into()))
+        .await
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+    assert_eq!(
+        service
+            .incremental_store
+            .load()
+            .unwrap()
+            .sync_problem
+            .as_deref(),
+        Some("paused")
+    );
+    set_sync_problem(&service, None).await.unwrap();
+    assert_eq!(service.incremental_store.load().unwrap().sync_problem, None);
+}

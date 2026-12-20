@@ -6,38 +6,14 @@ use std::{
 use super::{
     collection_selected_albums,
     model::{
-        ApplyFailure, ApplyFailureCode, ApplyJobStage, ApplyMembership, ApplyPlan,
-        ImportApplyFinished, ImportStateView, LastFmImportSessionV2, ReviewApplyJob,
+        ApplyFailure, ApplyFailureCode, ApplyJobStage, ApplyMembership, ApplyPlan, ImportStateView,
+        LastFmImportSessionV2, ReviewApplyJob,
     },
     Service,
 };
 use retune_app::lastfm::review::{
     finish_decision_with_page, prepare_apply, retry_plan, ReviewJobs,
 };
-
-impl ApplyFailure {
-    pub(super) fn apply_failed(message: impl Into<String>) -> Self {
-        Self {
-            code: ApplyFailureCode::ApplyFailed,
-            message: message.into(),
-            endpoint_family: None,
-            retry_at: None,
-            ambiguous_outcome: false,
-        }
-    }
-}
-
-impl From<String> for ApplyFailure {
-    fn from(message: String) -> Self {
-        Self::apply_failed(message)
-    }
-}
-
-impl From<&str> for ApplyFailure {
-    fn from(message: &str) -> Self {
-        Self::apply_failed(message)
-    }
-}
 
 impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
     fn from(failure: crate::spotify_membership::SpotifyActionFailure) -> Self {
@@ -446,16 +422,28 @@ where
     .await
 }
 
-pub(super) fn apply_failure_event(batch_id: u32, failure: &ApplyFailure) -> ImportApplyFinished {
-    ImportApplyFinished::Failed {
-        batch_id,
-        code: failure.code,
-        message: failure.message.clone(),
-        retry_at: failure.retry_at,
-    }
-}
-
 pub(super) async fn apply_work_pending(service: &Service) -> bool {
     let sync = service.sync_state.lock().await;
     retune_app::lastfm::review::work_pending(&sync.apply_queue, sync.accept_all.is_some())
+}
+
+impl retune_app::lastfm::worker::ApplyHost for Service {
+    async fn work(&self) -> Option<super::ApplyWork> {
+        self.apply_work().await
+    }
+    async fn plan_bulk(&self) -> Result<bool, String> {
+        super::enqueue_next_accept_all_job(self).await
+    }
+    async fn claim(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {
+        self.claim_apply_job(id).await
+    }
+    async fn fail(&self, id: &str, error: ApplyFailure) -> Result<(), String> {
+        self.fail_apply_job_with(id, error).await
+    }
+    async fn page(&self, plan: &ApplyPlan) -> u32 {
+        self.apply_event_page(plan).await
+    }
+    async fn pending(&self) -> bool {
+        apply_work_pending(self).await
+    }
 }

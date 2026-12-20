@@ -4,8 +4,7 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use super::application::{Owners, UseCases};
 use super::model::{ApplyFailure, ImportApplyFinished};
 use super::{
-    apply::{apply_failure_event, apply_work_pending, execute_apply_job},
-    current_import_view, enqueue_next_accept_all_job, lastfm_username, recover_before_apply_job,
+    apply::execute_apply_job, current_import_view, lastfm_username, recover_before_apply_job,
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
     ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob,
     ReviewBatchKey, ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
@@ -113,7 +112,7 @@ pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
 
 async fn run_apply_job(
     app: &tauri::AppHandle,
-    service: std::sync::Arc<Service>,
+    service: &Service,
     job: &ReviewApplyJob,
 ) -> Result<(), ApplyFailure> {
     let state = app.state::<crate::AppState>();
@@ -121,10 +120,10 @@ async fn run_apply_job(
         &state.library,
         &state.lastfm,
         &state.spotify_membership,
-        &service,
+        service,
     )
     .await?;
-    execute_apply_job(&service, job, |stage, plan| async move {
+    execute_apply_job(service, job, |stage, plan| async move {
         let state = app.state::<crate::AppState>();
         let result = use_cases(&state)
             .run_apply_effect(stage, plan, || {
@@ -136,18 +135,6 @@ async fn run_apply_job(
     })
     .await?;
     log::info!(target: "lastfm_import", "apply complete job={}", job.id);
-    if let Err(error) = emit_apply_finished(
-        app,
-        ImportApplyFinished::Succeeded {
-            batch_id: service.apply_event_page(&job.plan).await,
-        },
-    ) {
-        log::warn!(
-            target: "lastfm_import",
-            "apply completion notification failed job={} error={error}",
-            job.id
-        );
-    }
     Ok(())
 }
 
@@ -156,41 +143,29 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
         return;
     };
     tauri::async_runtime::spawn(async move {
-        let mut restart_worker = true;
-        loop {
-            let next = match service.apply_work().await.and_then(|work| work.job_id) {
-                Some(next) => next,
-                None => match enqueue_next_accept_all_job(&service).await {
-                    Ok(true) => continue,
-                    Ok(false) => break,
-                    Err(error) => {
-                        log::warn!(target: "lastfm_import", "accept-all resume failed: {error}");
-                        restart_worker = false;
-                        break;
-                    }
-                },
-            };
-            let job = match service.claim_apply_job(&next).await {
-                Ok(Some(job)) => job,
-                Ok(None) => continue,
-                Err(error) => {
-                    log::error!(target: "lastfm_import", "apply claim failed: {error}");
-                    restart_worker = false;
-                    break;
+        use retune_app::lastfm::worker::{drain_apply, Handoff};
+        let outcome = drain_apply(
+            service.as_ref(),
+            run,
+            |job| {
+                let app = &app;
+                let service = &service;
+                async move {
+                    let result = run_apply_job(app, service, &job).await;
+                    (job, result)
                 }
-            };
-            if let Err(error) = run_apply_job(&app, std::sync::Arc::clone(&service), &job).await {
-                let _ = service.fail_apply_job_with(&job.id, error.clone()).await;
-                let _ = emit_apply_finished(
-                    &app,
-                    apply_failure_event(service.apply_event_page(&job.plan).await, &error),
-                );
-                restart_worker = false;
-                break;
-            }
+            },
+            |event| {
+                if let Err(error) = emit_apply_finished(&app, event) {
+                    log::warn!(target:"lastfm_import","apply notification failed: {error}");
+                }
+            },
+        )
+        .await;
+        if let Err(error) = &outcome {
+            log::error!(target:"lastfm_import","apply worker stopped: {error}");
         }
-        drop(run);
-        if restart_worker && apply_work_pending(&service).await {
+        if outcome == Ok(Handoff::Restart) {
             start_apply_worker(app.clone(), std::sync::Arc::clone(&service));
         } else {
             let lastfm = std::sync::Arc::clone(&app.state::<crate::AppState>().lastfm);
