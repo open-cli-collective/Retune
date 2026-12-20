@@ -10,7 +10,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImportPageOptions, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
+import { reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
@@ -1190,7 +1190,9 @@ export default function LastFmImporter() {
       const orderedNextQueue = sortImportQueue(nextQueue, currentSort)
       const nextViewQueue = queueViewRef.current === 'archives' ? archivedImportQueue(orderedNextQueue) : activeImportQueue(orderedNextQueue, pendingIgnores.current)
       const navigableNextQueue = filterImportQueue(nextViewQueue, queueFilterRef.current)
-      const current = currentSelectedPage === undefined ? undefined : navigableNextQueue.find((item) => item.page === currentSelectedPage)
+      const focus = reviewCursor(nextQueue[0]?.snapshot, currentSelectedPage, queueViewRef.current === 'archives')
+      const targetPage = focus ? focus.selected : currentSelectedPage
+      const current = targetPage == null ? undefined : navigableNextQueue.find((item) => item.page === targetPage)
       const firstRemaining = navigableNextQueue[0]
       const target = current ?? ((nextState.phase === 'review' || nextState.phase === 'done') ? firstRemaining : undefined)
       if (startingPageGeneration !== pageRequestGeneration.current) return nextQueue
@@ -1270,10 +1272,24 @@ export default function LastFmImporter() {
     })
     return () => { current = false }
   }, [snapshot, sort, handleQueueError])
+  useEffect(() => {
+    const archived = queueView === 'archives'
+    if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
+    let active = true
+    const request = { kind: 'focus', revision: snapshot.revision, selected: selectedPage, sort: snapshot.sort, query: queueFilter, archived } as const
+    void readQueueWindow(request).then(({ cursor }) => {
+      if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
+    }).catch(error => { if (active) handleQueueError(error) })
+    return () => { active = false }
+  }, [snapshot, selectedPage, queueView, queueFilter, handleQueueError])
   const applyFilter = useCallback((query: string) => {
     filterDraft.current = query
     const generation = ++filterGeneration.current
-    if (!snapshot || !query.trim() || snapshot.query === query) {
+    if (snapshot && !query.trim()) {
+      snapshot.query = query
+      snapshot.matches = undefined
+    }
+    if (!snapshot || snapshot.query === query) {
       setQueueFilter(query)
       return
     }
@@ -1573,6 +1589,12 @@ export default function LastFmImporter() {
     void refreshQueueOnly(true).catch(() => {})
   }
   const previousQueueItem = () => {
+    const cursor = reviewCursor(snapshot, selectedPage, queueView === 'archives')
+    if (cursor) {
+      const neighbor = filteredQueue.find(item => item.page === cursor.previous)
+      if (neighbor) { void openQueueItem(neighbor, filteredQueue); return }
+      if (cursor.previous === null) return
+    }
     const index = selected ? filteredQueue.findIndex((item) => item.page === selected.page) : filteredQueue.length
     const previous = queueView === 'archives' ? filteredQueue[index - 1] : filteredQueue.slice(0, index).reverse().find((item) => item.remaining) ?? filteredQueue.slice(index + 1).reverse().find((item) => item.remaining)
     if (previous) void openQueueItem(previous, filteredQueue)

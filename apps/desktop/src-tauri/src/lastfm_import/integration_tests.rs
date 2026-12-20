@@ -13640,7 +13640,7 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
         .unwrap()
         .items
         .remove(0);
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     let make = || {
         (1..=120)
             .map(|page| {
@@ -13723,7 +13723,7 @@ fn audit_queue_views() {
         serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
             .unwrap();
     let mut hints = QueueRowHints::default();
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     for _ in 0..10 {
         let start = Instant::now();
         let mut cursor = 0;
@@ -13772,7 +13772,7 @@ fn audit_queue_views() {
             .unwrap();
         let rowbytes = serde_json::to_vec(&rows).unwrap().len();
         let rows_elapsed = start.elapsed();
-        let sort = || {
+        let mut sort = || {
             let start = Instant::now();
             let order = views
                 .read(
@@ -13843,7 +13843,7 @@ fn projection_open() -> QueueRequest {
 #[test]
 fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
     let mut session = apply_test_session_with_two_batches();
-    let mut views = QueueViews::default();
+    let mut views = ReviewSession::default();
     let mut changes = QueueChanges::default();
     let mut hints = QueueRowHints::default();
     for step in 0..5 {
@@ -13882,7 +13882,7 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
                 projection_open(),
             )
             .unwrap();
-        let mut rebuilt = QueueViews::default();
+        let mut rebuilt = ReviewSession::default();
         let expected = rebuilt.open(
             &session,
             QueueRowHints::default().all(&session, &[]).unwrap().items,
@@ -13897,15 +13897,15 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
             QueueSort::LastPlayed,
             QueueSort::Plays,
         ] {
-            let ordered = |view: &QueueViews, revision| {
+            let ordered = |view: &mut ReviewSession, revision| {
                 view.read(&session, QueueRequest::Sort { sort, revision })
                     .unwrap()
                     .order
                     .unwrap()
             };
             assert_eq!(
-                ordered(&views, actual.revision),
-                ordered(&rebuilt, expected.revision)
+                ordered(&mut views, actual.revision),
+                ordered(&mut rebuilt, expected.revision)
             );
         }
         actual.revision = expected.revision;
@@ -13925,8 +13925,8 @@ fn audit_incremental_projection() {
             .unwrap();
     let mut hints = QueueRowHints::default();
     let mut changes = QueueChanges::default();
-    let mut full = QueueViews::default();
-    let mut incremental = QueueViews::default();
+    let mut full = ReviewSession::default();
+    let mut incremental = ReviewSession::default();
     let i = s
         .rows
         .iter()
@@ -14178,8 +14178,8 @@ fn review_patches_track_filter_membership_and_stale_clients() {
     let mut s = apply_test_session_with_two_batches();
     let mut hints = QueueRowHints::default();
     let mut changes = QueueChanges::default();
-    let mut view = QueueViews::default();
-    let open = |view: &mut QueueViews,
+    let mut view = ReviewSession::default();
+    let open = |view: &mut ReviewSession,
                 s: &LastFmImportSessionV2,
                 hints: &mut QueueRowHints,
                 changes: &mut QueueChanges,
@@ -14229,8 +14229,8 @@ fn audit_review_session() {
     let mut hints = QueueRowHints::default();
     let mut changes = QueueChanges::default();
     let mut patches = QueueChanges::default();
-    let mut full = QueueViews::default();
-    let mut delta = QueueViews::default();
+    let mut full = ReviewSession::default();
+    let mut delta = ReviewSession::default();
     let mut revision = 0;
     let mut index = vec![];
     let i = s
@@ -14302,4 +14302,55 @@ fn audit_review_session() {
             );
         }
     }
+}
+
+#[test]
+fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
+    let session = apply_test_session_with_two_batches();
+    let mut view = ReviewSession::default();
+    let mut rows = QueueRowHints::default().all(&session, &[]).unwrap().items;
+    rows[1].name = "FilterThis".into();
+    let opened = view.open(&session, rows.clone(), QueueSort::Plays, "", false, None);
+    assert_eq!(
+        opened.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(1),
+            next: Some(2),
+            previous: Some(2)
+        }
+    );
+    let focus = |revision, selected, query: &str| QueueRequest::Focus {
+        revision,
+        selected,
+        query: query.into(),
+        archived: false,
+        sort: QueueSort::Plays,
+    };
+    let filtered = view
+        .read(&session, focus(opened.revision, 1, "filterthis"))
+        .unwrap();
+    assert_eq!(
+        filtered.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(2),
+            next: Some(2),
+            previous: Some(2)
+        }
+    );
+    let second = view.read(&session, focus(opened.revision, 2, "")).unwrap();
+    assert_eq!(second.cursor.unwrap().next, Some(1));
+    for row in &mut rows {
+        row.archived = true;
+        row.remaining = false;
+    }
+    let archive = view.open(&session, rows, QueueSort::Plays, "", true, Some(2));
+    assert_eq!(
+        archive.cursor.unwrap(),
+        ReviewCursor {
+            selected: Some(2),
+            previous: Some(1),
+            next: None
+        }
+    );
+    assert!(view.read(&session, focus(opened.revision, 2, "")).is_err());
 }

@@ -39,6 +39,13 @@ pub enum QueueRequest {
         archived: bool,
         selected: Option<u32>,
     },
+    Focus {
+        revision: u64,
+        sort: QueueSort,
+        query: String,
+        archived: bool,
+        selected: u32,
+    },
     Sort {
         revision: u64,
         sort: QueueSort,
@@ -60,6 +67,8 @@ pub enum QueueRequest {
 pub struct QueueWindow {
     pub revision: u64,
     pub items: Vec<ImportQueueItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<ReviewCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<Vec<QueueEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,8 +219,13 @@ impl QueueChanges {
     }
 }
 
+mod navigation;
+pub use navigation::ReviewCursor;
+use navigation::ReviewFocus;
+
 #[derive(Default)]
-pub struct QueueViews {
+pub struct ReviewSession {
+    focus: Option<ReviewFocus>,
     revision: u64,
     owner: Option<(String, String, Option<String>)>,
     items: Vec<ImportQueueItem>,
@@ -220,7 +234,7 @@ pub struct QueueViews {
     hidden: BTreeSet<u32>,
     failed: BTreeSet<u32>,
 }
-impl QueueViews {
+impl ReviewSession {
     pub fn clear(&mut self) {
         *self = Self {
             revision: self.revision,
@@ -395,7 +409,9 @@ impl QueueViews {
             changes.pages = Some(BTreeSet::new());
         }
         if let Some(pages) = delta {
-            return Ok(self.patch(sort, &query, pages));
+            let mut window = self.patch(sort, &query, pages);
+            window.cursor = Some(self.focus(sort, &query, archived, selected));
+            return Ok(window);
         }
         Ok(self.window(sort, &query, archived, selected))
     }
@@ -485,6 +501,7 @@ impl QueueViews {
         }
 
         result.index = Some(index);
+        result.cursor = Some(self.focus(sort, query, archived, selected));
         result
     }
     fn order(&self, sort: QueueSort) -> &[usize] {
@@ -509,6 +526,7 @@ impl QueueViews {
         QueueWindow {
             revision: self.revision,
             items: vec![],
+            cursor: None,
             matches,
             index: None,
             patch: None,
@@ -516,14 +534,15 @@ impl QueueViews {
         }
     }
     pub fn read(
-        &self,
+        &mut self,
         session: &LastFmImportSessionV2,
         request: QueueRequest,
     ) -> Result<QueueWindow, String> {
         let stale = "Last.fm queue snapshot expired.";
         let revision = match &request {
             QueueRequest::Open { .. } => return Err(stale.into()),
-            QueueRequest::Sort { revision, .. }
+            QueueRequest::Focus { revision, .. }
+            | QueueRequest::Sort { revision, .. }
             | QueueRequest::Filter { revision, .. }
             | QueueRequest::Rows { revision, .. } => *revision,
         };
@@ -534,6 +553,17 @@ impl QueueViews {
             return Err(stale.into());
         }
         match request {
+            QueueRequest::Focus {
+                sort,
+                query,
+                archived,
+                selected,
+                ..
+            } => {
+                let mut window = self.filter("");
+                window.cursor = Some(self.focus(sort, &query, archived, Some(selected)));
+                Ok(window)
+            }
             QueueRequest::Sort { sort, .. } => {
                 let mut window = self.filter("");
                 window.order = Some(

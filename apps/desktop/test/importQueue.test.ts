@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
 import { loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
-import { applyCurrentImportRefresh } from '../src/lastfmImportState.ts'
+import { applyCurrentImportRefresh, nextRemainingImportQueue, nextArchivedImportQueue } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
 afterEach(() => vi.restoreAllMocks())
@@ -70,6 +70,18 @@ test('review patches preserve untouched labels, move entries and replace search 
   expect(displayQueueRow(next[1])?.album).toBe('Album 2')
   expect(initial[0].snapshot?.rows.get(3)?.album).toBe('Album 3')
   expect((await loadImportQueue(() => true, request, next)).map(item => item.page)).toEqual([8])
+})
+
+test('cursor respects the search scope and skips optimistically hidden neighbors', async () => {
+  const cursor = { selected: 1, next: 3, previous: null }
+  vi.spyOn(lastfmGateway, 'queueView').mockResolvedValue({ revision: 1, index: [[1, 3], [2, 2], [3, 1]], items: [], cursor })
+  const items = await loadImportQueue(() => true, request)
+  const next = (rows: ImportQueueItem[]) => nextRemainingImportQueue(rows, items[0], request.sort)
+  expect(next(items)).toBe(items[2])
+  expect(next(items.slice(0, 2))).toBe(items[1])
+  expect(nextArchivedImportQueue(items, items[0])).toBe(items[1])
+  items[0].snapshot!.query = ''
+  expect(next(items)).toBe(items[1])
 })
 
 test.skipIf(!process.env.RETUNE_SESSION_AUDIT)('measures parsing and applying confirmed queue changes', async () => {
