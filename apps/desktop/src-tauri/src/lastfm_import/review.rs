@@ -1,7 +1,7 @@
 #[cfg(test)]
 use retune_app::lastfm::review::{
     apply_review_action, ignore_artist,
-    model::{ReviewAction, RowDecision},
+    model::{PageOptions, ReviewAction, RowDecision},
     queue_item, queue_page_view, source_album_key,
 };
 pub(crate) use retune_app::lastfm::review::{
@@ -23,7 +23,7 @@ use super::model::{
     CollectionAlbumPreviewCoverage, CollectionCoverage, CollectionMatchView,
     CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch, ImportPageView, ImportPhase,
     LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo, MatchResult,
-    PageOptions, PersistedLastFmMappings, RowStatus, SourceRow,
+    PersistedLastFmMappings, RowStatus, SourceRow,
 };
 use super::{
     batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,

@@ -14560,3 +14560,40 @@ fn draft_edit_checks_owner_and_batch_before_binding_or_mutation() {
         .is_err());
     assert_eq!(session, saved);
 }
+
+#[tokio::test]
+async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service.install_session_for_test(apply_test_session()).await;
+    let before = service.snapshot_for_work().await.unwrap().unwrap();
+    let other = service.snapshot_for_work().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&before.session, &other.session));
+    let options = PageOptions {
+        rating: Some(3),
+        ..PageOptions::default()
+    };
+    service
+        .update_options_queued(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "Artist",
+            "Album",
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(before.page_options.is_empty());
+    let after = service.snapshot_for_work().await.unwrap().unwrap();
+    assert_eq!(
+        after.page_options.get(&batch_options_key(1)),
+        Some(&options)
+    );
+    service.wait_for_queued_writes().await;
+    assert_eq!(
+        service.store.load().unwrap().as_ref(),
+        Some(after.session.as_ref())
+    );
+}

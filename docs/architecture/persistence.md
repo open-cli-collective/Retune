@@ -359,8 +359,9 @@ if the initiating command is cancelled.
 Options and batch names are validated in retune-app under the desktop's
 persistence gate and resident session lock. The host updates one display
 entry and marks the queued writer dirty without a cancellation point.
-An unchanged value schedules no write. The writer snapshots the session
-under the same gate, retaining the existing file and recovery format.
+An unchanged value schedules no write. The session writer shares the immutable resident
+snapshot under the same gate. A reader that outlives a write keeps its own
+view through copy-on-write. The file and recovery format stay unchanged.
 
 Interactive review changes publish to memory first and mark one coalesced
 writer dirty. The writer takes the shared persistence gate before reading the
