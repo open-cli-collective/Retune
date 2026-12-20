@@ -865,25 +865,10 @@ where
         .snapshot_for_work()
         .await?
         .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let row = session
-        .rows
-        .iter()
-        .find(|row| row.stable_id == id)
-        .cloned()
-        .ok_or_else(|| "Unknown Last.fm import source row.".to_string())?;
-    let batch = requested_batch_containing_source(&session, batch_id, &row.stable_id)
-        .ok_or_else(|| "The source row does not belong to this review batch.".to_string())?;
-    let rows_by_id = source_row_map(&session);
-    let projection = batch_projection(&batch, &batch_rows(&batch, &rows_by_id));
-    let collection_shaped = batch_is_collection_shaped_for_id(&session, batch_id);
-    let search_term = if query.trim().is_empty() {
-        track_search_term(&row.artist, &row.track)
-    } else {
-        query.trim().to_owned()
-    };
-    let (candidates, source) = if let Some(uri) = spotify_share_uri(&search_term, "track")? {
+    let plan = TrackPickerSearch::new(&session, batch_id, id, query)?;
+    let (candidates, source) = if let Some(uri) = plan.direct_uri() {
         let track = resolved_provider
-            .track(crate::provider::spotify_id(&uri, "track")?)
+            .track(crate::provider::spotify_id(uri, "track")?)
             .await
             .map_err(|error| error.to_string())?;
         let artist = track
@@ -913,7 +898,7 @@ where
         )
     } else {
         let (results, source) =
-            crate::provider::search_tracks_with_source(resolved_provider.as_ref(), &search_term)
+            crate::provider::search_tracks_with_source(resolved_provider.as_ref(), plan.term())
                 .await?;
         (
             results
@@ -935,18 +920,7 @@ where
             source,
         )
     };
-    let mut candidates = candidates;
-    if row.album.is_empty() || collection_shaped {
-        rank_collection_candidates(&row, &mut candidates, &membership);
-    } else {
-        classify_album_candidates_for_rows(std::slice::from_ref(&row), &mut candidates);
-    }
-    let result = if row.album.is_empty() || collection_shaped {
-        match_result_for(id.to_owned(), search_term, candidates, &row.track, None)
-    } else {
-        match_result_for_release(&row, search_term, candidates, None)
-    };
-    let result = preserve_match_selection(result, session.matches.get(id), id, &row.track);
+    let (result, projection) = plan.finish(candidates, &membership);
     let guard = spotify_membership.lock().await;
     let binding = current_account_binding(
         service,
@@ -1015,41 +989,12 @@ where
         .snapshot_for_work()
         .await?
         .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let row = session
-        .rows
-        .iter()
-        .find(|row| row.stable_id == id)
-        .cloned()
-        .ok_or_else(|| "Unknown Last.fm import source row.".to_string())?;
-    let batch = requested_batch_containing_source(&session, batch_id, &row.stable_id)
-        .ok_or_else(|| "The source row does not belong to this review batch.".to_string())?;
-    let rows_by_id = source_row_map(&session);
-    let related_rows = batch_rows(&batch, &rows_by_id)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let related_refs = related_rows.iter().collect::<Vec<_>>();
-    if batch_projection(&batch, &related_refs).collection_shaped
-        || is_converted_collection_batch(&session, batch_id, &row.album)
-    {
-        return Err(
-            "Changing the Spotify release is unavailable after switching to album matches.".into(),
-        );
-    }
-    let related = related_rows
-        .iter()
-        .map(|row| row.track.clone())
-        .collect::<Vec<_>>();
-    let search_term = if query.trim().is_empty() {
-        album_search_term(&row.artist, &row.album)
-    } else {
-        query.trim().to_owned()
-    };
-    let (mut candidates, source) = if let Some(uri) = spotify_share_uri(&search_term, "album")? {
+    let plan = AlbumPickerSearch::new(&session, batch_id, id, query)?;
+    let (candidates, source) = if let Some(uri) = plan.direct_uri() {
         (
             vec![
                 collection_album_candidate(
-                    &fetch_complete_collection_album(resolved_provider.as_ref(), &uri).await?,
+                    &fetch_complete_collection_album(resolved_provider.as_ref(), uri).await?,
                     &CollectionMembership::default(),
                 )
                 .matching,
@@ -1059,32 +1004,14 @@ where
     } else {
         album_candidates_with_source(
             resolved_provider.as_ref(),
-            &search_term,
+            plan.term(),
             None,
             None,
-            &related,
+            &plan.related_titles(),
         )
         .await?
     };
-    classify_album_candidates_for_rows(&related_rows, &mut candidates);
-    let selected_uri = automatic_album_candidate_for_rows(&row.album, &related_rows, &candidates)
-        .map(|candidate| candidate.uri.clone());
-    let matches = related_rows
-        .iter()
-        .map(|candidate_row| {
-            preserve_match_selection(
-                match_result_for_release(
-                    candidate_row,
-                    search_term.clone(),
-                    candidates.clone(),
-                    selected_uri.as_deref(),
-                ),
-                session.matches.get(&candidate_row.stable_id),
-                &candidate_row.stable_id,
-                &candidate_row.track,
-            )
-        })
-        .collect();
+    let matches = plan.finish(candidates);
     let guard = spotify_membership.lock().await;
     let binding = current_account_binding(
         service,

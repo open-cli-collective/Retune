@@ -16,6 +16,8 @@ mod jobs;
 pub use jobs::*;
 mod hints;
 pub use hints::*;
+mod picker_search;
+pub use picker_search::*;
 mod picker;
 pub use picker::*;
 mod plans;
@@ -265,6 +267,13 @@ pub fn derived_batch_projection(rows: &[&SourceRow]) -> BatchProjection {
 }
 
 pub fn batch_projection(batch: &ImportBatch, rows: &[&SourceRow]) -> BatchProjection {
+    batch_projection_with(batch, || derived_batch_projection(rows))
+}
+
+fn batch_projection_with(
+    batch: &ImportBatch,
+    derive: impl FnOnce() -> BatchProjection,
+) -> BatchProjection {
     if let (Some(shape), Some(artist), Some(album)) = (
         batch.collection_shaped,
         &batch.representative_artist,
@@ -279,7 +288,7 @@ pub fn batch_projection(batch: &ImportBatch, rows: &[&SourceRow]) -> BatchProjec
             };
         }
     }
-    let derived = derived_batch_projection(rows);
+    let derived = derive();
     BatchProjection {
         collection_shaped: batch.collection_shaped.unwrap_or(derived.collection_shaped),
         representative_artist: batch

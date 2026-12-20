@@ -15039,3 +15039,104 @@ fn audit_picker_hints() {
         serde_json::to_vec(&items).unwrap().len()
     );
 }
+
+#[test]
+fn picker_search_preserves_selections_and_checks_kind_and_scope() {
+    let (session, rows, uri) = selected_release_session();
+    let id = &rows[0].stable_id;
+    let batch = session.batches[0].page;
+    let album = AlbumPickerSearch::new(&session, batch, id, "  ").unwrap();
+    assert_eq!(album.term(), album_search_term("Artist", "Release"));
+    assert_eq!(album.related_titles(), ["One", "Two", "Three"]);
+    let matches = album.finish(vec![]);
+    assert_eq!(matches.len(), 3);
+    assert!(matches
+        .iter()
+        .all(|m| m.selected_uri.as_ref() == Some(&uri)));
+    let track = TrackPickerSearch::new(&session, batch, id, "  query  ").unwrap();
+    assert_eq!(track.term(), "query");
+    assert_eq!(track.direct_uri(), None);
+    assert_eq!(
+        track
+            .finish(vec![], &CollectionMembership::default())
+            .0
+            .selected_uri,
+        Some(uri)
+    );
+    let link = "https://open.spotify.com/track/0123456789012345678901";
+    assert_eq!(
+        TrackPickerSearch::new(&session, batch, id, link)
+            .unwrap()
+            .direct_uri(),
+        Some("spotify:track:0123456789012345678901")
+    );
+    assert!(AlbumPickerSearch::new(&session, batch, id, link).is_err());
+    assert!(TrackPickerSearch::new(&session, batch + 1, id, "").is_err());
+}
+
+#[test]
+#[ignore = "release picker plan timing"]
+fn audit_picker_search_setup() {
+    let (mut session, rows, _) = selected_release_session();
+    let id = &rows[0].stable_id;
+    let template = session.batches[0].clone();
+    for page in 2..=5000 {
+        let row = collection_test_row(&format!("Other {page}"));
+        let mut batch = template.clone();
+        batch.page = page;
+        batch.source_ids = vec![row.stable_id.clone()];
+        session.rows.push(row);
+        session.batches.push(batch);
+    }
+    for album in [false, true] {
+        let mut times = vec![];
+        for i in 0..32 {
+            let start = std::time::Instant::now();
+            if album {
+                std::hint::black_box(
+                    AlbumPickerSearch::new(&session, template.page, id, "").unwrap(),
+                );
+            } else {
+                std::hint::black_box(
+                    TrackPickerSearch::new(&session, template.page, id, "").unwrap(),
+                );
+            }
+            if i > 0 {
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("PICKER_PLAN album={album} median_ms={:.5}", times[15]);
+    }
+}
+
+#[test]
+fn picker_projection_falls_back_to_legacy_batch_rows() {
+    let (mut session, rows, _) = selected_release_session();
+    session.batches[0].representative_artist = None;
+    session.batches[0].album_labels.clear();
+    let mut duplicate = rows[0].clone();
+    duplicate.artist = "Different artist".into();
+    session.rows.push(duplicate);
+    for ids in [
+        vec![rows[0].stable_id.clone()],
+        vec![
+            rows[1].stable_id.clone(),
+            rows[0].stable_id.clone(),
+            "missing".into(),
+        ],
+    ] {
+        session.batches[0].source_ids = ids;
+        let batch = &session.batches[0];
+        let expected = batch_projection(batch, &batch_rows(batch, &source_row_map(&session)));
+        let plan = TrackPickerSearch::new(&session, 1, &rows[0].stable_id, "").unwrap();
+        assert_eq!(
+            plan.term(),
+            track_search_term(&rows[0].artist, &rows[0].track)
+        );
+        assert_eq!(
+            plan.finish(vec![], &CollectionMembership::default()).1,
+            expected
+        );
+    }
+}

@@ -5,11 +5,18 @@ pub fn batch_projection_for_session(
     session: &LastFmImportSessionV2,
     batch_id: u32,
 ) -> Option<BatchProjection> {
-    let rows = source_row_map(session);
-    let batch = review_batches(session)
-        .into_iter()
-        .find(|batch| batch.page == batch_id)?;
-    Some(batch_projection(&batch, &batch_rows(&batch, &rows)))
+    let batches = review_batches_for_read(session);
+    let batch = batches.iter().find(|b| b.page == batch_id)?;
+    Some(picker_projection(session, batch))
+}
+
+pub(super) fn picker_projection(
+    session: &LastFmImportSessionV2,
+    batch: &ImportBatch,
+) -> BatchProjection {
+    batch_projection_with(batch, || {
+        derived_batch_projection(&preview::scoped_rows(session, batch))
+    })
 }
 
 pub fn batch_is_collection_shaped_for_id(session: &LastFmImportSessionV2, batch_id: u32) -> bool {
@@ -34,14 +41,14 @@ pub fn requested_collection_batch_with_album(
     batch_id: u32,
     artist: &str,
 ) -> Result<(ImportBatch, String), String> {
-    let rows = source_row_map(session);
-    let Some(batch) = review_batches(session)
-        .into_iter()
+    let Some(batch) = review_batches_for_read(session)
+        .iter()
         .find(|batch| batch.page == batch_id)
+        .cloned()
     else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let batch_rows = batch_rows(&batch, &rows);
+    let batch_rows = preview::scoped_rows(session, &batch);
     if batch_rows.len() != batch.source_ids.len() {
         return Err("Album matching is available only for collection batches.".into());
     }
@@ -461,15 +468,11 @@ pub fn activate_collection_session(
     membership: &CollectionMembership,
     mappings: &LastFmMappings,
 ) -> Result<String, String> {
-    let Some(batch) = requested_batch(session, batch_id, artist, album) else {
+    let Some((batch, detail)) = requested_detail(session, batch_id, artist, album) else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let rows = batch_rows(&batch, &source_row_map(session))
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let collection_shaped =
-        batch_is_collection_shaped(session, &batch, &rows.iter().collect::<Vec<_>>());
+    let collection_shaped = batch_is_collection_shaped(session, &batch, &detail);
+    let rows = detail.into_iter().cloned().collect::<Vec<_>>();
     if !collection_shaped && album.is_empty() {
         return Err("Multi-album matching is available only for release batches.".into());
     }
@@ -552,14 +555,14 @@ pub fn rerank_collection_session(
     membership: &CollectionMembership,
     mappings: &LastFmMappings,
 ) -> Result<(), String> {
-    let rows_by_id = source_row_map(session);
-    let Some(batch) = review_batches(session)
-        .into_iter()
+    let Some(batch) = review_batches_for_read(session)
+        .iter()
         .find(|batch| batch.page == batch_id)
+        .cloned()
     else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let rows = batch_rows(&batch, &rows_by_id)
+    let rows = preview::scoped_rows(session, &batch)
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
