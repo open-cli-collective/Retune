@@ -135,7 +135,7 @@ fn collection_album_preview_coverage(
     eligible: &[CoverageRow],
     selected_uris: &HashSet<&str>,
 ) -> (usize, usize, usize, usize, Vec<CollectionTrackStatus>) {
-    let candidate_tracks =
+    let mut candidate_tracks =
         collection_track_candidates(&[candidate], &CollectionMembership::default());
     let candidate_uris = candidate
         .matching
@@ -143,8 +143,8 @@ fn collection_album_preview_coverage(
         .iter()
         .map(String::as_str)
         .collect::<HashSet<_>>();
-    let mut additional = tracks(&candidate_tracks);
-    additional.retain(|track| !selected_uris.contains(track.uri));
+    candidate_tracks.retain(|track| !selected_uris.contains(track.uri.as_str()));
+    let additional = tracks(&candidate_tracks);
     let mut matched = 0;
     let mut unique_coverage = 0;
     let mut projected_matched = 0;
