@@ -550,6 +550,14 @@ pub fn finish_decision(
     current: Option<LastFmImportSessionV2>,
     plan: &ApplyPlan,
 ) -> Result<LastFmImportSessionV2, String> {
+    finish_decision_with_page(current, plan).map(|(session, _)| session)
+}
+
+/// The frozen plan may have moved. Return the page actually changed.
+pub fn finish_decision_with_page(
+    current: Option<LastFmImportSessionV2>,
+    plan: &ApplyPlan,
+) -> Result<(LastFmImportSessionV2, u32), String> {
     let Some(mut session) = current else {
         return Err("No Last.fm import session is active.".into());
     };
@@ -619,7 +627,7 @@ pub fn finish_decision(
             .extend(batch.source_ids.iter().cloned());
     }
     update_review_phase(&mut session);
-    Ok(session)
+    Ok((session, batch.page))
 }
 
 pub enum PreparedApply {

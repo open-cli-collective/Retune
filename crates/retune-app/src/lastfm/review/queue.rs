@@ -66,7 +66,7 @@ impl QueueRowHints {
         }
     }
 
-    fn lookup<'a>(
+    pub(super) fn lookup<'a>(
         &self,
         session: &'a LastFmImportSessionV2,
         index: usize,
@@ -407,26 +407,49 @@ pub fn has_archived_review_work(session: &LastFmImportSessionV2, rows: &[&Source
     })
 }
 
-pub fn remaining_with_apply_queue(
-    session: &LastFmImportSessionV2,
-    apply_queue: &[ReviewApplyJob],
-) -> usize {
-    let archived = apply_queue
-        .iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
-        .flat_map(|job| job.plan.committed_ids.iter())
-        .collect::<BTreeSet<_>>();
-    session
-        .rows
-        .iter()
-        .filter(|row| !archived.contains(&row.stable_id))
-        .filter(|row| !session.archived_source_ids.contains(&row.stable_id))
-        .filter(|row| {
-            let decision = default_decision(session, &row.stable_id);
-            matches!(decision.status, RowStatus::Pending | RowStatus::Skipped)
-        })
-        .count()
+/// Snapshot only committed IDs so the host can release its job lock before scanning.
+#[derive(Default)]
+pub struct PendingApplies(HashSet<String>);
+impl PendingApplies {
+    pub fn capture(session: &LastFmImportSessionV2, jobs: &[ReviewApplyJob]) -> Self {
+        Self(
+            jobs.iter()
+                .filter(|job| {
+                    job.plan.session_id == session.cache_id
+                        && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
+                })
+                .flat_map(|job| job.plan.committed_ids.iter().cloned())
+                .collect(),
+        )
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct ReviewProgress {
+    pub matched_scrobbles: u64,
+    pub remaining: usize,
+}
+
+impl ReviewProgress {
+    pub fn calculate(session: &LastFmImportSessionV2, pending: &PendingApplies) -> Self {
+        let mut result = Self::default();
+        let review = matches!(session.phase, ImportPhase::Review | ImportPhase::Done);
+        for row in &session.rows {
+            match default_decision(session, &row.stable_id).status {
+                RowStatus::Done => result.matched_scrobbles += row.play_count,
+                RowStatus::Pending | RowStatus::Skipped
+                    if review
+                        && !session.archived_source_ids.contains(&row.stable_id)
+                        && !pending.0.contains(&row.stable_id) =>
+                {
+                    result.remaining += 1
+                }
+                _ => {}
+            }
+        }
+        result
+    }
 }

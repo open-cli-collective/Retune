@@ -31,7 +31,21 @@ details. The desktop adapter accepts an optional view request on
 `lastfm_import_queue`. Open and filter queries are limited to 1,024 UTF-8 bytes and 32 whitespace-separated terms.
 A blocking worker holds the resident session through view publication.
 It copies apply jobs under the sync lock and releases that lock before projection.
-Opening a view replaces the prior snapshot. Scrolling
+Opening a view advances its revision. The resident session tracks changes
+since the previous projection. Replacements and structural edits start with a
+full rebuild. Unchanged batches retain their projected search text.
+Resident progress counts are computed in one pass and reused across reads
+and display-only edits. Changes to decisions, archive status or play totals
+invalidate progress. Active apply jobs supply live exclusions independently.
+Up to eight changed entries can move within existing orders by binary search.
+Larger changes discard affected orders for lazy rebuilding. Queued
+jobs mask entries in the index, sort, filter and direct row lookups. Previous
+and current failures are reprojected with the live retry deadline.
+Batch-local edits accumulate at session publication. An apply records the
+page resolved from frozen membership, which can differ from the original page.
+Repeat reconciliation reports changed pages during its existing membership
+check, including timestamp and spelling-only changes. Album and artist actions
+that span multiple batches request a full rebuild. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
 If a bound Spotify account lacks an exact cached identity, the adapter uses

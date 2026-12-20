@@ -3246,6 +3246,8 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
         .unwrap();
     let store = ImportSessionStore::new(dir.path());
     let original = fs::read(&store.path).unwrap();
+    let open = || service.queue_view(projection_open(), None);
+    assert_eq!(open().await.unwrap().unwrap().items[0].play_count, 2);
     let first = service.snapshot().await.unwrap();
     assert_eq!(
         first.batches[0].representative_album.as_deref(),
@@ -3280,6 +3282,10 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
         .sync_backlog_into_review("user", account)
         .await
         .unwrap();
+    let refreshed = open().await.unwrap().unwrap();
+    assert_eq!(refreshed.items[0].play_count, 3);
+    assert_eq!(refreshed.items[0].latest, 30);
+    assert_eq!(refreshed.items[0].album, "Greatest Hits");
     assert_eq!(service.snapshot().await.unwrap(), recovered);
     service.close_importer_window_and_park().await.unwrap();
     service.set_importer_window_open(true);
@@ -13821,4 +13827,332 @@ async fn queue_view_publication_expires_previous_windows() {
             .page,
         first.items[0].page
     );
+}
+
+fn projection_open() -> QueueRequest {
+    QueueRequest::Open {
+        sort: QueueSort::Plays,
+        query: String::new(),
+        archived: false,
+        selected: None,
+    }
+}
+
+#[test]
+fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut views = QueueViews::default();
+    let mut changes = QueueChanges::default();
+    let mut hints = QueueRowHints::default();
+    for step in 0..5 {
+        match step {
+            1 => {
+                session.batches[1].presentation_name = Some("new".into());
+                changes.changed(2);
+            }
+            2 => {
+                session.rows[1].play_count += 12;
+                session.rows[0].latest += 500;
+                session.rows[1].artist = "A".into();
+                session.rows[0].track = "replacement".into();
+                changes.changed(1);
+                changes.changed(2);
+            }
+            3 => {
+                session
+                    .archived_source_ids
+                    .insert(session.rows[1].stable_id.clone());
+                changes.changed(2);
+            }
+            4 => {
+                session.batches.swap(0, 1);
+                changes = QueueChanges::default();
+            }
+            _ => {}
+        }
+        let mut actual = views
+            .refresh(
+                &session,
+                &mut hints,
+                &[],
+                &mut changes,
+                None,
+                projection_open(),
+            )
+            .unwrap();
+        let mut rebuilt = QueueViews::default();
+        let expected = rebuilt.open(
+            &session,
+            QueueRowHints::default().all(&session, &[]).unwrap().items,
+            QueueSort::Plays,
+            "",
+            false,
+            None,
+        );
+        for sort in [
+            QueueSort::Artist,
+            QueueSort::Batch,
+            QueueSort::LastPlayed,
+            QueueSort::Plays,
+        ] {
+            let ordered = |view: &QueueViews, revision| {
+                view.read(&session, QueueRequest::Sort { sort, revision })
+                    .unwrap()
+                    .order
+                    .unwrap()
+            };
+            assert_eq!(
+                ordered(&views, actual.revision),
+                ordered(&rebuilt, expected.revision)
+            );
+        }
+        actual.revision = expected.revision;
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+}
+
+#[test]
+#[ignore = "local Last.fm queue fixture, timings only"]
+fn audit_incremental_projection() {
+    use std::time::Instant;
+    let mut s: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut full = QueueViews::default();
+    let mut incremental = QueueViews::default();
+    let i = s
+        .rows
+        .iter()
+        .position(|row| is_actionable(&s, &row.stable_id))
+        .unwrap();
+    let b = s
+        .batches
+        .iter()
+        .position(|batch| batch.source_ids.contains(&s.rows[i].stable_id))
+        .unwrap();
+    let page = s.batches[b].page;
+    for n in 0..10 {
+        for action in ["idle", "rename", "play", "archive"] {
+            match action {
+                "rename" => s.batches[b].presentation_name = Some(format!("title {n}")),
+                "play" => {
+                    s.rows[i].play_count += 1;
+                    s.rows[i].latest += 1;
+                }
+                "archive" if !s.archived_source_ids.remove(&s.rows[i].stable_id) => {
+                    s.archived_source_ids.insert(s.rows[i].stable_id.clone());
+                }
+                _ => {}
+            }
+            if action != "idle" {
+                changes.changed(page);
+            }
+            let start = Instant::now();
+            let rows = hints.all(&s, &[]).unwrap().items;
+            let projected = start.elapsed();
+            let before = full.open(&s, rows, QueueSort::Plays, "", false, None);
+            let bytes = serde_json::to_vec(&before).unwrap();
+            let old = start.elapsed();
+            let start = Instant::now();
+            let after = incremental
+                .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+                .unwrap();
+            let window = start.elapsed();
+            let new_bytes = serde_json::to_vec(&after).unwrap();
+            let new = start.elapsed();
+            assert!(bytes == new_bytes);
+            eprintln!(
+                "PROJECTION {action} rows={} projection={} before={} window={} after={}",
+                s.batches.len(),
+                projected.as_nanos(),
+                old.as_nanos(),
+                window.as_nanos(),
+                new.as_nanos()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn queue_projection_follows_published_edits_and_live_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let session = apply_test_session_with_two_batches();
+    service.save(session.clone()).await.unwrap();
+    let open = || service.queue_view(projection_open(), None);
+    assert_eq!(service.state().await.remaining, 2);
+    assert_eq!(open().await.unwrap().unwrap().items.len(), 2);
+    service
+        .rename_batch(
+            "lastfm-user",
+            "spotify-user",
+            2,
+            "Artist",
+            "Album",
+            "Custom title",
+        )
+        .await
+        .unwrap();
+    service
+        .review_action(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            ReviewAction::ArchiveBatch,
+            "Artist",
+            "Album",
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.state().await.remaining, 1);
+    let window = open().await.unwrap().unwrap();
+    assert_eq!(window.items.len(), 1);
+    assert_eq!(window.items[0].name, "Custom title");
+    service
+        .review_action(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            ReviewAction::UnarchiveBatch,
+            "Artist",
+            "Album",
+        )
+        .await
+        .unwrap();
+    let plan = apply_test_plan(&session);
+    service
+        .enqueue_apply_plan(plan.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(service.state().await.remaining, 1);
+    let hidden = open().await.unwrap().unwrap();
+    assert_eq!(hidden.index.unwrap().len(), 1);
+    assert!(service
+        .queue_view(
+            QueueRequest::Rows {
+                revision: hidden.revision,
+                pages: vec![1]
+            },
+            None
+        )
+        .await
+        .is_err());
+    service
+        .fail_apply_job_with(
+            &format!("{}:1", session.cache_id),
+            ApplyFailure {
+                code: ApplyFailureCode::ApplyFailed,
+                message: "retry".into(),
+                endpoint_family: None,
+                retry_at: None,
+                ambiguous_outcome: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.state().await.remaining, 2);
+    let failed = open().await.unwrap().unwrap();
+    assert_eq!(
+        failed
+            .items
+            .iter()
+            .find(|item| item.page == 1)
+            .unwrap()
+            .status,
+        Some(QueueStatus::Failed)
+    );
+    service
+        .mutate_sync(|sync| {
+            sync.apply_queue.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(open()
+        .await
+        .unwrap()
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.status.is_none()));
+    super::apply::commit_apply_plan(&service, &plan)
+        .await
+        .unwrap();
+    assert_eq!(service.state().await.matched_scrobbles, 3);
+    let complete = open().await.unwrap().unwrap();
+    assert_eq!(complete.items.len(), 1);
+    assert_eq!(complete.items[0].page, 2);
+}
+
+#[test]
+#[ignore = "local Last.fm review progress timing, no data output"]
+fn audit_incremental_projection_progress() {
+    use std::time::Instant;
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut changes = QueueChanges::default();
+    let pending = PendingApplies::default();
+    for _ in 0..10 {
+        let start = Instant::now();
+        let matched = matched_scrobbles(&session);
+        std::hint::black_box(session.remaining());
+        let remaining = session
+            .rows
+            .iter()
+            .filter(|row| is_actionable(&session, &row.stable_id))
+            .count();
+        let old = start.elapsed();
+        changes.changed(1);
+        let start = Instant::now();
+        let first = changes.progress(&session, &pending);
+        let cold = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(changes.progress(&session, &pending));
+        }
+        let warm = start.elapsed();
+        assert_eq!(
+            first,
+            ReviewProgress {
+                matched_scrobbles: matched,
+                remaining
+            }
+        );
+        eprintln!(
+            "PROJECTION progress before={} cold={} warm1000={}",
+            old.as_nanos(),
+            cold.as_nanos(),
+            warm.as_nanos()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "local Last.fm service refresh timing"]
+async fn audit_incremental_projection_service() {
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service.install_session_for_test(session).await;
+    for _ in 0..10 {
+        let start = std::time::Instant::now();
+        let (state, window) =
+            tokio::join!(service.state(), service.queue_view(projection_open(), None));
+        let bytes = serde_json::to_vec(&(state, window.unwrap().unwrap())).unwrap();
+        eprintln!(
+            "PROJECTION service bytes={} elapsed={}",
+            bytes.len(),
+            start.elapsed().as_nanos()
+        );
+    }
 }

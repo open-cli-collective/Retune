@@ -12,6 +12,23 @@ pub enum QueueSort {
     LastPlayed,
 }
 
+impl QueueSort {
+    fn numbers(self, item: &ImportQueueItem) -> std::cmp::Reverse<(u64, usize)> {
+        std::cmp::Reverse(match self {
+            Self::Plays => (item.remaining_play_count, item.source_count),
+            Self::LastPlayed => (item.latest, 0),
+            Self::Batch => (0, item.source_count),
+            Self::Artist => (0, 0),
+        })
+    }
+    fn labels(self, item: &ImportQueueItem) -> (String, Option<String>) {
+        (
+            item.artist.to_lowercase(),
+            (self == Self::Artist).then(|| item.album.to_lowercase()),
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueRequest {
@@ -126,6 +143,39 @@ fn matches(item: &ImportQueueItem, term: &str) -> bool {
             .chain(item.retry_at)
             .any(|n| n.to_string().contains(term)))
 }
+/// A new or structurally replaced session always starts with a full rebuild.
+/// Only callers that can prove stable membership may record narrower edits.
+#[derive(Default)]
+pub struct QueueChanges {
+    pages: Option<BTreeSet<u32>>,
+    progress: std::sync::OnceLock<ReviewProgress>,
+}
+
+impl QueueChanges {
+    pub fn progress(
+        &self,
+        session: &LastFmImportSessionV2,
+        pending: &PendingApplies,
+    ) -> ReviewProgress {
+        if pending.is_empty() {
+            *self
+                .progress
+                .get_or_init(|| ReviewProgress::calculate(session, pending))
+        } else {
+            ReviewProgress::calculate(session, pending)
+        }
+    }
+    pub fn changed(&mut self, page: u32) {
+        self.progress.take();
+        self.display_changed(page);
+    }
+    pub fn display_changed(&mut self, page: u32) {
+        if let Some(pages) = &mut self.pages {
+            pages.insert(page);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct QueueViews {
     revision: u64,
@@ -133,6 +183,8 @@ pub struct QueueViews {
     items: Vec<ImportQueueItem>,
     orders: [std::sync::OnceLock<Vec<usize>>; 4],
     positions: HashMap<u32, usize>,
+    hidden: BTreeSet<u32>,
+    failed: BTreeSet<u32>,
 }
 impl QueueViews {
     pub fn clear(&mut self) {
@@ -144,13 +196,19 @@ impl QueueViews {
     pub fn open(
         &mut self,
         session: &LastFmImportSessionV2,
-        mut items: Vec<ImportQueueItem>,
+        items: Vec<ImportQueueItem>,
         sort: QueueSort,
         query: &str,
         archived: bool,
         selected: Option<u32>,
     ) -> QueueWindow {
-        self.revision += 1;
+        self.hidden.clear();
+        self.failed.clear();
+        self.install(session, items);
+        self.window(sort, query, archived, selected)
+    }
+
+    fn install(&mut self, session: &LastFmImportSessionV2, mut items: Vec<ImportQueueItem>) {
         self.owner = Some((
             session.cache_id.clone(),
             session.lastfm_username.clone(),
@@ -166,6 +224,144 @@ impl QueueViews {
             .collect();
         self.items = items;
         self.orders = Default::default();
+    }
+
+    /// Reuse the projected rows under the resident session lock. Jobs and
+    /// cooldowns have a separate lifetime from persisted batch changes.
+    pub fn refresh(
+        &mut self,
+        session: &LastFmImportSessionV2,
+        hints: &mut QueueRowHints,
+        jobs: &[ReviewApplyJob],
+        changes: &mut QueueChanges,
+        retry_at: Option<u64>,
+        request: QueueRequest,
+    ) -> Result<QueueWindow, String> {
+        let QueueRequest::Open {
+            sort,
+            query,
+            archived,
+            selected,
+        } = request
+        else {
+            return self.read(session, request);
+        };
+        let failed = jobs
+            .iter()
+            .filter_map(|job| {
+                plans::failed_scope(session, job).map(|(page, partial)| (page, (job, partial)))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut dirty = changes
+            .pages
+            .take()
+            .filter(|_| self.owns(session) && self.items.len() == session.batches.len());
+        if let Some(pages) = &mut dirty {
+            pages.extend(&self.failed);
+            pages.extend(failed.keys());
+        }
+        let updates = dirty.and_then(|pages| {
+            pages
+                .into_iter()
+                .map(|page| {
+                    let index = *self.positions.get(&page)?;
+                    let batch = session
+                        .batches
+                        .get(index)
+                        .filter(|batch| batch.page == page)?;
+                    let rows = hints.lookup(session, index, batch)?;
+                    let mut item = queue_item(session, batch, &rows, failed.get(&page).copied())?;
+                    item.apply_cooldown(retry_at);
+                    prepare(&mut item);
+                    Some((index, item))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        if let Some(updates) = updates {
+            // Reinsert a handful of moved rows. Large edits rebuild affected
+            // orders lazily instead of repeatedly shifting a long vector.
+            let small = updates.len() <= 8;
+            for (index, item) in updates {
+                let old = &self.items[index];
+                for sort in [
+                    QueueSort::Plays,
+                    QueueSort::Artist,
+                    QueueSort::Batch,
+                    QueueSort::LastPlayed,
+                ] {
+                    let cached = &mut self.orders[sort as usize];
+                    let Some(order) = cached.get_mut() else {
+                        continue;
+                    };
+                    if sort.numbers(old) == sort.numbers(&item)
+                        && old.artist == item.artist
+                        && (sort != QueueSort::Artist || old.album == item.album)
+                    {
+                        continue;
+                    }
+                    if !small {
+                        cached.take();
+                        continue;
+                    }
+                    let from = order
+                        .iter()
+                        .position(|&i| i == index)
+                        .expect("complete queue order");
+                    order.remove(from);
+                    let labels = sort.labels(&item);
+                    let to = order.partition_point(|&i| {
+                        let other = &self.items[i];
+                        sort.numbers(other)
+                            .cmp(&sort.numbers(&item))
+                            .then_with(|| sort.labels(other).cmp(&labels))
+                            .then_with(|| other.page.cmp(&item.page))
+                            .is_lt()
+                    });
+                    order.insert(to, index);
+                }
+                self.items[index] = item;
+            }
+        } else {
+            // Keep even temporarily hidden batches so completed jobs can
+            // reveal them without shifting positions in the projection.
+            let failures = jobs
+                .iter()
+                .filter(|job| job.status == ApplyJobStatus::Failed)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut page = hints.all(session, &failures)?;
+            for item in &mut page.items {
+                item.apply_cooldown(retry_at);
+            }
+            self.install(session, page.items);
+        }
+        self.hidden = hidden_apply_batches(session, jobs);
+        self.failed = failed.into_keys().collect();
+        if self.positions.len() == session.batches.len()
+            && self.items.len() == session.batches.len()
+            && !session.batches.is_empty()
+        {
+            changes.pages = Some(BTreeSet::new());
+        }
+        Ok(self.window(sort, &query, archived, selected))
+    }
+
+    fn owns(&self, session: &LastFmImportSessionV2) -> bool {
+        self.owner.as_ref().is_some_and(|(cache, user, account)| {
+            cache == &session.cache_id
+                && user == &session.lastfm_username
+                && account == &session.spotify_account_id
+        })
+    }
+
+    fn window(
+        &mut self,
+        sort: QueueSort,
+        query: &str,
+        archived: bool,
+        selected: Option<u32>,
+    ) -> QueueWindow {
+        self.revision += 1;
         let order = self.order(sort);
         let mut result = self.filter(query);
         let mut index = Vec::with_capacity(order.len());
@@ -175,6 +371,9 @@ impl QueueViews {
             .map(|ids| ids.iter().copied().collect::<HashSet<_>>());
         for &i in order {
             let row = &self.items[i];
+            if self.hidden.contains(&row.page) {
+                continue;
+            }
             index.push(QueueEntry(
                 row.page,
                 row.play_count,
@@ -200,35 +399,9 @@ impl QueueViews {
     fn order(&self, sort: QueueSort) -> &[usize] {
         self.orders[sort as usize].get_or_init(|| {
             let items = &self.items;
-            let keys: Vec<_> = items
-                .iter()
-                .map(|item| {
-                    (
-                        item.artist.to_lowercase(),
-                        (sort == QueueSort::Artist).then(|| item.album.to_lowercase()),
-                    )
-                })
-                .collect();
+            let keys: Vec<_> = items.iter().map(|item| sort.labels(item)).collect();
             let mut order: Vec<_> = (0..items.len()).collect();
-            order.sort_unstable_by_key(|&i| {
-                let item = &items[i];
-                let primary = match sort {
-                    QueueSort::Plays => item.remaining_play_count,
-                    QueueSort::LastPlayed => item.latest,
-                    _ => 0,
-                };
-                let secondary = if matches!(sort, QueueSort::Batch | QueueSort::Plays) {
-                    item.source_count
-                } else {
-                    0
-                };
-                (
-                    std::cmp::Reverse(primary),
-                    std::cmp::Reverse(secondary),
-                    &keys[i],
-                    item.page,
-                )
-            });
+            order.sort_unstable_by_key(|&i| (sort.numbers(&items[i]), &keys[i], items[i].page));
             order
         })
     }
@@ -241,6 +414,7 @@ impl QueueViews {
         let matches = (!terms.is_empty()).then(|| {
             self.items
                 .iter()
+                .filter(|item| !self.hidden.contains(&item.page))
                 .filter(|item| terms.iter().all(|term| matches(item, term)))
                 .map(|item| item.page)
                 .collect()
@@ -267,11 +441,7 @@ impl QueueViews {
         };
         if revision != self.revision
             || session.phase == ImportPhase::Suspended
-            || !self.owner.as_ref().is_some_and(|(cache, user, account)| {
-                cache == &session.cache_id
-                    && user == &session.lastfm_username
-                    && account == &session.spotify_account_id
-            })
+            || !self.owns(session)
         {
             return Err(stale.into());
         }
@@ -282,6 +452,7 @@ impl QueueViews {
                     self.order(sort)
                         .iter()
                         .map(|&i| self.items[i].page)
+                        .filter(|page| !self.hidden.contains(page))
                         .collect(),
                 );
                 Ok(window)
@@ -315,6 +486,9 @@ impl QueueViews {
             QueueRequest::Rows { pages, .. } if pages.len() <= LASTFM_QUEUE_PAGE_LIMIT => {
                 let mut window = self.filter("");
                 for page in pages {
+                    if self.hidden.contains(&page) {
+                        return Err(stale.into());
+                    }
                     window.items.push(display(
                         &self.items[*self.positions.get(&page).ok_or(stale)?],
                     ));
@@ -322,6 +496,16 @@ impl QueueViews {
                 Ok(window)
             }
             _ => Err("Invalid Last.fm queue window.".into()),
+        }
+    }
+}
+impl ImportQueueItem {
+    pub fn apply_cooldown(&mut self, retry_at: Option<u64>) {
+        if matches!(
+            self.error_code,
+            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
+        ) {
+            self.retry_at = retry_at;
         }
     }
 }

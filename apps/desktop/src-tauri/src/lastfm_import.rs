@@ -378,6 +378,16 @@ fn selected_album_track_candidate(
 }
 
 fn state_view(session: Option<&LastFmImportSessionV2>) -> ImportStateView {
+    let progress = session
+        .map(|s| ReviewProgress::calculate(s, &PendingApplies::default()))
+        .unwrap_or_default();
+    state_view_with_progress(session, progress)
+}
+
+fn state_view_with_progress(
+    session: Option<&LastFmImportSessionV2>,
+    progress: ReviewProgress,
+) -> ImportStateView {
     let processed_scrobbles = session
         .map(|session| {
             session
@@ -404,14 +414,11 @@ fn state_view(session: Option<&LastFmImportSessionV2>) -> ImportStateView {
             .map(|session| session.included_scrobbles)
             .unwrap_or_default(),
         processed_scrobbles,
-        matched_scrobbles: session.map(matched_scrobbles).unwrap_or_default(),
+        matched_scrobbles: progress.matched_scrobbles,
         defaults: session
             .map(|session| session.defaults.clone())
             .unwrap_or_default(),
-        remaining: session
-            .filter(|session| matches!(session.phase, ImportPhase::Review | ImportPhase::Done))
-            .map(LastFmImportSessionV2::remaining)
-            .unwrap_or_default(),
+        remaining: progress.remaining,
         retryable_error: session.and_then(|session| session.retryable_error.clone()),
         search_terms: session.map(|session| session.search_terms).unwrap_or(true),
         syncing: false,

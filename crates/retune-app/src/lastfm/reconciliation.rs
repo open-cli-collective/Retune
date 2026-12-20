@@ -2,7 +2,7 @@
 use super::review::{
     add_variant,
     model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
-    normalize_for_match, source_album_key, source_id, ReviewClusterCache,
+    normalize_for_match, source_album_key, source_id, QueueChanges, ReviewClusterCache,
 };
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
@@ -217,9 +217,17 @@ impl ReviewBacklog {
     }
 
     /// On failure neither the session nor the incoming rows have changed.
-    pub fn refresh(mut self, session: &mut LastFmImportSessionV2) -> Result<(), Self> {
+    pub fn refresh(self, session: &mut LastFmImportSessionV2) -> Result<(), Self> {
+        self.refresh_tracking(session, &mut QueueChanges::default())
+    }
+
+    pub fn refresh_tracking(
+        mut self,
+        session: &mut LastFmImportSessionV2,
+        changes: &mut QueueChanges,
+    ) -> Result<(), Self> {
         if self.keys == session.incremental_source_keys
-            && refresh_play_totals(session, &mut self.rows)
+            && refresh_play_totals(session, &mut self.rows, changes)
         {
             Ok(())
         } else {
@@ -316,11 +324,19 @@ fn restore_only_replays_absolute_totals_for_matching_owners_and_sources() {
 
 /// Membership depends on the ordered source labels, never the play totals.
 /// Only the representative of a merged release can change on a repeat play.
-fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<SourceRow>) -> bool {
-    let Some(labels) = updated_labels(session, updated) else {
+fn refresh_play_totals(
+    session: &mut LastFmImportSessionV2,
+    updated: &mut Vec<SourceRow>,
+    changes: &mut QueueChanges,
+) -> bool {
+    let mut pages = Vec::new();
+    let Some(labels) = updated_labels(session, updated, |page| pages.push(page)) else {
         return false;
     };
     let start = session.rows.len() - updated.len();
+    for page in pages {
+        changes.changed(page);
+    }
     for (index, artist, album) in labels {
         session.batches[index].representative_artist = Some(artist);
         session.batches[index].representative_album = Some(album);
@@ -333,6 +349,7 @@ fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<So
 fn updated_labels(
     session: &LastFmImportSessionV2,
     updated: &[SourceRow],
+    mut changed_page: impl FnMut(u32),
 ) -> Option<Vec<(usize, String, String)>> {
     let start = session.rows.len().checked_sub(updated.len())?;
     if updated.is_empty()
@@ -373,14 +390,21 @@ fn updated_labels(
         }
         indices.clear();
         let mut changed = false;
+        let mut count_changed = false;
         for id in &batch.source_ids {
             let i = positions.remove(id.as_str())?;
             indices.push(i);
-            if i >= start && session.rows[i].play_count != updated[i - start].play_count {
-                changed = true;
+            if i >= start {
+                let incoming = &updated[i - start];
+                // A timestamp or spelling change also affects display order or search.
+                changed |= session.rows[i] != *incoming;
+                count_changed |= session.rows[i].play_count != incoming.play_count;
             }
         }
-        if changed && !batch.custom && batch.collection_shaped == Some(true) {
+        if changed {
+            changed_page(batch.page);
+        }
+        if count_changed && !batch.custom && batch.collection_shaped == Some(true) {
             let (artist, album) = super::review::representative_label(indices.iter().map(|&i| {
                 if i < start {
                     &session.rows[i]
@@ -481,7 +505,7 @@ impl ParkedReview {
             return None;
         }
         if count > 0 {
-            updated_labels(session, rows)?;
+            updated_labels(session, rows, |_| {})?;
         }
         let mut historical_matches = matched;
         let mut sources = Vec::with_capacity(count);
@@ -633,7 +657,11 @@ fn repeats_match_full_reclustering_when_the_representative_changes() {
     let mut keys = BTreeMap::new();
     aggregate_incremental_scrobbles(&mut rows, &mut keys, &events);
     replace_rows(&mut full, rows.clone(), keys, None);
-    assert!(refresh_play_totals(&mut session, &mut rows));
+    assert!(refresh_play_totals(
+        &mut session,
+        &mut rows,
+        &mut QueueChanges::default()
+    ));
     assert_eq!(session, full);
     assert_eq!(
         session.batches[0].representative_album.as_deref(),
@@ -661,8 +689,16 @@ fn repeat_refresh_preserves_custom_labels_and_falls_back_on_changed_inputs() {
     assert_eq!(session.rows[0].play_count, 2);
     let mut rows = session.rows.clone();
     rows[0].track = "SONG".into();
-    assert!(!refresh_play_totals(&mut session, &mut rows));
+    assert!(!refresh_play_totals(
+        &mut session,
+        &mut rows,
+        &mut QueueChanges::default()
+    ));
     session.batches[0].source_ids.clear();
     let mut rows = session.rows.clone();
-    assert!(!refresh_play_totals(&mut session, &mut rows));
+    assert!(!refresh_play_totals(
+        &mut session,
+        &mut rows,
+        &mut QueueChanges::default()
+    ));
 }
