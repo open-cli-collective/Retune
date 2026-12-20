@@ -405,7 +405,7 @@ fn source_typo_availability(
     let mut long = HashMap::<usize, Vec<&str>>::new();
     for word in indexed.iter().chain(&query_only) {
         let len = word.chars().count();
-        if len >= LIMIT {
+        if len >= LIMIT && indexed.contains(word) {
             long.entry(len).or_default().push(word);
         }
         if len > LIMIT {
@@ -442,24 +442,41 @@ fn source_typo_availability(
             }
         }
     }
-    for (&len, words) in &long {
-        if len <= LIMIT {
-            continue;
-        }
-        for (i, &word) in words.iter().enumerate() {
-            for &other in &words[..i] {
-                if differs_by_one_adjacent_transposition(word, other) {
-                    connect(word, other);
-                }
-            }
-            for &other in long.get(&(len - 1)).into_iter().flatten() {
-                if differs_by_one_inserted_character(word, other) {
-                    connect(word, other);
-                }
-            }
+    for (a, b) in long_typo_candidates(&long, &query_only, LIMIT) {
+        if differs_by_one_adjacent_transposition(a, b) || differs_by_one_inserted_character(a, b) {
+            connect(a, b);
         }
     }
     pairs
+}
+
+// Only named words can supply matches. Query-only words probe both
+// insertion directions, but never scan one another.
+fn long_typo_candidates<'a>(
+    indexed: &'a HashMap<usize, Vec<&'a str>>,
+    queries: &'a HashSet<String>,
+    limit: usize,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let named = indexed
+        .iter()
+        .filter(move |&(&len, _)| len > limit)
+        .flat_map(|(&len, words)| {
+            let shorter = indexed.get(&(len - 1)).into_iter().flatten();
+            words.iter().enumerate().flat_map(move |(i, &word)| {
+                words[..i]
+                    .iter()
+                    .chain(shorter.clone())
+                    .map(move |&other| (word, other))
+            })
+        });
+    let singles = queries.iter().flat_map(move |word| {
+        let len = word.chars().count();
+        (len.saturating_sub(1)..=len + 1)
+            .filter(move |&n| n.max(len) > limit)
+            .flat_map(|n| indexed.get(&n).into_iter().flatten())
+            .map(move |&other| (word.as_str(), other))
+    });
+    named.chain(singles)
 }
 
 fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<String> {
@@ -1346,6 +1363,24 @@ mod tests {
             eprintln!("TYPO {len} {:?}", start.elapsed());
             assert_eq!(batches.len(), 1);
         }
+    }
+
+    #[test]
+    fn long_singles_only_probe_named_words_in_both_directions() {
+        let queries = (0..2000)
+            .map(|i| format!("{i:033}"))
+            .collect::<HashSet<_>>();
+        let short = "a".repeat(32);
+        let long = "a".repeat(34);
+        let named = HashMap::from([(32, vec![short.as_str()]), (34, vec![long.as_str()])]);
+        assert_eq!(
+            long_typo_candidates(&named, &queries, 32).count(),
+            2 * queries.len()
+        );
+        assert_eq!(
+            long_typo_candidates(&HashMap::new(), &queries, 32).count(),
+            0
+        );
     }
 
     #[test]
