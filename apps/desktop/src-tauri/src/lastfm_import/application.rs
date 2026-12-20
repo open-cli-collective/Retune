@@ -67,9 +67,8 @@ where
 
     fn with_library_metadata(&self, mut page: Option<ImportPageView>) -> Option<ImportPageView> {
         if let Some(page) = &mut page {
-            let membership = self.membership.snapshot();
-            let library = self.library.lock().expect("library mutex poisoned");
-            super::review::project_library_matches(page, &library, &membership);
+            let snapshot = super::review::collection_membership_from(self.library, self.membership);
+            super::review::project_snapshot_matches(page, &snapshot);
         }
         page
     }
@@ -99,7 +98,7 @@ where
     ) -> Result<Option<super::QueueWindow>, String> {
         // A partial membership cache would require a Spotify /me call on
         // every keystroke. Use the local paged reader for that session.
-        if !self.membership.snapshot().is_exact()
+        if !self.membership.inspect(|state| state.is_exact())
             && self
                 .service
                 .owner_phase()

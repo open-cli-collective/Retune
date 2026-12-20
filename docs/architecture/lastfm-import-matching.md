@@ -415,7 +415,8 @@ Collection matching reads a per-operation snapshot through `CollectionLookup`.
 Local tracks use the browse catalog's URI index after alias resolution. Exact
 Spotify snapshots supply saved tracks and a lazy index of saved album tracks.
 A replacement snapshot starts with an empty index. Existing readers retain
-their original revision without holding either lock.
+their original revision without holding either lock. Detail pages use these
+same indexes for live metadata and only consult Spotify for the page account.
 
 The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
