@@ -8,6 +8,12 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Review drafts
 
+The portable review controls identify the import, account, page and ordered
+source membership using an opaque in-process scope. This checks freshness,
+independently of account authorization. A save resolves mapped actionable
+rows from live data and retains completed history choices. Acceptance uses
+only the explicit mapped selection plus that history and rejects stale rows.
+
 The portable draft edit validates the active account, phase and requested batch
 before changing its options or name. It reports whether anything changed,
 including an initial account binding. Rejected edits leave the session intact.

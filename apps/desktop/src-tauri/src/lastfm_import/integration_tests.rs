@@ -14488,6 +14488,53 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     assert_eq!(draft.retained, [2]);
     assert_eq!(draft.album_row, Some(0));
     assert_eq!(draft.toggle, Some(ReviewAction::SkipAlbum));
+    let mut session = apply_test_session();
+    session.batches[0].source_ids = rows
+        .iter()
+        .map(|row| row.source.stable_id.clone())
+        .collect();
+    session.rows = rows.iter().map(|row| row.source.clone()).collect();
+    for row in &rows {
+        session
+            .decisions
+            .insert(row.source.stable_id.clone(), row.decision.clone());
+        session.matches.insert(
+            row.source.stable_id.clone(),
+            row.match_result.clone().unwrap(),
+        );
+    }
+    session
+        .page_options
+        .insert(batch_options_key(1), options.clone());
+    let controls = ReviewControls::project(&session, &session.batches[0], &options, &draft);
+    let mapped_id = rows[1].source.stable_id.clone();
+    let resolve = |session: &LastFmImportSessionV2, selected: Option<&[String]>| {
+        controls
+            .clone()
+            .options(session, 1, "Artist", "Album", selected)
+    };
+    let expected = BTreeSet::from(["done".to_owned(), mapped_id.clone()]);
+    assert_eq!(
+        resolve(&session, None).unwrap().selected_track_ids,
+        expected
+    );
+    assert_eq!(
+        resolve(&session, Some(&[mapped_id]))
+            .unwrap()
+            .selected_track_ids,
+        expected
+    );
+    assert_eq!(
+        resolve(&session, Some(&[])).unwrap().selected_track_ids,
+        options.selected_track_ids
+    );
+    for invalid in ["missing", "done", "other"] {
+        assert!(resolve(&session, Some(&[invalid.into()])).is_err());
+    }
+    session.batches[0].presentation_name = Some("Renamed".into());
+    assert!(resolve(&session, None).is_ok());
+    session.batches[0].source_ids.pop();
+    assert!(resolve(&session, None).is_err());
     rows[1].decision.status = RowStatus::Skipped;
     assert_eq!(
         ReviewDraft::project(&rows, &options, false).toggle,

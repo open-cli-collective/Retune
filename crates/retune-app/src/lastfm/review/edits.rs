@@ -4,6 +4,7 @@ use std::sync::Arc;
 /// Small changes that can be fully checked before touching the live session.
 pub enum DraftEdit<'a> {
     Options(PageOptions),
+    Controls(ReviewControls),
     Rename(&'a str),
 }
 
@@ -27,6 +28,10 @@ impl DraftEdit<'_> {
             return Err("The Last.fm import is no longer active for this account or phase.".into());
         }
         let changed = match self {
+            Self::Controls(controls) => {
+                let options = controls.options(session, batch_id, artist, album, None)?;
+                set_options(session, batch_id, artist, album, options)?
+            }
             Self::Options(options) => set_options(session, batch_id, artist, album, options)?,
             Self::Rename(name) => rename(session, batch_id, artist, album, name)?,
         };
