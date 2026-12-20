@@ -59,17 +59,16 @@ pub(super) async fn apply_completed_incremental_range(
     let _receipt_guard = lastfm.reconciliation_guard().await;
     let receipts = lastfm.accepted_receipts().await;
     let mut library_transaction = library.begin_transaction()?;
-    let available = library
-        .lock()
-        .expect("library mutex poisoned")
-        .known_tracks()
-        .map(|track| track.uri.clone())
-        .collect::<BTreeSet<_>>();
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
     let mappings = service.mappings_for(username, spotify_account_id).await?;
     // A single pass preserves receipt consumption across the boundary.
     let events = sync_before.backlog.iter().chain(&downloaded);
-    let result = reconcile_incremental(events, &receipts, &mappings, &available, 0, u64::MAX);
+    let result = retune_app::lastfm::reconciliation::reconcile_history(
+        events,
+        &receipts,
+        &mappings,
+        &library.browse_snapshot(None),
+    );
     drop(downloaded);
     // With no library writes the sync file alone is the transaction.
     // Never serialize two full libraries for an empty poll.

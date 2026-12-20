@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
-pub(crate) use retune_app::lastfm::reconciliation::{
-    apply_incremental_updates, reconcile_incremental,
-};
+pub(crate) use retune_app::lastfm::reconciliation::apply_incremental_updates;
+#[cfg(test)]
+pub(crate) use retune_app::lastfm::reconciliation::reconcile_incremental;
 
 use super::model::HistoryUpdate;
 #[cfg(test)]

@@ -93,12 +93,12 @@ pub(crate) use model::{
 };
 #[cfg(test)]
 use model::{CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest};
+#[cfg(test)]
+use reconciliation::reconcile_incremental;
 use reconciliation::source_album_key;
 #[allow(unused_imports)]
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
-pub(crate) use reconciliation::{
-    apply_incremental_updates, reconcile_incremental, recover_application_journal,
-};
+pub(crate) use reconciliation::{apply_incremental_updates, recover_application_journal};
 #[cfg(test)]
 use retune_app::lastfm::worker::apply_failure_event;
 use review::*;

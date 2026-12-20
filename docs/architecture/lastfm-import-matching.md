@@ -811,7 +811,10 @@ names refer to the same ledger entry. The earliest remaining match wins.
 Reconciliation honors ignores, resolves exact track mappings before album mappings, adds each
 remaining mapped play, and groups unresolved events for review. A pass
 reuses mapping outcomes for up to 4,096 exact artist, album and title
-spellings. Receipt matching always precedes this lookup for each play. Desktop owns
+spellings. Receipt matching always precedes this lookup for each play.
+Only mapped targets consult the catalog URI index. Downloaded ranges also
+check archived identities on an index miss. A mapping sweep is limited to
+the visible catalog. Desktop owns
 account binding, download checkpoints, storage, recovery and notifications.
 
 Desktop polls connected Last.fm accounts every five minutes. A new checkpoint

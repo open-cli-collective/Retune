@@ -1075,18 +1075,14 @@ impl Service {
             return Ok(());
         }
         let library_transaction = library.begin_transaction()?;
-        let available = library
-            .lock()
-            .expect("library mutex poisoned")
-            .tracks()
-            .iter()
-            .map(|track| track.uri.clone())
-            .collect::<BTreeSet<_>>();
         let mappings = self
             .mappings_for(username, Some(spotify_account_id))
             .await?;
-        let result =
-            reconcile_incremental(&before.backlog, &[], &mappings, &available, 0, u64::MAX);
+        let result = retune_app::lastfm::reconciliation::reconcile_visible(
+            &before.backlog,
+            &mappings,
+            &library.browse_snapshot(None),
+        );
         if result.unresolved == before.backlog {
             drop(library_transaction);
             return self

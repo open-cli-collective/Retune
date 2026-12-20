@@ -145,9 +145,14 @@ impl Library {
 
     /// Includes archived identities for sync matching and diagnostics only.
     pub fn known_tracks(&self) -> impl Iterator<Item = &TrackRecord> {
-        self.tracks
+        self.tracks.iter().chain(self.archived_tracks())
+    }
+
+    /// Historical identities absent from the active catalog index.
+    pub fn archived_tracks(&self) -> impl Iterator<Item = &TrackRecord> {
+        self.decisions
+            .removed
             .iter()
-            .chain(&self.decisions.removed)
             .chain(self.decisions.merges.iter().flat_map(|merge| &merge.before))
     }
 
