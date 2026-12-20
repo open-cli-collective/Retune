@@ -191,35 +191,51 @@ pub fn aggregate_incremental_scrobbles(
     }
 }
 
-/// Compare the entire derived projection, including timestamps and spelling
-/// variants. A crash between the checkpoint and review writes may leave old rows.
-pub fn backlog_matches_review(
-    session: &LastFmImportSessionV2,
-    backlog: &[ExternalScrobble],
-) -> bool {
-    if backlog.is_empty() {
-        return session.incremental_source_keys.is_empty();
-    }
-    let mut rows = Vec::new();
-    let mut keys = BTreeMap::new();
-    aggregate_incremental_scrobbles(&mut rows, &mut keys, backlog);
-    keys == session.incremental_source_keys
-        && session
-            .rows
-            .iter()
-            .filter(|row| keys.contains_key(&row.stable_id))
-            .eq(rows.iter())
+/// The committed backlog is the durable source of repeat counts, timestamps
+/// and spelling variants. Structural edits still require a session checkpoint.
+pub struct ReviewBacklog {
+    rows: Vec<SourceRow>,
+    keys: BTreeMap<String, String>,
 }
 
-/// Preserve manual groups and choices when unresolved plays actually change.
-pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalScrobble]) {
-    let mut rows = Vec::new();
-    let mut keys = BTreeMap::new();
-    aggregate_incremental_scrobbles(&mut rows, &mut keys, backlog);
-    if keys == session.incremental_source_keys && refresh_play_totals(session, &mut rows) {
-        return;
+impl ReviewBacklog {
+    pub fn aggregate(events: &[ExternalScrobble]) -> Self {
+        let mut rows = Vec::new();
+        let mut keys = BTreeMap::new();
+        aggregate_incremental_scrobbles(&mut rows, &mut keys, events);
+        Self { rows, keys }
     }
-    replace_rows(session, rows, keys);
+
+    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+        self.keys == session.incremental_source_keys
+            && (self.keys.is_empty()
+                || session
+                    .rows
+                    .iter()
+                    .filter(|row| self.keys.contains_key(&row.stable_id))
+                    .eq(self.rows.iter()))
+    }
+
+    /// On failure neither the session nor the incoming rows have changed.
+    pub fn refresh(mut self, session: &mut LastFmImportSessionV2) -> Result<(), Self> {
+        if self.keys == session.incremental_source_keys
+            && refresh_play_totals(session, &mut self.rows)
+        {
+            Ok(())
+        } else {
+            Err(self)
+        }
+    }
+
+    pub fn replace(self, session: &mut LastFmImportSessionV2) {
+        replace_rows(session, self.rows, self.keys);
+    }
+}
+
+pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalScrobble]) {
+    if let Err(projection) = ReviewBacklog::aggregate(backlog).refresh(session) {
+        projection.replace(session);
+    }
 }
 
 /// Membership depends on the ordered source labels, never the play totals.

@@ -1,4 +1,17 @@
 use super::*;
+use retune_app::lastfm::reconciliation::ReviewBacklog;
+
+/// Reproject absolute totals only. A different owner or changed membership
+/// must go through normal reconciliation, never a speculative startup write.
+fn restore_review_totals(session: &mut LastFmImportSessionV2, sync: &LastFmSyncState) {
+    if !session.incremental_source_keys.is_empty()
+        && review_phase_allowed(session.phase)
+        && sync.lastfm_username.as_ref() == Some(&session.lastfm_username)
+        && sync.spotify_account_id == session.spotify_account_id
+    {
+        let _ = ReviewBacklog::aggregate(&sync.backlog).refresh(session);
+    }
+}
 
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
@@ -232,6 +245,7 @@ impl Service {
             }
         };
         if let Some(session) = session.as_mut() {
+            restore_review_totals(session, &sync_state);
             if super::apply::retire_displaced_decisions(session, &mut sync_state) {
                 incremental_store
                     .save(&sync_state)
@@ -476,12 +490,14 @@ impl Service {
             }
         };
         let store = self.store.clone();
-        let mut session = tauri::async_runtime::spawn_blocking(move || {
+        let sync = self.sync_state.lock().await.clone();
+        let (mut session, sync) = tauri::async_runtime::spawn_blocking(move || {
             let mut session = store.load()?.ok_or_else(|| {
                 "The parked Last.fm import session is missing from disk.".to_string()
             })?;
             refresh_cached_album_matches(&mut session);
-            Ok::<_, String>(session)
+            restore_review_totals(&mut session, &sync);
+            Ok::<_, String>((session, sync))
         })
         .await
         .map_err(|error| format!("Last.fm import reload task stopped: {error}"))??;
@@ -492,7 +508,6 @@ impl Service {
         {
             return Err("The parked Last.fm import session identity changed on disk.".into());
         }
-        let sync = self.sync_state.lock().await.clone();
         if upgrade_legacy_pending_batches(&mut session, &sync.apply_queue) {
             let store = self.store.clone();
             session = tauri::async_runtime::spawn_blocking(move || {
@@ -600,6 +615,7 @@ impl Service {
                 }
             };
             if let Some(session) = session.as_mut() {
+                restore_review_totals(session, &sync_state);
                 if super::apply::retire_displaced_decisions(session, &mut sync_state) {
                     incremental_store.save(&sync_state)?;
                 }
@@ -1229,7 +1245,7 @@ impl Service {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
-        let backlog = {
+        let (backlog, exact_owner) = {
             let sync = self.sync_state.lock().await;
             if sync
                 .lastfm_username
@@ -1242,7 +1258,11 @@ impl Service {
             {
                 return Ok(());
             }
-            sync.backlog.clone()
+            (
+                sync.backlog.clone(),
+                sync.lastfm_username.as_deref() == Some(username)
+                    && sync.spotify_account_id.as_deref() == spotify_account_id,
+            )
         };
         self.ensure_session_resident_under_gate().await?;
         let _lease = self.session_lease();
@@ -1252,6 +1272,7 @@ impl Service {
         // Keep the persistence gate through publication. Drop the session
         // lock before clustering so readers can use the previous projection.
         let next = tauri::async_runtime::spawn_blocking(move || {
+            let projection = ReviewBacklog::aggregate(&backlog);
             let (mut session, rebuild) = {
                 let guard = slot.blocking_lock();
                 let SessionResidency::Resident(current) = &*guard else {
@@ -1265,9 +1286,7 @@ impl Service {
                     {
                         return None;
                     }
-                    let rebuild = !retune_app::lastfm::reconciliation::backlog_matches_review(
-                        session, &backlog,
-                    );
+                    let rebuild = !projection.matches(session);
                     if !rebuild && session.spotify_account_id == account {
                         return None;
                     }
@@ -1285,16 +1304,25 @@ impl Service {
                     )
                 }
             };
+            let replayable = exact_owner && session.spotify_account_id == account;
             session.spotify_account_id = account;
             if rebuild {
-                retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, &backlog);
+                match projection.refresh(&mut session) {
+                    Ok(()) if replayable => return Some((session, false)),
+                    Ok(()) => {}
+                    Err(projection) => projection.replace(&mut session),
+                }
             }
-            Some(session)
+            Some((session, true))
         })
         .await
         .map_err(|error| error.to_string())?;
-        if let Some(next) = next {
-            self.publish_session(gate, Some(next), ()).await?;
+        if let Some((next, checkpoint)) = next {
+            if checkpoint {
+                self.publish_session(gate, Some(next), ()).await?;
+            } else {
+                *self.session.lock().await = SessionResidency::Resident(Some(next));
+            }
         }
         Ok(())
     }

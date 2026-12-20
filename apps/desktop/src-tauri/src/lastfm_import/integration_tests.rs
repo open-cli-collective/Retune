@@ -3082,6 +3082,117 @@ async fn backlog_rehydration_rebuilds_incremental_rows_without_double_counting()
     assert!(service.snapshot().await.unwrap().rows.is_empty());
 }
 
+#[tokio::test]
+async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let account = Some("spotify");
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = account.map(str::to_owned);
+            sync.backlog = vec![
+                event("Artist", "Greatest Hits", "Song", 10),
+                event("Artist", "Greatest Hits Live", "Song", 20),
+            ];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", account)
+        .await
+        .unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let original = fs::read(&store.path).unwrap();
+    let first = service.snapshot().await.unwrap();
+    assert_eq!(
+        first.batches[0].representative_album.as_deref(),
+        Some("Greatest Hits Live")
+    );
+    service
+        .mutate_sync(|sync| {
+            sync.backlog
+                .push(event("ARTIST", "Greatest Hits", "Song", 30));
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Restart between the durable sync write and publishing the live projection.
+    let startup = Service::new_unhydrated_with_restore_state(
+        dir.path(),
+        Arc::new(crate::restore_latch::RestoreMutationState::default()),
+    );
+    startup.set_importer_window_open(true);
+    startup.hydrate().await.unwrap();
+    let recovered = startup.snapshot().await.unwrap();
+    assert_eq!(recovered.rows[0].play_count, 2);
+    assert_eq!(recovered.rows[0].latest, 30);
+    assert_eq!(recovered.rows[0].variants.len(), 2);
+    assert_eq!(
+        recovered.batches[0].representative_album.as_deref(),
+        Some("Greatest Hits")
+    );
+
+    service
+        .sync_backlog_into_review("user", account)
+        .await
+        .unwrap();
+    assert_eq!(service.snapshot().await.unwrap(), recovered);
+    service.close_importer_window_and_park().await.unwrap();
+    service.set_importer_window_open(true);
+    assert_eq!(service.snapshot().await.unwrap(), recovered);
+    assert_eq!(fs::read(&store.path).unwrap(), original);
+
+    // A normal review edit checkpoints the projected totals. Replaying is absolute.
+    service
+        .mutate_session(|current| {
+            let mut session = current.unwrap();
+            session.batches[0].presentation_name = Some("Favorites".into());
+            Ok((Some(session), ()))
+        })
+        .await
+        .unwrap();
+    let checkpoint = store.load().unwrap().unwrap();
+    assert_eq!(checkpoint.rows, recovered.rows);
+    assert_eq!(
+        Service::new(dir.path()).snapshot().await.unwrap(),
+        checkpoint
+    );
+}
+
+#[tokio::test]
+async fn backlog_replay_requires_both_owners_and_the_same_source_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+    let play = event("Artist", "Album", "Song", 10);
+    retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, std::slice::from_ref(&play));
+    ImportSessionStore::new(dir.path()).save(&session).unwrap();
+    for (username, account, extra) in [
+        ("other", Some("spotify"), false),
+        ("user", Some("other"), false),
+        ("user", None, false),
+        ("user", Some("spotify"), true),
+    ] {
+        let mut backlog = vec![play.clone(), play.clone()];
+        if extra {
+            backlog.push(event("Artist", "Album", "New", 20));
+        }
+        super::store::IncrementalStore::new(dir.path())
+            .save(&LastFmSyncState {
+                version: LASTFM_SYNC_VERSION,
+                lastfm_username: Some(username.into()),
+                spotify_account_id: account.map(str::to_owned),
+                backlog,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), session);
+    }
+}
+
 #[test]
 fn v2_session_without_downloaded_through_loads_safely() {
     let dir = tempfile::tempdir().unwrap();
@@ -12831,10 +12942,17 @@ async fn audit_unchanged_backlog() {
         start.elapsed(),
         longest.max(previous.elapsed())
     );
-    for track in ["Song 0", "New title"] {
+    let snapshot_path = directory.path().join("lastfm-import.json");
+    eprintln!(
+        "BACKLOG session_bytes={}",
+        fs::metadata(&snapshot_path).unwrap().len()
+    );
+    for i in 0..8 {
+        let track = if i < 7 { "Song 0" } else { "New title" };
+        let commit = std::time::Instant::now();
         service
             .mutate_sync(|sync| {
-                sync.backlog.push(event("Artist", "Album", track, 801));
+                sync.backlog.push(event("Artist", "Album", track, 801 + i));
                 Ok(())
             })
             .await
@@ -12844,7 +12962,11 @@ async fn audit_unchanged_backlog() {
             .sync_backlog_into_review("user", Some("spotify"))
             .await
             .unwrap();
-        eprintln!("BACKLOG {track} {:?}", start.elapsed());
+        eprintln!(
+            "BACKLOG {track} review={:?} total={:?}",
+            start.elapsed(),
+            commit.elapsed()
+        );
     }
     for _ in 0..5 {
         let start = std::time::Instant::now();
