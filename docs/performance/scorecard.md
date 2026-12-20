@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#122](https://github.com/open-cli-collective/Retune/pull/122) · 32 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#123](https://github.com/open-cli-collective/Retune/pull/123) · 33 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**.
 
 ## Cumulative results
 
@@ -223,6 +223,19 @@ Selection timings are Node medians of 31 alternating synthetic samples with all 
 On the same 38,319-source, 20,445-batch review, removing aggregate status took the cached detail median to 8.172 ms. Restricting count work to visible groups took it to 1.754 ms. Portable row construction and scoped source lookup brought it to 0.056 ms. The serialized detail hash stayed identical after removing the unused status field.
 
 Three release runs measured six warm reads each for one cached release without provider calls. This fast path has a single source and no count controls. Multi-source collections and network searches have different costs. Accept uses the median of nine isolated enqueues and excludes Spotify work. Neither measurement includes IPC or paint.
+
+### [#123](https://github.com/open-cli-collective/Retune/pull/123) · Last.fm draft edits
+
+| Edit | Before | After | Less time |
+| --- | ---: | ---: | ---: |
+| Publish a rating change | 69.59 ms | 1.25 ms | 98.2% |
+| Publish a rename | 58.61 ms | 1.24 ms | 97.9% |
+| Rating through writer completion | 214.49 ms | 108.62 ms | 49.4% |
+| Rename through writer completion | 213.40 ms | 97.62 ms | 54.3% |
+
+The release audit alternated edits in an isolated 38,319-source review. Each median covers five warm samples after one warmup. Every iteration waited for the queue to drain and verified the saved value by reloading the file outside the timed interval. Publication includes scheduling the writer. The longer measurement includes publication, so the two timings cannot be added. Neither includes IPC, UI updates or external account checks.
+
+In-place publication alone took 1.15 ms for either edit, with writer completion at 157.09 ms for a rating and 155.07 ms for a rename. Sharing the immutable snapshot with the writer reduced completion time further. A reader that remains active through an edit can still trigger copy-on-write. These additional operations are outside the fixed scorecard totals.
 
 ## Updating this record
 
