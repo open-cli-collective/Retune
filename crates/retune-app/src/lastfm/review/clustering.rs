@@ -687,6 +687,7 @@ fn source_cluster_for_empty_row(
 pub struct ReviewClusterCache {
     labels: Vec<GroupLabels>,
     edges: Vec<(usize, usize)>,
+    support: Vec<((usize, usize), bool)>,
 }
 
 struct GroupLabels {
@@ -701,6 +702,7 @@ impl ReviewClusterCache {
         groups: &[SourceGroup],
         rows: &[SourceRow],
         neighbors: &mut [BTreeSet<usize>],
+        support: &mut HashMap<(usize, usize), bool>,
     ) -> Option<Vec<usize>> {
         if self.labels.is_empty() {
             return None;
@@ -736,6 +738,11 @@ impl ReviewClusterCache {
                 }
             }
         }
+        for &((a, b), result) in &self.support {
+            if let (Some(i), Some(j)) = (remap[a], remap[b]) {
+                support.insert((i, j), result);
+            }
+        }
         Some(changed)
     }
 
@@ -744,10 +751,12 @@ impl ReviewClusterCache {
         groups: &[SourceGroup],
         rows: &[SourceRow],
         neighbors: &[BTreeSet<usize>],
+        support: HashMap<(usize, usize), bool>,
     ) {
         // Retain only inputs and sparse edges, never title indexes or rows.
         // Skip retention entirely for dense graphs or unusually large labels.
-        let bytes = groups.len() * std::mem::size_of::<GroupLabels>()
+        let bytes = support.len() * std::mem::size_of::<((usize, usize), bool)>()
+            + groups.len() * std::mem::size_of::<GroupLabels>()
             + groups
                 .iter()
                 .map(|g| g.artist.len() + g.album.len())
@@ -764,6 +773,7 @@ impl ReviewClusterCache {
             *self = Self::default();
             return;
         }
+        self.support = support.into_iter().collect();
         self.labels = groups
             .iter()
             .map(|g| GroupLabels {
@@ -793,13 +803,12 @@ fn candidate_graph(
     groups: &[SourceGroup],
     named: &[usize],
     rows: &[SourceRow],
-    cache: Option<&mut ReviewClusterCache>,
+    cache: Option<&ReviewClusterCache>,
+    support: &mut HashMap<(usize, usize), bool>,
     visits: &mut usize,
 ) -> Vec<BTreeSet<usize>> {
     let mut neighbors = vec![BTreeSet::new(); groups.len()];
-    let changed = cache
-        .as_ref()
-        .and_then(|c| c.reuse(groups, rows, &mut neighbors));
+    let changed = cache.and_then(|c| c.reuse(groups, rows, &mut neighbors, support));
     // No pair involving the changed group can merge without artist support
     // or (for different artists) album support and three tracks on each side.
     let subset;
@@ -839,9 +848,6 @@ fn candidate_graph(
             neighbors[i].extend(index.artist_candidates(&keys, visits));
         }
     }
-    if let Some(cache) = cache {
-        cache.capture(groups, rows, &neighbors);
-    }
     neighbors
 }
 
@@ -870,8 +876,15 @@ fn source_clusters_with_stats(
         .filter_map(|(index, group)| (!group.album.is_empty()).then_some(index))
         .collect::<Vec<_>>();
     let mut candidate_bucket_visits = 0;
-    let candidate_neighbors =
-        candidate_graph(&groups, &named, rows, cache, &mut candidate_bucket_visits);
+    let mut support_cache = HashMap::new();
+    let candidate_neighbors = candidate_graph(
+        &groups,
+        &named,
+        rows,
+        cache.as_deref(),
+        &mut support_cache,
+        &mut candidate_bucket_visits,
+    );
     let initial_clusters = named
         .iter()
         .copied()
@@ -897,7 +910,6 @@ fn source_clusters_with_stats(
 
     let prepared = ClusterRows::new(rows);
     let mut comparisons = 0;
-    let mut support_cache = HashMap::new();
     for left in 0..active.len() {
         while active[left].is_some() {
             let candidate_clusters = active[left]
@@ -958,6 +970,9 @@ fn source_clusters_with_stats(
         }
     }
 
+    if let Some(cache) = cache {
+        cache.capture(&groups, rows, &candidate_neighbors, support_cache);
+    }
     let mut stable_to_compact = vec![usize::MAX; active.len()];
     let mut clusters = Vec::new();
     for (stable_index, cluster) in active.into_iter().enumerate() {
@@ -1209,6 +1224,27 @@ mod tests {
                 BTreeSet::from(["Artist C"]),
             ]
         );
+    }
+
+    #[test]
+    fn unchanged_pairs_reuse_both_positive_and_negative_support() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Artist", "Concert", "Overture", 1),
+                scrobble("Artist", "Concert Live", "Prelude", 2),
+                scrobble("Artist", "Other", "Overture", 3),
+            ],
+        );
+        let mut cache = ReviewClusterCache::default();
+        let (original, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
+        assert!(comparisons >= 2);
+        assert!(cache.support.iter().any(|(_, supported)| *supported));
+        assert!(cache.support.iter().any(|(_, supported)| !supported));
+        let (reused, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
+        assert_eq!(comparisons, 0);
+        assert_eq!(original, reused);
     }
 
     #[test]
