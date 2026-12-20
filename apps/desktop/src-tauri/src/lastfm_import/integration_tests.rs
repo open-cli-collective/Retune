@@ -11437,6 +11437,12 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
         .unwrap();
 
     assert_eq!(service.queue_page(0, 10).await.unwrap().total, 0);
+    let key = ReviewBatchKey {
+        batch_id: 1,
+        artist: "Artist".into(),
+        album: "Album".into(),
+    };
+    assert!(service.prepare_detail_search(&key).await.unwrap().is_none());
     service
         .fail_apply_job_with(
             &format!("{}:1", session.cache_id),
@@ -11454,6 +11460,10 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
     assert_eq!(queue.total, 1);
     assert_eq!(queue.items[0].status, Some(QueueStatus::Failed));
     assert_eq!(queue.items[0].error.as_deref(), Some("try again"));
+    assert!(matches!(
+        service.prepare_detail_search(&key).await.unwrap(),
+        Some((DetailSearch::Cached, _))
+    ));
     assert_eq!(
         queue.items[0].error_code,
         Some(ApplyFailureCode::SpotifyRateLimited)

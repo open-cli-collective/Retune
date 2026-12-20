@@ -288,9 +288,7 @@ fn inspect_detail<'a>(
     artist: &str,
     album: &str,
 ) -> Option<(DetailWork, Vec<&'a SourceRow>)> {
-    if session.phase == ImportPhase::Suspended
-        || hidden_apply_batches(session, jobs).contains(&batch_id)
-    {
+    if session.phase == ImportPhase::Suspended {
         return None;
     }
     let batches = review_batches_for_read(session);
@@ -300,6 +298,11 @@ fn inspect_detail<'a>(
     // Failed jobs are visible for retry. Opening them must not start new
     // matching work that could change their frozen choices.
     if check_unfrozen_batches(session, jobs, &[batch_id]).is_err() {
+        // A hidden batch must contain the committed sources of a pending
+        // job. Only overlapping work needs full identity resolution here.
+        if hidden_apply_batches(session, jobs).contains(&batch_id) {
+            return None;
+        }
         return Some((
             DetailWork {
                 seed: false,
