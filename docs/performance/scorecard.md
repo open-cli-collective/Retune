@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#150](https://github.com/open-cli-collective/Retune/pull/150) · 60 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#151](https://github.com/open-cli-collective/Retune/pull/151) · 61 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**.
 
@@ -511,6 +511,18 @@ Release `audit_backlog_sync`, median of three run medians, one warmup and 31 sam
 Release `audit_receipt_scaling`, median of three run medians with one warmup and 11 samples per case. Synthetic local events arrive in reverse ledger order. Matching includes the receipt snapshot. Pruning retains one boundary receipt and includes atomic file replacement and sync. The extra 20,000 plays have no mapping rules. In that run the same 500-receipt prune went from 9.680 to 10.009 ms (+3.4%). Small durable changes are within observed run variation. The intermediate snapshot build matched 5,000 in 0.700 ms, faster than the final rerun.
 
 The separate release `audit_receipt_misses` fixture uses 1,000 repeating titles with track, album and ignore rules, one warmup and 21 samples. Excludes network and rendering. Neither fixture changes the fixed cumulative workloads.
+
+### [#151](https://github.com/open-cli-collective/Retune/pull/151) · Portable Last.fm incremental transactions
+
+| Completed Last.fm window | Before | After | Less time | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Empty, 10,000 tracks | 15.48 ms | 12.41 ms | 19.8% | 5/6 |
+| Empty, 50,000 tracks | 22.98 ms | 12.29 ms | 46.5% | 6/6 |
+| Three remote plays of one mapped track, 10,000 tracks | 56.42 ms | 56.23 ms | 0.3% | 3/6 |
+
+Release `audit_incremental_transaction`, median of six run medians per revision, alternating which binary ran first. Each run used one warmup and 11 timed synthetic windows per case. Timing starts with a completed cached page and includes validation, reconciliation, durable writes, receipt pruning, cache cleanup and review refresh. It excludes network and fixture setup. Each window checks the persisted checkpoint, exact play count and absence of review work.
+
+The 50,000-track empty window improved in every pair. The mapped result was within filesystem noise. These background transactions are tracked separately from the interactive totals.
 
 ## Updating this record
 
