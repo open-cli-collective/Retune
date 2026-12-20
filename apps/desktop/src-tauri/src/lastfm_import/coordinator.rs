@@ -155,8 +155,7 @@ pub(super) async fn cached_spotify_binding_is_current(
     let Some(expected) = owner.spotify_account_id.as_deref() else {
         return Ok(Some(true));
     };
-    let cached = spotify_membership.snapshot();
-    match cached_spotify_identity_matches(expected, &cached) {
+    match spotify_membership.inspect(|cached| cached_spotify_identity_matches(expected, cached)) {
         Some(true)
             if review_phase_allowed(owner.phase)
                 && lastfm_username(lastfm).await.as_deref()
@@ -170,6 +169,10 @@ pub(super) async fn cached_spotify_binding_is_current(
         }
         None => Ok(None),
     }
+}
+
+pub(super) fn exact_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
+    library.is_exact().then(|| library.account_id.clone())
 }
 
 pub(super) fn cached_spotify_identity_matches(
@@ -516,23 +519,24 @@ where
             return Ok((None, false, false));
         }
         if let Some(owner) = collection_owner {
-            let membership_snapshot = spotify_membership.snapshot();
             let (cached_membership_stale, _) = service
                 .read_review(|session| {
-                    session
-                        .collection_album_matches
-                        .get(&batch_id)
-                        .is_some_and(|state| {
-                            state.cached_candidates.iter().any(|candidate| {
-                                candidate.matching.in_library
-                                    != membership_snapshot
-                                        .saved_albums
-                                        .contains_key(&candidate.matching.uri)
-                            })
-                        })
+                    spotify_membership.inspect(|membership_snapshot| {
+                        !membership_snapshot.is_exact()
+                            || session.collection_album_matches.get(&batch_id).is_some_and(
+                                |state| {
+                                    state.cached_candidates.iter().any(|candidate| {
+                                        candidate.matching.in_library
+                                            != membership_snapshot
+                                                .saved_albums
+                                                .contains_key(&candidate.matching.uri)
+                                    })
+                                },
+                            )
+                    })
                 })
                 .await?;
-            if !membership_snapshot.is_exact() || cached_membership_stale {
+            if cached_membership_stale {
                 let _membership_guard = spotify_membership.lock().await;
                 let membership = collection_membership_from(library, spotify_membership);
                 let mappings = service

@@ -398,7 +398,10 @@ does not search again. No collection path issues automatic per-track searches.
 The user can still add likely albums or explicitly change a track; the selected
 albums' cached track union then drives local matching. Explicit collection-album
 search accepts ordinary user text as well as Spotify field syntax. Search
-returns album summaries; the first Preview or Add obtains the complete album,
+returns album summaries. Text queries need no local membership index. Direct
+album lookups check only the returned album against exact membership. Account
+checks read the current identity without copying saved tracks or albums.
+The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
 cached collection page never resolves `/me`. Its candidates and mappings remain
 scoped to the session's Spotify account ID, so an unknown or disconnected

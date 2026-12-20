@@ -317,7 +317,6 @@ where
             self.service,
             self.lastfm,
             self.membership,
-            self.library,
             &self.provider,
             &self.connected,
             batch_id,

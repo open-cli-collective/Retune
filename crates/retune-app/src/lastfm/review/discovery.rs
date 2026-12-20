@@ -3,6 +3,40 @@ use super::*;
 use crate::SearchAlbum;
 use retune_core::model::NewTrack;
 
+pub enum CollectionSearch {
+    Direct(String),
+    Text(String),
+}
+
+impl CollectionSearch {
+    pub fn parse(query: &str) -> Result<Option<Self>, String> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(match spotify_share_uri(query, "album")? {
+            Some(uri) => Self::Direct(uri),
+            None => Self::Text(collection_album_search_term(query)),
+        }))
+    }
+}
+
+pub enum CollectionResults {
+    Album(Box<CollectionAlbumCandidate>),
+    Summaries(Vec<SearchAlbum>),
+}
+impl CollectionResults {
+    pub fn finish(self, saved: impl FnOnce(&str) -> bool) -> Vec<CollectionAlbumCandidate> {
+        match self {
+            Self::Album(mut album) => {
+                album.matching.in_library = saved(&album.matching.uri);
+                vec![*album]
+            }
+            Self::Summaries(items) => items.into_iter().map(collection_album_summary).collect(),
+        }
+    }
+}
+
 pub enum AlbumDiscovery<'a> {
     Automatic {
         album: &'a str,
@@ -176,5 +210,28 @@ pub fn collection_album_summary(album: SearchAlbum) -> CollectionAlbumCandidate 
         album_type: album.album_type,
         total_tracks: album.track_count,
         track_numbers: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_queries_only_check_membership_for_direct_results() {
+        assert!(CollectionSearch::parse("  ").unwrap().is_none());
+        assert!(
+            matches!(CollectionSearch::parse("  artist:Example ").unwrap(),Some(CollectionSearch::Text(s)) if s=="artist:Example")
+        );
+        assert!(CollectionSearch::parse("spotify:track:0123456789012345678901").is_err());
+        let mut album = CollectionAlbumCandidate::default();
+        album.matching.uri = "spotify:album:one".into();
+        let output =
+            CollectionResults::Album(Box::new(album)).finish(|uri| uri == "spotify:album:one");
+        assert!(output[0].matching.in_library);
+        let summaries = CollectionResults::Summaries(vec![]);
+        assert!(summaries
+            .finish(|_| panic!("summaries need no local lookup"))
+            .is_empty());
     }
 }
