@@ -160,7 +160,7 @@ export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[]
 // Match the folded, independent source fields projected by retune-app.
 // Keep provider matching rules separate from this local substring search.
 function queueTerm(value: string): string {
-  return normalizeImportMatch(value.normalize('NFD'))
+  return normalizeImportMatch(value.normalize('NFD')).replaceAll('ς', 'σ')
 }
 
 export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {

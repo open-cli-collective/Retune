@@ -12,7 +12,8 @@ in the React importer and Spotify transport policy belongs in the
 entry. It includes representative labels and the titles, alternate artists,
 albums and scrobble variants of pending or skipped tracks in active batches.
 Completed tracks do not contribute extra titles. Matching is case and accent
-insensitive. Each whitespace-separated term can match a different field in
+insensitive. Both sides fold Greek final sigma `ς` to `σ`, so `ΟΣ`, `ος` and
+`οσ` match the same source. Each whitespace-separated term can match a different field in
 the same batch, but a single substring cannot cross a field boundary.
 The UI combines the key with editable batch names, counts, flags and failure
 details, preserving queue order and selection. Typing makes no provider calls.

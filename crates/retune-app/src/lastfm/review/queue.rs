@@ -170,7 +170,22 @@ fn append_label(text: &mut String, label: &str) {
     if !text.is_empty() {
         text.push(' ');
     }
-    append_catalog_text(text, label);
+    // JavaScript uses contextual lowercase for Greek sigma. Fold both
+    // lowercase forms in queue keys and queries, including literal final ς.
+    if label.contains('ς') {
+        append_catalog_text(text, &label.replace('ς', "σ"));
+    } else {
+        append_catalog_text(text, label);
+    }
+}
+
+#[test]
+fn queue_search_folds_final_sigma() {
+    let mut text = String::new();
+    for label in ["ΟΣ", "ος", "οσ"] {
+        append_label(&mut text, label);
+    }
+    assert_eq!(text, "οσ οσ οσ");
 }
 
 fn append_source(text: &mut String, projection: &BatchProjection, row: &SourceRow) {

@@ -323,6 +323,10 @@ test('Last.fm queue filter matches all scalar batch data across search terms', (
   const projected = { ...queue[1], sourceSearch: 'creed humanclay higher myownprison' }
   assert.deepEqual(filterImportQueue([projected], 'CRÉÉD my-own prison'), [projected])
   assert.deepEqual(filterImportQueue([projected], 'clayhigh'), [])
+  const greek = { ...queue[1], sourceSearch: 'οσ' }
+  for (const spelling of ['ΟΣ', 'ος', 'οσ']) {
+    assert.deepEqual(filterImportQueue([greek], spelling), [greek])
+  }
   assert.deepEqual(filterImportQueue([projected], 'higher 165'), [projected])
   assert.deepEqual(filterImportQueue([{ ...projected, name: 'Björk' }], 'bjork higher'), [{ ...projected, name: 'Björk' }])
 })
