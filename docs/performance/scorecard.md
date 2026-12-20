@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#116](https://github.com/open-cli-collective/Retune/pull/116) · 26 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#117](https://github.com/open-cli-collective/Retune/pull/117) · 27 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review after a service restart now takes **108 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**.
 
 ## Cumulative results
 
@@ -117,6 +117,29 @@ The review benchmarks used isolated copies of a 38,319-row session with 20,445 b
 | Peak process memory in backlog audit | 992 MiB | 846 MiB | 14.7% | [#110](https://github.com/open-cli-collective/Retune/pull/110) |
 
 Restart figures cover nine service restarts per build. The first structural update reads a 3.84 MB graph on demand. Saving the graph during initial import cost 16 ms. Missing or invalid graphs still require a cold build of about 1.3 seconds. The paired hydration rerun in [#116](https://github.com/open-cli-collective/Retune/pull/116) measured 232.44 → 108.16 ms. The table keeps the original baseline. Peak process footprint for isolated decoding and refresh rose from 283.86 to 289.45 MiB. The warm new-title and post-restart tests have separate baselines.
+
+### Closed startup and search
+
+| Measurement | Before | After | Change | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| Closed service hydration | 94.77 ms | 5.88 ms | 93.8% less | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| Closed service ready and parked | 131.83 ms | 5.89 ms | 95.5% less | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| First access to parked rows | 90.99 ms | 93.37 ms | 2.6% slower | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| Build and encode 20,445 batches | 26.49 ms | 32.03 ms | 20.9% slower | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| Queue JSON | 8,078,180 B | 7,264,710 B | 10.1% smaller | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| First filter to matching DOM | 44.33 ms | 7.36 ms | 83.4% less | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+| Subsequent settled filters to matching DOM | 27.66 ms | 7.24 ms | 73.8% less | [#117](https://github.com/open-cli-collective/Retune/pull/117) |
+
+Closed startup uses a previously parked checkpoint with no pending jobs.
+Medians cover 15 restarts per build. Missing or stale summaries still require
+full hydration. The separate search experiment uses React in jsdom with
+20,000 simulated batches, three first filters and 27 subsequent edits per
+build. The original WebKit action above retains its own baseline.
+
+The first Node filter for “night” across 19,617 active batches fell from
+23.29 to 1.79 ms. It now finds 648 batches, up from 415, because the filter
+includes pending titles and alternate scrobble labels. Subsequent filter
+computation across mixed queries rose from 1.46 to 1.63 ms.
 
 ## Updating this record
 
