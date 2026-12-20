@@ -56,18 +56,13 @@ function SpotifyLimitNotice({ code, retryAt }: { code: ImportApplyErrorCode; ret
 
 
 function reviewForPage(page: PageView): ReviewState {
-  const rows = page.rows.map((item) => item.source)
-  const decisions = Object.fromEntries(page.rows.map((item) => [item.source.stableId, item.decision]))
-  const review = {
-    rows,
-    decisions,
+  return {
     importContent: page.options.importContent,
     includeHistoricalPlayCounts: page.options.includeHistoricalPlayCounts,
     wholeAlbum: page.options.wholeAlbum && Boolean(selectedAlbumRow(page)),
     genre: page.options.genre ?? page.suggestedGenre ?? '',
     rating: page.options.rating,
   }
-  return review
 }
 
 const reviewBatchKey = (page: PageView): ReviewBatchKey => ({ batchId: page.batchId, artist: page.artist, album: page.album })
@@ -83,12 +78,8 @@ function pageOptions(review: ReviewState, page: PageView, selectedIds?: Readonly
     wholeAlbum: review.wholeAlbum,
     genre: review.genre || null,
     rating: review.rating,
-    selectedTrackIds: page.rows.filter((item) => {
-      const decision = review.decisions[item.source.stableId] ?? item.decision
-      return (decision.status === 'done'
-        ? page.options.selectedTrackIds.includes(item.source.stableId)
-        : ['pending', 'skipped'].includes(decision.status) && Boolean(matchedTrack(item)) && (!selectedIds || selectedIds.has(item.source.stableId)))
-    }).map((item) => item.source.stableId),
+    selectedTrackIds: [...page.draft.retained, ...page.draft.mapped.filter(i => !selectedIds || selectedIds.has(page.rows[i].source.stableId))]
+      .sort((a, b) => a - b).map(i => page.rows[i].source.stableId),
   }
 }
 
@@ -207,7 +198,7 @@ function importerTargetElement(kind: Exclude<ImportNavigationTarget, 'queue'>, r
   return document.querySelector<HTMLElement>(`[data-import-nav="${kind}"][data-import-row="${row}"]`)
 }
 
-const selectedAlbumRow = (page: PageView) => page.rows.find((item) => item.matchResult?.selectedUri?.startsWith('spotify:album:'))
+const selectedAlbumRow = (page: PageView) => page.draft.albumRow === null ? undefined : page.rows[page.draft.albumRow]
 
 function selectedAlbumAdvisory(page: PageView) {
   const selectedItem = selectedAlbumRow(page)
@@ -590,12 +581,10 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       return next
     } catch (error) { onError(error); return null } finally { onMutation(false); setBusy(false) }
   }
-  const projectedRows = page.rows.map((item) => ({ ...item, decision: review.decisions[item.source.stableId] ?? item.decision }))
-  const projectedPage = { ...page, rows: projectedRows }
-  const reviewableAlbumRows = page.archived ? [] : projectedRows.filter((item) => item.decision.status === 'pending' || item.decision.status === 'skipped')
-  const canResumeAlbum = reviewableAlbumRows.length > 0 && reviewableAlbumRows.every((item) => item.decision.status === 'skipped')
+  const canResumeAlbum = page.draft.toggle === 'restore'
   const toggleAlbumSkip = async () => {
-    const action = canResumeAlbum ? 'restore' : 'skip-album'
+    const action = page.draft.toggle
+    if (!action) return
     await run(() => lastfmGateway.review({ batchId: page.batchId, action, artist: page.artist, album: page.album }), (nextQueue) => {
       onStatus(action === 'restore' ? `${page.customBatch ? 'Batch' : 'Album'} resumed.` : `${page.customBatch ? 'Batch' : 'Album'} skipped. Press S again to resume it.`)
       if (importAlbumActionAdvances(action)) onNext(nextQueue)
@@ -635,7 +624,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setApplyState('loading')
     } catch (error) { setApplyState('error'); setPageError('Couldn’t apply this batch. Your library is unchanged. Try again.'); onError(error) } finally { optionWrites.current.accepting = false; onMutation(false); setBusy(false) }
     if (accepted) {
-      const hasRemainder = selectedMappedIds.length < reviewableAlbumRows.length
+      const hasRemainder = selectedMappedIds.length < (page.draft.mapped.length + page.draft.missing.length)
       await onApplied(shouldArchiveRemainder && hasRemainder, !shouldArchiveRemainder && hasRemainder)
     }
   }
@@ -780,18 +769,18 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       return
     }
     if (event.key.toLowerCase() === 's') {
-      if (!reviewableAlbumRows.length) onStatus('This album is done or ignored; nothing changed.')
+      if (!page.draft.toggle) onStatus('This album is done or ignored; nothing changed.')
       else void toggleAlbumSkip()
       return
     }
     if (event.key.toLowerCase() === 'a') void apply()
   }
   const selectedAlbumCandidate = selectedAlbumItem?.matchResult?.candidates.find((candidate) => candidate.uri === selectedAlbumUri)
-  const albumAdvisory = selectedAlbumAdvisory(projectedPage)
+  const albumAdvisory = selectedAlbumAdvisory(page)
   const selectedAlbumName = selectedAlbumCandidate?.name ?? 'Choose a release'
-  const mappedIds = reviewableAlbumRows.filter((item) => matchedTrack(item)).map((item) => item.source.stableId)
+  const mappedIds = useMemo(() => page.draft.mapped.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const selectedMappedIds = selectionTouched ? mappedIds.filter((id) => rowSelection.ids.has(id)) : mappedIds
-  const requiredMatchIds = reviewableAlbumRows.filter((item) => !matchedTrack(item)).map((item) => item.source.stableId)
+  const requiredMatchIds = useMemo(() => page.draft.missing.map(i => page.rows[i].source.stableId), [page.draft, page.rows])
   const requiredMatches = new Set(requiredMatchIds)
   const collection = page.collection !== null
   const collectionMatches = page.collection
@@ -807,7 +796,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const uri = chosen?.startsWith('spotify:track:') ? chosen : chosen ? item.matchResult?.trackMatches[item.source.stableId] : null
     if (uri) selectedCollectionTrackUris.add(uri)
   }
-  const orderedRows = sortImportRows(projectedRows, requiredMatchIds, rowSort)
+  const orderedRows = sortImportRows(page.rows, requiredMatchIds, rowSort)
   const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
   const mergeGroups = new Map<string, PageItem[]>()
   for (const item of orderedRows) {
@@ -858,7 +847,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const item = page.rows.find((entry) => entry.source.stableId === sourceId)
     if (sourceId && item) setPicker({ kind: 'track', sourceId, sourceIds: selectedRowIds, query: trackPickerQuery(item.source) })
   }
-  const summary = collection ? collectionSummary(projectedPage, selectedCollectionTrackUris) : null
+  const summary = collection ? collectionSummary(page, selectedCollectionTrackUris) : null
   const suggestedMatches = collection ? orderedRows.flatMap((item) => {
     if (!['pending', 'skipped'].includes(item.decision.status)) return []
     const suggestion = collectionSuggestion(item.source, item.matchResult, selectedCollectionTrackUris)

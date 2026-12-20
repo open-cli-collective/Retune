@@ -63,9 +63,7 @@ const importRows = (): ImportSourceRow[] => [
   { stableId: 'b', artist: 'Alpha', album: 'Album', track: 'Two', playCount: 2, earliest: 20, latest: 40, variants: [{ artist: 'Alpha', album: 'Album', track: 'Two', playCount: 2, earliest: 20, latest: 40 }] },
 ]
 
-const reviewState = (rows: ImportSourceRow[]): ReviewState => ({
-  rows,
-  decisions: Object.fromEntries(rows.map((row) => [row.stableId, { status: 'pending' as const }])),
+const reviewState = (): ReviewState => ({
   importContent: true,
   includeHistoricalPlayCounts: true,
   wholeAlbum: false,
@@ -420,7 +418,7 @@ test('Last.fm collection dialog preserves results after preview Add and on failu
 })
 
 test('Last.fm content and history intents remain independent and require one choice', () => {
-  const state = reviewState(importRows())
+  const state = reviewState()
   assert.equal(state.importContent, true)
   assert.equal(state.includeHistoricalPlayCounts, true)
   assert.equal(state.wholeAlbum, false)
@@ -1006,26 +1004,14 @@ test('review selection drops vanished rows and keeps explicit selection order', 
   assert.equal(reviewSelection(['a'], ['a'], new Set()).accepted.size, 0)
 })
 
-test('same-batch importer refresh preserves draft options while accepting authoritative rows', () => {
-  const rows = importRows()
-  const current = { ...reviewState(rows), genre: 'Focused edit', rating: 4 }
-  const incoming = { ...reviewState(rows), decisions: { a: { status: 'done' as const }, b: { status: 'pending' as const } } }
+test('a same-batch refresh keeps only option edits and switching batches resets them', () => {
+  const current = { ...reviewState(), genre: 'Focused edit', rating: 4 }
+  const incoming = reviewState()
   const key = { batchId: 7, artist: 'Artist', album: 'Album' }
   const merged = mergeReviewBatchDraft(current, key, incoming, { ...key })
   assert.equal(merged.genre, 'Focused edit')
   assert.equal(merged.rating, 4)
-  assert.equal(merged.decisions.a.status, 'done')
   assert.equal(mergeReviewBatchDraft(current, key, incoming, { ...key, batchId: 8 }).genre, '')
-})
-
-test('same-batch importer refresh reconciles removed, surviving, and new source rows', () => {
-  const [rowA, rowB] = importRows()
-  const rowC = { ...rowB, stableId: 'c', track: 'Three' }
-  const current = { ...reviewState([rowA, rowB]) }
-  const incoming = reviewState([rowB, rowC])
-  const key = { batchId: 7, artist: 'Artist', album: 'Album' }
-  const merged = mergeReviewBatchDraft(current, key, incoming, key)
-  assert.deepEqual(merged.rows.map((row) => row.stableId), ['b', 'c'])
 })
 
 test('entity pending state is independent and blocks duplicate submission', () => {

@@ -14415,3 +14415,45 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
     );
     assert!(view.read(&session, focus(opened.revision, 2, "")).is_err());
 }
+
+#[test]
+fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
+    let source = collection_row("Artist", "Song");
+    let uri = "spotify:track:one";
+    let mut result = collection_result(
+        &source,
+        vec![collection_candidate(uri, "Song", "Artist", false)],
+    );
+    result.selected_uri = Some("spotify:album:release".into());
+    result
+        .track_matches
+        .insert(source.stable_id.clone(), uri.into());
+    let mapped = ImportPageItem {
+        source,
+        decision: RowDecision::default(),
+        match_result: Some(result),
+    };
+    let mut missing = mapped.clone();
+    missing.source.stable_id = "missing".into();
+    missing.decision.status = RowStatus::Skipped;
+    let mut done = missing.clone();
+    done.source.stable_id = "done".into();
+    done.decision.status = RowStatus::Done;
+    let mut options = PageOptions::default();
+    options.selected_track_ids.insert("done".into());
+    let mut rows = [missing, mapped, done];
+    let draft = ReviewDraft::project(&rows, &options, false);
+    assert_eq!(draft.mapped, [1]);
+    assert_eq!(draft.missing, [0]);
+    assert_eq!(draft.retained, [2]);
+    assert_eq!(draft.album_row, Some(0));
+    assert_eq!(draft.toggle, Some(ReviewAction::SkipAlbum));
+    rows[1].decision.status = RowStatus::Skipped;
+    assert_eq!(
+        ReviewDraft::project(&rows, &options, false).toggle,
+        Some(ReviewAction::Restore)
+    );
+    let archived = ReviewDraft::project(&rows, &options, true);
+    assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
+    assert_eq!(archived.retained, [2]);
+}

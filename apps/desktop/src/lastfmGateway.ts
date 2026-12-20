@@ -10,7 +10,14 @@ export type MatchResult = { sourceId: string; searchTerm: string; confidence: 'e
 export type PageItem = { source: ImportSourceRow; decision: { status: 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist' }; matchResult: MatchResult | null }
 export type ImportPageOptions = { importContent: boolean; includeHistoricalPlayCounts: boolean; wholeAlbum: boolean; genre: string | null; rating: number | null; selectedTrackIds: string[] }
 export type LibraryMatchInfo = { inLibrary: boolean; albumInLibrary: boolean; genres: string[]; playCount: number | null; rating: number | null }
-export type PageView = { state: LastFmImportState; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; options: ImportPageOptions; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo>; suggestedGenre?: string | null }
+export type ReviewDraft = {
+  mapped: number[]
+  missing: number[]
+  retained: number[]
+  albumRow: number | null
+  toggle: 'skip-album' | 'restore' | null
+}
+export type PageView = { draft: ReviewDraft; state: LastFmImportState; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; options: ImportPageOptions; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo>; suggestedGenre?: string | null }
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 
 type Batch = { batchId: number; artist: string; album: string }

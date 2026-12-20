@@ -6,6 +6,14 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Review drafts
+
+The portable review draft classifies original page rows once. Mapped and
+unmapped work, retained history, the selected album and skip or restore intent
+travel as page-relative indices and an action. A host resolves indices before
+sorting. Row decisions always come from the latest page. Local controls keep
+uncommitted option edits without copying the page into a second decision map.
+
 ## Local review search
 
 The portable `ReviewSession` owns the selected batch and its neighbors for

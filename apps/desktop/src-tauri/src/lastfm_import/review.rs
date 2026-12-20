@@ -52,7 +52,7 @@ pub(super) fn page_view(
     let options = session.options_for_page_batch(batch, artist, album, &rows);
     let required_ids = required_import_match_ids(session, &rows);
     let chosen_tracks = selected_batch_track_candidates(session, batch);
-    let items = rows
+    let items: Vec<_> = rows
         .iter()
         .filter(|row| required_ids.contains(&row.stable_id))
         .chain(
@@ -146,14 +146,16 @@ pub(super) fn page_view(
     let collection = (collection_shaped
         || session.collection_album_matches.contains_key(&batch_id))
     .then(|| collection_match_view(session, batch_id, &rows));
+    let archived = has_archived_review_work(session, &rows);
     Some(ImportPageView {
+        draft: super::ReviewDraft::project(&items, &options, archived),
         state: state_view(Some(session)),
         batch_id,
         name: resolved_batch_name(batch, &projection),
         artist: artist.to_owned(),
         album: album.to_owned(),
         custom_batch: batch.custom,
-        archived: has_archived_review_work(session, &rows),
+        archived,
         collection_shaped,
         album_label_count: projection.album_labels.len(),
         page_number,
