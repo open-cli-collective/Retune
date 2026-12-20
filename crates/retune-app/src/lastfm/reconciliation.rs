@@ -339,3 +339,43 @@ fn a_play_submitted_after_the_next_poll_remains_in_the_following_window() {
     assert!((second..third).contains(&start));
     assert_eq!(settled_through(30), 0);
 }
+
+#[test]
+#[ignore = "release benchmark with RETUNE_APPLY_FIXTURE pointing at a copied session"]
+fn audit_cluster_changes() {
+    use super::review::model::LastFmImportSessionV2;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut session: LastFmImportSessionV2 = serde_json::from_slice(
+        &std::fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let play = |i: u64| ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: format!("Song {}", i % 400),
+        timestamp: i + 1,
+        submitted: None,
+    };
+    let mut backlog = (0..800).map(play).collect::<Vec<_>>();
+    for change in ["replace", "repeat", "new title"] {
+        match change {
+            "repeat" => backlog.push(play(800)),
+            "new title" => backlog.push(ExternalScrobble {
+                track: "New title".into(),
+                ..play(801)
+            }),
+            _ => {}
+        }
+        let start = std::time::Instant::now();
+        rebuild_backlog(&mut session, &backlog);
+        let elapsed = start.elapsed();
+        let mut hash = DefaultHasher::new();
+        serde_json::to_vec(&session).unwrap().hash(&mut hash);
+        eprintln!(
+            "CLUSTER {change} {elapsed:?} rows={} batches={} digest={}",
+            session.rows.len(),
+            session.batches.len(),
+            hash.finish()
+        );
+    }
+}

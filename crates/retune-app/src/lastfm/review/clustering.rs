@@ -105,6 +105,11 @@ fn small_roman_numeral(word: &str) -> Option<u8> {
 }
 
 pub fn source_artists_compatible(left: &str, right: &str) -> bool {
+    if left == right {
+        return left
+            .nfd()
+            .any(|c| !is_combining_mark(c) && c.is_alphanumeric());
+    }
     let left_compact = normalize_catalog_text(left);
     let right_compact = normalize_catalog_text(right);
     !left_compact.is_empty()
@@ -150,14 +155,14 @@ fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &[Source
     if !artist_support && !album_support {
         return false;
     }
-    let matches = source_track_match_count(left, right, rows);
     let smaller = left.row_indices.len().min(right.row_indices.len());
-    let track_support = matches * 5 >= smaller * 4;
-    if artist_support {
-        matches >= 2 && track_support
-    } else {
-        matches >= 3 && track_support
+    let minimum = if artist_support { 2 } else { 3 };
+    // Every source row can contribute at most one distinct match.
+    if smaller < minimum {
+        return false;
     }
+    let matches = source_track_match_count(left, right, rows);
+    matches >= minimum && matches * 5 >= smaller * 4
 }
 
 fn source_group_plays(group: &SourceGroup, rows: &[SourceRow]) -> u64 {
@@ -176,7 +181,6 @@ fn source_group_sort_key(group: &SourceGroup) -> (&str, &str) {
 struct SourceCandidateIndex {
     artist_buckets: BTreeMap<String, Vec<usize>>,
     track_buckets: BTreeMap<String, Vec<usize>>,
-    artist_keys: Vec<Vec<String>>,
     artist_query_keys: Vec<Vec<String>>,
     album_keys: Vec<Vec<String>>,
     album_query_keys: Vec<Vec<String>>,
@@ -195,7 +199,6 @@ impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
         let typo_availability = source_typo_availability(groups, named, rows);
         let mut index = Self {
-            artist_keys: vec![Vec::new(); groups.len()],
             artist_query_keys: vec![Vec::new(); groups.len()],
             album_keys: vec![Vec::new(); groups.len()],
             album_query_keys: vec![Vec::new(); groups.len()],
@@ -227,7 +230,6 @@ impl SourceCandidateIndex {
                         .push(group_index);
                 }
             }
-            index.artist_keys[group_index] = artist_keys;
             index.artist_query_keys[group_index] = artist_query_keys;
             index.album_keys[group_index] = album_keys;
             index.album_query_keys[group_index] = album_query_keys;
@@ -240,13 +242,12 @@ impl SourceCandidateIndex {
 
     fn artist_candidates(
         &self,
-        artist: &str,
+        query_keys: &[String],
         candidate_bucket_visits: &mut usize,
     ) -> BTreeSet<usize> {
         let mut candidates = BTreeSet::new();
-        let (_, query_keys) = source_artist_index_data(artist, &self.typo_availability);
         for key in query_keys {
-            if let Some(bucket) = self.artist_buckets.get(&key) {
+            if let Some(bucket) = self.artist_buckets.get(key) {
                 *candidate_bucket_visits = candidate_bucket_visits.saturating_add(bucket.len());
                 candidates.extend(bucket.iter().copied());
             }
@@ -261,10 +262,13 @@ impl SourceCandidateIndex {
         candidate_bucket_visits: &mut usize,
     ) -> BTreeSet<usize> {
         let mut neighbors = self
-            .artist_candidates(&groups[group_index].artist, candidate_bucket_visits)
+            .artist_candidates(
+                &self.artist_query_keys[group_index],
+                candidate_bucket_visits,
+            )
             .into_iter()
             .filter(|candidate| {
-                source_artists_compatible(&groups[group_index].artist, &groups[*candidate].artist)
+                *candidate != group_index
                     && (source_index_keys_intersect(
                         &self.album_query_keys[group_index],
                         &self.album_keys[*candidate],
@@ -272,6 +276,10 @@ impl SourceCandidateIndex {
                         &self.track_query_keys[group_index],
                         &self.track_keys[*candidate],
                     ))
+                    && source_artists_compatible(
+                        &groups[group_index].artist,
+                        &groups[*candidate].artist,
+                    )
             })
             .collect::<BTreeSet<_>>();
         if groups[group_index].row_indices.len() >= 3 {
@@ -281,17 +289,18 @@ impl SourceCandidateIndex {
                 };
                 *candidate_bucket_visits = candidate_bucket_visits.saturating_add(bucket.len());
                 neighbors.extend(bucket.iter().copied().filter(|candidate| {
-                    !source_artists_compatible(
-                        &groups[group_index].artist,
-                        &groups[*candidate].artist,
-                    ) && source_index_keys_intersect(
-                        &self.album_query_keys[group_index],
-                        &self.album_keys[*candidate],
-                    )
+                    *candidate != group_index
+                        && source_index_keys_intersect(
+                            &self.album_query_keys[group_index],
+                            &self.album_keys[*candidate],
+                        )
+                        && !source_artists_compatible(
+                            &groups[group_index].artist,
+                            &groups[*candidate].artist,
+                        )
                 }));
             }
         }
-        neighbors.remove(&group_index);
         neighbors
     }
 }
@@ -821,8 +830,8 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .collect::<Vec<_>>();
     for empty_group_index in empty_group_indices {
         let group = groups[empty_group_index].clone();
-        let artist_candidates =
-            index.artist_candidates(&group.artist, &mut candidate_bucket_visits);
+        let (_, query_keys) = source_artist_index_data(&group.artist, &index.typo_availability);
+        let artist_candidates = index.artist_candidates(&query_keys, &mut candidate_bucket_visits);
         let mut residual = Vec::new();
         for row_index in group.row_indices {
             let Some(cluster_index) = source_cluster_for_empty_row(
