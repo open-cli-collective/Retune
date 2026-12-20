@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
-import { loadImportQueue, queueMatches } from '../src/loadImportQueue.ts'
+import { loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
 import { applyCurrentImportRefresh } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
@@ -50,4 +50,48 @@ test('dense and sparse filter membership preserve stable batch IDs', () => {
   }
   expect(queueMatches([])?.has(1)).toBe(false)
   expect(queueMatches(undefined)).toBeUndefined()
+})
+
+const request = { kind: 'open', query: 'hit', sort: 'plays', archived: false } as const
+test('review patches preserve untouched labels, move entries and replace search membership', async () => {
+  const rows = [1, 2, 3].map(page => ({ page, album: 'Album ' + page }) as ImportQueueItem)
+  const read = vi.spyOn(lastfmGateway, 'queueView')
+    .mockResolvedValueOnce({ revision: 1, index: [[1, 3], [2, 2], [3, 1]], matches: [1, 2], items: rows })
+    .mockResolvedValueOnce({ revision: 1, items: [], patch: { base: 1, removed: [], entries: [] } })
+    .mockResolvedValueOnce({ revision: 2, items: [{ ...rows[2], album: 'Hit' }], patch: { base: 1, removed: [1], entries: [[0, [3, 4], true], [2, [4, 1], false]] } })
+    .mockResolvedValueOnce({ revision: 4, items: [], index: [[8, 1]], matches: [] })
+  const initial = await loadImportQueue(() => true, request)
+  expect(await loadImportQueue(() => true, request, initial)).toBe(initial)
+  const next = await loadImportQueue(() => true, request, initial)
+  expect(read.mock.calls[2][0]).toEqual({ ...request, base: 1 })
+  expect(next.map(item => [item.page, item.rank])).toEqual([[3, 0], [2, 1], [4, 2]])
+  expect(next.map(item => item.snapshot?.matches?.has(item.page))).toEqual([true, true, false])
+  expect(displayQueueRow(next[0])?.album).toBe('Hit')
+  expect(displayQueueRow(next[1])?.album).toBe('Album 2')
+  expect(initial[0].snapshot?.rows.get(3)?.album).toBe('Album 3')
+  expect((await loadImportQueue(() => true, request, next)).map(item => item.page)).toEqual([8])
+})
+
+test.skipIf(!process.env.RETUNE_SESSION_AUDIT)('measures parsing and applying confirmed queue changes', async () => {
+  const index = Array.from({ length: 20445 }, (_, i) => [i + 1, 1])
+  const items = index.slice(0, 64).map(([page]) => ({ page, album: 'Album ' + page, artist: 'Artist', remaining: true }))
+  const full = JSON.stringify({ revision: 1, index, items })
+  const idle = JSON.stringify({ revision: 1, items: [], patch: { base: 1, removed: [], entries: [] } })
+  const edit = JSON.stringify({ revision: 2, items: [{ ...items[0], album: 'Edited' }], patch: { base: 1, removed: [], entries: [[0, [1, 1], true]] } })
+  let payload = full
+  vi.spyOn(lastfmGateway, 'queueView').mockImplementation(async () => JSON.parse(payload))
+  const open = { ...request, query: '' }
+  const previous = await loadImportQueue(() => true, open)
+  const samples = [[], [], []] as number[][]
+  for (let n = 0; n < 36; n++) {
+    for (let offset = 0; offset < 3; offset++) {
+      const mode = (offset + n) % 3
+      payload = [full, idle, edit][mode]
+      const start = performance.now()
+      const result = await loadImportQueue(() => true, open, previous)
+      if (n >= 5) samples[mode].push(performance.now() - start)
+      expect(result).toHaveLength(index.length)
+    }
+  }
+  console.log('PATCH', samples.map(values => values.sort((a, b) => a - b)[15]))
 })

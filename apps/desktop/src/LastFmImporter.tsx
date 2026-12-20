@@ -1166,15 +1166,23 @@ export default function LastFmImporter() {
   queueFilterRef.current = queueFilter
   const queueViewRef = useRef<'active' | 'archives'>('active')
   queueViewRef.current = queueView
+  // Optimistic edits must never become the base of a server patch.
+  const confirmedQueue = useRef<ImportQueueItem[]>([])
+  const loadQueue = useCallback((generation: number) => loadImportQueue(
+    () => isCurrentImportRefresh(generation, refreshGeneration),
+    { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current },
+    confirmedQueue.current,
+  ), [])
   const refresh = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     const startingPageGeneration = pageRequestGeneration.current
     const currentSelectedPage = selectedPageRef.current
     const currentSort = sortRef.current
     try {
-      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration), { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current })]), ([currentState, currentQueue]) => {
+      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration)]), ([currentState, currentQueue]) => {
         setState(currentState)
         setShowQueries(currentState.searchTerms)
+        confirmedQueue.current = currentQueue
         setQueue(currentQueue)
         setPendingDefaults(currentState.defaults)
       }, strict)
@@ -1206,7 +1214,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [reportError])
+  }, [loadQueue, reportError])
   const focusQueueTarget = () => {
     const target = document.querySelector<HTMLElement>('[data-import-nav="queue"][data-highlighted="true"]')
     if (!target) return false
@@ -1221,9 +1229,10 @@ export default function LastFmImporter() {
   const refreshQueueOnly = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     try {
-      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration), { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current })]), ([nextState, currentQueue]) => {
+      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadQueue(requestGeneration)]), ([nextState, currentQueue]) => {
         setState(nextState)
         setShowQueries(nextState.searchTerms)
+        confirmedQueue.current = currentQueue
         setQueue(currentQueue)
         setPendingDefaults(nextState.defaults)
         setInitialLoad('ready')
@@ -1237,7 +1246,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [reportError])
+  }, [loadQueue, reportError])
   const handleQueueError = useCallback((error: unknown) => {
     if (String(error).includes('queue snapshot expired')) void refreshQueueOnly()
     else reportError(error)
