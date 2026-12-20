@@ -15221,3 +15221,51 @@ async fn audit_collection_identity() {
         println!("IDENTITY old={old} median_us={:.4}", times[10]);
     }
 }
+
+#[tokio::test]
+#[ignore = "release preview mutation timing with test-store durability"]
+async fn audit_collection_preview_commit() {
+    let mut times = Vec::new();
+    let rows = (0..1000)
+        .map(|i| collection_test_row(&format!("Track {i}")))
+        .collect::<Vec<_>>();
+    let session = collection_session(&rows);
+    let candidate =
+        collection_album_for_rows("spotify:album:preview", &rows, &(0..25).collect::<Vec<_>>());
+    for i in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        service.save(session.clone()).await.unwrap();
+        let candidate = candidate.clone();
+        let start = std::time::Instant::now();
+        service
+            .cache_collection_album("user", "spotify", 1, "Artist", candidate)
+            .await
+            .unwrap();
+        service
+            .rerank_collection_batch(
+                1,
+                &CollectionMembership::default(),
+                &LastFmMappings::default(),
+            )
+            .await
+            .unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let saved = service.snapshot().await.unwrap();
+        assert_eq!(
+            saved.collection_album_matches[&1].cached_candidates.len(),
+            1
+        );
+        assert!(saved.collection_album_matches[&1]
+            .selected_album_uris
+            .is_empty());
+        if i > 0 {
+            times.push(elapsed);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "PREVIEW_COMMIT median_ms={:.4} min={:.4} max={:.4}",
+        times[5], times[0], times[10]
+    );
+}
