@@ -12,10 +12,13 @@ pub(super) async fn set_sync_problem(
         }
     }
     service
-        .mutate_sync(|state| {
-            state.sync_problem = message;
-            Ok(())
-        })
+        .mutate_sync_unless(
+            |state| (state.sync_problem == message).then_some(()),
+            |state| {
+                state.sync_problem = message.clone();
+                Ok(())
+            },
+        )
         .await
 }
 

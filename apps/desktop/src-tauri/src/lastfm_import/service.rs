@@ -866,13 +866,30 @@ impl Service {
         F: FnOnce(&mut LastFmSyncState) -> Result<R, String>,
         R: Send + 'static,
     {
+        self.mutate_sync_unless(|_| None, mutation).await
+    }
+
+    // Check for a no-op only after recovery and serialization with other writers.
+    pub(super) async fn mutate_sync_unless<R: Send + 'static>(
+        &self,
+        unchanged: impl FnOnce(&LastFmSyncState) -> Option<R>,
+        mutation: impl FnOnce(&mut LastFmSyncState) -> Result<R, String>,
+    ) -> Result<R, String> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
             .await?;
         let mutation_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
-        let mut next = self.sync_state.lock().await.clone();
+        let mut next = {
+            let state = self.sync_state.lock().await;
+            if state.version == LASTFM_SYNC_VERSION {
+                if let Some(result) = unchanged(&state) {
+                    return Ok(result);
+                }
+            }
+            state.clone()
+        };
         let result = mutation(&mut next)?;
         next.version = LASTFM_SYNC_VERSION;
         let store = self.incremental_store.clone();
