@@ -1,8 +1,6 @@
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::review::source_id;
-pub(crate) use retune_app::lastfm::review::{
-    aggregate_scrobbles, normalize_for_match, snapshot_cache_id,
-};
+pub(crate) use retune_app::lastfm::review::{aggregate_scrobbles, source_id};
+pub(crate) use retune_app::lastfm::review::{normalize_for_match, snapshot_cache_id};
 use std::{future::Future, sync::Arc};
 
 use serde_json::Value;
@@ -81,20 +79,8 @@ pub(super) fn discard_post_cutoff(parsed: &mut ParsedRecentTracksPage, history_t
         .retain(|scrobble| scrobble.timestamp < history_to);
 }
 
-pub(super) fn sort_scrobbles(scrobbles: &mut [ParsedScrobble]) {
-    scrobbles.sort_by(|left, right| {
-        left.timestamp
-            .cmp(&right.timestamp)
-            .then_with(|| {
-                normalize_for_match(&left.artist).cmp(&normalize_for_match(&right.artist))
-            })
-            .then_with(|| normalize_for_match(&left.album).cmp(&normalize_for_match(&right.album)))
-            .then_with(|| normalize_for_match(&left.track).cmp(&normalize_for_match(&right.track)))
-            .then_with(|| left.artist.cmp(&right.artist))
-            .then_with(|| left.album.cmp(&right.album))
-            .then_with(|| left.track.cmp(&right.track))
-    });
-}
+#[cfg(test)]
+use retune_app::lastfm::history::sort_scrobbles;
 
 fn value_string(value: &Value) -> Option<&str> {
     value.as_str()
@@ -186,7 +172,7 @@ where
         fetch,
         move |page, parsed| {
             let service = Arc::clone(&checkpoint_service);
-            async move { service.checkpoint_page(page, &parsed).await.map(|_| ()) }
+            async move { service.checkpoint_page(page, parsed).await.map(|_| ()) }
         },
     )
     .await

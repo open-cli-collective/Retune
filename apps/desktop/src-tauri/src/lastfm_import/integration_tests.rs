@@ -3363,7 +3363,7 @@ async fn downloaded_through_advances_monotonically_and_survives_reload() {
     service
         .checkpoint_page(
             3,
-            &parsed_page(3, 3, vec![scrobble("Artist", "Album", "Track", 300)]),
+            parsed_page(3, 3, vec![scrobble("Artist", "Album", "Track", 300)]),
         )
         .await
         .unwrap();
@@ -3374,7 +3374,7 @@ async fn downloaded_through_advances_monotonically_and_survives_reload() {
     service
         .checkpoint_page(
             2,
-            &parsed_page(2, 3, vec![scrobble("Artist", "Album", "Track", 200)]),
+            parsed_page(2, 3, vec![scrobble("Artist", "Album", "Track", 200)]),
         )
         .await
         .unwrap();
@@ -3385,7 +3385,7 @@ async fn downloaded_through_advances_monotonically_and_survives_reload() {
     service
         .checkpoint_page(
             1,
-            &parsed_page(1, 3, vec![scrobble("Artist", "Album", "Track", 400)]),
+            parsed_page(1, 3, vec![scrobble("Artist", "Album", "Track", 400)]),
         )
         .await
         .unwrap();
@@ -3693,7 +3693,7 @@ async fn suspended_completed_source_revalidates_cache_before_aggregation() {
         service
             .checkpoint_page(
                 page,
-                &parsed_page(
+                parsed_page(
                     page,
                     2,
                     vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -3729,7 +3729,7 @@ async fn suspended_source_revalidates_cache_but_review_survives_deleted_raw_cach
     service
         .checkpoint_page(
             2,
-            &parsed_page(2, 2, vec![scrobble("Artist", "Album", "Track", 2)]),
+            parsed_page(2, 2, vec![scrobble("Artist", "Album", "Track", 2)]),
         )
         .await
         .unwrap();
@@ -3754,7 +3754,7 @@ async fn suspended_source_revalidates_cache_but_review_survives_deleted_raw_cach
     review_service
         .checkpoint_page(
             1,
-            &parsed_page(1, 1, vec![scrobble("Artist", "Album", "Track", 2)]),
+            parsed_page(1, 1, vec![scrobble("Artist", "Album", "Track", 2)]),
         )
         .await
         .unwrap();
@@ -3807,7 +3807,7 @@ async fn spotify_binding_waits_for_the_first_review_match() {
     service
         .checkpoint_page(
             1,
-            &parsed_page(1, 1, vec![scrobble("Artist", "Album", "Track", 10)]),
+            parsed_page(1, 1, vec![scrobble("Artist", "Album", "Track", 10)]),
         )
         .await
         .unwrap();
@@ -4099,7 +4099,7 @@ async fn all_pages_are_present_before_aggregation_and_review() {
     service
         .checkpoint_page(
             2,
-            &parsed_page(2, 2, vec![scrobble("Artist", "Album", "New", 20)]),
+            parsed_page(2, 2, vec![scrobble("Artist", "Album", "New", 20)]),
         )
         .await
         .unwrap();
@@ -4109,7 +4109,7 @@ async fn all_pages_are_present_before_aggregation_and_review() {
     service
         .checkpoint_page(
             1,
-            &parsed_page(1, 2, vec![scrobble("Artist", "Album", "Old", 10)]),
+            parsed_page(1, 2, vec![scrobble("Artist", "Album", "Old", 10)]),
         )
         .await
         .unwrap();
@@ -4147,7 +4147,7 @@ async fn empty_aggregate_enters_done() {
         .unwrap();
     service.set_metadata(1, 0).await.unwrap();
     service
-        .checkpoint_page(1, &parsed_page(1, 1, Vec::new()))
+        .checkpoint_page(1, parsed_page(1, 1, Vec::new()))
         .await
         .unwrap();
 
@@ -4171,7 +4171,7 @@ async fn checkpoint_discards_rows_at_or_after_history_cutoff() {
     service
         .checkpoint_page(
             1,
-            &parsed_page(
+            parsed_page(
                 1,
                 1,
                 vec![
@@ -7713,7 +7713,7 @@ fn setup_state_view_reports_review_only_remaining() {
     );
     assert_eq!(state_view(Some(&session)).matched_scrobbles, 1);
     session.phase = ImportPhase::Suspended;
-    assert_eq!(suspended_state_view(&session).matched_scrobbles, 1);
+    assert_eq!(state_view(Some(&session)).matched_scrobbles, 1);
 }
 
 #[test]
@@ -9784,7 +9784,7 @@ async fn fully_ignored_review_action_reaches_done_and_has_queue_status() {
     service
         .checkpoint_page(
             1,
-            &ParsedRecentTracksPage {
+            ParsedRecentTracksPage {
                 page: 1,
                 total_pages: Some(1),
                 tracks: vec![
@@ -10095,10 +10095,10 @@ async fn page_checkpoint_resume_is_idempotent_and_account_mismatch_suspends() {
     start_bound(&service, "lastfm-user", "spotify-user", 500).await;
     service.set_metadata(2, 2).await.unwrap();
     let parsed = parsed_page(2, 2, vec![scrobble("Artist", "Album", "Track", 10)]);
-    service.checkpoint_page(2, &parsed).await.unwrap();
-    service.checkpoint_page(2, &parsed).await.unwrap();
+    service.checkpoint_page(2, parsed.clone()).await.unwrap();
+    service.checkpoint_page(2, parsed).await.unwrap();
     service
-        .checkpoint_page(1, &parsed_page(1, 2, Vec::new()))
+        .checkpoint_page(1, parsed_page(1, 2, Vec::new()))
         .await
         .unwrap();
     service.aggregate_cached(None).await.unwrap();
@@ -10216,7 +10216,7 @@ async fn matching_cannot_write_through_suspension() {
     service
         .checkpoint_page(
             1,
-            &ParsedRecentTracksPage {
+            ParsedRecentTracksPage {
                 page: 1,
                 total_pages: Some(1),
                 tracks: vec![scrobble("Artist", "Album", "Track", 10)],
@@ -10256,7 +10256,7 @@ async fn suspended_reads_are_redacted_and_empty() {
     service
         .checkpoint_page(
             1,
-            &ParsedRecentTracksPage {
+            ParsedRecentTracksPage {
                 page: 1,
                 total_pages: Some(1),
                 tracks: vec![scrobble("Prior Artist", "Prior Album", "Track", 10)],
@@ -10290,9 +10290,12 @@ async fn mismatched_pages_do_not_advance_and_page_batches_are_compact() {
     start_bound(&service, "lastfm-user", "spotify-user", 500).await;
     service.set_metadata(2, 1).await.unwrap();
     let mismatched = parsed_page(2, 2, vec![scrobble("Artist", "Album", "Track", 10)]);
-    assert!(service.checkpoint_page(1, &mismatched).await.is_err());
+    assert!(service
+        .checkpoint_page(1, mismatched.clone())
+        .await
+        .is_err());
     assert_eq!(service.snapshot().await.unwrap().next_page, 2);
-    service.checkpoint_page(2, &mismatched).await.unwrap();
+    service.checkpoint_page(2, mismatched).await.unwrap();
     let duplicate_page = parsed_page(
         1,
         2,
@@ -10301,7 +10304,7 @@ async fn mismatched_pages_do_not_advance_and_page_batches_are_compact() {
             scrobble("artist", "album", "track", 20),
         ],
     );
-    service.checkpoint_page(1, &duplicate_page).await.unwrap();
+    service.checkpoint_page(1, duplicate_page).await.unwrap();
     service.aggregate_cached(None).await.unwrap();
     let session = service.snapshot().await.unwrap();
     assert_eq!(session.batches[0].source_ids.len(), 1);
@@ -10323,7 +10326,7 @@ async fn queue_reports_exact_entity_counts_for_current_page_choices() {
         ],
         ..ParsedRecentTracksPage::default()
     };
-    service.checkpoint_page(1, &parsed).await.unwrap();
+    service.checkpoint_page(1, parsed).await.unwrap();
     service.aggregate_cached(None).await.unwrap();
     let mut review_session = service.snapshot().await.unwrap();
     review_session.phase = ImportPhase::Review;
@@ -10701,7 +10704,7 @@ async fn selecting_an_album_candidate_remaps_every_related_source_track() {
         ],
         ..ParsedRecentTracksPage::default()
     };
-    service.checkpoint_page(1, &parsed).await.unwrap();
+    service.checkpoint_page(1, parsed).await.unwrap();
     service.aggregate_cached(None).await.unwrap();
     let mut review_session = service.snapshot().await.unwrap();
     review_session.phase = ImportPhase::Review;
@@ -14161,7 +14164,12 @@ fn audit_incremental_projection_progress() {
     let pending = PendingApplies::default();
     for _ in 0..10 {
         let start = Instant::now();
-        let matched = matched_scrobbles(&session);
+        let matched = session
+            .rows
+            .iter()
+            .filter(|row| default_decision(&session, &row.stable_id).status == RowStatus::Done)
+            .map(|row| row.play_count)
+            .sum::<u64>();
         std::hint::black_box(session.remaining());
         let remaining = session
             .rows
@@ -16133,5 +16141,36 @@ async fn audit_sync_control_reads() {
     println!(
         "SYNC_CONTROL median_ms={:.6} min={} max={}",
         times[5], times[0], times[10]
+    );
+}
+
+#[test]
+#[ignore = "release import status before review decisions"]
+fn audit_fresh_status() {
+    let row = collection_test_row("Track");
+    let mut session = collection_session(&[row]);
+    let template = session.rows[0].clone();
+    session.rows = (0..25000)
+        .map(|i| SourceRow {
+            stable_id: i.to_string(),
+            ..template.clone()
+        })
+        .collect();
+    session.matches.clear();
+    session.batches.clear();
+    let mut times = vec![];
+    for _ in 0..22 {
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let view = state_view(Some(std::hint::black_box(&session)));
+            assert_eq!(std::hint::black_box(view).remaining, 25000);
+        }
+        times.push(start.elapsed().as_secs_f64() * 1e6 / 100.);
+    }
+    times.remove(0);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "FRESH_STATUS median_us={:.5} min={} max={}",
+        times[10], times[0], times[20]
     );
 }

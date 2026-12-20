@@ -28,6 +28,26 @@ editing the session, retaining source order and the lowest requested page.
 A duplicate or missing source rejects the change. The host serializes edits
 against apply jobs and persists the resulting session and mappings.
 
+## Import status
+
+The portable status projection combines historical progress with a separate
+incremental sync status. The host supplies its Spotify cooldown type.
+Suspended imports retain the matched play total while hiding saved account
+identifiers, download history, defaults and remaining work. An untouched
+review can report the source count directly until a decision, archive or
+pending apply requires per-row checks. The portable session owns metadata,
+suspension and resume transitions. The host validates credentials and cache
+files, and persists a suspension even when resume reports a username mismatch.
+
+The portable history checkpoint validates the requested page and filters
+the snapshot cutoff before caching. The host moves the page to a blocking
+writer. After the cache and manifest writes, only the checkpoint summary
+crosses back into session mutation. A changed owner, cutoff, cache identity,
+page count or cursor cannot receive the old acknowledgement. The portable
+aggregation step orders the cached plays, builds source rows and review
+batches, and checks snapshot identity before publication. The host can
+retain the returned clustering index for later incremental updates.
+
 ## Review drafts
 
 The page sends editable controls instead of persisted options. The host

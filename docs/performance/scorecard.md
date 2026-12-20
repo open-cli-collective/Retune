@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#138](https://github.com/open-cli-collective/Retune/pull/138) · 48 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#139](https://github.com/open-cli-collective/Retune/pull/139) · 49 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -381,6 +381,15 @@ Release `audit_portable_page`, medians of 21 samples after warmup on 5,001 batch
 | Partial Spotify account identity, 50,000 saved tracks | 1,153.83 µs | 0.0222 µs |
 
 Release medians after warmup. `audit_sync_control_reads` measures worker, account, owner, checkpoint and active-window reads over 11 samples. The new path includes planning a current window. `audit_collection_identity` checks incomplete membership in 21 samples. The optimized paths average 1,000 repetitions per sample to resolve sub-microsecond timings. Excludes network, disk and UI. Fixed workload totals are unchanged.
+
+### [#139](https://github.com/open-cli-collective/Retune/pull/139) · Portable import status and history checkpoints
+
+| Import status and page handling | Before | After |
+| --- | ---: | ---: |
+| Uncached status projection, 25,000 untouched sources | 31.135 µs | 0.0763 µs |
+| Explicit full-page clones from history checkpoint entry through cache serialization | 3 | 0 |
+
+Release `audit_fresh_status`, median of 21 samples after warmup with 100 projections apiece. The shortcut applies to undecided reviews without archives or pending jobs. Excludes queue population, disk, networking and rendering. Page copies are source-level counts. The host now moves the owned page and serializes a borrowed reference. File and directory sync are unchanged. Fixed workload totals are unchanged.
 
 ## Updating this record
 

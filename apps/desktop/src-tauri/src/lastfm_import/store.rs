@@ -849,7 +849,7 @@ impl ImportSessionStore {
             lastfm_username: session.lastfm_username.clone(),
             history_to: session.history_to,
             total_pages,
-            parsed: parsed.clone(),
+            parsed,
         };
         let bytes = serde_json::to_vec(&cached)
             .map_err(|_| "Could not serialize a Last.fm import page.".to_string())?;

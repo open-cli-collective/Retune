@@ -465,11 +465,10 @@ impl Service {
                 let idle = sync.apply_queue.is_empty() && sync.accept_all.is_none();
                 let pending = PendingApplies::capture(session, &sync.apply_queue);
                 drop(sync);
-                let view = if session.phase == ImportPhase::Suspended {
-                    suspended_state_view(session)
-                } else {
-                    state_view_with_progress(Some(session), changes.progress(session, &pending))
-                };
+                let view = ImportStateView::with_progress(
+                    Some(session),
+                    changes.progress(session, &pending),
+                );
                 service
                     .review_session
                     .lock()
@@ -686,20 +685,10 @@ impl Service {
     }
 
     pub(crate) async fn sync_status(&self) -> super::model::SyncStatus {
-        let sync = self.sync_state.lock().await;
-        super::model::SyncStatus {
-            syncing: self.sync_running.load(Ordering::Acquire),
-            sync_progress: sync
-                .active
-                .as_ref()
-                .map(|range| super::model::SyncProgress {
-                    downloaded_pages: range.downloaded_pages,
-                    total_pages: range.total_pages,
-                }),
-            sync_problem: sync.sync_problem.clone(),
-            last_synced_at: sync.last_synced_at,
-            pending_review: sync.backlog.len(),
-        }
+        self.sync_state
+            .lock()
+            .await
+            .status(self.sync_running.load(Ordering::Acquire))
     }
 
     pub(crate) async fn state(&self) -> ImportStateView {
@@ -712,10 +701,10 @@ impl Service {
         let sync = self.sync_state.lock().await;
         let (mut view, review) = match &*session {
             SessionResidency::Resident(Some(s), _) if s.phase == ImportPhase::Suspended => {
-                (suspended_state_view(s), None)
+                (state_view(Some(s)), None)
             }
             SessionResidency::Resident(Some(s), changes) => (
-                state_view_with_progress(Some(s), ReviewProgress::default()),
+                ImportStateView::with_progress(Some(s), ReviewProgress::default()),
                 Some((s, changes, PendingApplies::capture(s, &sync.apply_queue))),
             ),
             SessionResidency::Resident(None, _) => (state_view(None), None),
@@ -726,18 +715,10 @@ impl Service {
                 (view, None)
             }
         };
-        view.syncing = self.sync_running.load(Ordering::Acquire);
-        view.last_synced_at = sync.last_synced_at;
-        view.pending_review = sync.backlog.len();
-        view.sync_problem = sync.sync_problem.clone();
-        view.sync_progress = sync
-            .active
-            .as_ref()
-            .map(|range| super::model::SyncProgress {
-                downloaded_pages: range.downloaded_pages,
-                total_pages: range.total_pages,
-            });
-        view.applying_all = sync.accept_all.is_some();
+        view.set_sync(
+            sync.status(self.sync_running.load(Ordering::Acquire)),
+            sync.accept_all.is_some(),
+        );
         drop(sync);
         if let Some((s, changes, pending)) = review {
             let progress = changes.progress(s, &pending);
@@ -1987,12 +1968,7 @@ impl Service {
             let Some(mut session) = session else {
                 return Ok((None, ()));
             };
-            session.phase = ImportPhase::Suspended;
-            session.retryable_error = Some(RetryableError {
-                message: "This import is suspended because the connected account changed. Reconnect Last.fm and Spotify to resume.".into(),
-                attempt: 0,
-                retryable: false,
-            });
+            session.suspend_for_account_change();
             Ok((Some(session), ()))
         })
         .await
@@ -2143,44 +2119,16 @@ impl Service {
             .mutate_session(|current| {
                 let session = match current {
                     Some(mut session) => {
-                        if session.lastfm_username != username {
-                            session.phase = ImportPhase::Suspended;
-                            session.retryable_error = Some(RetryableError {
-                                message: "This import is suspended because the connected account changed. Reconnect Last.fm and Spotify to resume.".into(),
-                                attempt: 0,
-                                retryable: false,
-                            });
-                            return Ok((
-                                Some(session),
-                                Err("The saved Last.fm import belongs to a different account; it is suspended for safety.".into()),
-                            ));
-                        }
-                        if session.phase == ImportPhase::Suspended {
-                            session.phase = if session
-                                .total_pages
-                                .is_some_and(|total_pages| {
-                                    total_pages == 0 || session.downloaded_pages >= total_pages
-                                })
-                            {
-                                if session.rows.is_empty() {
-                                    ImportPhase::Aggregating
-                                } else {
-                                    ImportPhase::Review
-                                }
-                            } else {
-                                ImportPhase::Downloading
-                            };
-                            session.retryable_error = None;
+                        if let Err(error) = session.resume_history(username) {
+                            return Ok((Some(session), Err(error)));
                         }
                         session
                     }
-                    None => {
-                        LastFmImportSessionV2::new_with_defaults(
-                            username.to_owned(),
-                            history_to,
-                            defaults.unwrap_or_default(),
-                        )
-                    }
+                    None => LastFmImportSessionV2::new_with_defaults(
+                        username.to_owned(),
+                        history_to,
+                        defaults.unwrap_or_default(),
+                    ),
                 };
                 let view = state_view(Some(&session));
                 Ok((Some(session), Ok(view)))
@@ -2198,24 +2146,7 @@ impl Service {
             let Some(mut session) = current else {
                 return Err("No Last.fm import session is active.".into());
             };
-            if session.phase != ImportPhase::Downloading {
-                let view = state_view(Some(&session));
-                return Ok((Some(session), view));
-            }
-            if let Some(existing) = session.total_pages {
-                if existing != total_pages {
-                    return Err("Last.fm import metadata changed during the snapshot.".into());
-                }
-                let view = state_view(Some(&session));
-                return Ok((Some(session), view));
-            }
-            session.total_pages = Some(total_pages);
-            session.total_scrobbles = total_scrobbles;
-            session.next_page = total_pages;
-            session.retryable_error = None;
-            if total_pages == 0 {
-                session.phase = ImportPhase::Aggregating;
-            }
+            session.record_history_metadata(total_pages, total_scrobbles)?;
             let view = state_view(Some(&session));
             Ok((Some(session), view))
         })
@@ -2225,103 +2156,36 @@ impl Service {
     pub(super) async fn checkpoint_page(
         &self,
         page: u32,
-        parsed: &ParsedRecentTracksPage,
+        mut parsed: ParsedRecentTracksPage,
     ) -> Result<ImportStateView, String> {
         let Some(before) = self.snapshot_for_work().await? else {
             return Err("No Last.fm import session is active.".into());
         };
-        if before.phase != ImportPhase::Downloading {
+        let Some(checkpoint) =
+            retune_app::lastfm::history::HistoryCheckpoint::prepare(&before, page, &mut parsed)?
+        else {
             return Ok(state_view(Some(&before)));
-        }
-        if parsed.page != page {
-            return Err(format!(
-                "Last.fm response was for page {}, expected page {page}.",
-                parsed.page
-            ));
-        }
-        let total_pages = before
-            .total_pages
-            .or(parsed.total_pages)
-            .ok_or_else(|| "Last.fm import metadata is not available yet.".to_string())?;
-        if parsed.total_pages.is_some_and(|value| value != total_pages) {
-            return Err("Last.fm page metadata changed during the snapshot.".into());
-        }
-        let expected_page = if before.next_page == 0 {
-            page
-        } else {
-            before.next_page
         };
-        if page != expected_page {
-            if page < expected_page {
-                return Err("Last.fm import pages must be checkpointed sequentially.".into());
-            }
-            return Ok(state_view(Some(&before)));
-        }
-        let history_to = before.history_to;
         let SessionSnapshot {
             session: mut cache_session,
             _lease,
         } = before;
         if cache_session.total_pages.is_none() {
-            Arc::make_mut(&mut cache_session).total_pages = Some(total_pages);
+            Arc::make_mut(&mut cache_session).total_pages = Some(checkpoint.total_pages());
         }
-        let mut filtered = parsed.clone();
-        discard_post_cutoff(&mut filtered, history_to);
         let store = self.store.clone();
-        let cached_page = filtered.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            store.write_page(&cache_session, &cached_page)
+        tauri::async_runtime::spawn_blocking(move || store.write_page(&cache_session, &parsed))
+            .await
+            .map_err(|_| "Last.fm import cache task stopped.".to_string())??;
+        self.mutate_session(|current| {
+            let Some(mut session) = current else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            checkpoint.acknowledge(&mut session)?;
+            let view = state_view(Some(&session));
+            Ok((Some(session), view))
         })
         .await
-        .map_err(|_| "Last.fm import cache task stopped.".to_string())??;
-        let result = self
-            .mutate_session(|current| {
-                let Some(mut session) = current else {
-                    return Err("No Last.fm import session is active.".into());
-                };
-                if session.phase != ImportPhase::Downloading {
-                    let view = state_view(Some(&session));
-                    return Ok((Some(session), view));
-                }
-                if session.next_page != 0 && session.next_page != page {
-                    return Err("Last.fm import cursor changed before page acknowledgement.".into());
-                }
-                session.total_pages = Some(total_pages);
-                session.total_scrobbles = filtered.total.unwrap_or(session.total_scrobbles);
-                session.included_scrobbles = session
-                    .included_scrobbles
-                    .saturating_add(filtered.tracks.len() as u64);
-                session.skipped_now_playing = session
-                    .skipped_now_playing
-                    .saturating_add(filtered.skipped_now_playing);
-                session.skipped_undated = session
-                    .skipped_undated
-                    .saturating_add(filtered.skipped_undated);
-                if let Some(latest) = filtered
-                    .tracks
-                    .iter()
-                    .map(|scrobble| scrobble.timestamp)
-                    .filter(|timestamp| *timestamp > 0)
-                    .max()
-                {
-                    session.downloaded_through = Some(
-                        session
-                            .downloaded_through
-                            .map_or(latest, |current| current.max(latest)),
-                    );
-                }
-                session.downloaded_pages = session.downloaded_pages.saturating_add(1);
-                session.next_page = page.saturating_sub(1);
-                if session.downloaded_pages >= total_pages {
-                    session.next_page = 0;
-                    session.phase = ImportPhase::Aggregating;
-                }
-                session.retryable_error = None;
-                let view = state_view(Some(&session));
-                Ok((Some(session), view))
-            })
-            .await?;
-        Ok(result)
     }
 
     pub(super) async fn checkpoint_incremental_page(
@@ -2383,18 +2247,17 @@ impl Service {
             _lease,
         } = session;
         let aggregation = tauri::async_runtime::spawn_blocking(move || {
-            let mut scrobbles = store.read_pages(&blocking_session)?;
-            sort_scrobbles(&mut scrobbles);
-            let mut rows = Vec::new();
-            aggregate_scrobbles(&mut rows, &scrobbles);
-            let mut graph = retune_app::lastfm::review::ReviewClusterCache::default();
-            let batches = graph.build_batches(&rows);
+            let scrobbles = store.read_pages(&blocking_session)?;
+            let (result, graph) = retune_app::lastfm::history::HistoryAggregation::build(
+                &blocking_session,
+                scrobbles,
+            );
             let cache = ClusterStore::seeded(Scope::new(&blocking_session), graph);
-            Ok::<_, String>((rows, batches, cache))
+            Ok::<_, String>((result, cache))
         })
         .await
         .map_err(|_| "Last.fm import aggregation task stopped.".to_string())?;
-        let (rows, batches, mut cache) = match aggregation {
+        let (result, mut cache) = match aggregation {
             Ok(result) => result,
             Err(error) => {
                 self.invalidate_snapshot_if_identity(&cache_id, &lastfm_username, history_to)
@@ -2407,18 +2270,7 @@ impl Service {
                 let Some(mut current) = current else {
                     return Err("No Last.fm import session is active.".into());
                 };
-                if current.cache_id != cache_id || current.phase != ImportPhase::Aggregating {
-                    return Err("Last.fm import changed while aggregation was running.".into());
-                }
-                current.rows = rows;
-                current.batches = batches;
-                current.incremental_source_keys.clear();
-                current.phase = if current.rows.is_empty() {
-                    ImportPhase::Done
-                } else {
-                    ImportPhase::Review
-                };
-                current.retryable_error = None;
+                result.publish(&mut current)?;
                 let view = state_view(Some(&current));
                 Ok((Some(current), view))
             })
