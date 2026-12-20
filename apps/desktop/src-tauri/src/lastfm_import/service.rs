@@ -62,6 +62,7 @@ enum SessionResidency {
 pub(super) enum QueueEdit {
     Rebuild,
     Batch(u32),
+    Display(u32),
     Unchanged,
 }
 
@@ -70,6 +71,7 @@ impl SessionResidency {
         if let Self::Resident(current, changes) = self {
             match edit {
                 QueueEdit::Batch(page) => changes.changed(page),
+                QueueEdit::Display(page) => changes.display_changed(page),
                 QueueEdit::Rebuild => *changes = QueueChanges::default(),
                 QueueEdit::Unchanged => {}
             }
@@ -449,22 +451,19 @@ impl Service {
                 {
                     return;
                 }
-                let SessionResidency::Resident(Some(session), _) = &*slot else {
+                let SessionResidency::Resident(Some(session), changes) = &*slot else {
                     return;
                 };
                 let owner = ImportOwnerPhase::from(session);
                 let sync = service.sync_state.blocking_lock();
-                let mut view = if session.phase == ImportPhase::Suspended {
+                let idle = sync.apply_queue.is_empty() && sync.accept_all.is_none();
+                let pending = PendingApplies::capture(session, &sync.apply_queue);
+                drop(sync);
+                let view = if session.phase == ImportPhase::Suspended {
                     suspended_state_view(session)
                 } else {
-                    state_view(Some(session))
+                    state_view_with_progress(Some(session), changes.progress(session, &pending))
                 };
-                if matches!(session.phase, ImportPhase::Review | ImportPhase::Done) {
-                    view.remaining = remaining_with_apply_queue(session, &sync.apply_queue);
-                }
-                // Live sync fields are always overlaid by state().
-                let idle = sync.apply_queue.is_empty() && sync.accept_all.is_none();
-                drop(sync);
                 service
                     .queue_views
                     .lock()
@@ -703,15 +702,15 @@ impl Service {
             return view;
         }
         let session = self.session.lock().await;
-        let (mut view, resident_session) = match &*session {
-            SessionResidency::Resident(Some(session), _)
-                if session.phase == ImportPhase::Suspended =>
-            {
-                (suspended_state_view(session), Some(session))
+        let sync = self.sync_state.lock().await;
+        let (mut view, review) = match &*session {
+            SessionResidency::Resident(Some(s), _) if s.phase == ImportPhase::Suspended => {
+                (suspended_state_view(s), None)
             }
-            SessionResidency::Resident(Some(session), _) => {
-                (state_view(Some(session)), Some(session))
-            }
+            SessionResidency::Resident(Some(s), changes) => (
+                state_view_with_progress(Some(s), ReviewProgress::default()),
+                Some((s, changes, PendingApplies::capture(s, &sync.apply_queue))),
+            ),
             SessionResidency::Resident(None, _) => (state_view(None), None),
             SessionResidency::Parked { view, .. } => (view.clone(), None),
             SessionResidency::Unhydrated => {
@@ -720,12 +719,6 @@ impl Service {
                 (view, None)
             }
         };
-        let sync = self.sync_state.lock().await;
-        if let Some(session) = resident_session {
-            if matches!(session.phase, ImportPhase::Review | ImportPhase::Done) {
-                view.remaining = remaining_with_apply_queue(session, &sync.apply_queue);
-            }
-        }
         view.syncing = self.sync_running.load(Ordering::Acquire);
         view.last_synced_at = sync.last_synced_at;
         view.pending_review = sync.backlog.len();
@@ -738,6 +731,12 @@ impl Service {
                 total_pages: range.total_pages,
             });
         view.applying_all = sync.accept_all.is_some();
+        drop(sync);
+        if let Some((s, changes, pending)) = review {
+            let progress = changes.progress(s, &pending);
+            view.remaining = progress.remaining;
+            view.matched_scrobbles = progress.matched_scrobbles;
+        }
         view
     }
 
@@ -2494,7 +2493,7 @@ impl Service {
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
     ) -> Result<(), String> {
-        self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
+        self.mutate_session_edit(QueueEdit::Display(batch_id), |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
             };
@@ -3088,7 +3087,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
-            QueueEdit::Batch(batch_id),
+            QueueEdit::Display(batch_id),
             |session| {
                 update_options_in_session(session, batch_id, artist, album, options)
                     .map(|session| (session, ()))
@@ -3124,7 +3123,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
-            QueueEdit::Batch(batch_id),
+            QueueEdit::Display(batch_id),
             |session| {
                 update_options_in_session(session, batch_id, artist, album, options)
                     .map(|session| (session, ()))
@@ -3181,7 +3180,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
-            QueueEdit::Batch(batch_id),
+            QueueEdit::Display(batch_id),
             |session| {
                 rename_batch_in_session(session, batch_id, artist, album, name)
                     .map(|session| (session, ()))
@@ -3317,7 +3316,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
-            QueueEdit::Batch(batch_id),
+            QueueEdit::Display(batch_id),
             |session| select_matches_in_session(session, batch_id, selections),
         )
         .await

@@ -13986,6 +13986,7 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
     let session = apply_test_session_with_two_batches();
     service.save(session.clone()).await.unwrap();
     let open = || service.queue_view(projection_open(), None);
+    assert_eq!(service.state().await.remaining, 2);
     assert_eq!(open().await.unwrap().unwrap().items.len(), 2);
     service
         .rename_batch(
@@ -14009,6 +14010,7 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
         )
         .await
         .unwrap();
+    assert_eq!(service.state().await.remaining, 1);
     let window = open().await.unwrap().unwrap();
     assert_eq!(window.items.len(), 1);
     assert_eq!(window.items[0].name, "Custom title");
@@ -14028,6 +14030,7 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
         .enqueue_apply_plan(plan.clone(), None)
         .await
         .unwrap();
+    assert_eq!(service.state().await.remaining, 1);
     let hidden = open().await.unwrap().unwrap();
     assert_eq!(hidden.index.unwrap().len(), 1);
     assert!(service
@@ -14053,6 +14056,7 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
         )
         .await
         .unwrap();
+    assert_eq!(service.state().await.remaining, 2);
     let failed = open().await.unwrap().unwrap();
     assert_eq!(
         failed
@@ -14080,7 +14084,75 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
     super::apply::commit_apply_plan(&service, &plan)
         .await
         .unwrap();
+    assert_eq!(service.state().await.matched_scrobbles, 3);
     let complete = open().await.unwrap().unwrap();
     assert_eq!(complete.items.len(), 1);
     assert_eq!(complete.items[0].page, 2);
+}
+
+#[test]
+#[ignore = "local Last.fm review progress timing, no data output"]
+fn audit_incremental_projection_progress() {
+    use std::time::Instant;
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut changes = QueueChanges::default();
+    let pending = PendingApplies::default();
+    for _ in 0..10 {
+        let start = Instant::now();
+        let matched = matched_scrobbles(&session);
+        std::hint::black_box(session.remaining());
+        let remaining = session
+            .rows
+            .iter()
+            .filter(|row| is_actionable(&session, &row.stable_id))
+            .count();
+        let old = start.elapsed();
+        changes.changed(1);
+        let start = Instant::now();
+        let first = changes.progress(&session, &pending);
+        let cold = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(changes.progress(&session, &pending));
+        }
+        let warm = start.elapsed();
+        assert_eq!(
+            first,
+            ReviewProgress {
+                matched_scrobbles: matched,
+                remaining
+            }
+        );
+        eprintln!(
+            "PROJECTION progress before={} cold={} warm1000={}",
+            old.as_nanos(),
+            cold.as_nanos(),
+            warm.as_nanos()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "local Last.fm service refresh timing"]
+async fn audit_incremental_projection_service() {
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service.install_session_for_test(session).await;
+    for _ in 0..10 {
+        let start = std::time::Instant::now();
+        let (state, window) =
+            tokio::join!(service.state(), service.queue_view(projection_open(), None));
+        let bytes = serde_json::to_vec(&(state, window.unwrap().unwrap())).unwrap();
+        eprintln!(
+            "PROJECTION service bytes={} elapsed={}",
+            bytes.len(),
+            start.elapsed().as_nanos()
+        );
+    }
 }

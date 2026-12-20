@@ -146,11 +146,31 @@ fn matches(item: &ImportQueueItem, term: &str) -> bool {
 /// A new or structurally replaced session always starts with a full rebuild.
 /// Only callers that can prove stable membership may record narrower edits.
 #[derive(Default)]
-pub struct QueueChanges(Option<BTreeSet<u32>>);
+pub struct QueueChanges {
+    pages: Option<BTreeSet<u32>>,
+    progress: std::sync::OnceLock<ReviewProgress>,
+}
 
 impl QueueChanges {
+    pub fn progress(
+        &self,
+        session: &LastFmImportSessionV2,
+        pending: &PendingApplies,
+    ) -> ReviewProgress {
+        if pending.is_empty() {
+            *self
+                .progress
+                .get_or_init(|| ReviewProgress::calculate(session, pending))
+        } else {
+            ReviewProgress::calculate(session, pending)
+        }
+    }
     pub fn changed(&mut self, page: u32) {
-        if let Some(pages) = &mut self.0 {
+        self.progress.take();
+        self.display_changed(page);
+    }
+    pub fn display_changed(&mut self, page: u32) {
+        if let Some(pages) = &mut self.pages {
             pages.insert(page);
         }
     }
@@ -233,7 +253,7 @@ impl QueueViews {
             })
             .collect::<HashMap<_, _>>();
         let mut dirty = changes
-            .0
+            .pages
             .take()
             .filter(|_| self.owns(session) && self.items.len() == session.batches.len());
         if let Some(pages) = &mut dirty {
@@ -321,7 +341,7 @@ impl QueueViews {
             && self.items.len() == session.batches.len()
             && !session.batches.is_empty()
         {
-            changes.0 = Some(BTreeSet::new());
+            changes.pages = Some(BTreeSet::new());
         }
         Ok(self.window(sort, &query, archived, selected))
     }

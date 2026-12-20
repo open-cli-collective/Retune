@@ -34,6 +34,9 @@ It copies apply jobs under the sync lock and releases that lock before projectio
 Opening a view advances its revision. The resident session tracks changes
 since the previous projection. Replacements and structural edits start with a
 full rebuild. Unchanged batches retain their projected search text.
+Resident progress counts are computed in one pass and reused across reads
+and display-only edits. Changes to decisions, archive status or play totals
+invalidate progress. Active apply jobs supply live exclusions independently.
 Up to eight changed entries can move within existing orders by binary search.
 Larger changes discard affected orders for lazy rebuilding. Queued
 jobs mask entries in the index, sort, filter and direct row lookups. Previous
