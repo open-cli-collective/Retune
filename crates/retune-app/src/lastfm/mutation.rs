@@ -14,9 +14,78 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-pub struct SessionMutation {
-    next: Option<Session>,
-    edit: QueueEdit,
+impl MatchResult {
+    pub(crate) fn includes_release(&self) -> bool {
+        self.selected_uri
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("spotify:album:"))
+            || self
+                .candidates
+                .iter()
+                .any(|candidate| candidate.uri.starts_with("spotify:album:"))
+    }
+}
+
+pub struct SessionMutation(Change);
+
+enum Change {
+    Replace(Option<Box<Session>>, QueueEdit),
+    Matches(u32, BTreeMap<String, MatchResult>),
+}
+
+impl Change {
+    fn persist(
+        self,
+        previous: Option<Arc<Session>>,
+        store: &ImportSessionStore,
+    ) -> Result<Self, String> {
+        match self {
+            Self::Replace(next, edit) => {
+                if let Some(session) = &next {
+                    store.save(session)?;
+                }
+                Ok(Self::Replace(next, edit))
+            }
+            Self::Matches(page, updates) => {
+                let session = previous.expect("validated resident match session");
+                if store.save_matches(&session, &updates)? {
+                    return Ok(Self::Matches(page, updates));
+                }
+                let mut next = Box::new((*session).clone());
+                next.matches.extend(updates);
+                store.save(&next)?;
+                Ok(Self::Replace(Some(next), QueueEdit::Display(page)))
+            }
+        }
+    }
+
+    // Decide ownership only while holding the slot. A reader can arrive
+    // at any time during persistence. Defer shared copies to the blocking pool.
+    fn publish_or_defer<L>(
+        self,
+        slot: &mut SessionResidency<L>,
+    ) -> Option<impl FnOnce() -> (Session, QueueEdit) + Send + 'static> {
+        match self {
+            Self::Replace(next, edit) => slot.publish(next.map(|s| *s), edit),
+            Self::Matches(page, updates) => {
+                let SessionResidency::Resident(Some(session), changes) = slot else {
+                    unreachable!("review pinned by persistence gate")
+                };
+                if let Some(unique) = Arc::get_mut(session) {
+                    unique.matches.extend(updates);
+                    changes.display_changed(page);
+                } else {
+                    let source = Arc::clone(session);
+                    return Some(move || {
+                        let mut next = Arc::unwrap_or_clone(source);
+                        next.matches.extend(updates);
+                        (next, QueueEdit::Display(page))
+                    });
+                }
+            }
+        }
+        None
+    }
 }
 
 impl SessionMutation {
@@ -57,16 +126,7 @@ impl SessionMutation {
             return Err("A match does not belong to this review batch.".into());
         }
         if session.collection_album_matches.contains_key(&batch_id)
-            && results.iter().any(|result| {
-                result
-                    .selected_uri
-                    .as_deref()
-                    .is_some_and(|uri| uri.starts_with("spotify:album:"))
-                    || result
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.uri.starts_with("spotify:album:"))
-            })
+            && results.iter().any(MatchResult::includes_release)
         {
             return Err("Release matching is unavailable after switching to album matches.".into());
         }
@@ -75,25 +135,21 @@ impl SessionMutation {
         for result in results {
             updates.insert(result.source_id.clone(), result);
         }
-        if session.spotify_account_id.is_some()
-            && updates
-                .iter()
-                .all(|(id, value)| session.matches.get(id) == Some(value))
-        {
-            return Ok(None);
-        }
-        let mut next = session.clone();
-        if next.spotify_account_id.is_none() {
+        updates.retain(|id, result| session.matches.get(id) != Some(result));
+        let change = if session.spotify_account_id.is_none() {
+            let mut next = session.clone();
             next.spotify_account_id = Some(spotify_account_id.to_owned());
             if let Some(mode) = persisted_default_count_mode {
                 next.default_count_mode = mode;
             }
-        }
-        next.matches.extend(updates);
-        Ok(Some(Self {
-            next: Some(next),
-            edit: QueueEdit::Display(batch_id),
-        }))
+            next.matches.extend(updates);
+            Change::Replace(Some(Box::new(next)), QueueEdit::Display(batch_id))
+        } else if updates.is_empty() {
+            return Ok(None);
+        } else {
+            Change::Matches(batch_id, updates)
+        };
+        Ok(Some(Self(change)))
     }
 
     pub fn replacement(
@@ -101,7 +157,7 @@ impl SessionMutation {
         next: Option<Session>,
         edit: QueueEdit,
     ) -> Option<Self> {
-        (next.as_ref() != previous).then_some(Self { next, edit })
+        (next.as_ref() != previous).then(|| Self(Change::Replace(next.map(Box::new), edit)))
     }
 }
 
@@ -119,27 +175,90 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
         _ => unreachable!("Last.fm session must be resident under persistence gate"),
     };
     let (change, result) = prepare(previous.as_deref())?;
-    drop(previous);
-    let Some(SessionMutation { next, edit }) = change else {
+    let Some(SessionMutation(change)) = change else {
         return Ok(result);
     };
     let current = Arc::clone(current);
     let store = store.clone();
     tokio::spawn(async move {
-        let next = if let Some(session) = next {
-            let saved = tokio::task::spawn_blocking(move || store.save(&session).map(|()| session))
+        async {
+            let saved = tokio::task::spawn_blocking(move || change.persist(previous, &store))
                 .await
-                .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
-                .and_then(|saved| saved)
-                .inspect_err(|_| recovery_required())?;
-            Some(saved)
-        } else {
-            None
-        };
-        current.lock().await.publish(next, edit);
+                .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))??;
+            let deferred = {
+                let mut slot = current.lock().await;
+                saved.publish_or_defer(&mut *slot)
+            };
+            if let Some(copy) = deferred {
+                let (next, edit) = tokio::task::spawn_blocking(copy)
+                    .await
+                    .map_err(|error| format!("Last.fm import publication task stopped: {error}"))?;
+                current.lock().await.publish(Some(next), edit);
+            }
+            Ok::<_, String>(())
+        }
+        .await
+        .inspect_err(|_| recovery_required())?;
         drop(gate);
         Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[test]
+fn reader_arriving_after_match_save_defers_the_copy_until_after_unlock() {
+    use super::review::{
+        build_review_batches,
+        model::{ImportPhase, SourceRow},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let mut session = Session::new("user".into(), "spotify".into(), 42);
+    session.phase = ImportPhase::Review;
+    session.rows.push(SourceRow {
+        stable_id: "id".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: "Track".into(),
+        variants: vec![],
+        play_count: 1,
+        earliest: 1,
+        latest: 1,
+    });
+    session.batches = build_review_batches(&session.rows);
+    store.save(&session).unwrap();
+    let result = MatchResult {
+        source_id: "id".into(),
+        search_term: "query".into(),
+        selected_uri: None,
+        confidence: None,
+        candidates: vec![],
+        track_matches: BTreeMap::new(),
+    };
+    let change = SessionMutation::matches(
+        Some(&session),
+        "user",
+        "spotify",
+        session.batches[0].page,
+        vec![result],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let source = Arc::new(session);
+    let mut slot: SessionResidency =
+        SessionResidency::Resident(Some(source.clone()), Default::default());
+    let saved = change.0.persist(Some(source), &store).unwrap();
+    let SessionResidency::Resident(Some(current), _) = &slot else {
+        panic!()
+    };
+    let reader = Arc::clone(current);
+    let copy = saved
+        .publish_or_defer(&mut slot)
+        .expect("late reader must defer the copy");
+    let (next, _) = copy();
+    assert!(reader.matches.is_empty());
+    assert_eq!(next.matches["id"].search_term, "query");
+    assert_eq!(store.load().unwrap().unwrap(), next);
 }

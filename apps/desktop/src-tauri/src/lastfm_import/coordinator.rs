@@ -252,6 +252,7 @@ where
         return Ok((Some(page), retune_spotify::client::SearchSource::Cache));
     }
 
+    let _initial_lease = session.into_lease();
     // ponytail: one importer-wide lock; use per-batch locks only if throughput requires it.
     let _match_guard = service.lazy_match_lock.lock().await;
     let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
@@ -306,6 +307,7 @@ where
         .iter()
         .map(|row| (row.stable_id.clone(), row.track.clone()))
         .collect::<HashMap<_, _>>();
+    let _lease = session.into_lease();
     let (results, source) = search(rows).await?;
     let results = if album.is_empty() {
         let current_session = service

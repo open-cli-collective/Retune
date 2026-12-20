@@ -16904,6 +16904,7 @@ async fn audit_review_mutation() {
     let page = batch.page;
     let mut result = session.matches[&batch.source_ids[0]].clone();
     service.save(session).await.unwrap();
+    let base_bytes = fs::metadata(service.store.path()).unwrap().len();
     for case in ["repeat", "invalid", "changed"] {
         let mut samples = Vec::new();
         for n in 0..12 {
@@ -16927,6 +16928,16 @@ async fn audit_review_mutation() {
         samples.sort_unstable();
         eprintln!("MUTATION_TX case={case} median_ns={}", samples[5]);
     }
+    let overlay_bytes = fs::metadata(service.store.layout_path()).unwrap().len();
+    eprintln!("MATCH_BYTES base={base_bytes} overlay={overlay_bytes}");
+    assert_eq!(
+        ImportSessionStore::new(dir.path())
+            .load()
+            .unwrap()
+            .unwrap()
+            .matches[&result.source_id],
+        result
+    );
     assert_eq!(
         service.snapshot().await.unwrap().matches[&result.source_id],
         result
@@ -17006,4 +17017,152 @@ async fn abandoned_match_save_publishes_before_next_writer() {
     let saved = Service::new(dir.path()).snapshot().await.unwrap();
     assert_eq!(saved.matches[&changed.source_id], changed);
     assert!(saved.search_terms);
+}
+
+#[tokio::test]
+async fn match_overlay_accumulates_across_restarts_and_compacts_with_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut expected = collection_edit_fixture(8);
+    let store = ImportSessionStore::new(dir.path());
+    store.save(&expected).unwrap();
+    let base = fs::read(store.path()).unwrap();
+    for (i, label) in [(1, "first"), (2, "second"), (1, "updated")] {
+        let service = Service::new(dir.path());
+        let batch = &expected.batches[i];
+        let result = expected.matches.get_mut(&batch.source_ids[0]).unwrap();
+        result.search_term = label.into();
+        service
+            .set_match("user", "spotify", batch.page, result.clone())
+            .await
+            .unwrap();
+        assert_eq!(fs::read(store.path()).unwrap(), base);
+        assert!(store.layout_path().is_file());
+        assert_eq!(store.load().unwrap().unwrap(), expected);
+    }
+    let stale = fs::read(store.layout_path()).unwrap();
+    expected.batches[0].presentation_name = Some("new draft".into());
+    store.save_drafts_or_checkpoint(&expected).unwrap();
+    assert!(!store.layout_path().exists());
+    fs::write(store.layout_path(), stale).unwrap();
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+    expected.batches[0].presentation_name = Some("second draft".into());
+    store.save_drafts_or_checkpoint(&expected).unwrap();
+    assert!(store.layout_path().exists());
+    let service = Service::new(dir.path());
+    let batch = &expected.batches[1];
+    let result = expected.matches.get_mut(&batch.source_ids[0]).unwrap();
+    result.search_term = "after draft".into();
+    service
+        .set_match("user", "spotify", batch.page, result.clone())
+        .await
+        .unwrap();
+    assert!(!store.layout_path().exists());
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn match_overlay_rejects_corrupt_changes_and_failed_writes_preserve_the_prior_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_edit_fixture(4);
+    service.save(session.clone()).await.unwrap();
+    let batch = &session.batches[1];
+    let mut result = session.matches[&batch.source_ids[0]].clone();
+    result.search_term = "committed".into();
+    service
+        .set_match("user", "spotify", batch.page, result.clone())
+        .await
+        .unwrap();
+    session
+        .matches
+        .insert(result.source_id.clone(), result.clone());
+    let hook = crate::store::SaveHook::new(true);
+    service.store.arm_save(Arc::clone(&hook));
+    result.search_term = "failed".into();
+    let page = batch.page;
+    let task = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move { service.set_match("user", "spotify", page, result).await })
+    };
+    while !hook.is_reached() {
+        assert!(!task.is_finished());
+        tokio::task::yield_now().await;
+    }
+    hook.wait_until_reached();
+    hook.release();
+    assert!(task.await.unwrap().is_err());
+    assert!(service
+        .set_search_terms("user", "spotify", true)
+        .await
+        .unwrap_err()
+        .contains("recovery"));
+    let store = ImportSessionStore::new(dir.path());
+    assert_eq!(store.load().unwrap().unwrap(), session);
+    let path = store.layout_path();
+    let overlay: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut foreign = overlay.clone();
+    foreign["matches"][0]["sourceId"] = "foreign".into();
+    let mut duplicate = overlay.clone();
+    duplicate["matches"]
+        .as_array_mut()
+        .unwrap()
+        .push(overlay["matches"][0].clone());
+    for invalid in [foreign, duplicate] {
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(store.load().is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "release match overlay growth with 50k cached candidates"]
+async fn audit_match_overlay_growth() {
+    for count in [1usize, 100, 1000, 4000] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        let mut session = collection_edit_fixture(5000);
+        // Seed the changed set with one batch save, outside the measured calls.
+        let mut target = session.batches.pop().unwrap();
+        for _ in 1..count {
+            target
+                .source_ids
+                .extend(session.batches.pop().unwrap().source_ids);
+        }
+        let page = target.page;
+        let results = target
+            .source_ids
+            .iter()
+            .map(|id| {
+                let mut result = session.matches[id].clone();
+                result.search_term.push_str(" updated");
+                result
+            })
+            .collect::<Vec<_>>();
+        let mut single = results[0].clone();
+        session.batches.push(target);
+        service.save(session).await.unwrap();
+        service
+            .set_matches("user", "spotify", page, results, None)
+            .await
+            .unwrap();
+        let mut samples = Vec::new();
+        for n in 0..12 {
+            single.search_term = format!("query {n}");
+            let input = single.clone();
+            let start = std::time::Instant::now();
+            service
+                .set_match("user", "spotify", page, input)
+                .await
+                .unwrap();
+            if n > 0 {
+                samples.push(start.elapsed().as_nanos());
+            }
+        }
+        samples.sort_unstable();
+        let bytes = fs::metadata(service.store.layout_path()).unwrap().len();
+        eprintln!("GROWTH keys={count} bytes={bytes} median_ns={}", samples[5]);
+        assert_eq!(
+            service.store.load().unwrap().unwrap(),
+            service.snapshot().await.unwrap()
+        );
+    }
 }

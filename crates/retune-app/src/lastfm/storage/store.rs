@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -14,7 +14,7 @@ use crate::lastfm::{
     history::ParsedRecentTracksPage,
     review::{
         model::{
-            ImportDefaults, ImportPhase, LastFmImportSessionV2, ParsedScrobble,
+            ImportDefaults, ImportPhase, LastFmImportSessionV2, MatchResult, ParsedScrobble,
             PersistedLastFmMappings,
         },
         snapshot_cache_id,
@@ -29,24 +29,73 @@ const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct StoredLayout<T> {
+struct StoredLayout<T, M = MatchResult> {
     checkpoint: String,
     layout: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     drafts: Option<ReviewDrafts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<Vec<M>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Overlay {
     Base,
     Structure,
     Drafts,
+    Matches(BTreeSet<String>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Checkpoint {
     id: u128,
     overlay: Overlay,
+}
+
+fn restore_matches(
+    session: &mut LastFmImportSessionV2,
+    results: Vec<MatchResult>,
+) -> Result<BTreeSet<String>, String> {
+    use crate::lastfm::review::{review_batches_for_read, review_phase_allowed};
+    const INVALID: &str = "Invalid Last.fm match overlay.";
+    if results.is_empty()
+        || !review_phase_allowed(session.phase)
+        || session.spotify_account_id.is_none()
+    {
+        return Err(INVALID.into());
+    }
+    let mut keys = BTreeSet::new();
+    let batches = review_batches_for_read(session);
+    let mut remaining: std::collections::HashMap<_, _> = results
+        .iter()
+        .map(|result| (result.source_id.as_str(), result))
+        .collect();
+    if remaining.len() != results.len() {
+        return Err(INVALID.into());
+    }
+    for batch in batches.iter() {
+        for id in &batch.source_ids {
+            if let Some(result) = remaining.remove(id.as_str()) {
+                if session.collection_album_matches.contains_key(&batch.page)
+                    && result.includes_release()
+                {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+        if remaining.is_empty() {
+            break;
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(INVALID.into());
+    }
+    drop(batches);
+    for result in results {
+        keys.insert(result.source_id.clone());
+        session.matches.insert(result.source_id.clone(), result);
+    }
+    Ok(keys)
 }
 
 // The checkpoint tag is an extra V2 field at a fixed offset, so writers
@@ -633,6 +682,7 @@ impl ImportSessionStore {
             Some(StoredLayout {
                 layout: Some(layout),
                 drafts: None,
+                matches: None,
                 ..
             }) => {
                 layout.restore(&mut session)?;
@@ -641,11 +691,18 @@ impl ImportSessionStore {
             Some(StoredLayout {
                 layout: None,
                 drafts: Some(drafts),
+                matches: None,
                 ..
             }) => {
                 drafts.restore(&mut session)?;
                 Overlay::Drafts
             }
+            Some(StoredLayout {
+                layout: None,
+                drafts: None,
+                matches: Some(results),
+                ..
+            }) => Overlay::Matches(restore_matches(&mut session, results)?),
             _ => return Err("Invalid Last.fm review overlay.".into()),
         };
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
@@ -711,8 +768,7 @@ impl ImportSessionStore {
         session: Option<&LastFmImportSessionV2>,
         overlay: Overlay,
     ) -> Result<bool, String> {
-        use std::io::Read;
-        let current = *self.checkpoint.lock().unwrap();
+        let current = self.checkpoint.lock().unwrap().clone();
         let Some(Checkpoint {
             id: checkpoint,
             overlay: previous,
@@ -723,6 +779,51 @@ impl ImportSessionStore {
         if previous != Overlay::Base && previous != overlay {
             return Ok(false);
         }
+        self.write_overlay(
+            checkpoint,
+            overlay,
+            layout,
+            session.map(ReviewDrafts::capture),
+            None,
+        )
+    }
+
+    /// Keep only changed keys between saves. Each atomic replacement contains
+    /// all their latest values, including changes loaded on a previous launch.
+    pub(crate) fn save_matches(
+        &self,
+        session: &LastFmImportSessionV2,
+        updates: &BTreeMap<String, MatchResult>,
+    ) -> Result<bool, String> {
+        validate_snapshot_cache_id(session)?;
+        let Some(Checkpoint { id, overlay }) = self.checkpoint.lock().unwrap().clone() else {
+            return Ok(false);
+        };
+        let mut keys = match overlay {
+            Overlay::Base => BTreeSet::new(),
+            Overlay::Matches(keys) => keys,
+            _ => return Ok(false),
+        };
+        keys.extend(updates.keys().cloned());
+        let Some(values) = keys
+            .iter()
+            .map(|key| updates.get(key).or_else(|| session.matches.get(key)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        self.write_overlay(id, Overlay::Matches(keys), None, None, Some(values))
+    }
+
+    fn write_overlay(
+        &self,
+        checkpoint: u128,
+        overlay: Overlay,
+        layout: Option<&ReviewLayout>,
+        drafts: Option<ReviewDrafts>,
+        matches: Option<Vec<&MatchResult>>,
+    ) -> Result<bool, String> {
+        use std::io::Read;
         let mut file = fs::File::open(&self.path)
             .map_err(|_| "Cannot open the Last.fm review checkpoint.".to_string())?;
         let mut header = [0; 64];
@@ -736,7 +837,8 @@ impl ImportSessionStore {
         let bytes = serde_json::to_vec(&StoredLayout {
             checkpoint: format!("{checkpoint:032x}"),
             layout,
-            drafts: session.map(ReviewDrafts::capture),
+            drafts,
+            matches,
         })
         .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_LAYOUT_BYTES

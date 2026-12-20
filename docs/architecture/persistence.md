@@ -430,6 +430,12 @@ choices, and older clients ignore pending album toggles. The application validat
 draft before applying it. A switch between structural and draft changes
 writes a full checkpoint, so neither can discard the other. Older builds
 that expect structural layouts cannot read a pending draft overlay.
+Match edits use a third, mutually exclusive variant of the same file. It
+contains the latest complete result for every source changed since the tagged
+checkpoint. Reload validates source membership, uniqueness and collection
+restrictions, then rebuilds the changed key set. Earlier clients reject this
+variant. Switching variants or saving matches with an outstanding queued
+draft compacts the session into a new checkpoint.
 Legacy untagged sessions, account binding, other queued edits and layouts larger than
 16 MiB or the base fall back to a full checkpoint. The combined files stay
 within the session size limit. A parked importer keeps up to 1 MiB of incremental

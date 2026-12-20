@@ -780,6 +780,7 @@ where
         )
     };
     let (result, projection) = plan.finish(candidates, &membership);
+    let _lease = session.into_lease();
     let guard = spotify_membership.lock().await;
     let binding = current_account_binding(
         service,
@@ -869,6 +870,7 @@ where
         .await?
     };
     let matches = plan.finish(candidates);
+    let _lease = session.into_lease();
     let guard = spotify_membership.lock().await;
     let binding = current_account_binding(
         service,
