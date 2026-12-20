@@ -3141,23 +3141,29 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
 })
 
 describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
-  it.each([false, true])('measures settled edits through matching queue DOM (windowed %s)', async (windowed) => {
+  it.each(process.env.RETUNE_WINDOW_FIRST ? [true, false] : [false, true])('measures settled edits through matching queue DOM (windowed %s)', async (windowed) => {
     const { state, queue, pages } = importerFixtures()
     const rows = Array.from({ length: 20000 }, (_, i) => ({
       ...queue[0], page: i + 1, artist: 'Artist', album: i % 2 ? 'Evening' : 'Morning',
       sourceSearch: i % 2 ? 'artist evening night' : 'artist morning dawn',
     }))
+    const opened = JSON.stringify({ revision: 1, items: rows.slice(0, 64), index: rows.map(row => [row.page, 3]) })
+    const chunks = Array.from({ length: rows.length / 1000 }, (_, i) => {
+      const cursor = i * 1000
+      return JSON.stringify({ cursor, items: rows.slice(cursor, cursor + 1000), total: rows.length, nextCursor: cursor + 1000 < rows.length ? cursor + 1000 : null })
+    })
+    const filters = new Map(['Morning', 'Evening'].map(query => {
+      const matches = rows.filter(row => row.album === query)
+      return [query, JSON.stringify({ revision: 1, items: matches.slice(0, 64), matches: matches.map(row => row.page) })]
+    }))
+    let openedAt = 0
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') {
-        if (windowed) {
-          const request = args?.view as { kind: string; query: string }
-          if (request.kind === 'open') return { revision: 1, items: rows.slice(0, 64), index: rows.map(row => [row.page, 3]) }
-          const matches = rows.filter(row => row.album === request.query)
-          return { revision: 1, items: matches.slice(0, 64), matches: matches.map(row => row.page) }
-        }
-        const cursor = Number(args?.cursor ?? 0)
-        return { cursor, items: rows.slice(cursor, cursor + 1000), total: rows.length, nextCursor: cursor + 1000 < rows.length ? cursor + 1000 : null }
+        openedAt ||= performance.now()
+        if (!windowed) return JSON.parse(chunks[Number(args?.cursor ?? 0) / 1000])
+        const request = args?.view as { kind: string; query: string }
+        return JSON.parse(request.kind === 'open' ? opened : filters.get(request.query)!)
       }
       if (command === 'lastfm_import_page') return { ...pages.get(1)!, batchId: args?.batchId }
       if (command === 'get_appearance') return { theme: 'light' }
@@ -3166,6 +3172,7 @@ describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
     const view = await render(<LastFmImporter />)
     const first = () => view.querySelector('[data-import-nav="queue"]')?.getAttribute('aria-label')
     await waitFor(() => expect(first()).toContain('Morning'))
+    console.log('QUEUE_OPEN', windowed, (performance.now() - openedAt).toFixed(2))
     const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     const samples: number[] = []
     for (let i = 0; i < 10; i++) {
