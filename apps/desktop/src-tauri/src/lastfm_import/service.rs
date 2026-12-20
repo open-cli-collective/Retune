@@ -1791,6 +1791,26 @@ impl Service {
         ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
         R: Send + 'static,
     {
+        self.queue_session_change(|previous| {
+            let (next, result) = mutation(previous.cloned())?;
+            let changed = next.as_ref() != previous;
+            Ok((
+                changed.then_some(move |slot: &mut SessionResidency| slot.publish(next, edit)),
+                result,
+            ))
+        })
+        .await
+    }
+
+    // The gate pins the current revision while we prepare without holding the
+    // session mutex. Release our read reference before copy-on-write publication.
+    async fn queue_session_change<R, Commit>(
+        &self,
+        prepare: impl FnOnce(Option<&LastFmImportSessionV2>) -> Result<(Option<Commit>, R), String>,
+    ) -> Result<R, String>
+    where
+        Commit: FnOnce(&mut SessionResidency),
+    {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -1799,26 +1819,60 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session, _) => session.as_deref().cloned(),
+            SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
-        let (next, result) = mutation(previous)?;
-        let unchanged = matches!(
-            &*self.session.lock().await,
-            SessionResidency::Resident(current, _) if current.as_deref() == next.as_ref()
-        );
-        if !unchanged {
+        let (commit, result) = prepare(previous.as_deref())?;
+        drop(previous);
+        if let Some(commit) = commit {
             self.restore_mutations.ensure_allowed()?;
+            // No cancellation point between publication and scheduling persistence.
+            let mut pending = self.session_writes.pending.lock().await;
             self.store.require_full_checkpoint();
-            let has_session = next.is_some();
-            self.session.lock().await.publish(next, edit);
+            let has_session = {
+                let mut slot = self.session.lock().await;
+                commit(&mut slot);
+                matches!(&*slot, SessionResidency::Resident(Some(_), _))
+            };
             if has_session {
-                *self.session_writes.pending.lock().await = true;
+                *pending = true;
                 self.start_session_writer();
             }
         }
         drop(persistence_gate);
         Ok(result)
+    }
+
+    async fn edit_collection<R>(
+        &self,
+        username: &str,
+        account: &str,
+        batch_id: u32,
+        activation: Option<(&str, &str)>,
+        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+    ) -> Result<R, String>
+    where
+        R: Send + 'static,
+    {
+        self.queue_session_change(|current| {
+            let current =
+                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let (patch, result) =
+                CollectionPatch::stage(current, username, account, batch_id, activation, edit)?;
+            Ok((
+                patch.map(|patch| {
+                    move |slot: &mut SessionResidency| {
+                        let SessionResidency::Resident(Some(session), changes) = slot else {
+                            unreachable!("collection pinned under persistence gate")
+                        };
+                        patch.apply(Arc::make_mut(session));
+                        changes.changed(batch_id);
+                    }
+                }),
+                result,
+            ))
+        })
+        .await
     }
 
     async fn mutate_owned_session_blocking<R, F>(
@@ -2606,11 +2660,11 @@ impl Service {
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
         let _transition = self.begin_collection_edit(batch_id).await?;
-        self.mutate_owned_session(
+        self.edit_collection(
             username,
             spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
+            batch_id,
+            Some((artist, album)),
             |mut session| {
                 activate_collection_session(
                     &mut session,
@@ -2652,11 +2706,11 @@ impl Service {
         let finish = |session| request.finish(session, candidate, membership, mappings);
         // Previews previously awaited durable reranking. Add retains queued persistence.
         if adding {
-            self.mutate_owned_session(
+            self.edit_collection(
                 &binding.lastfm_username,
                 &binding.spotify_account_id,
-                review_phase_allowed,
-                QueueEdit::Batch(batch_id),
+                batch_id,
+                None,
                 finish,
             )
             .await
@@ -2743,13 +2797,9 @@ impl Service {
     ) -> Result<(), String> {
         let batch_id = target.batch_id();
         let _transition = self.begin_collection_edit(batch_id).await?;
-        self.mutate_owned_session(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
-            |session| target.seed(session, candidates, selected_uri, membership, mappings),
-        )
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            target.seed(session, candidates, selected_uri, membership, mappings)
+        })
         .await
     }
 
@@ -2765,15 +2815,9 @@ impl Service {
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
         let _transition = self.begin_collection_edit(batch_id).await?;
-        self.mutate_owned_session(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
-            |session| {
-                remove_collection_selection(session, batch_id, artist, uri, membership, mappings)
-            },
-        )
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            remove_collection_selection(session, batch_id, artist, uri, membership, mappings)
+        })
         .await
     }
 
@@ -2787,13 +2831,9 @@ impl Service {
         enabled: bool,
     ) -> Result<String, String> {
         let _transition = self.begin_collection_edit(batch_id).await?;
-        self.mutate_owned_session(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
-            |session| set_collection_import(session, batch_id, artist, uri, enabled),
-        )
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            set_collection_import(session, batch_id, artist, uri, enabled)
+        })
         .await
     }
 

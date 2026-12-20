@@ -216,3 +216,125 @@ impl CollectionTarget {
         Ok((session, ()))
     }
 }
+
+/// The write set of one collection operation. Stage against the resident
+/// session and publish under the same writer gate. A failed operation never
+/// touches the published session.
+pub struct CollectionPatch {
+    batch_id: u32,
+    account: String,
+    state: Option<CollectionAlbumMatchState>,
+    matches: BTreeMap<String, MatchResult>,
+    options: BTreeMap<String, PageOptions>,
+}
+
+impl CollectionPatch {
+    pub fn stage<R>(
+        current: &LastFmImportSessionV2,
+        username: &str,
+        account: &str,
+        batch_id: u32,
+        activation: Option<(&str, &str)>,
+        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+    ) -> Result<(Option<Self>, R), String> {
+        if current.lastfm_username != username
+            || current
+                .spotify_account_id
+                .as_deref()
+                .is_some_and(|id| id != account)
+            || !review_phase_allowed(current.phase)
+        {
+            return Err("The Last.fm import is no longer active for this account or phase.".into());
+        }
+        let batches = review_batches_for_read(current);
+        let batch = batches
+            .iter()
+            .find(|b| b.page == batch_id)
+            .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
+        let mut scoped =
+            LastFmImportSessionV2::new(username.into(), account.into(), current.history_to);
+        scoped.phase = current.phase;
+        scoped.cache_id.clone_from(&current.cache_id);
+        scoped.batches.push(batch.clone());
+        // Preserve source order and duplicate IDs for legacy sessions.
+        let ids = batch
+            .source_ids
+            .iter()
+            .collect::<std::collections::HashSet<_>>();
+        scoped.rows = current
+            .rows
+            .iter()
+            .filter(|r| ids.contains(&r.stable_id))
+            .cloned()
+            .collect();
+        for id in ids {
+            if let Some(value) = current.matches.get(id) {
+                scoped.matches.insert(id.clone(), value.clone());
+            }
+            if let Some(value) = current.decisions.get(id) {
+                scoped.decisions.insert(id.clone(), value.clone());
+            }
+            if current.archived_source_ids.contains(id) {
+                scoped.archived_source_ids.insert(id.clone());
+            }
+        }
+        if let Some(value) = current.collection_album_matches.get(&batch_id) {
+            scoped
+                .collection_album_matches
+                .insert(batch_id, value.clone());
+        }
+        if let Some((artist, album)) = activation {
+            for key in [
+                batch_options_key(batch_id),
+                format!("{artist}\u{1f}{album}"),
+            ] {
+                if let Some(value) = current.page_options.get(&key) {
+                    scoped.page_options.insert(key, value.clone());
+                }
+            }
+        }
+        let (mut next, result) = edit(scoped)?;
+        // Collection operations insert or update entries. Removal of a
+        // selection changes the state value, never the enclosing map key.
+        next.matches
+            .retain(|id, value| current.matches.get(id) != Some(value));
+        next.page_options
+            .retain(|id, value| current.page_options.get(id) != Some(value));
+        let state = next
+            .collection_album_matches
+            .remove(&batch_id)
+            .filter(|value| current.collection_album_matches.get(&batch_id) != Some(value));
+        if state.is_none()
+            && next.matches.is_empty()
+            && next.page_options.is_empty()
+            && current.spotify_account_id.is_some()
+        {
+            return Ok((None, result));
+        }
+        Ok((
+            Some(Self {
+                batch_id,
+                account: account.into(),
+                state,
+                matches: next.matches,
+                options: next.page_options,
+            }),
+            result,
+        ))
+    }
+
+    pub fn apply(self, session: &mut LastFmImportSessionV2) {
+        session.spotify_account_id = Some(self.account);
+        if let Some(state) = self.state {
+            session
+                .collection_album_matches
+                .insert(self.batch_id, state);
+        }
+        for (id, value) in self.matches {
+            session.matches.insert(id, value);
+        }
+        for (id, value) in self.options {
+            session.page_options.insert(id, value);
+        }
+    }
+}

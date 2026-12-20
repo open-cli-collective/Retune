@@ -641,6 +641,7 @@ async fn activating_release_batch_is_local_idempotent_and_persisted() {
         retried.collection_album_matches[&1].cached_candidates.len(),
         1
     );
+    service.wait_for_queued_writes().await;
     let reloaded = Service::new(directory.path());
     assert_eq!(reloaded.snapshot().await.unwrap(), retried);
 }
@@ -1813,7 +1814,7 @@ async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
 }
 
 #[tokio::test]
-async fn collection_removal_use_case_persists_before_returning_output() {
+async fn collection_removal_publishes_immediately_and_survives_queued_save() {
     let directory = tempfile::tempdir().unwrap();
     let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
     state.spotify_membership.set_for_test(SpotifyLibraryState {
@@ -1868,6 +1869,7 @@ async fn collection_removal_use_case_persists_before_returning_output() {
         .unwrap()
         .selected_album_uris
         .is_empty());
+    service.wait_for_queued_writes().await;
     assert!(Service::new(directory.path())
         .snapshot()
         .await
@@ -15775,10 +15777,11 @@ fn audit_collection_session_edit() {
     for i in 0..12 {
         let enabled = i % 2 == 0;
         let start = std::time::Instant::now();
-        let (next, _) =
-            set_collection_import((*session).clone(), page, "Artist", uri, enabled).unwrap();
-        assert!(next != *session);
-        session = std::sync::Arc::new(next);
+        let (patch, _) = CollectionPatch::stage(&session, "user", "spotify", page, None, |s| {
+            set_collection_import(s, page, "Artist", uri, enabled)
+        })
+        .unwrap();
+        patch.unwrap().apply(std::sync::Arc::make_mut(&mut session));
         samples.push(start.elapsed().as_secs_f64() * 1000.);
         assert_eq!(
             session.collection_album_matches[&page].full_album_choices[uri],
@@ -15791,4 +15794,45 @@ fn audit_collection_session_edit() {
         "SESSION_EDIT median_ms={:.6} min={} max={}",
         samples[5], samples[0], samples[10]
     );
+}
+
+#[tokio::test]
+async fn queued_collection_edits_preserve_readers_and_skip_noops() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let original = collection_edit_fixture(10);
+    let page = original.batches[0].page;
+    let uri = "spotify:album:one";
+    service.save(original.clone()).await.unwrap();
+    let reader = service.snapshot_for_work().await.unwrap().unwrap();
+    let toggle =
+        |account| service.set_collection_album_import("user", account, page, "Artist", uri, true);
+    assert!(toggle("other").await.is_err());
+    assert_eq!(service.snapshot().await.unwrap(), original);
+    toggle("spotify").await.unwrap();
+    let after = service.snapshot_for_work().await.unwrap().unwrap();
+    let (expected, _) = set_collection_import(original.clone(), page, "Artist", uri, true).unwrap();
+    assert_eq!(*reader.session, original);
+    assert_eq!(*after.session, expected);
+    toggle("spotify").await.unwrap();
+    let same = service.snapshot_for_work().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&after.session, &same.session));
+    service.wait_for_queued_writes().await;
+    assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), expected);
+}
+
+#[test]
+fn collection_patch_matches_whole_session_removal() {
+    let mut session = collection_edit_fixture(10);
+    let page = session.batches[0].page;
+    let uri = "spotify:album:one";
+    let membership = CollectionMembership::default();
+    let mappings = LastFmMappings::default();
+    rerank_collection_session(&mut session, page, &membership, &mappings).unwrap();
+    let remove = |s| remove_collection_selection(s, page, "Artist", uri, &membership, &mappings);
+    let (expected, _) = remove(session.clone()).unwrap();
+    let (patch, _) =
+        CollectionPatch::stage(&session, "user", "spotify", page, None, remove).unwrap();
+    patch.unwrap().apply(&mut session);
+    assert_eq!(session, expected);
 }
