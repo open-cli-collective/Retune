@@ -446,14 +446,10 @@ pub fn collection_track_candidates(
     let mut seen = BTreeSet::new();
     for album in albums {
         let matching = &album.matching;
-        for uri in &matching.track_uris {
-            if !seen.insert(uri.clone()) {
-                continue;
+        for (index, uri) in matching.track_uris.iter().enumerate() {
+            if seen.insert(uri.as_str()) {
+                candidates.push(album_track_at(matching, index, membership.contains(uri)));
             }
-            candidates.push(
-                album_track_candidate(matching, uri, membership.contains(uri))
-                    .expect("track URI came from this album"),
-            );
         }
     }
     candidates
@@ -465,6 +461,11 @@ pub fn album_track_candidate(
     in_library: bool,
 ) -> Option<AlbumCandidate> {
     let index = album.track_uris.iter().position(|track| track == uri)?;
+    Some(album_track_at(album, index, in_library))
+}
+
+fn album_track_at(album: &AlbumCandidate, index: usize, in_library: bool) -> AlbumCandidate {
+    let uri = album.track_uris[index].as_str();
     let name = album
         .track_names
         .get(index)
@@ -482,7 +483,7 @@ pub fn album_track_candidate(
         .cloned()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| album.name.clone());
-    Some(AlbumCandidate {
+    AlbumCandidate {
         uri: uri.to_owned(),
         name: name.clone(),
         artist: artist.clone(),
@@ -497,7 +498,7 @@ pub fn album_track_candidate(
             .copied()
             .unwrap_or_default()],
         relation: None,
-    })
+    }
 }
 
 pub fn remove_injected_collection_candidates(
