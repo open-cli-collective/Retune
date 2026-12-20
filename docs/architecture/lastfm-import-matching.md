@@ -210,7 +210,10 @@ and all counts, matches and decisions are projected from live data.
 
 The portable FIFO owns enqueue, claim, checkpoint, failure, retry and bulk
 cursor transitions. The planner freezes selections, memberships, history
-and mappings and validates final decisions. The host lends it a coherent session and job
+and mappings and validates final decisions. Successive accepts borrow pending
+source decisions and batch options from earlier queued and running jobs.
+The planner uses those overrides when selecting rows and resolving history
+without copying unrelated matches. The host lends it a coherent session and job
 queue, retains a residency lease through enqueue, and executes durable effects.
 
 A host can call `retune_app::lastfm::storage::ImportStorage::new(root).load()`

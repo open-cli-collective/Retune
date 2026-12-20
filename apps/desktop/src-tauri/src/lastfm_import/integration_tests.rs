@@ -12385,9 +12385,23 @@ async fn later_queued_plan_uses_prior_queued_history_for_sum_and_highest_modes()
             "Album",
             &["source-two".into()],
             false,
-            second_options,
+            second_options.clone(),
         )
         .unwrap();
+        let PreparedApply::Enqueue(projected) = prepare_apply(
+            &session,
+            &sync.apply_queue,
+            2,
+            ("Artist", "Album"),
+            &["source-two".into()],
+            false,
+            false,
+            second_options,
+        )
+        .unwrap() else {
+            panic!("expected new plan")
+        };
+        assert_eq!(projected, second);
         assert_eq!(second.updates[0].play_count, Some(expected));
     }
 }
