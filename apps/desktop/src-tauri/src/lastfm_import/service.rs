@@ -1269,13 +1269,13 @@ impl Service {
         let slot = Arc::clone(&self.session);
         let username = username.to_owned();
         let account = spotify_account_id.map(str::to_owned);
-        // Keep the persistence gate through publication. Drop the session
-        // lock before clustering so readers can use the previous projection.
-        let next = tauri::async_runtime::spawn_blocking(move || {
-            let projection = ReviewBacklog::aggregate(&backlog);
+        // Move the gate into the worker so a cancelled caller cannot release
+        // it while a repeat update is still being published.
+        let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
+            let mut projection = ReviewBacklog::aggregate(&backlog);
             let (mut session, rebuild) = {
-                let guard = slot.blocking_lock();
-                let SessionResidency::Resident(current) = &*guard else {
+                let mut guard = slot.blocking_lock();
+                let SessionResidency::Resident(current) = &mut *guard else {
                     unreachable!("review is resident under the persistence gate");
                 };
                 if let Some(session) = current {
@@ -1284,15 +1284,23 @@ impl Service {
                         || (session.spotify_account_id.is_some()
                             && session.spotify_account_id != account)
                     {
-                        return None;
+                        return (gate, None);
                     }
                     let rebuild = !projection.matches(session);
-                    if !rebuild && session.spotify_account_id == account {
-                        return None;
+                    if session.spotify_account_id == account {
+                        if !rebuild {
+                            return (gate, None);
+                        }
+                        if exact_owner {
+                            projection = match projection.refresh(session) {
+                                Ok(()) => return (gate, None),
+                                Err(projection) => projection,
+                            };
+                        }
                     }
                     (session.clone(), rebuild)
                 } else if backlog.is_empty() {
-                    return None;
+                    return (gate, None);
                 } else {
                     (
                         LastFmImportSessionV2::new_with_defaults(
@@ -1304,25 +1312,20 @@ impl Service {
                     )
                 }
             };
-            let replayable = exact_owner && session.spotify_account_id == account;
+            // Structural work and binding changes still publish only after
+            // the full save. Readers can use the old session while clustering.
             session.spotify_account_id = account;
             if rebuild {
-                match projection.refresh(&mut session) {
-                    Ok(()) if replayable => return Some((session, false)),
-                    Ok(()) => {}
-                    Err(projection) => projection.replace(&mut session),
+                if let Err(projection) = projection.refresh(&mut session) {
+                    projection.replace(&mut session);
                 }
             }
-            Some((session, true))
+            (gate, Some(session))
         })
         .await
         .map_err(|error| error.to_string())?;
-        if let Some((next, checkpoint)) = next {
-            if checkpoint {
-                self.publish_session(gate, Some(next), ()).await?;
-            } else {
-                *self.session.lock().await = SessionResidency::Resident(Some(next));
-            }
+        if let Some(next) = next {
+            self.publish_session(gate, Some(next), ()).await?;
         }
         Ok(())
     }

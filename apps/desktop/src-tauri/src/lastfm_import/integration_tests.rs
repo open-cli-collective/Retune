@@ -12968,6 +12968,36 @@ async fn audit_unchanged_backlog() {
             commit.elapsed()
         );
     }
+    service.close_importer_window_and_park().await.unwrap();
+    service
+        .mutate_sync(|sync| {
+            sync.backlog.push(event("Artist", "Album", "Song 0", 900));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let parked = std::time::Instant::now();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    eprintln!("BACKLOG parked {:?}", parked.elapsed());
+    service.set_importer_window_open(true);
+    assert_eq!(
+        service
+            .read_review(|session| session
+                .rows
+                .iter()
+                .find(|row| row.artist == "Artist"
+                    && row.track == "Song 0"
+                    && session.incremental_source_keys.contains_key(&row.stable_id))
+                .unwrap()
+                .play_count)
+            .await
+            .unwrap()
+            .0,
+        10
+    );
     for _ in 0..5 {
         let start = std::time::Instant::now();
         service
