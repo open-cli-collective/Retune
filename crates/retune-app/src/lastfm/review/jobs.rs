@@ -37,9 +37,44 @@ pub fn check_unfrozen_batches(
     Ok(())
 }
 
+/// Only clone a cursor when the worker can actually plan the next batch.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BulkStep {
+    Stop,
+    DrainQueue,
+    Plan(AcceptAllCursor),
+}
+
+pub fn next_bulk_step(jobs: &[ReviewApplyJob], cursor: Option<&AcceptAllCursor>) -> BulkStep {
+    let Some(cursor) = cursor else {
+        return BulkStep::Stop;
+    };
+    if jobs.iter().any(|job| job.status == ApplyJobStatus::Failed) {
+        BulkStep::Stop
+    } else if jobs.is_empty() {
+        BulkStep::Plan(cursor.clone())
+    } else {
+        BulkStep::DrainQueue
+    }
+}
+
 pub fn next_job(jobs: &[ReviewApplyJob]) -> Option<&ReviewApplyJob> {
     jobs.first()
         .filter(|job| job.status != ApplyJobStatus::Failed)
+}
+
+/// A worker needs only the identifier until it claims a frozen plan.
+pub struct ApplyWork {
+    pub job_id: Option<String>,
+    pub bulk: bool,
+}
+impl ApplyWork {
+    pub fn read(jobs: &[ReviewApplyJob], bulk: bool) -> Self {
+        Self {
+            job_id: next_job(jobs).map(|j| j.id.clone()),
+            bulk,
+        }
+    }
 }
 
 pub fn work_pending(jobs: &[ReviewApplyJob], bulk: bool) -> bool {
@@ -346,6 +381,11 @@ mod tests {
             spotify_account_id: "account".into(),
             next_batch_index: 3,
         };
+        assert_eq!(next_bulk_step(&[], None), BulkStep::Stop);
+        assert_eq!(
+            next_bulk_step(&[], Some(&start)),
+            BulkStep::Plan(start.clone())
+        );
         let mut cursor = Some(start.clone());
         let mut queue = Vec::new();
         let mut jobs = ReviewJobs {

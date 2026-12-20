@@ -487,16 +487,7 @@ pub(crate) fn save_mappings_for_recovery(
     MappingsStore::new(app_data_dir).save(mappings)
 }
 
-pub(super) fn incremental_cache_id(username: &str, from: u64, to: u64) -> String {
-    format!(
-        "incremental-{}-{from}-{to}",
-        username
-            .as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
-}
+use retune_app::lastfm::sync::incremental_cache_id;
 
 pub(super) fn incremental_cache_session(
     state: &LastFmSyncState,

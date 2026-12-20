@@ -526,13 +526,12 @@ where
         let result = async {
             set_sync_problem(self.service, None).await?;
             let username = lastfm_username(self.lastfm).await?;
-            if self.service.next_apply_job().await.is_some()
-                || self.service.sync_snapshot().await.accept_all.is_some()
+            if self.service.inspect_sync(|s|super::next_job(&s.apply_queue).is_some() || s.accept_all.is_some()).await
             {
                 start_worker();
             }
             self.lastfm.settle_before_import().await;
-            if self.service.sync_snapshot().await.spotify_account_id.is_some()
+            if self.service.inspect_sync(|s|s.spotify_account_id.is_some()).await
                 && super::cached_spotify_account(self.membership).is_none()
             {
                 if !(self.connected)()? {

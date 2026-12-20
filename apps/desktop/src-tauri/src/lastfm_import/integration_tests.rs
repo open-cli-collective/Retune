@@ -12233,8 +12233,11 @@ async fn apply_jobs_are_claimed_and_drained_in_persisted_queue_order() {
     service.enqueue_apply_plan(second, None).await.unwrap();
 
     assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 1);
+    let work = service.apply_work().await.unwrap();
+    assert!(!work.bulk);
+    assert_eq!(work.job_id, Some(format!("{}:1", session.cache_id)));
     let claimed = service
-        .claim_apply_job(&format!("{}:1", session.cache_id))
+        .claim_apply_job(work.job_id.as_deref().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -15223,6 +15226,30 @@ async fn audit_collection_identity() {
         times.sort_by(f64::total_cmp);
         println!("IDENTITY old={old} median_us={:.4}", times[10]);
     }
+    drop(guard);
+    let mut partial = state.spotify_membership.snapshot();
+    partial.complete = false;
+    state.spotify_membership.set_for_test(partial);
+    for old in [true, false] {
+        let mut times = vec![];
+        let n = if old { 1 } else { 1000 };
+        for _ in 0..22 {
+            let start = std::time::Instant::now();
+            for _ in 0..n {
+                let id = if old {
+                    let cached = state.spotify_membership.snapshot();
+                    (!cached.account_id.is_empty()).then_some(cached.account_id)
+                } else {
+                    cached_spotify_account(&state.spotify_membership)
+                };
+                assert_eq!(id.as_deref(), Some("spotify"));
+            }
+            times.push(start.elapsed().as_secs_f64() * 1e6 / n as f64);
+        }
+        times.remove(0);
+        times.sort_by(f64::total_cmp);
+        println!("SYNC_IDENTITY old={old} median_us={:.4}", times[10]);
+    }
 }
 
 #[tokio::test]
@@ -16037,4 +16064,74 @@ fn duplicate_batch_pages_cannot_mask_a_missing_combine_target() {
     let before = session.clone();
     assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
     assert_eq!(session, before);
+}
+
+#[tokio::test]
+#[ignore = "release sync control reads"]
+async fn audit_sync_control_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    {
+        let mut sync = service.sync_state.lock().await;
+        sync.lastfm_username = Some("user".into());
+        sync.spotify_account_id = Some("spotify".into());
+        sync.synced_through = Some(100);
+        sync.backlog = (0..25000)
+            .map(|i| event("Artist", "Album", &format!("Song {i}"), i))
+            .collect();
+    }
+    let mut times = vec![];
+    for _ in 0..12 {
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            let worker = service
+                .inspect_sync(|s| next_job(&s.apply_queue).is_some() || s.accept_all.is_some())
+                .await;
+            let bound = service
+                .inspect_sync(|s| s.spotify_account_id.is_some())
+                .await;
+            let (owner, _) = service
+                .inspect_sync(|s| {
+                    (
+                        s.lastfm_username.as_deref() == Some("user"),
+                        s.active.as_ref().map(|r| r.cache_id.clone()),
+                    )
+                })
+                .await;
+            let plan = service
+                .inspect_sync(|state| {
+                    retune_app::lastfm::sync::SyncPlan::prepare(
+                        "user",
+                        700,
+                        state.synced_through,
+                        state.active.is_some(),
+                        state.spotify_account_id.as_deref(),
+                        Some("spotify"),
+                    )
+                })
+                .await;
+            let active = service.inspect_sync(|s| s.active.is_some()).await;
+            assert!(
+                !worker
+                    && bound
+                    && owner
+                    && !active
+                    && matches!(
+                        plan,
+                        retune_app::lastfm::sync::SyncPlan::Continue {
+                            bind_spotify: false,
+                            window: retune_app::lastfm::sync::Window::Current
+                        }
+                    )
+            );
+        }
+        // Milliseconds per five-read sequence over 1,000 repetitions.
+        times.push(start.elapsed().as_secs_f64());
+    }
+    times.remove(0);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "SYNC_CONTROL median_ms={:.6} min={} max={}",
+        times[5], times[0], times[10]
+    );
 }

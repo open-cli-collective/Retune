@@ -50,6 +50,10 @@ mod checkpoint;
 mod cluster_store;
 mod reconciliation;
 mod review;
+#[cfg(test)]
+use model::ApplyJobStatus;
+#[cfg(test)]
+use retune_app::lastfm::sync::{incremental_cache_id, IncrementalRange};
 mod service;
 mod source;
 mod store;
@@ -80,10 +84,7 @@ use matching::{
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
-use model::{
-    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, IncrementalRange, LastFmSyncState,
-    ReviewAction, ReviewApplyJob,
-};
+use model::{AcceptAllCursor, ApplyJobStage, LastFmSyncState, ReviewAction, ReviewApplyJob};
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
@@ -123,8 +124,8 @@ use source::{
     SourceRunnerStep,
 };
 use store::{
-    incremental_cache_id, incremental_cache_session, suspended_source_phase, ImportSessionStore,
-    IncrementalStore, MappingsStore, ReviewTransaction, ReviewTransactionStore,
+    incremental_cache_session, suspended_source_phase, ImportSessionStore, IncrementalStore,
+    MappingsStore, ReviewTransaction, ReviewTransactionStore,
 };
 pub(crate) use store::{
     load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,
@@ -364,8 +365,9 @@ async fn current_import_view(
 fn cached_spotify_account(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> Option<String> {
-    let library = spotify_membership.snapshot();
-    (!library.account_id.is_empty()).then_some(library.account_id)
+    // Sync can use an established account even when saved tracks are incomplete.
+    spotify_membership
+        .inspect(|library| (!library.account_id.is_empty()).then(|| library.account_id.clone()))
 }
 
 async fn recover_before_apply_job(
@@ -459,24 +461,14 @@ async fn select_best_matches_for_batch(
 async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
     loop {
         let _transition = service.begin_review_transition().await?;
-        let sync = service.sync_snapshot().await;
-        let Some(cursor) = sync.accept_all.clone() else {
-            return Ok(false);
+        let cursor = match service
+            .inspect_sync(|s| next_bulk_step(&s.apply_queue, s.accept_all.as_ref()))
+            .await
+        {
+            BulkStep::Stop => return Ok(false),
+            BulkStep::DrainQueue => return Ok(true),
+            BulkStep::Plan(cursor) => cursor,
         };
-        if sync
-            .apply_queue
-            .iter()
-            .any(|job| job.status == ApplyJobStatus::Failed)
-        {
-            return Ok(false);
-        }
-        if sync
-            .apply_queue
-            .iter()
-            .any(|job| matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running))
-        {
-            return Ok(true);
-        }
         let (target, _lease) = service
             .with_review_jobs(|session, _| next_bulk_target(session, &cursor))
             .await?;

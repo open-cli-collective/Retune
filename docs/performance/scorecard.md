@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#137](https://github.com/open-cli-collective/Retune/pull/137) · 47 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#138](https://github.com/open-cli-collective/Retune/pull/138) · 48 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -372,6 +372,15 @@ Release `audit_collection_choice_save` alternates one explicit choice on the 5,0
 | Combine two one-track batches | 0.7780 ms | 0.0850 ms | 89.1% |
 
 Release `audit_portable_page`, medians of 21 samples after warmup on 5,001 batches with 50,000 unrelated candidates. The detail path reuses verified queue offsets from the first page. The combine path now retains unaffected batches in place. Excludes fixture setup, queue opening, live metadata, I/O and rendering. Fixed workload totals are unchanged.
+
+### [#138](https://github.com/open-cli-collective/Retune/pull/138) · Portable incremental sync planning
+
+| Local incremental sync checks | Before | After |
+| --- | ---: | ---: |
+| Five control reads with 25,000 unresolved plays | 6.595 ms | 0.515 µs |
+| Partial Spotify account identity, 50,000 saved tracks | 1,153.83 µs | 0.0222 µs |
+
+Release medians after warmup. `audit_sync_control_reads` measures worker, account, owner, checkpoint and active-window reads over 11 samples. The new path includes planning a current window. `audit_collection_identity` checks incomplete membership in 21 samples. The optimized paths average 1,000 repetitions per sample to resolve sub-microsecond timings. Excludes network, disk and UI. Fixed workload totals are unchanged.
 
 ## Updating this record
 
