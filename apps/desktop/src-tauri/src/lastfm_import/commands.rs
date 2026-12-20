@@ -214,7 +214,8 @@ pub(crate) async fn poll_plays(app: tauri::AppHandle) {
             continue;
         }
         let status = state.lastfm_import.sync_status().await;
-        if !retune_app::lastfm::service::should_poll(&status) {
+        let blocked = status.sync_problem.as_deref() == Some(crate::lastfm::PRO_REQUIRED);
+        if !retune_app::lastfm::service::should_poll(status.syncing, blocked) {
             continue;
         }
         let _ = sync_plays(app.clone(), true).await;

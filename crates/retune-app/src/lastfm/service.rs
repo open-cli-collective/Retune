@@ -2,14 +2,11 @@
 use super::{
     reconciliation::ImportOwnerPhase,
     review::model::{ImportDefaults, ImportPhase},
-    status::SyncStatus,
 };
 use std::future::Future;
 
-pub const PRO_REQUIRED: &str = "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).";
-
-pub fn should_poll(status: &SyncStatus) -> bool {
-    !status.syncing && status.sync_problem.as_deref() != Some(PRO_REQUIRED)
+pub fn should_poll(syncing: bool, subscription_blocked: bool) -> bool {
+    !syncing && !subscription_blocked
 }
 
 pub trait ImportHost {
