@@ -1307,6 +1307,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_normalization_preserves_ascii_and_unicode_rules() {
+        let ascii: String = (0..=127u8).map(char::from).collect();
+        assert_eq!(
+            normalize_catalog_text(&ascii),
+            "0123456789abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+        );
+        assert_eq!(normalize_catalog_text("Björk – ÁBC 東京"), "bjorkabc東京");
+    }
+
+    #[test]
     fn automatic_album_selection_prefers_coverage_then_tightest_release() {
         let candidate = |uri: &str, tracks: &[&str]| AlbumCandidate {
             uri: uri.into(),
