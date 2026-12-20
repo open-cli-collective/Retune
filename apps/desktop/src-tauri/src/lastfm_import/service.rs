@@ -531,10 +531,10 @@ impl Service {
 
     async fn lock_resident_session(
         &self,
-    ) -> Result<tokio::sync::MutexGuard<'_, SessionResidency>, String> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<SessionResidency>, String> {
         self.ensure_hydrated()?;
         loop {
-            let slot = self.session.lock().await;
+            let slot = Arc::clone(&self.session).lock_owned().await;
             if matches!(&*slot, SessionResidency::Resident(_)) {
                 return Ok(slot);
             }
@@ -547,7 +547,7 @@ impl Service {
             // parked session needs the gate, so it cannot be reloaded from beneath a writer.
             let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
             self.ensure_session_resident_under_gate().await?;
-            let slot = self.session.lock().await;
+            let slot = Arc::clone(&self.session).lock_owned().await;
             if matches!(&*slot, SessionResidency::Resident(_)) {
                 // Keep the slot locked across this handoff. Callers acquire their lease before
                 // releasing it, which prevents park_if_closed from evicting the just-reloaded
@@ -2854,45 +2854,53 @@ impl Service {
     }
 
     pub(super) async fn queue_view(
-        &self,
+        self: &Arc<Self>,
         request: QueueRequest,
         cooldown: Option<crate::store::Cooldown>,
     ) -> Result<Option<QueueWindow>, String> {
+        // Move the guard and lease together. Neither cancellation nor a newer
+        // open may replace the resident session during snapshot publication.
         let resident = self.lock_resident_session().await?;
-        let _lease = self.session_lease();
-        let SessionResidency::Resident(Some(session)) = &*resident else {
-            return Ok(None);
-        };
-        if session.phase == ImportPhase::Suspended {
-            return Ok(None);
-        }
-        if let QueueRequest::Open {
-            sort,
-            query,
-            archived,
-            selected,
-        } = request
-        {
-            let sync = self.sync_state.lock().await;
-            let mut page = self
-                .queue_hints
-                .lock()
-                .expect("queue hints poisoned")
-                .all(session, &sync.apply_queue)?;
-            drop(sync);
-            super::application::project_authoritative_retry_at(&mut page, cooldown);
-            return Ok(Some(
-                self.queue_views
+        let lease = self.session_lease();
+        let service = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _lease = lease;
+            let SessionResidency::Resident(Some(session)) = &*resident else {
+                return Ok(None);
+            };
+            if session.phase == ImportPhase::Suspended {
+                return Ok(None);
+            }
+            if let QueueRequest::Open {
+                sort,
+                query,
+                archived,
+                selected,
+            } = request
+            {
+                let jobs = service.sync_state.blocking_lock().apply_queue.clone();
+                let mut page = service
+                    .queue_hints
+                    .lock()
+                    .expect("queue hints poisoned")
+                    .all(session, &jobs)?;
+                super::application::project_authoritative_retry_at(&mut page, cooldown);
+                let window = service
+                    .queue_views
                     .lock()
                     .expect("queue views poisoned")
-                    .open(session, page.items, sort, &query, archived, selected),
-            ));
-        }
-        self.queue_views
-            .lock()
-            .expect("queue views poisoned")
-            .read(session, request)
-            .map(Some)
+                    .open(session, page.items, sort, &query, archived, selected);
+                return Ok(Some(window));
+            }
+            service
+                .queue_views
+                .lock()
+                .expect("queue views poisoned")
+                .read(session, request)
+                .map(Some)
+        })
+        .await
+        .map_err(|_| "Last.fm queue projection failed.".to_string())?
     }
 
     pub(crate) async fn queue_page(

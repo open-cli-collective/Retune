@@ -13785,3 +13785,40 @@ fn audit_queue_views() {
         eprintln!("LAZY first={first:?} cached={cached:?} old={old:?} bytes={bytes} project={projected:?} new={new:?} size={size} filter={filter:?} count={} len={len} rows={:?} rowbytes={rowbytes}",ids.len(),rows_elapsed);
     }
 }
+
+#[tokio::test]
+async fn queue_view_publication_expires_previous_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service
+        .install_session_for_test(unselected_cached_release())
+        .await;
+    let open = || QueueRequest::Open {
+        sort: QueueSort::Plays,
+        query: String::new(),
+        archived: false,
+        selected: None,
+    };
+    let first = service.queue_view(open(), None).await.unwrap().unwrap();
+    let second = service.queue_view(open(), None).await.unwrap().unwrap();
+    assert!(second.revision > first.revision);
+    let request = |revision| QueueRequest::Rows {
+        revision,
+        pages: vec![first.items[0].page],
+    };
+    assert!(service
+        .queue_view(request(first.revision), None)
+        .await
+        .is_err());
+    assert_eq!(
+        service
+            .queue_view(request(second.revision), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .items[0]
+            .page,
+        first.items[0].page
+    );
+}

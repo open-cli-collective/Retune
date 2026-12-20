@@ -28,7 +28,9 @@ insensitive. Both sides fold Greek final sigma `ς` to `σ`, so `ΟΣ`, `ος` a
 the same batch, but a single substring cannot cross a field boundary.
 The view combines the key with editable batch names, counts, flags and failure
 details. The desktop adapter accepts an optional view request on
-`lastfm_import_queue`. Opening a view replaces the prior snapshot. Scrolling
+`lastfm_import_queue`. A blocking worker holds the resident session through view publication.
+It copies apply jobs under the sync lock and releases that lock before projection.
+Opening a view replaces the prior snapshot. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
 If a bound Spotify account lacks an exact cached identity, the adapter uses
