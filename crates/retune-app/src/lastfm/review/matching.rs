@@ -259,7 +259,10 @@ fn significant_token_match_score(source: &str, target: &str) -> Option<(usize, u
     token_score(&source, &target)
 }
 
-fn token_score(source: &BTreeSet<String>, target: &BTreeSet<String>) -> Option<(usize, usize)> {
+pub(super) fn token_score(
+    source: &BTreeSet<String>,
+    target: &BTreeSet<String>,
+) -> Option<(usize, usize)> {
     let overlap = source.intersection(target).count();
     let shorter = source.len().min(target.len());
     (overlap >= 2 && overlap * 2 >= shorter).then(|| (overlap * 100 / shorter, overlap))

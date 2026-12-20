@@ -8,56 +8,143 @@ enum CollectionRowStatus {
     Unresolved,
 }
 
-fn collection_row_status(
-    row: &SourceRow,
-    result: Option<&MatchResult>,
-    selected_tracks: &[AlbumCandidate],
-) -> CollectionRowStatus {
-    if result
-        .and_then(|result| matched_track_uri(result, &row.stable_id))
-        .is_some()
-    {
-        return CollectionRowStatus::Matched;
+// A collection track has one title. Normalize it once for all source
+// spellings and reuse the selected albums' evidence across previews.
+struct Title {
+    compact: String,
+    words: BTreeSet<String>,
+    significant: BTreeSet<String>,
+}
+
+impl Title {
+    fn new(value: &str) -> Self {
+        Self {
+            compact: normalize_catalog_text(value),
+            words: normalized_word_sequences(value).into_iter().collect(),
+            significant: significant_title_tokens(value),
+        }
     }
-    let supported = collection_best_title_matches(row, selected_tracks)
-        .into_iter()
-        .map(|candidate| candidate.uri.as_str())
-        .collect::<BTreeSet<_>>();
-    if supported.len() > 1 {
-        CollectionRowStatus::Ambiguous
-    } else if supported.len() == 1 {
-        CollectionRowStatus::Matched
-    } else if result
-        .is_some_and(|result| collection_best_title_matches(row, &result.candidates).len() > 1)
-    {
-        CollectionRowStatus::Ambiguous
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    Significant((usize, usize)),
+    Compatible,
+    Exact,
+}
+
+fn tier(source: &Title, target: &Title) -> Option<Tier> {
+    if !target.compact.is_empty() && source.compact == target.compact {
+        Some(Tier::Exact)
+    } else if share_tokens(&source.words, &target.words) {
+        Some(Tier::Compatible)
+    } else if source.significant.len() >= 2 && target.significant.len() >= 2 {
+        token_score(&source.significant, &target.significant).map(Tier::Significant)
     } else {
-        CollectionRowStatus::Unresolved
+        None
+    }
+}
+
+struct Track<'a> {
+    uri: &'a str,
+    title: Title,
+}
+
+fn tracks(candidates: &[AlbumCandidate]) -> Vec<Track<'_>> {
+    candidates
+        .iter()
+        .map(|candidate| Track {
+            uri: &candidate.uri,
+            title: Title::new(&candidate.name),
+        })
+        .collect()
+}
+
+#[derive(Default, Clone)]
+struct Evidence<'a> {
+    best: Option<Tier>,
+    count: usize,
+    exact: Vec<&'a str>,
+}
+
+impl<'a> Evidence<'a> {
+    // collection_track_candidates deduplicates by URI. Previews add
+    // only tracks absent from the selected set.
+    fn extend(&mut self, titles: &[Title], tracks: &[Track<'a>]) {
+        for track in tracks {
+            let best = titles
+                .iter()
+                .filter_map(|title| tier(title, &track.title))
+                .max();
+            if best.is_none() || best < self.best {
+                continue;
+            }
+            if best > self.best {
+                self.best = best;
+                self.count = 0;
+            }
+            self.count += 1;
+            if best == Some(Tier::Exact) {
+                self.exact.push(track.uri);
+            }
+        }
+    }
+    fn status(&self, row: &CoverageRow) -> CollectionRowStatus {
+        if row.resolved.is_some() || self.count == 1 {
+            CollectionRowStatus::Matched
+        } else if self.count > 1 || row.fallback_ambiguous {
+            CollectionRowStatus::Ambiguous
+        } else {
+            CollectionRowStatus::Unresolved
+        }
+    }
+}
+
+struct CoverageRow<'a> {
+    titles: Vec<Title>,
+    resolved: Option<String>,
+    fallback_ambiguous: bool,
+    evidence: Evidence<'a>,
+}
+
+impl<'a> CoverageRow<'a> {
+    fn new(row: &SourceRow, result: Option<&MatchResult>, selected: &[Track<'a>]) -> Self {
+        let mut titles = vec![Title::new(&row.track)];
+        for variant in &row.variants {
+            if variant.track != row.track {
+                titles.push(Title::new(&variant.track));
+            }
+        }
+        let resolved = result.and_then(|result| matched_track_uri(result, &row.stable_id));
+        let mut evidence = Evidence::default();
+        evidence.extend(&titles, selected);
+        let fallback_ambiguous = resolved.is_none()
+            && evidence.count == 0
+            && result.is_some_and(|r| collection_best_title_matches(row, &r.candidates).len() > 1);
+        Self {
+            titles,
+            resolved,
+            fallback_ambiguous,
+            evidence,
+        }
     }
 }
 
 fn collection_album_preview_coverage(
     candidate: &CollectionAlbumCandidate,
-    eligible: &[&SourceRow],
-    selected_tracks: &[AlbumCandidate],
-    session: &LastFmImportSessionV2,
+    eligible: &[CoverageRow],
+    selected_uris: &HashSet<&str>,
 ) -> (usize, usize, usize, usize, Vec<CollectionTrackStatus>) {
     let candidate_tracks =
         collection_track_candidates(&[candidate], &CollectionMembership::default());
-    let candidate_uris = candidate_tracks
+    let candidate_uris = candidate
+        .matching
+        .track_uris
         .iter()
-        .map(|track| track.uri.clone())
-        .collect::<BTreeSet<_>>();
-    let mut union = selected_tracks.to_vec();
-    let mut union_uris = union
-        .iter()
-        .map(|track| track.uri.clone())
-        .collect::<BTreeSet<_>>();
-    union.extend(
-        candidate_tracks
-            .into_iter()
-            .filter(|track| union_uris.insert(track.uri.clone())),
-    );
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut additional = tracks(&candidate_tracks);
+    additional.retain(|track| !selected_uris.contains(track.uri));
     let mut matched = 0;
     let mut unique_coverage = 0;
     let mut projected_matched = 0;
@@ -69,13 +156,10 @@ fn collection_album_preview_coverage(
         .map(|uri| (uri.as_str(), (false, false, false)))
         .collect::<BTreeMap<_, _>>();
     for row in eligible {
-        let result = session.matches.get(&row.stable_id);
-        let resolved = result.and_then(|result| matched_track_uri(result, &row.stable_id));
-        let exact = union
-            .iter()
-            .filter(|track| collection_candidate_matches_title(row, track))
-            .map(|track| track.uri.as_str())
-            .collect::<BTreeSet<_>>();
+        let resolved = &row.resolved;
+        let mut evidence = row.evidence.clone();
+        evidence.extend(&row.titles, &additional);
+        let exact = &evidence.exact;
         let unique_candidate = exact.len() == 1
             && exact
                 .first()
@@ -88,15 +172,7 @@ fn collection_album_preview_coverage(
         {
             matched += 1;
         }
-        let projected = if resolved.is_some() {
-            CollectionRowStatus::Matched
-        } else if exact.len() > 1 {
-            CollectionRowStatus::Ambiguous
-        } else if exact.len() == 1 {
-            CollectionRowStatus::Matched
-        } else {
-            collection_row_status(row, result, &union)
-        };
+        let projected = evidence.status(row);
         match projected {
             CollectionRowStatus::Matched => projected_matched += 1,
             CollectionRowStatus::Ambiguous => projected_ambiguous += 1,
@@ -188,16 +264,21 @@ pub fn collection_match_view(
         })
         .copied()
         .collect::<Vec<_>>();
-    let base_statuses = eligible.iter().map(|row| {
-        collection_row_status(row, session.matches.get(&row.stable_id), &selected_tracks)
-    });
+    let selected_titles = tracks(&selected_tracks);
+    let selected_uris = selected_titles
+        .iter()
+        .map(|t| t.uri)
+        .collect::<HashSet<_>>();
+    let prepared = eligible
+        .iter()
+        .map(|row| CoverageRow::new(row, session.matches.get(&row.stable_id), &selected_titles))
+        .collect::<Vec<_>>();
+    let base_statuses = prepared.iter().map(|row| row.evidence.status(row));
     let (matched, ambiguous, unresolved) = count_collection_statuses(base_statuses);
     let preview_coverage = state
         .cached_candidates
         .iter()
-        .map(|candidate| {
-            collection_album_preview_coverage(candidate, &eligible, &selected_tracks, session)
-        })
+        .map(|candidate| collection_album_preview_coverage(candidate, &prepared, &selected_uris))
         .collect::<Vec<_>>();
     let selected_albums = selected
         .iter()
@@ -265,5 +346,78 @@ pub fn collection_match_view(
             previews,
         },
         whole_album_ready: exact_album_match_for_rows(session, batch_id, &eligible),
+    }
+}
+
+#[test]
+fn extending_coverage_matches_full_title_ranking() {
+    let titles = [
+        "Björk — Aurora",
+        "bjork aurora",
+        "Aurora (Live)",
+        "aurroa",
+        "Blue Moon Lights",
+        "Moon Blue Lights Stars",
+        "Lights Blue Ocean",
+        "Ocean Lights Blue",
+        "One",
+        "Two",
+        "∞",
+        "",
+    ];
+    let candidates = titles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| AlbumCandidate {
+            name: t.to_string(),
+            track_names: vec![t.to_string()],
+            uri: format!("spotify:track:{i}"),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let prepared = tracks(&candidates);
+    for title in titles {
+        let mut row = SourceRow {
+            stable_id: "source".into(),
+            artist: "artist".into(),
+            album: String::new(),
+            track: title.into(),
+            variants: vec![],
+            earliest: 0,
+            latest: 0,
+            play_count: 1,
+        };
+        for variant in [None, Some("One"), Some("Blue Ocean Stars")] {
+            row.variants = variant
+                .into_iter()
+                .map(|track| SourceVariant {
+                    artist: "artist".into(),
+                    album: String::new(),
+                    track: track.into(),
+                    earliest: 0,
+                    latest: 0,
+                    play_count: 1,
+                })
+                .collect();
+            for end in 0..=candidates.len() {
+                let expected = collection_best_title_matches(&row, &candidates[..end]);
+                let exact = candidates[..end]
+                    .iter()
+                    .filter(|c| collection_candidate_matches_title(&row, c))
+                    .map(|c| c.uri.as_str())
+                    .collect::<Vec<_>>();
+                for split in 0..=end {
+                    let base = CoverageRow::new(&row, None, &prepared[..split]);
+                    let mut result = base.evidence;
+                    result.extend(&base.titles, &prepared[split..end]);
+                    assert_eq!(
+                        result.count,
+                        expected.len(),
+                        "{title:?} {variant:?} {split}/{end}"
+                    );
+                    assert_eq!(result.exact, exact);
+                }
+            }
+        }
     }
 }
