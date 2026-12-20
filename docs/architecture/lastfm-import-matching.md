@@ -565,3 +565,5 @@ algorithm version must change when matching or clustering semantics change.
 The file includes source labels, so desktop writes it atomically with private
 permissions. Missing, stale or damaged data falls back to normal clustering.
 A failed cache write never invalidates a committed review.
+Track changes within one release reuse the previous disk snapshot. A change
+to a second group or the set of group labels refreshes it.

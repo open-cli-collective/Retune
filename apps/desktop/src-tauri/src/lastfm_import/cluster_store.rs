@@ -50,9 +50,9 @@ impl ClusterStore {
         &mut self.graph
     }
 
-    pub fn save(&self, store: &ImportSessionStore) {
+    pub fn save(&mut self, store: &ImportSessionStore) {
         let Some(scope) = &self.scope else { return };
-        if self.graph.is_empty() {
+        if !self.graph.needs_snapshot() {
             return;
         }
         let mut bytes = vec![0; 8];
@@ -64,6 +64,8 @@ impl ClusterStore {
         let path = store.path.with_file_name(FILE);
         if crate::persistence::atomic_write(&path, &bytes, Some(0o600)).is_err() {
             log::debug!("Could not update disposable Last.fm clustering cache");
+        } else {
+            self.graph.snapshot_saved();
         }
     }
 }
@@ -138,7 +140,10 @@ mod tests {
         assert!(read(&store, &scope).is_none());
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
+        events.push(play("New album", "Song"));
+        ReviewBacklog::aggregate(&events).replace_cached(&mut session, &mut cache.graph);
         cache.save(&store);
+        assert!(cache.graph.needs_snapshot());
         assert!(read(&store, &scope).is_none());
     }
 }

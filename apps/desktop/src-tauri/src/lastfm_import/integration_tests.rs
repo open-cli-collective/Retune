@@ -13150,8 +13150,9 @@ async fn audit_cluster_restart() {
                 .await
                 .unwrap();
             eprintln!(
-                "RESTART {i} {j} hydrate={hydration:?} update={:?}",
-                start.elapsed()
+                "RESTART {i} {j} hydrate={hydration:?} update={:?} layout={}",
+                start.elapsed(),
+                directory.path().join("lastfm-import-layout.json").is_file()
             );
         }
         retune_app::lastfm::reconciliation::ReviewBacklog::aggregate(

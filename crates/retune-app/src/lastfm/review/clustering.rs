@@ -680,6 +680,8 @@ fn source_row_matches_cluster(
 /// The ordered named-cluster merge always runs before replaying attachments.
 #[derive(Default, serde::Serialize)]
 pub struct ReviewClusterCache {
+    #[serde(skip)]
+    drift: SnapshotDrift,
     named: Vec<usize>,
     targets: Vec<Option<usize>>,
     labels: Vec<GroupLabels>,
@@ -760,6 +762,7 @@ impl<'de> serde::Deserialize<'de> for ReviewClusterCache {
             return Err(invalid());
         }
         Ok(Self {
+            drift: SnapshotDrift::Current,
             named,
             targets,
             labels,
@@ -770,6 +773,49 @@ impl<'de> serde::Deserialize<'de> for ReviewClusterCache {
 }
 
 const CLUSTER_BUDGET: usize = 8 * 1024 * 1024;
+
+// One changed group's tracks are cheap to reindex on restart. Keep the
+// previous snapshot until a second group changes or group identities shift.
+#[derive(Default)]
+enum SnapshotDrift {
+    Current,
+    One(usize),
+    #[default]
+    Refresh,
+}
+
+impl ReviewClusterCache {
+    pub fn needs_snapshot(&self) -> bool {
+        !self.is_empty() && matches!(self.drift, SnapshotDrift::Refresh)
+    }
+
+    pub fn snapshot_saved(&mut self) {
+        self.drift = SnapshotDrift::Current;
+    }
+
+    fn observe_changes(&mut self, groups: &[SourceGroup], rows: &[SourceRow]) {
+        if self.labels.len() != groups.len() {
+            self.drift = SnapshotDrift::Refresh;
+            return;
+        }
+        if matches!(self.drift, SnapshotDrift::Refresh) {
+            return;
+        }
+        for (i, (old, group)) in self.labels.iter().zip(groups).enumerate() {
+            if old.artist != group.artist || old.album != group.album {
+                self.drift = SnapshotDrift::Refresh;
+                return;
+            }
+            if !old.matches_tracks(group, rows) {
+                if matches!(self.drift,SnapshotDrift::One(other) if i!=other) {
+                    self.drift = SnapshotDrift::Refresh;
+                    return;
+                }
+                self.drift = SnapshotDrift::One(i);
+            }
+        }
+    }
+}
 
 // A Singles row can join a named cluster and become evidence for later
 // rows. Invalidate every candidate of an affected artist before continuing.
@@ -908,6 +954,7 @@ impl ReviewClusterCache {
             *self = Self::default();
             return 0;
         }
+        self.observe_changes(groups, rows);
         self.named = named.to_vec();
         self.targets = Vec::with_capacity(singles);
         self.support = support.into_iter().collect();
@@ -1499,6 +1546,39 @@ mod tests {
         let (reused, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
         assert_eq!(comparisons, 0);
         assert_eq!(original, reused);
+    }
+
+    #[test]
+    fn one_changed_release_can_reuse_the_previous_disk_snapshot() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Artist", "First", "One", 1),
+                scrobble("Artist", "Second", "Two", 2),
+            ],
+        );
+        let mut cache = ReviewClusterCache::default();
+        batches_with_cache(&rows, Some(&mut cache));
+        assert!(cache.needs_snapshot());
+        let saved = serde_json::to_vec(&cache).unwrap();
+        cache.snapshot_saved();
+        for i in 3..6 {
+            aggregate_scrobbles(
+                &mut rows,
+                &[scrobble("Artist", "First", &format!("Song {i}"), i)],
+            );
+            let mut restored: ReviewClusterCache = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(
+                batches_with_cache(&rows, Some(&mut restored)),
+                build_review_batches(&rows)
+            );
+            batches_with_cache(&rows, Some(&mut cache));
+            assert!(!cache.needs_snapshot() && !restored.needs_snapshot());
+        }
+        aggregate_scrobbles(&mut rows, &[scrobble("Artist", "Second", "Third", 6)]);
+        batches_with_cache(&rows, Some(&mut cache));
+        assert!(cache.needs_snapshot());
     }
 
     #[test]

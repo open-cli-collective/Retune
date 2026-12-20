@@ -1405,7 +1405,7 @@ impl Service {
                 .save(&session)
                 .inspect_err(|_| restore.mark_recovery_required())?;
             *slot.blocking_lock() = SessionResidency::Resident(Some(session));
-            if let Some(cache) = updated {
+            if let Some(mut cache) = updated {
                 cache.save(&store);
             }
             Ok(())
