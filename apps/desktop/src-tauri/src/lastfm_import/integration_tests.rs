@@ -6142,6 +6142,30 @@ fn collection_match_set_maps_unique_union_and_deduplicates_track_uris() {
 }
 
 #[test]
+fn picker_rejects_a_later_selection_from_another_batch() {
+    let rows = [collection_test_row("One"), collection_test_row("Two")];
+    let mut session = collection_session(&rows);
+    let mut second = session.batches[0].clone();
+    second.page = 2;
+    second.source_ids = session.batches[0].source_ids.split_off(1);
+    session.batches.push(second);
+    let uri = "spotify:track:one";
+    session
+        .matches
+        .get_mut(&rows[0].stable_id)
+        .unwrap()
+        .candidates
+        .push(collection_candidate(uri, "One", "Artist", false));
+    let picks = rows
+        .each_ref()
+        .map(|row| (row.stable_id.clone(), uri.to_owned()));
+    assert_eq!(
+        select_matches_in_session(session, 1, &picks).err().unwrap(),
+        "The source row does not belong to this review batch."
+    );
+}
+
+#[test]
 fn manual_track_candidate_can_map_multiple_rows_in_one_batch() {
     let rows = vec![
         collection_test_row("One"),
@@ -6274,7 +6298,7 @@ fn cached_release_track_choice_is_shared_without_changing_the_selected_album() {
     for result in session.matches.values_mut() {
         result.track_matches.clear();
     }
-    let (session, _) = review::select_matches_in_session(
+    let (session, _) = select_matches_in_session(
         session,
         1,
         &[(rows[0].stable_id.clone(), "spotify:track:one".into())],
@@ -6350,7 +6374,7 @@ fn shared_track_choices_preserve_ties_existing_mappings_ignored_decisions_and_ba
         .iter()
         .map(|row| session.matches[&row.stable_id].clone())
         .collect::<Vec<_>>();
-    let (session, _) = review::select_matches_in_session(
+    let (session, _) = select_matches_in_session(
         session,
         1,
         &[
@@ -14806,4 +14830,56 @@ fn changing_review_overlay_kind_requires_compaction_in_both_directions() {
     assert_eq!(store.load().unwrap().unwrap(), current);
     assert!(!store.save_layout(&layout).unwrap());
     assert_eq!(store.load().unwrap().unwrap(), current);
+}
+
+#[test]
+#[ignore = "release audit of picker selection without transport or disk IO"]
+fn audit_picker_selection() {
+    use std::time::Instant;
+    let rows = (0..64)
+        .map(|i| collection_test_row(&format!("Title {i}")))
+        .collect::<Vec<_>>();
+    let mut session = collection_session(&rows);
+    assert_eq!(session.batches.len(), 1);
+    let target = "spotify:track:choice";
+    session
+        .matches
+        .get_mut(&rows[0].stable_id)
+        .unwrap()
+        .candidates
+        .push(collection_candidate(target, "Choice", "Artist", false));
+    let template = session.batches[0].clone();
+    for page in 2..=5000 {
+        let row = collection_test_row(&format!("Other {page}"));
+        let mut batch = template.clone();
+        batch.page = page;
+        batch.source_ids = vec![row.stable_id.clone()];
+        session.rows.push(row);
+        session.batches.push(batch);
+    }
+    for count in [1, 64] {
+        let picks = rows
+            .iter()
+            .take(count)
+            .map(|row| (row.stable_id.clone(), target.to_owned()))
+            .collect::<Vec<_>>();
+        let mut times = vec![];
+        for i in 0..6 {
+            let copy = session.clone();
+            let start = Instant::now();
+            let (next, _) = select_matches_in_session(copy, 1, &picks).unwrap();
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            for (id, uri) in &picks {
+                assert_eq!(matched_track_uri(&next.matches[id], id).as_ref(), Some(uri));
+            }
+            if i > 0 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "PICKER_SELECTION batches=5000 count={count} median_ms={:.4} min={:.4} max={:.4}",
+            times[2], times[0], times[4]
+        );
+    }
 }

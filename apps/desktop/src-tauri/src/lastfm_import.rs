@@ -1,6 +1,6 @@
 pub(crate) use retune_app::lastfm::review::*;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     future::Future,
     path::Path,
     sync::{
@@ -13,6 +13,8 @@ use std::{
 use retune_core::model::Library;
 #[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
+use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 
 #[cfg(test)]
@@ -65,18 +67,17 @@ use coordinator::*;
 use incremental::*;
 pub(crate) use matching::classify_album_candidates_by_name;
 use matching::{
-    album_search_term, album_track_candidate, album_tracks_complete,
-    automatic_album_candidate_for_rows, classify_album_candidates_for_rows,
-    collection_album_candidate, collection_album_candidate_from_release,
-    collection_album_search_term, collection_album_summary, match_result_for,
-    match_result_for_release, preserve_match_selection, rank_collection_candidates,
-    supported_album_summaries, track_search_term, update_selected_match,
-    update_selected_release_match, CollectionMembership,
+    album_search_term, album_tracks_complete, automatic_album_candidate_for_rows,
+    classify_album_candidates_for_rows, collection_album_candidate,
+    collection_album_candidate_from_release, collection_album_search_term,
+    collection_album_summary, match_result_for, match_result_for_release, preserve_match_selection,
+    rank_collection_candidates, supported_album_summaries, track_search_term, CollectionMembership,
 };
 #[cfg(test)]
 use matching::{
-    album_track_match_index, automatic_album_candidate, collection_track_candidates,
-    ratify_collection_result, ratify_collection_result_with_selected_albums,
+    album_track_candidate, album_track_match_index, automatic_album_candidate,
+    collection_track_candidates, ratify_collection_result,
+    ratify_collection_result_with_selected_albums,
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
@@ -85,14 +86,16 @@ use model::{
     ReviewAction, ReviewApplyJob,
 };
 pub(crate) use model::{
-    AcceptAllSummary, AlbumCandidate, AlbumRelation, CollectionAlbumCandidate,
-    CollectionAlbumMatchState, CountMode, ImportBatch, ImportDefaults, ImportMatchSelection,
-    ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, JournalRecovery,
-    LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult,
-    ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
+    AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CollectionAlbumMatchState,
+    CountMode, ImportDefaults, ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage,
+    ImportStateView, JournalRecovery, LastFmApplicationJournal, LastFmImportSessionV2,
+    LastFmMappings, MatchResult, ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError,
+    RowStatus, SourceRow,
 };
 #[cfg(test)]
-use model::{ApplyFailure, ApplyMembership, ApplyPlan, PageOptions, RowDecision};
+use model::{
+    AlbumRelation, ApplyFailure, ApplyMembership, ApplyPlan, ImportBatch, PageOptions, RowDecision,
+};
 #[allow(unused_imports)]
 pub(crate) use model::{
     ApplyFailureCode, Confidence, ExternalScrobble, HistoryUpdate, JournalRecoveryError,
@@ -129,33 +132,6 @@ pub(crate) use store::{
     load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,
 };
 
-fn batch_projection_for_session(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-) -> Option<BatchProjection> {
-    let rows = source_row_map(session);
-    let batch = review_batches(session)
-        .into_iter()
-        .find(|batch| batch.page == batch_id)?;
-    Some(batch_projection(&batch, &batch_rows(&batch, &rows)))
-}
-
-fn batch_is_collection_shaped_for_id(session: &LastFmImportSessionV2, batch_id: u32) -> bool {
-    batch_projection_for_session(session, batch_id)
-        .is_some_and(|projection| projection.collection_shaped)
-        || session.collection_album_matches.contains_key(&batch_id)
-}
-
-fn requested_batch_containing_source(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    source_id: &str,
-) -> Option<ImportBatch> {
-    review_batches(session)
-        .into_iter()
-        .find(|batch| batch.page == batch_id && batch.source_ids.iter().any(|id| id == source_id))
-}
-
 fn source_batch_map(session: &LastFmImportSessionV2) -> HashMap<String, u32> {
     let mut result = HashMap::new();
     for batch in review_batches(session) {
@@ -164,217 +140,6 @@ fn source_batch_map(session: &LastFmImportSessionV2) -> HashMap<String, u32> {
         }
     }
     result
-}
-
-fn requested_collection_batch_with_album(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-) -> Result<(ImportBatch, String), String> {
-    let rows = source_row_map(session);
-    let Some(batch) = review_batches(session)
-        .into_iter()
-        .find(|batch| batch.page == batch_id)
-    else {
-        return Err("Unknown Last.fm import review batch.".into());
-    };
-    let batch_rows = batch_rows(&batch, &rows);
-    if batch_rows.len() != batch.source_ids.len() {
-        return Err("Album matching is available only for collection batches.".into());
-    }
-    let projection = batch_projection(&batch, &batch_rows);
-    if projection.representative_artist != artist
-        || (!projection.collection_shaped
-            && !session.collection_album_matches.contains_key(&batch_id))
-    {
-        return Err("Album matching is available only for collection batches.".into());
-    }
-    Ok((batch, projection.representative_album))
-}
-
-fn requested_collection_batch(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-) -> Result<ImportBatch, String> {
-    requested_collection_batch_with_album(session, batch_id, artist).map(|(batch, _)| batch)
-}
-
-fn select_match_in_session(
-    session: &mut LastFmImportSessionV2,
-    batch_id: u32,
-    source_id: &str,
-    uri: &str,
-) -> Result<(String, String), String> {
-    let Some((row_artist, row_album, row_track)) = session
-        .rows
-        .iter()
-        .find(|row| row.stable_id == source_id)
-        .map(|row| (row.artist.clone(), row.album.clone(), row.track.clone()))
-    else {
-        return Err("Unknown Last.fm import source row.".into());
-    };
-    let Some(batch) = requested_batch_containing_source(session, batch_id, source_id) else {
-        return Err("The source row does not belong to this review batch.".into());
-    };
-    let projection = batch_projection_for_session(session, batch_id)
-        .ok_or_else(|| "The source row does not belong to this review batch.".to_string())?;
-    let batch_identity = (
-        projection.representative_artist,
-        projection.representative_album,
-    );
-    let batch_ids = batch.source_ids.iter().cloned().collect::<BTreeSet<_>>();
-    let explicit_album = session.matches.get(source_id).is_some_and(|result| {
-        spotify_share_uri(&result.search_term, "album")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(uri)
-    });
-    let candidate = session
-        .matches
-        .get(source_id)
-        .and_then(|result| {
-            result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == uri)
-                .cloned()
-        })
-        .or_else(|| selected_album_track_candidate(session, batch_id, source_id, &row_album, uri))
-        .or_else(|| {
-            uri.starts_with("spotify:track:")
-                .then(|| {
-                    batch.source_ids.iter().find_map(|id| {
-                        session
-                            .matches
-                            .get(id)?
-                            .candidates
-                            .iter()
-                            .find(|candidate| candidate.uri == uri)
-                            .cloned()
-                    })
-                })
-                .flatten()
-        });
-    let Some(candidate) = candidate else {
-        return Err("This source row has no Spotify candidates.".into());
-    };
-    if candidate.relation.is_none()
-        && !candidate.uri.starts_with("spotify:track:")
-        && !explicit_album
-    {
-        return Err("That Spotify match is not supported by the source track set.".into());
-    }
-    if candidate.uri.starts_with("spotify:album:") {
-        let related = session
-            .rows
-            .iter()
-            .filter(|row| batch_ids.contains(&row.stable_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut group_track_matches = BTreeMap::new();
-        for row in related {
-            let Some(result) = session.matches.get_mut(&row.stable_id) else {
-                continue;
-            };
-            let Some(candidate) = result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == uri)
-                .cloned()
-            else {
-                continue;
-            };
-            update_selected_release_match(result, &row, &candidate);
-            if let Some(uri) = result.track_matches.get(&row.stable_id) {
-                group_track_matches.insert(row.stable_id, uri.clone());
-            }
-        }
-        for row in session
-            .rows
-            .iter()
-            .filter(|row| batch_ids.contains(&row.stable_id))
-        {
-            if let Some(result) = session.matches.get_mut(&row.stable_id) {
-                result.track_matches = group_track_matches.clone();
-            }
-        }
-    } else {
-        let result = session
-            .matches
-            .entry(source_id.to_owned())
-            .or_insert_with(|| MatchResult {
-                source_id: source_id.to_owned(),
-                search_term: track_search_term(&row_artist, &row_track),
-                confidence: None,
-                selected_uri: None,
-                candidates: Vec::new(),
-                track_matches: BTreeMap::new(),
-            });
-        if !result
-            .candidates
-            .iter()
-            .any(|existing| existing.uri == candidate.uri)
-        {
-            result.candidates.push(candidate.clone());
-        }
-        let album_uri = session
-            .matches
-            .get(source_id)
-            .and_then(|result| result.selected_uri.as_deref())
-            .filter(|uri| uri.starts_with("spotify:album:"))
-            .map(str::to_owned);
-        if let Some(album_uri) = album_uri {
-            let related_ids = session
-                .rows
-                .iter()
-                .filter(|row| batch_ids.contains(&row.stable_id))
-                .map(|row| row.stable_id.clone())
-                .collect::<BTreeSet<_>>();
-            let mut group_track_matches = BTreeMap::new();
-            for id in &related_ids {
-                if let Some(result) = session.matches.get(id) {
-                    for (mapped_id, mapped_uri) in &result.track_matches {
-                        if related_ids.contains(mapped_id) {
-                            group_track_matches.insert(mapped_id.clone(), mapped_uri.clone());
-                        }
-                    }
-                }
-            }
-            group_track_matches.insert(source_id.to_owned(), candidate.uri.clone());
-            for id in related_ids {
-                if let Some(result) = session.matches.get_mut(&id) {
-                    if result.selected_uri.as_deref() == Some(album_uri.as_str()) {
-                        result.track_matches = group_track_matches.clone();
-                    }
-                }
-            }
-        } else if let Some(result) = session.matches.get_mut(source_id) {
-            update_selected_match(result, source_id, &row_track, &candidate);
-        }
-    }
-    Ok(batch_identity)
-}
-
-fn selected_album_track_candidate(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    source_id: &str,
-    row_album: &str,
-    uri: &str,
-) -> Option<AlbumCandidate> {
-    if row_album.is_empty() || batch_is_collection_shaped_for_id(session, batch_id) {
-        return collection_selected_albums(session, batch_id)
-            .into_iter()
-            .find_map(|album| album_track_candidate(&album.matching, uri, false));
-    }
-    let result = session.matches.get(source_id)?;
-    let selected_uri = result.selected_uri.as_deref()?;
-    let album = result.candidates.iter().find(|candidate| {
-        candidate.uri == selected_uri && selected_uri.starts_with("spotify:album:")
-    })?;
-    album_track_candidate(album, uri, false)
 }
 
 fn state_view(session: Option<&LastFmImportSessionV2>) -> ImportStateView {

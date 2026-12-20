@@ -14,6 +14,8 @@ pub use edits::DraftEdit;
 mod clustering;
 mod jobs;
 pub use jobs::*;
+mod picker;
+pub use picker::*;
 mod plans;
 mod preview;
 pub use preview::*;
