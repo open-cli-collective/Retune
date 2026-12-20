@@ -247,7 +247,7 @@ corrupt or unsupported files are quarantined. It is excluded from backup and has
 no expiry. Disconnect and OAuth grant replacement retain it; `/me` selects the
 search namespace belonging to the authenticated account.
 
-Large compact checkpoints (at least 8 MiB on machines with four or more
+Large compact Last.fm review checkpoints (at least 8 MiB on machines with four or more
 available CPUs) can decode batches, rows and three match ranges concurrently.
 The desktop adapter validates the sections with Serde and falls back to
 whole-file decoding for other shapes or failed splits. A layout may load

@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#114](https://github.com/open-cli-collective/Retune/pull/114) · 25 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#116](https://github.com/open-cli-collective/Retune/pull/116) · 26 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review after a service restart now takes **108 ms**.
 
 ## Cumulative results
 
@@ -111,10 +111,12 @@ The review benchmarks used isolated copies of a 38,319-row session with 20,445 b
 | Typo comparison, 8,192-character artist labels | 728 ms | 1.23 ms | 99.8% | [#112](https://github.com/open-cli-collective/Retune/pull/112) |
 | First new title after service restart | 1,176 ms | 90 ms | 92.3% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
 | First new title when a full checkpoint is required | 1,320.33 ms | 226.01 ms | 82.9% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
-| Review hydration | 229.34 ms | 220.82 ms | 3.7% | [#114](https://github.com/open-cli-collective/Retune/pull/114) |
+| Review hydration | 229.34 ms | 108.16 ms | 52.8% | [#114](https://github.com/open-cli-collective/Retune/pull/114) [#116](https://github.com/open-cli-collective/Retune/pull/116) |
+| Decode review checkpoint | 119.83 ms | 48.15 ms | 59.8% | [#116](https://github.com/open-cli-collective/Retune/pull/116) |
+| Refresh cached release selections | 76.38 ms | 34.32 ms | 55.1% | [#116](https://github.com/open-cli-collective/Retune/pull/116) |
 | Peak process memory in backlog audit | 992 MiB | 846 MiB | 14.7% | [#110](https://github.com/open-cli-collective/Retune/pull/110) |
 
-Restart figures cover nine service restarts per build. The first structural update reads a 3.84 MB graph on demand. Saving the graph during initial import cost 16 ms. Missing or invalid graphs still require a cold build of about 1.3 seconds. Review hydration changed little. The warm new-title and post-restart tests have separate baselines.
+Restart figures cover nine service restarts per build. The first structural update reads a 3.84 MB graph on demand. Saving the graph during initial import cost 16 ms. Missing or invalid graphs still require a cold build of about 1.3 seconds. The paired hydration rerun in [#116](https://github.com/open-cli-collective/Retune/pull/116) measured 232.44 → 108.16 ms. The table keeps the original baseline. Peak process footprint for isolated decoding and refresh rose from 283.86 to 289.45 MiB. The warm new-title and post-restart tests have separate baselines.
 
 ## Updating this record
 
