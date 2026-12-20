@@ -7,7 +7,7 @@ import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../s
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
-import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
+import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
 import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
@@ -269,23 +269,6 @@ test('Last.fm strong album match advisory accepts exact and supersets but reject
   ]).strong, false)
 })
 
-test('Last.fm collection suggestions require one eligible same-artist candidate', () => {
-  const source = { stableId: 'source', artist: 'Artist', variants: [] }
-  const suggest = (candidates: Array<{ uri: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null }>, selectedTrackUris: string[] = []) => collectionSuggestion(source, { selectedUri: null, trackMatches: {}, candidates }, selectedTrackUris)
-  const exactOne = { uri: 'spotify:track:one', artist: 'Artist', inLibrary: true, relation: 'best-match' as const }
-  const exactTwo = { uri: 'spotify:track:two', artist: 'Artist', inLibrary: true, relation: 'best-match' as const }
-  assert.equal(suggest([exactOne, exactTwo]), null)
-  const ownedNear = { uri: 'spotify:track:near', artist: 'Artist', inLibrary: true, relation: 'same-songs' as const }
-  assert.deepEqual(suggest([ownedNear]), ownedNear)
-  assert.equal(suggest([exactOne, exactTwo, ownedNear]), null)
-  assert.deepEqual(suggest([{ ...ownedNear, inLibrary: false }], [ownedNear.uri]), { ...ownedNear, inLibrary: false })
-  assert.equal(suggest([{ ...ownedNear, inLibrary: false }]), null)
-  assert.equal(suggest([{ ...ownedNear, artist: 'Other Artist' }]), null)
-  assert.equal(suggest([{ ...ownedNear, relation: null }]), null)
-  assert.equal(suggest([ownedNear, { ...ownedNear, uri: 'spotify:track:other' }]), null)
-  assert.deepEqual(suggest([ownedNear, { ...ownedNear }]), ownedNear)
-})
-
 test('Last.fm visible rows keep required work first with stable source order', () => {
   const rows = importRows()
   assert.deepEqual(stablePartitionImportRows(rows, ['b'], (row) => row.stableId).map((row) => row.stableId), ['b', 'a'])
@@ -328,36 +311,6 @@ test('Last.fm queue filter matches all scalar batch data across search terms', (
   }
   assert.deepEqual(filterImportQueue([projected], 'higher 165'), [projected])
   assert.deepEqual(filterImportQueue([{ ...projected, name: 'Björk' }], 'bjork higher'), [{ ...projected, name: 'Björk' }])
-})
-
-test('Last.fm collection ambiguities rank exact selected-album choices by existing coverage', () => {
-  const candidates = [
-    { uri: 'spotify:track:album-a', artist: 'Artist', inLibrary: false, relation: 'best-match' as const },
-    { uri: 'spotify:track:album-b', artist: 'Artist', inLibrary: false, relation: 'best-match' as const },
-    { uri: 'spotify:track:near', artist: 'Artist', inLibrary: true, relation: 'same-songs' as const },
-  ]
-  const match = { selectedUri: null, trackMatches: {}, candidates }
-  const albums = [
-    { uri: 'spotify:album:a', name: 'Album A', trackUris: ['spotify:track:album-a', ...Array.from({ length: 15 }, (_, index) => `spotify:track:a-${index}`)], trackNames: ['Track A'] },
-    { uri: 'spotify:album:b', name: 'Album B', trackUris: ['spotify:track:album-b', ...Array.from({ length: 11 }, (_, index) => `spotify:track:b-${index}`)], trackNames: ['Track B'] },
-  ]
-  assert.deepEqual(collectionAmbiguousChoices('source', match, albums, albums.map((album) => album.uri), [
-    { uri: 'spotify:album:a', matched: 14, uniqueCoverage: 14 },
-    { uri: 'spotify:album:b', matched: 9, uniqueCoverage: 9 },
-  ]), [
-    { uri: 'spotify:track:album-a', track: 'Track A', artist: '', durationSecs: null, album: 'Album A', projectedMatches: 15, totalTracks: 16, recommended: true },
-    { uri: 'spotify:track:album-b', track: 'Track B', artist: '', durationSecs: null, album: 'Album B', projectedMatches: 10, totalTracks: 12, recommended: false },
-  ])
-  assert.equal(collectionAmbiguousChoices('source', { ...match, trackMatches: { source: 'spotify:track:album-a' } }, albums, albums.map((album) => album.uri), []).length, 0)
-  assert.equal(collectionAmbiguousChoices('source', match, albums, ['spotify:album:a'], []).length, 0)
-  assert.equal(collectionAmbiguousChoices('source', match, albums, albums.map((album) => album.uri), [
-    { uri: 'spotify:album:a', matched: 1, uniqueCoverage: 1 },
-    { uri: 'spotify:album:b', matched: 1, uniqueCoverage: 1 },
-  ]).some((choice) => choice.recommended), false)
-  assert.equal(collectionAmbiguousChoices('source', {
-    ...match,
-    candidates: candidates.map((candidate) => ({ ...candidate, relation: 'same-songs' as const })),
-  }, albums, albums.map((album) => album.uri), []).length, 2)
 })
 
 test('Last.fm collection album projections preserve match-set order and branch labels', () => {

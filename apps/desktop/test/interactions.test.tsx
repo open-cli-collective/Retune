@@ -2624,7 +2624,7 @@ describe('mounted native interaction boundaries', () => {
     }
     const page = {
       ...fixtures.collectionPage,
-      rows: [{ ...base, source: { ...base.source, track: 'This is Halloween' }, matchResult: { ...base.matchResult, selectedUri: null, trackMatches: {}, candidates: album.trackUris.map((uri) => ({ ...album, uri })) } }],
+      rows: [{ ...base, ambiguousChoices: album.trackUris.map((_, track) => ({ album: 0, track, projectedMatches: 2, recommended: false })), source: { ...base.source, track: 'This is Halloween' }, matchResult: { ...base.matchResult, selectedUri: null, trackMatches: {}, candidates: album.trackUris.map((uri) => ({ ...album, uri })) } }],
       collection: { ...fixtures.collectionPage.collection, cachedAlbums: [album] },
     }
     invokeMock.mockImplementation(async (command, args) => {
@@ -2633,7 +2633,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_page') return page
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
-      if (command === 'lastfm_import_select_match') return { ...page, rows: [{ ...page.rows[0], matchResult: { ...page.rows[0].matchResult, trackMatches: { 'source-1': args?.uri } } }] }
+      if (command === 'lastfm_import_select_match') return { ...page, rows: [{ ...page.rows[0], ambiguousChoices: [], matchResult: { ...page.rows[0].matchResult, trackMatches: { 'source-1': args?.uri } } }] }
       return null
     })
     const view = await render(<LastFmImporter />)
@@ -3043,6 +3043,7 @@ describe('mounted native interaction boundaries', () => {
     const candidate = { ...base.matchResult.candidates[0], uri: target, name: 'Song', artist: 'Artist', inLibrary: false, trackUris: [target], trackNames: ['Song'], trackArtists: ['Artist'], trackAlbums: ['Album'], relation: 'same-songs' }
     const rows = ['chosen', 'near'].map((id) => ({
       ...base,
+      suggestion: id === 'near' ? 0 : undefined,
       source: { ...base.source, stableId: id, artist: 'Artist', track: id === 'near' ? 'Song Live' : 'Song', variants: [] },
       matchResult: { ...base.matchResult, sourceId: id, selectedUri: id === 'chosen' ? target : null, confidence: id === 'chosen' ? 'exact' : null, trackMatches: id === 'chosen' ? { [id]: target } : {}, candidates: [{ ...candidate, relation: id === 'chosen' ? 'best-match' : 'same-songs' }] },
     }))
@@ -3053,7 +3054,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_page') return page
       if (command === 'lastfm_import_select_match') {
         expect(args).toEqual({ batchId: 1, id: 'near', uri: target })
-        page = { ...page, rows: page.rows.map((item) => item.source.stableId === 'near' ? { ...item, matchResult: { ...item.matchResult, selectedUri: target, trackMatches: { near: target } } } : item) }
+        page = { ...page, rows: page.rows.map((item) => item.source.stableId === 'near' ? { ...item, suggestion: undefined, matchResult: { ...item.matchResult, selectedUri: target, trackMatches: { near: target } } } : item) }
         return page
       }
       if (command === 'genre_values') return []

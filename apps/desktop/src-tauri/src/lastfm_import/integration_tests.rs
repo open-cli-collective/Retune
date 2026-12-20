@@ -14495,6 +14495,8 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     let mapped = ImportPageItem {
         source,
         decision: RowDecision::default(),
+        suggestion: None,
+        ambiguous_choices: vec![],
         match_result: Some(result),
     };
     let mut missing = mapped.clone();
@@ -14882,4 +14884,158 @@ fn audit_picker_selection() {
             times[2], times[0], times[4]
         );
     }
+}
+
+fn hint_item(i: usize) -> ImportPageItem {
+    let source = collection_test_row(&i.to_string());
+    let mut candidate = collection_candidate(
+        &format!("spotify:track:{}", i % 100),
+        "Song",
+        "Artist",
+        false,
+    );
+    candidate.relation = Some(AlbumRelation::SameSongs);
+    ImportPageItem {
+        match_result: Some(collection_result(&source, vec![candidate])),
+        source,
+        decision: RowDecision::default(),
+        suggestion: None,
+        ambiguous_choices: vec![],
+    }
+}
+
+fn hint_collection() -> retune_app::lastfm::review::model::CollectionMatchView {
+    use retune_app::lastfm::review::model::{CollectionCoverage, CollectionMatchView};
+    let cached_albums = (0..4)
+        .map(|a| {
+            let mut album = collection_album(&format!("spotify:album:{a}"), "Artist", &[]);
+            album.matching.track_uris = (0..25)
+                .map(|i| format!("spotify:track:{}", a * 25 + i))
+                .collect();
+            album
+        })
+        .collect::<Vec<_>>();
+    CollectionMatchView {
+        selected_album_uris: cached_albums
+            .iter()
+            .map(|a| a.matching.uri.clone())
+            .collect(),
+        cached_albums,
+        full_album_uris: Default::default(),
+        whole_album_ready: false,
+        coverage: CollectionCoverage {
+            matched: 0,
+            ambiguous: 0,
+            unresolved: 0,
+            selected_albums: vec![],
+            previews: vec![],
+        },
+    }
+}
+
+#[test]
+fn picker_hints_require_one_supported_artist_and_no_exact_track() {
+    use retune_app::lastfm::review::project_picker_hints;
+    let mut items = [hint_item(0), hint_item(1)];
+    project_picker_hints(&mut items, None);
+    assert_eq!(items[0].suggestion, None);
+    items[1].match_result.as_mut().unwrap().selected_uri = Some("spotify:track:0".into());
+    project_picker_hints(&mut items, None);
+    assert_eq!(items[0].suggestion, Some(0));
+    let mut candidate = items[0].match_result.as_ref().unwrap().candidates[0].clone();
+    candidate.in_library = true;
+    for (artist, relation, id, want) in [
+        ("A.rt-ist", Some(AlbumRelation::SameSongs), 0, Some(1)),
+        ("Ártist", Some(AlbumRelation::SameSongs), 0, None),
+        ("Artist", None, 0, None),
+        ("Artist", Some(AlbumRelation::BestMatch), 1, None),
+        ("Artist", Some(AlbumRelation::SameSongs), 1, None),
+    ] {
+        let mut row = hint_item(0);
+        let candidates = &mut row.match_result.as_mut().unwrap().candidates;
+        candidates[0].in_library = true;
+        candidates[0].artist = artist.into();
+        candidates[0].relation = relation;
+        candidate.artist = artist.into();
+        candidate.relation = if id == 1 {
+            Some(AlbumRelation::SameSongs)
+        } else {
+            relation
+        };
+        candidate.uri = format!("spotify:track:{id}");
+        candidates.push(candidate.clone());
+        project_picker_hints(std::slice::from_mut(&mut row), None);
+        assert_eq!(row.suggestion, want);
+    }
+}
+
+#[test]
+fn picker_hints_rank_distinct_coverage_and_leave_ties_unrecommended() {
+    use retune_app::lastfm::review::{model::CollectionAlbumCoverage, project_picker_hints};
+    let mut view = hint_collection();
+    let mut items = [hint_item(25)];
+    let mut other = hint_item(0).match_result.unwrap().candidates.remove(0);
+    let result = items[0].match_result.as_mut().unwrap();
+    result.candidates.push(other.clone());
+    result.candidates.push(other.clone());
+    project_picker_hints(&mut items, Some(&view));
+    assert_eq!(items[0].ambiguous_choices.len(), 2);
+    assert_eq!(items[0].ambiguous_choices[0].album, 0);
+    assert!(items[0].ambiguous_choices.iter().all(|c| !c.recommended));
+    other.relation = Some(AlbumRelation::BestMatch);
+    items[0].match_result.as_mut().unwrap().candidates[1] = other;
+    view.coverage.selected_albums.push(CollectionAlbumCoverage {
+        uri: view.selected_album_uris[1].clone(),
+        matched: 14,
+        unique_coverage: 9,
+    });
+    project_picker_hints(&mut items, Some(&view));
+    let best = &items[0].ambiguous_choices[0];
+    assert_eq!(
+        (
+            best.album,
+            best.track,
+            best.projected_matches,
+            best.recommended
+        ),
+        (1, 0, 15, true)
+    );
+    view.selected_album_uris.truncate(1);
+    project_picker_hints(&mut items, Some(&view));
+    assert!(items[0].ambiguous_choices.is_empty());
+    view.selected_album_uris.push("spotify:album:1".into());
+    items[0]
+        .match_result
+        .as_mut()
+        .unwrap()
+        .track_matches
+        .insert(items[0].source.stable_id.clone(), "spotify:track:0".into());
+    project_picker_hints(&mut items, Some(&view));
+    assert!(items[0].ambiguous_choices.is_empty());
+}
+
+#[test]
+#[ignore = "release picker projection timing"]
+fn audit_picker_hints() {
+    let mut items = (0..1000).map(hint_item).collect::<Vec<_>>();
+    let view = hint_collection();
+    let before = serde_json::to_vec(&items).unwrap().len();
+    let mut times = Vec::new();
+    for i in 0..11 {
+        let start = std::time::Instant::now();
+        retune_app::lastfm::review::project_picker_hints(&mut items, Some(&view));
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        if i > 0 {
+            times.push(elapsed);
+        }
+        assert!(items
+            .iter()
+            .all(|item| item.suggestion == Some(0) && item.ambiguous_choices.is_empty()));
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "PICKER_HINTS median_ms={} row_bytes={before} after={}",
+        (times[4] + times[5]) / 2.,
+        serde_json::to_vec(&items).unwrap().len()
+    );
 }

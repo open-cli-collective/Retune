@@ -245,19 +245,6 @@ export type ImportSourceRow = {
   variants: ImportVariant[]
 }
 
-export type ImportCollectionSuggestionCandidate = {
-  uri: string
-  artist: string
-  inLibrary: boolean
-  relation: ImportMatchRelation
-}
-
-export type ImportCollectionSuggestionMatch = {
-  selectedUri: string | null
-  trackMatches: Record<string, string>
-  candidates: ImportCollectionSuggestionCandidate[]
-}
-
 export type CollectionAmbiguousChoice = {
   uri: string
   track: string
@@ -267,48 +254,6 @@ export type CollectionAmbiguousChoice = {
   projectedMatches: number
   totalTracks: number
   recommended: boolean
-}
-
-export function collectionAmbiguousChoices(
-  sourceId: string,
-  match: ImportCollectionSuggestionMatch | null,
-  albums: Array<{ uri: string; name: string; artist?: string; trackUris: string[]; trackNames: string[]; trackArtists?: string[]; trackDurations?: number[] }>,
-  selectedAlbumUris: string[],
-  coverage: Array<{ uri: string; matched: number; uniqueCoverage: number }>,
-): CollectionAmbiguousChoice[] {
-  if (!match || match.selectedUri || match.trackMatches[sourceId]) return []
-  const selected = new Set(selectedAlbumUris)
-  const supportedUris = new Set(match.candidates.filter((candidate) => candidate.uri.startsWith('spotify:track:') && (candidate.relation === 'best-match' || candidate.relation === 'same-songs')).map((candidate) => candidate.uri))
-  const choices = albums.flatMap((album, order) => {
-    if (!selected.has(album.uri)) return []
-    const albumCoverage = coverage.find((entry) => entry.uri === album.uri)
-    return album.trackUris.flatMap((uri, index) => supportedUris.has(uri) ? [{
-      uri,
-      track: album.trackNames[index] || `Track ${index + 1}`,
-      artist: album.trackArtists?.[index] || album.artist || '',
-      durationSecs: album.trackDurations?.[index] || null,
-      album: album.name,
-      projectedMatches: Math.min(album.trackUris.length, (albumCoverage?.matched ?? 0) + 1),
-      totalTracks: album.trackUris.length,
-      uniqueCoverage: albumCoverage?.uniqueCoverage ?? 0,
-      order,
-    }] : [])
-  })
-  if (choices.length < 2) return []
-  choices.sort((left, right) => right.projectedMatches - left.projectedMatches || right.uniqueCoverage - left.uniqueCoverage || left.order - right.order)
-  const recommendationIsDistinct = choices[0].projectedMatches !== choices[1].projectedMatches || choices[0].uniqueCoverage !== choices[1].uniqueCoverage
-  return choices.map(({ uniqueCoverage: _uniqueCoverage, order: _order, ...choice }, index) => ({ ...choice, recommended: index === 0 && recommendationIsDistinct }))
-}
-
-export function collectionSuggestion<T extends ImportCollectionSuggestionCandidate>(source: Pick<ImportSourceRow, 'stableId' | 'artist' | 'variants'>, match: (Omit<ImportCollectionSuggestionMatch, 'candidates'> & { candidates: T[] }) | null, selectedTrackUris: Iterable<string> = []): T | null {
-  if (!match || match.selectedUri?.startsWith('spotify:track:') || match.trackMatches[source.stableId]) return null
-  if (match.candidates.some((candidate) => candidate.uri.startsWith('spotify:track:') && candidate.relation === 'best-match')) return null
-  const artists = [source.artist, ...source.variants.map((variant) => variant.artist)].map(normalizeImportMatch)
-  const selected = new Set(selectedTrackUris)
-  const candidates = new Map(match.candidates
-    .filter((candidate) => candidate.uri.startsWith('spotify:track:') && candidate.relation === 'same-songs' && (candidate.inLibrary || selected.has(candidate.uri)) && artists.includes(normalizeImportMatch(candidate.artist)))
-    .map((candidate) => [candidate.uri, candidate]))
-  return candidates.size === 1 ? candidates.values().next().value ?? null : null
 }
 
 export type ImportRowSelection = { ids: Set<string>; anchor: string | null }

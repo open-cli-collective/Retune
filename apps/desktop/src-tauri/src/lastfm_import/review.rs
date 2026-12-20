@@ -41,7 +41,7 @@ pub(super) fn page_view(
     let page_number = visible().position(|candidate| candidate.page == batch_id)? + 1;
     let page_count = visible().count();
     let options = session.options_for_page_batch(batch, artist, album, &rows);
-    let items = super::review_items(session, batch, &rows);
+    let mut items = super::review_items(session, batch, &rows);
     let super::ReviewCounts {
         fuzzy_groups,
         count_modes,
@@ -51,6 +51,7 @@ pub(super) fn page_view(
     let collection = (collection_shaped
         || session.collection_album_matches.contains_key(&batch_id))
     .then(|| collection_match_view(session, batch_id, &rows));
+    retune_app::lastfm::review::project_picker_hints(&mut items, collection.as_ref());
     let archived = has_archived_review_work(session, &rows);
     let draft = super::ReviewDraft::project(&items, archived);
     Some(ImportPageView {
