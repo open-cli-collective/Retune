@@ -15242,14 +15242,6 @@ async fn audit_collection_preview_commit() {
             .cache_collection_album("user", "spotify", 1, "Artist", candidate)
             .await
             .unwrap();
-        service
-            .rerank_collection_batch(
-                1,
-                &CollectionMembership::default(),
-                &LastFmMappings::default(),
-            )
-            .await
-            .unwrap();
         let elapsed = start.elapsed().as_secs_f64() * 1000.;
         let saved = service.snapshot().await.unwrap();
         assert_eq!(
@@ -15267,5 +15259,75 @@ async fn audit_collection_preview_commit() {
     println!(
         "PREVIEW_COMMIT median_ms={:.4} min={:.4} max={:.4}",
         times[5], times[0], times[10]
+    );
+}
+
+#[tokio::test]
+async fn collection_reply_rejects_replaced_batch_and_wrong_album_without_caching() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let before = collection_session(&[collection_test_row("One")]);
+    let after = collection_session(&[collection_test_row("Two")]);
+    let uri = "spotify:album:requested";
+    let binding = AccountBinding {
+        lastfm_username: "user".into(),
+        spotify_account_id: "spotify".into(),
+    };
+    let make = |album| collection_album(album, "Artist", &[("One", "spotify:track:1")]);
+    service.save(after.clone()).await.unwrap();
+    for add in [false, true] {
+        for (snapshot, returned) in [(&before, uri), (&after, "spotify:album:wrong")] {
+            let plan = AlbumRequest::prepare(snapshot, 1, "Artist", uri, add).unwrap();
+            assert_eq!(plan.fetch_uri(), Some(uri));
+            service
+                .finish_album_request(
+                    &binding,
+                    plan,
+                    Some(make(returned)),
+                    &CollectionMembership::default(),
+                    &LastFmMappings::default(),
+                )
+                .await
+                .unwrap_err();
+            let saved = service.snapshot().await.unwrap();
+            assert!(saved.collection_album_matches.is_empty());
+            assert_eq!(saved.matches, after.matches);
+        }
+    }
+}
+
+#[test]
+fn late_collection_preview_keeps_newer_cached_album_and_selection() {
+    let session = collection_session(&[collection_test_row("One")]);
+    let uri = "spotify:album:one";
+    let preview = AlbumRequest::prepare(&session, 1, "Artist", uri, false).unwrap();
+    let add = AlbumRequest::prepare(&session, 1, "Artist", uri, true).unwrap();
+    let candidate = |track| collection_album(uri, "Artist", &[("One", track)]);
+    let membership = CollectionMembership::default();
+    let mappings = LastFmMappings::default();
+    let (session, _) = add
+        .finish(
+            session,
+            Some(candidate("spotify:track:new")),
+            &membership,
+            &mappings,
+        )
+        .unwrap();
+    let (session, _) = preview
+        .finish(
+            session,
+            Some(candidate("spotify:track:late")),
+            &membership,
+            &mappings,
+        )
+        .unwrap();
+    let state = &session.collection_album_matches[&1];
+    assert_eq!(state.selected_album_uris, [uri]);
+    assert_eq!(state.cached_candidates, [candidate("spotify:track:new")]);
+    assert_eq!(
+        AlbumRequest::prepare(&session, 1, "Artist", uri, true)
+            .unwrap()
+            .fetch_uri(),
+        None
     );
 }

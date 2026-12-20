@@ -1821,7 +1821,6 @@ impl Service {
         Ok(result)
     }
 
-    #[cfg(test)]
     async fn mutate_owned_session_blocking<R, F>(
         &self,
         username: &str,
@@ -2577,6 +2576,7 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn rerank_collection_batch(
         &self,
         batch_id: u32,
@@ -2624,6 +2624,50 @@ impl Service {
         .await
     }
 
+    pub(super) async fn finish_album_request(
+        &self,
+        binding: &AccountBinding,
+        request: AlbumRequest,
+        candidate: Option<CollectionAlbumCandidate>,
+        membership: &CollectionMembership,
+        mappings: &LastFmMappings,
+    ) -> Result<String, String> {
+        let batch_id = request.batch_id();
+        let _transition = self.begin_review_transition().await?;
+        ensure_review_mutable(self).await?;
+        let (_, _lease) = self
+            .with_review_jobs(|session, jobs| {
+                if hidden_apply_batches(session, jobs).contains(&batch_id) {
+                    return Err("This Last.fm batch is already being applied.".into());
+                }
+                Ok(())
+            })
+            .await?;
+        let adding = request.adding();
+        let finish = |session| request.finish(session, candidate, membership, mappings);
+        // Previews previously awaited durable reranking. Add retains queued persistence.
+        if adding {
+            self.mutate_owned_session(
+                &binding.lastfm_username,
+                &binding.spotify_account_id,
+                review_phase_allowed,
+                QueueEdit::Batch(batch_id),
+                finish,
+            )
+            .await
+        } else {
+            self.mutate_owned_session_blocking(
+                &binding.lastfm_username,
+                &binding.spotify_account_id,
+                review_phase_allowed,
+                QueueEdit::Batch(batch_id),
+                finish,
+            )
+            .await
+        }
+    }
+
+    #[cfg(test)]
     pub(super) async fn cache_collection_album(
         &self,
         username: &str,
@@ -2632,37 +2676,26 @@ impl Service {
         artist: &str,
         candidate: CollectionAlbumCandidate,
     ) -> Result<(), String> {
-        self.mutate_owned_session(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
-            |mut session| {
-                requested_collection_batch(&session, batch_id, artist)?;
-                if !candidate.matching.uri.starts_with("spotify:album:")
-                    || candidate.matching.track_uris.is_empty()
-                {
-                    return Err("Spotify returned an invalid or empty album preview.".into());
-                }
-                let state = session
-                    .collection_album_matches
-                    .entry(batch_id)
-                    .or_default();
-                if let Some(existing) = state
-                    .cached_candidates
-                    .iter_mut()
-                    .find(|existing| existing.matching.uri == candidate.matching.uri)
-                {
-                    *existing = candidate;
-                } else {
-                    state.cached_candidates.push(candidate);
-                }
-                Ok((session, ()))
+        let (request, _lease) = self
+            .read_review(|session| {
+                AlbumRequest::prepare(session, batch_id, artist, &candidate.matching.uri, false)
+            })
+            .await?;
+        self.finish_album_request(
+            &AccountBinding {
+                lastfm_username: username.into(),
+                spotify_account_id: spotify_account_id.into(),
             },
+            request?,
+            Some(candidate),
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
         )
         .await
+        .map(drop)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn add_collection_album(
         &self,
@@ -2675,54 +2708,21 @@ impl Service {
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
-        self.mutate_owned_session(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Batch(batch_id),
-            |mut session| {
-                requested_collection_batch(&session, batch_id, artist)?;
-                if let Some(candidate) = candidate {
-                    if candidate.matching.uri != uri || candidate.matching.track_uris.is_empty() {
-                        return Err("Spotify returned an invalid or empty album preview.".into());
-                    }
-                    let state = session
-                        .collection_album_matches
-                        .entry(batch_id)
-                        .or_default();
-                    if let Some(existing) = state
-                        .cached_candidates
-                        .iter_mut()
-                        .find(|existing| existing.matching.uri == uri)
-                    {
-                        *existing = candidate;
-                    } else {
-                        state.cached_candidates.push(candidate);
-                    }
-                }
-                let state = session
-                    .collection_album_matches
-                    .get_mut(&batch_id)
-                    .ok_or_else(|| "Preview the Spotify album before adding it.".to_string())?;
-                if !state
-                    .cached_candidates
-                    .iter()
-                    .any(|candidate| candidate.matching.uri == uri)
-                {
-                    return Err("Preview the Spotify album before adding it.".into());
-                }
-                if !state
-                    .selected_album_uris
-                    .iter()
-                    .any(|selected| selected == uri)
-                {
-                    state.selected_album_uris.push(uri.to_owned());
-                }
-                rerank_collection_session(&mut session, batch_id, membership, mappings)?;
-                Ok((session, ()))
+        let (request, _lease) = self
+            .read_review(|session| AlbumRequest::prepare(session, batch_id, artist, uri, true))
+            .await?;
+        self.finish_album_request(
+            &AccountBinding {
+                lastfm_username: username.into(),
+                spotify_account_id: spotify_account_id.into(),
             },
+            request?,
+            candidate,
+            membership,
+            mappings,
         )
         .await
+        .map(drop)
     }
 
     #[allow(clippy::too_many_arguments)]
