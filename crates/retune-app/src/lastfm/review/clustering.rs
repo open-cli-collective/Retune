@@ -105,6 +105,11 @@ fn small_roman_numeral(word: &str) -> Option<u8> {
 }
 
 pub fn source_artists_compatible(left: &str, right: &str) -> bool {
+    if left == right {
+        return left
+            .nfd()
+            .any(|c| !is_combining_mark(c) && c.is_alphanumeric());
+    }
     let left_compact = normalize_catalog_text(left);
     let right_compact = normalize_catalog_text(right);
     !left_compact.is_empty()
@@ -112,10 +117,29 @@ pub fn source_artists_compatible(left: &str, right: &str) -> bool {
         && (left_compact == right_compact || titles_share_contained_words(left, right))
 }
 
-pub fn source_track_match_count(
+struct ClusterRows<'a> {
+    rows: &'a [SourceRow],
+    titles: Vec<std::cell::OnceCell<PreparedTitle>>,
+}
+
+impl<'a> ClusterRows<'a> {
+    fn new(rows: &'a [SourceRow]) -> Self {
+        Self {
+            rows,
+            titles: (0..rows.len())
+                .map(|_| std::cell::OnceCell::new())
+                .collect(),
+        }
+    }
+    fn title(&self, index: usize) -> &PreparedTitle {
+        self.titles[index].get_or_init(|| PreparedTitle::new(&self.rows[index].track))
+    }
+}
+
+fn source_track_match_count(
     left: &SourceGroup,
     right: &SourceGroup,
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> usize {
     let (source, target) = match left.row_indices.len().cmp(&right.row_indices.len()) {
         std::cmp::Ordering::Less => (left, right),
@@ -131,17 +155,17 @@ pub fn source_track_match_count(
     let targets = target
         .row_indices
         .iter()
-        .map(|index| rows[*index].track.clone())
+        .map(|index| rows.title(*index))
         .collect::<Vec<_>>();
     source
         .row_indices
         .iter()
-        .filter_map(|index| release_track_match_index(&rows[*index], &targets))
+        .filter_map(|index| prepared_release_match(&rows.rows[*index], &targets))
         .collect::<BTreeSet<_>>()
         .len()
 }
 
-fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &[SourceRow]) -> bool {
+fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &ClusterRows<'_>) -> bool {
     let album_support = source_album_support(&left.album, &right.album);
     let artist_support = source_artists_compatible(&left.artist, &right.artist);
     if artist_support && album_support {
@@ -150,22 +174,30 @@ fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &[Source
     if !artist_support && !album_support {
         return false;
     }
-    let matches = source_track_match_count(left, right, rows);
     let smaller = left.row_indices.len().min(right.row_indices.len());
-    let track_support = matches * 5 >= smaller * 4;
-    if artist_support {
-        matches >= 2 && track_support
-    } else {
-        matches >= 3 && track_support
+    let minimum = if artist_support { 2 } else { 3 };
+    // Every source row can contribute at most one distinct match.
+    if smaller < minimum {
+        return false;
     }
+    let matches = source_track_match_count(left, right, rows);
+    matches >= minimum && matches * 5 >= smaller * 4
 }
 
-fn source_group_plays(group: &SourceGroup, rows: &[SourceRow]) -> u64 {
-    group
-        .row_indices
-        .iter()
-        .map(|index| rows[*index].play_count)
-        .fold(0, u64::saturating_add)
+/// Prefer a named release, then its total plays and finally its label.
+pub(crate) fn representative_label<'a>(
+    rows: impl Iterator<Item = &'a SourceRow>,
+) -> (&'a str, &'a str) {
+    let mut totals = BTreeMap::<(&str, &str), u64>::new();
+    for row in rows {
+        let count = totals.entry((&row.artist, &row.album)).or_default();
+        *count = count.saturating_add(row.play_count);
+    }
+    totals
+        .into_iter()
+        .max_by_key(|(label, count)| (!label.1.is_empty(), *count, *label))
+        .expect("source clusters always contain a row")
+        .0
 }
 
 fn source_group_sort_key(group: &SourceGroup) -> (&str, &str) {
@@ -175,27 +207,36 @@ fn source_group_sort_key(group: &SourceGroup) -> (&str, &str) {
 #[derive(Default)]
 struct SourceCandidateIndex {
     artist_buckets: BTreeMap<String, Vec<usize>>,
-    track_buckets: BTreeMap<String, Vec<usize>>,
-    artist_keys: Vec<Vec<String>>,
+    track_buckets: HashMap<usize, Vec<usize>>,
     artist_query_keys: Vec<Vec<String>>,
-    album_keys: Vec<Vec<String>>,
-    album_query_keys: Vec<Vec<String>>,
-    track_keys: Vec<Vec<String>>,
-    track_query_keys: Vec<Vec<String>>,
+    album_keys: Vec<Vec<usize>>,
+    album_query_keys: Vec<Vec<usize>>,
+    track_keys: Vec<Vec<usize>>,
+    track_query_keys: Vec<Vec<usize>>,
     typo_availability: SourceTypoAvailability,
 }
 
-#[derive(Default)]
-struct SourceTypoAvailability {
-    full: HashSet<(String, usize)>,
-    deleted: HashSet<(String, usize)>,
-}
+/// Only tokens with an actual one-edit partner need typo index keys.
+type SourceTypoAvailability = HashSet<String>;
 
 impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
         let typo_availability = source_typo_availability(groups, named, rows);
+        // Intern only for this build. Key equality is exact, and the strings
+        // can be released before the pairwise scans begin.
+        let mut ids = HashMap::new();
+        let mut intern = |keys: Vec<String>| {
+            let mut keys = keys
+                .into_iter()
+                .map(|key| {
+                    let next = ids.len();
+                    *ids.entry(key).or_insert(next)
+                })
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys
+        };
         let mut index = Self {
-            artist_keys: vec![Vec::new(); groups.len()],
             artist_query_keys: vec![Vec::new(); groups.len()],
             album_keys: vec![Vec::new(); groups.len()],
             album_query_keys: vec![Vec::new(); groups.len()],
@@ -211,10 +252,11 @@ impl SourceCandidateIndex {
                 source_album_index_data(&group.album, &typo_availability);
             let (track_keys, track_query_keys) =
                 source_group_track_index_data(group, rows, &typo_availability);
-            for key in &artist_keys {
+            let track_keys = intern(track_keys);
+            for key in artist_keys {
                 index
                     .artist_buckets
-                    .entry(key.clone())
+                    .entry(key)
                     .or_default()
                     .push(group_index);
             }
@@ -222,17 +264,16 @@ impl SourceCandidateIndex {
                 for key in &track_keys {
                     index
                         .track_buckets
-                        .entry(key.clone())
+                        .entry(*key)
                         .or_default()
                         .push(group_index);
                 }
             }
-            index.artist_keys[group_index] = artist_keys;
             index.artist_query_keys[group_index] = artist_query_keys;
-            index.album_keys[group_index] = album_keys;
-            index.album_query_keys[group_index] = album_query_keys;
+            index.album_keys[group_index] = intern(album_keys);
+            index.album_query_keys[group_index] = intern(album_query_keys);
             index.track_keys[group_index] = track_keys;
-            index.track_query_keys[group_index] = track_query_keys;
+            index.track_query_keys[group_index] = intern(track_query_keys);
         }
         index.typo_availability = typo_availability;
         index
@@ -240,13 +281,12 @@ impl SourceCandidateIndex {
 
     fn artist_candidates(
         &self,
-        artist: &str,
+        query_keys: &[String],
         candidate_bucket_visits: &mut usize,
     ) -> BTreeSet<usize> {
         let mut candidates = BTreeSet::new();
-        let (_, query_keys) = source_artist_index_data(artist, &self.typo_availability);
         for key in query_keys {
-            if let Some(bucket) = self.artist_buckets.get(&key) {
+            if let Some(bucket) = self.artist_buckets.get(key) {
                 *candidate_bucket_visits = candidate_bucket_visits.saturating_add(bucket.len());
                 candidates.extend(bucket.iter().copied());
             }
@@ -261,10 +301,13 @@ impl SourceCandidateIndex {
         candidate_bucket_visits: &mut usize,
     ) -> BTreeSet<usize> {
         let mut neighbors = self
-            .artist_candidates(&groups[group_index].artist, candidate_bucket_visits)
+            .artist_candidates(
+                &self.artist_query_keys[group_index],
+                candidate_bucket_visits,
+            )
             .into_iter()
             .filter(|candidate| {
-                source_artists_compatible(&groups[group_index].artist, &groups[*candidate].artist)
+                *candidate != group_index
                     && (source_index_keys_intersect(
                         &self.album_query_keys[group_index],
                         &self.album_keys[*candidate],
@@ -272,6 +315,10 @@ impl SourceCandidateIndex {
                         &self.track_query_keys[group_index],
                         &self.track_keys[*candidate],
                     ))
+                    && source_artists_compatible(
+                        &groups[group_index].artist,
+                        &groups[*candidate].artist,
+                    )
             })
             .collect::<BTreeSet<_>>();
         if groups[group_index].row_indices.len() >= 3 {
@@ -281,23 +328,29 @@ impl SourceCandidateIndex {
                 };
                 *candidate_bucket_visits = candidate_bucket_visits.saturating_add(bucket.len());
                 neighbors.extend(bucket.iter().copied().filter(|candidate| {
-                    !source_artists_compatible(
-                        &groups[group_index].artist,
-                        &groups[*candidate].artist,
-                    ) && source_index_keys_intersect(
-                        &self.album_query_keys[group_index],
-                        &self.album_keys[*candidate],
-                    )
+                    *candidate != group_index
+                        && source_index_keys_intersect(
+                            &self.album_query_keys[group_index],
+                            &self.album_keys[*candidate],
+                        )
+                        && !source_artists_compatible(
+                            &groups[group_index].artist,
+                            &groups[*candidate].artist,
+                        )
                 }));
             }
         }
-        neighbors.remove(&group_index);
         neighbors
     }
 }
 
-fn source_index_keys_intersect(query: &[String], indexed: &[String]) -> bool {
-    query.iter().any(|key| indexed.binary_search(key).is_ok())
+fn source_index_keys_intersect(query: &[usize], indexed: &[usize]) -> bool {
+    let (small, large) = if query.len() < indexed.len() {
+        (query, indexed)
+    } else {
+        (indexed, query)
+    };
+    small.iter().any(|key| large.binary_search(key).is_ok())
 }
 
 fn source_typo_availability(
@@ -305,82 +358,69 @@ fn source_typo_availability(
     named: &[usize],
     rows: &[SourceRow],
 ) -> SourceTypoAvailability {
-    let mut availability = SourceTypoAvailability::default();
+    let mut indexed = HashSet::new();
+    let mut add = |title: &str| {
+        indexed.extend(
+            normalized_word_sequences(title)
+                .into_iter()
+                .filter(|word| word.chars().count() >= 5),
+        )
+    };
     for &group_index in named {
-        source_add_typo_availability(&mut availability, &groups[group_index].artist);
-        source_add_typo_availability(&mut availability, &groups[group_index].album);
-        for &row_index in &groups[group_index].row_indices {
+        let group = &groups[group_index];
+        add(&group.artist);
+        add(&group.album);
+        for &row_index in &group.row_indices {
             let row = &rows[row_index];
-            source_add_typo_availability(&mut availability, &row.track);
+            add(&row.track);
             let title = without_known_source_suffix(&row.track, &row.artist, &row.album);
             if title != row.track {
-                source_add_typo_availability(&mut availability, &title);
+                add(&title);
             }
         }
     }
-    availability
-}
 
-fn source_add_typo_availability(availability: &mut SourceTypoAvailability, title: &str) {
-    for token in normalized_word_sequences(title)
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-    {
-        let characters = token.chars().collect::<Vec<_>>();
-        if characters.len() < 5 {
-            continue;
-        }
-        let length = characters.len();
-        availability.full.insert((token.clone(), length));
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(token.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
+    // Albumless artists query the named index but never supply partners.
+    let query_only = groups
+        .iter()
+        .filter(|group| group.album.is_empty())
+        .flat_map(|group| normalized_word_sequences(&group.artist))
+        .filter(|word| word.chars().count() >= 5 && !indexed.contains(word))
+        .collect::<HashSet<_>>();
+    let mut eligible = HashSet::new();
+    for word in indexed.iter().chain(&query_only) {
+        let supplies_partner = indexed.contains(word);
+        let mut characters = word.chars().collect::<Vec<_>>();
+        let mut edit = String::with_capacity(word.len());
+        if characters.len() > 5 {
+            for (start, ch) in word.char_indices() {
+                edit.clear();
+                edit.push_str(&word[..start]);
+                edit.push_str(&word[start + ch.len_utf8()..]);
+                let shorter_indexed = indexed.contains(&edit);
+                if shorter_indexed {
+                    eligible.insert(word.clone());
+                }
+                if supplies_partner && (shorter_indexed || query_only.contains(&edit)) {
+                    eligible.insert(edit.clone());
                 }
             }
-            availability.deleted.insert((deletion, length));
         }
-    }
-}
-
-fn source_typo_token_has_neighbor(token: &str, availability: &SourceTypoAvailability) -> bool {
-    let characters = token.chars().collect::<Vec<_>>();
-    let length = characters.len();
-    if length < 5 {
-        return false;
-    }
-    if availability
-        .deleted
-        .contains(&(token.to_owned(), length + 1))
-    {
-        return true;
-    }
-    if length > 5 {
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(token.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
-                }
+        for i in 1..characters.len() {
+            if characters[i - 1] == characters[i] {
+                continue;
             }
-            if availability.full.contains(&(deletion, length - 1)) {
-                return true;
+            characters.swap(i - 1, i);
+            edit.clear();
+            edit.extend(&characters);
+            characters.swap(i - 1, i);
+            if indexed.contains(&edit) {
+                eligible.insert(word.clone());
+                break;
             }
         }
     }
-    for index in 0..characters.len().saturating_sub(1) {
-        let mut swapped = characters.clone();
-        swapped.swap(index, index + 1);
-        if swapped != characters
-            && availability
-                .full
-                .contains(&(swapped.into_iter().collect(), length))
-        {
-            return true;
-        }
-    }
-    false
+    eligible
 }
 
 fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<String> {
@@ -402,10 +442,10 @@ fn source_index_typo_index_keys(
     let mut keys = BTreeSet::new();
     for typo_index in 0..tokens.len() {
         let typo = tokens[typo_index];
-        let characters = typo.chars().collect::<Vec<_>>();
-        if !source_typo_token_has_neighbor(typo, availability) {
+        if !availability.contains(typo) {
             continue;
         }
+        let characters = typo.chars().collect::<Vec<_>>();
         let context = tokens
             .iter()
             .enumerate()
@@ -437,10 +477,10 @@ fn source_index_typo_query_keys(
     let mut keys = BTreeSet::new();
     for typo_index in 0..tokens.len() {
         let typo = tokens[typo_index];
-        let characters = typo.chars().collect::<Vec<_>>();
-        if !source_typo_token_has_neighbor(typo, availability) {
+        if !availability.contains(typo) {
             continue;
         }
+        let characters = typo.chars().collect::<Vec<_>>();
         let context = tokens
             .iter()
             .enumerate()
@@ -643,15 +683,15 @@ fn source_row_matches_cluster(
     row: &SourceRow,
     cluster: &SourceCluster,
     groups: &[SourceGroup],
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> bool {
     let targets = cluster
         .group_indices
         .iter()
         .flat_map(|index| groups[*index].row_indices.iter())
-        .map(|index| rows[*index].track.clone())
+        .map(|index| rows.title(*index))
         .collect::<Vec<_>>();
-    release_track_match_index(row, &targets).is_some()
+    prepared_release_match(row, &targets).is_some()
 }
 
 fn source_cluster_for_empty_row(
@@ -660,7 +700,7 @@ fn source_cluster_for_empty_row(
     cluster_for_group: &[usize],
     clusters: &[SourceCluster],
     groups: &[SourceGroup],
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> Option<usize> {
     let mut matches = BTreeSet::new();
     for group_index in artist_candidates {
@@ -737,6 +777,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         cluster_for_group[group_index] = cluster_index;
     }
 
+    let prepared = ClusterRows::new(rows);
     let mut comparisons = 0;
     let mut support_cache = HashMap::new();
     for left in 0..active.len() {
@@ -770,7 +811,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
                                 source_groups_support(
                                     &groups[*left_group],
                                     &groups[*right_group],
-                                    rows,
+                                    &prepared,
                                 )
                             })
                         })
@@ -821,8 +862,8 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .collect::<Vec<_>>();
     for empty_group_index in empty_group_indices {
         let group = groups[empty_group_index].clone();
-        let artist_candidates =
-            index.artist_candidates(&group.artist, &mut candidate_bucket_visits);
+        let (_, query_keys) = source_artist_index_data(&group.artist, &index.typo_availability);
+        let artist_candidates = index.artist_candidates(&query_keys, &mut candidate_bucket_visits);
         let mut residual = Vec::new();
         for row_index in group.row_indices {
             let Some(cluster_index) = source_cluster_for_empty_row(
@@ -831,7 +872,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
                 &cluster_for_group,
                 &clusters,
                 &groups,
-                rows,
+                &prepared,
             ) else {
                 residual.push(row_index);
                 continue;
@@ -868,23 +909,10 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
     for cluster in &mut clusters {
         cluster.row_indices = source_cluster_rows(cluster, &groups);
         cluster.collection_shaped |= cluster.group_indices.len() > 1;
-        let has_named_group = cluster
-            .group_indices
-            .iter()
-            .any(|index| !groups[*index].album.is_empty());
-        let representative = cluster
-            .group_indices
-            .iter()
-            .map(|index| &groups[*index])
-            .filter(|group| group.album.is_empty() != has_named_group)
-            .max_by(|left, right| {
-                source_group_plays(left, rows)
-                    .cmp(&source_group_plays(right, rows))
-                    .then_with(|| source_group_sort_key(left).cmp(&source_group_sort_key(right)))
-            })
-            .expect("source clusters always contain a group");
-        cluster.representative_artist = representative.artist.clone();
-        cluster.representative_album = representative.album.clone();
+        let (artist, album) =
+            representative_label(cluster.row_indices.iter().map(|&index| &rows[index]));
+        cluster.representative_artist = artist.to_owned();
+        cluster.representative_album = album.to_owned();
         cluster.album_labels = cluster
             .group_indices
             .iter()
@@ -1115,7 +1143,44 @@ mod tests {
             row_indices: vec![2],
         };
 
-        assert_eq!(source_track_match_count(&larger, &smaller, &rows), 0);
+        assert_eq!(
+            source_track_match_count(&larger, &smaller, &ClusterRows::new(&rows)),
+            0
+        );
+    }
+
+    #[test]
+    fn typo_partners_are_named_and_use_character_boundaries() {
+        let group = |artist: &str, album: &str| SourceGroup {
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+            row_indices: vec![],
+        };
+        let groups = [
+            group("Helios", "Heliso"),
+            group("ΑΒΓΔΕΖ", "ΑΒΓΔΕ"),
+            group("Violin", "Jazz"),
+            group("Violins", ""),
+            group("Violi", ""),
+            group("Vioiln", ""),
+            group("Jazzy", ""),
+        ];
+        let eligible = source_typo_availability(&groups, &[0, 1, 2], &[]);
+        assert_eq!(
+            eligible,
+            [
+                "helios",
+                "heliso",
+                "αβγδεζ",
+                "αβγδε",
+                "violins",
+                "violi",
+                "vioiln"
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect()
+        );
     }
 
     #[test]

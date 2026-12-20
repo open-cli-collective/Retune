@@ -1,7 +1,7 @@
 //! Incremental Last.fm play attribution and unresolved review rows.
 use super::review::{
     add_variant,
-    model::{LastFmMappings, ParsedScrobble, SourceRow},
+    model::{LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
     normalize_for_match, source_album_key, source_id,
 };
 use retune_core::model::Library;
@@ -194,7 +194,7 @@ pub fn aggregate_incremental_scrobbles(
 /// Compare the entire derived projection, including timestamps and spelling
 /// variants. A crash between the checkpoint and review writes may leave old rows.
 pub fn backlog_matches_review(
-    session: &super::review::model::LastFmImportSessionV2,
+    session: &LastFmImportSessionV2,
     backlog: &[ExternalScrobble],
 ) -> bool {
     if backlog.is_empty() {
@@ -212,9 +212,96 @@ pub fn backlog_matches_review(
 }
 
 /// Preserve manual groups and choices when unresolved plays actually change.
-pub fn rebuild_backlog(
-    session: &mut super::review::model::LastFmImportSessionV2,
-    backlog: &[ExternalScrobble],
+pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalScrobble]) {
+    let mut rows = Vec::new();
+    let mut keys = BTreeMap::new();
+    aggregate_incremental_scrobbles(&mut rows, &mut keys, backlog);
+    if keys == session.incremental_source_keys && refresh_play_totals(session, &mut rows) {
+        return;
+    }
+    replace_rows(session, rows, keys);
+}
+
+/// Membership depends on the ordered source labels, never the play totals.
+/// Only the representative of a merged release can change on a repeat play.
+fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<SourceRow>) -> bool {
+    let Some(start) = session.rows.len().checked_sub(updated.len()) else {
+        return false;
+    };
+    if updated.is_empty()
+        || updated.len() != session.incremental_source_keys.len()
+        || session.rows[start..]
+            .iter()
+            .zip(updated.iter())
+            .any(|(old, new)| {
+                old.stable_id != new.stable_id
+                    || old.artist != new.artist
+                    || old.album != new.album
+                    || old.track != new.track
+            })
+    {
+        return false;
+    }
+
+    // Reject incomplete or legacy membership before touching the live rows.
+    let mut positions = session
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.stable_id.as_str(), i))
+        .collect::<HashMap<_, _>>();
+    if positions.len() != session.rows.len() {
+        return false;
+    }
+    let mut indices = Vec::new();
+    let mut labels = Vec::new();
+    for (index, batch) in session.batches.iter().enumerate() {
+        if batch.page == 0
+            || batch.source_ids.is_empty()
+            || batch.collection_shaped.is_none()
+            || batch.representative_album.is_none()
+            || batch.representative_artist.is_none()
+        {
+            return false;
+        }
+        indices.clear();
+        let mut changed = false;
+        for id in &batch.source_ids {
+            let Some(i) = positions.remove(id.as_str()) else {
+                return false;
+            };
+            indices.push(i);
+            if i >= start && session.rows[i].play_count != updated[i - start].play_count {
+                changed = true;
+            }
+        }
+        if changed && !batch.custom && batch.collection_shaped == Some(true) {
+            let (artist, album) = super::review::representative_label(indices.iter().map(|&i| {
+                if i < start {
+                    &session.rows[i]
+                } else {
+                    &updated[i - start]
+                }
+            }));
+            labels.push((index, artist.to_owned(), album.to_owned()));
+        }
+    }
+    if !positions.is_empty() {
+        return false;
+    }
+    for (index, artist, album) in labels {
+        session.batches[index].representative_artist = Some(artist);
+        session.batches[index].representative_album = Some(album);
+    }
+    session.rows.truncate(start);
+    session.rows.append(updated);
+    true
+}
+
+fn replace_rows(
+    session: &mut LastFmImportSessionV2,
+    rows: Vec<SourceRow>,
+    keys: BTreeMap<String, String>,
 ) {
     use super::review::{build_review_batches_preserving_names, model::ImportPhase};
     let existing_incremental_keys = std::mem::take(&mut session.incremental_source_keys);
@@ -222,11 +309,8 @@ pub fn rebuild_backlog(
         .rows
         .retain(|row| !existing_incremental_keys.contains_key(&row.stable_id));
 
-    aggregate_incremental_scrobbles(
-        &mut session.rows,
-        &mut session.incremental_source_keys,
-        backlog,
-    );
+    session.rows.extend(rows);
+    session.incremental_source_keys = keys;
     let row_ids = session
         .rows
         .iter()
@@ -338,4 +422,102 @@ fn a_play_submitted_after_the_next_poll_remains_in_the_following_window() {
     assert!(!(first..second).contains(&start));
     assert!((second..third).contains(&start));
     assert_eq!(settled_through(30), 0);
+}
+
+#[test]
+#[ignore = "release benchmark with RETUNE_APPLY_FIXTURE pointing at a copied session"]
+fn audit_cluster_changes() {
+    use super::review::model::LastFmImportSessionV2;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut session: LastFmImportSessionV2 = serde_json::from_slice(
+        &std::fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let play = |i: u64| ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: format!("Song {}", i % 400),
+        timestamp: i + 1,
+        submitted: None,
+    };
+    let mut backlog = (0..800).map(play).collect::<Vec<_>>();
+    for change in ["replace", "repeat", "new title"] {
+        match change {
+            "repeat" => backlog.push(play(800)),
+            "new title" => backlog.push(ExternalScrobble {
+                track: "New title".into(),
+                ..play(801)
+            }),
+            _ => {}
+        }
+        let start = std::time::Instant::now();
+        rebuild_backlog(&mut session, &backlog);
+        let elapsed = start.elapsed();
+        let mut hash = DefaultHasher::new();
+        serde_json::to_vec(&session).unwrap().hash(&mut hash);
+        eprintln!(
+            "CLUSTER {change} {elapsed:?} rows={} batches={} digest={}",
+            session.rows.len(),
+            session.batches.len(),
+            hash.finish()
+        );
+    }
+}
+
+#[test]
+fn repeats_match_full_reclustering_when_the_representative_changes() {
+    let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+    let play = |album: &str| ExternalScrobble {
+        artist: "Artist".into(),
+        album: album.into(),
+        track: "Theme".into(),
+        timestamp: 1,
+        submitted: None,
+    };
+    let mut events = vec![play("Greatest Hits"), play("Greatest Hits Live"), play("")];
+    rebuild_backlog(&mut session, &events);
+    assert_eq!(session.batches.len(), 1);
+    session.batches[0].presentation_name = Some("Keep me".into());
+    assert_eq!(
+        session.batches[0].representative_album.as_deref(),
+        Some("Greatest Hits Live")
+    );
+    events.extend([play("Greatest Hits"), play(""), play("")]);
+    let mut full = session.clone();
+    let mut rows = Vec::new();
+    let mut keys = BTreeMap::new();
+    aggregate_incremental_scrobbles(&mut rows, &mut keys, &events);
+    replace_rows(&mut full, rows.clone(), keys);
+    assert!(refresh_play_totals(&mut session, &mut rows));
+    assert_eq!(session, full);
+    assert_eq!(
+        session.batches[0].representative_album.as_deref(),
+        Some("Greatest Hits")
+    );
+}
+
+#[test]
+fn repeat_refresh_preserves_custom_labels_and_falls_back_on_changed_inputs() {
+    let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+    let play = ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: "Song".into(),
+        timestamp: 1,
+        submitted: None,
+    };
+    rebuild_backlog(&mut session, std::slice::from_ref(&play));
+    session.batches[0].custom = true;
+    session.batches[0].collection_shaped = Some(true);
+    session.batches[0].representative_artist = Some("Various Artists".into());
+    let before = session.batches.clone();
+    rebuild_backlog(&mut session, &[play.clone(), play]);
+    assert_eq!(session.batches, before);
+    assert_eq!(session.rows[0].play_count, 2);
+    let mut rows = session.rows.clone();
+    rows[0].track = "SONG".into();
+    assert!(!refresh_play_totals(&mut session, &mut rows));
+    session.batches[0].source_ids.clear();
+    let mut rows = session.rows.clone();
+    assert!(!refresh_play_totals(&mut session, &mut rows));
 }

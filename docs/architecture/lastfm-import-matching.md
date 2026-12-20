@@ -531,3 +531,9 @@ arrive after their window closes can still be missed. Saved ranges retain their
 original boundaries. Error 33 pauses polling until manual retry or restart.
 Mapped plays publish library revisions directly. An unchanged unresolved
 projection preserves review state, including archived and custom batches.
+
+When the ordered incremental source identities and original artist, album and
+track labels stay identical, repeat plays update totals, dates and variants
+in place. Automatic collections use the same representative selection as full
+clustering. Custom labels stay intact. Changed titles, additions, removals and
+incomplete batch membership take the full clustering path.

@@ -16,6 +16,7 @@ pub use plans::*;
 pub use queue::*;
 pub mod matching;
 pub mod model;
+pub(crate) use clustering::representative_label;
 pub use clustering::{build_review_batches, source_artists_compatible};
 use matching::*;
 use model::*;
