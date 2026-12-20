@@ -16904,6 +16904,7 @@ async fn audit_review_mutation() {
     let page = batch.page;
     let mut result = session.matches[&batch.source_ids[0]].clone();
     service.save(session).await.unwrap();
+    let base_bytes = fs::metadata(service.store.path()).unwrap().len();
     for case in ["repeat", "invalid", "changed"] {
         let mut samples = Vec::new();
         for n in 0..12 {
@@ -16927,6 +16928,16 @@ async fn audit_review_mutation() {
         samples.sort_unstable();
         eprintln!("MUTATION_TX case={case} median_ns={}", samples[5]);
     }
+    let overlay_bytes = fs::metadata(service.store.layout_path()).unwrap().len();
+    eprintln!("MATCH_BYTES base={base_bytes} overlay={overlay_bytes}");
+    assert_eq!(
+        ImportSessionStore::new(dir.path())
+            .load()
+            .unwrap()
+            .unwrap()
+            .matches[&result.source_id],
+        result
+    );
     assert_eq!(
         service.snapshot().await.unwrap().matches[&result.source_id],
         result

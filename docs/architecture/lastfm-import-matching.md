@@ -517,7 +517,10 @@ same indexes for live metadata and only consult Spotify for the page account.
 For durable match results, `retune_app::lastfm::mutation` validates the owner,
 phase, batch membership and album restrictions against a shared snapshot.
 Changed matches use a cumulative atomic overlay when possible.
-First account binding always writes a full checkpoint. A detached task holds the writer gate through save and publication,
+First account binding always writes a full checkpoint. Picker and lazy
+matching retain residency leases after releasing their source snapshots.
+After a successful overlay save the worker can publish just the changed
+matches. Concurrent snapshot readers keep the previous revision. A detached task holds the writer gate through save and publication,
 so a cancelled request cannot leave memory behind disk.
 
 Queued album operations stage changes in `retune-app` against one batch,

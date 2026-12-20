@@ -26,14 +26,57 @@ impl MatchResult {
     }
 }
 
-pub struct SessionMutation {
-    change: Change,
-    edit: QueueEdit,
-}
+pub struct SessionMutation(Change);
 
 enum Change {
-    Replace(Option<Box<Session>>),
-    Matches(BTreeMap<String, MatchResult>),
+    Replace(Option<Box<Session>>, QueueEdit),
+    Matches(u32, BTreeMap<String, MatchResult>),
+}
+
+impl Change {
+    fn persist(
+        self,
+        previous: Option<Arc<Session>>,
+        store: &ImportSessionStore,
+    ) -> Result<Self, String> {
+        match self {
+            Self::Replace(next, edit) => {
+                if let Some(session) = &next {
+                    store.save(session)?;
+                }
+                Ok(Self::Replace(next, edit))
+            }
+            Self::Matches(page, updates) => {
+                let session = previous.expect("validated resident match session");
+                let incremental = store.save_matches(&session, &updates)?;
+                // Only the resident slot and this worker normally own the session.
+                // If a reader is retaining it, do the copy off the reader lock.
+                if incremental && Arc::strong_count(&session) == 2 {
+                    return Ok(Self::Matches(page, updates));
+                }
+                let mut next = Box::new((*session).clone());
+                next.matches.extend(updates);
+                if !incremental {
+                    store.save(&next)?;
+                }
+                Ok(Self::Replace(Some(next), QueueEdit::Display(page)))
+            }
+        }
+    }
+
+    fn publish<L>(self, slot: &mut SessionResidency<L>) {
+        match self {
+            Self::Replace(next, edit) => slot.publish(next.map(|s| *s), edit),
+            Self::Matches(page, updates) => {
+                let SessionResidency::Resident(Some(session), changes) = slot else {
+                    unreachable!("review pinned by persistence gate")
+                };
+                // A new reader can arrive after the worker checks ownership.
+                Arc::make_mut(session).matches.extend(updates);
+                changes.display_changed(page);
+            }
+        }
+    }
 }
 
 impl SessionMutation {
@@ -91,16 +134,13 @@ impl SessionMutation {
                 next.default_count_mode = mode;
             }
             next.matches.extend(updates);
-            Change::Replace(Some(Box::new(next)))
+            Change::Replace(Some(Box::new(next)), QueueEdit::Display(batch_id))
         } else if updates.is_empty() {
             return Ok(None);
         } else {
-            Change::Matches(updates)
+            Change::Matches(batch_id, updates)
         };
-        Ok(Some(Self {
-            change,
-            edit: QueueEdit::Display(batch_id),
-        }))
+        Ok(Some(Self(change)))
     }
 
     pub fn replacement(
@@ -108,10 +148,7 @@ impl SessionMutation {
         next: Option<Session>,
         edit: QueueEdit,
     ) -> Option<Self> {
-        (next.as_ref() != previous).then(|| Self {
-            change: Change::Replace(next.map(Box::new)),
-            edit,
-        })
+        (next.as_ref() != previous).then(|| Self(Change::Replace(next.map(Box::new), edit)))
     }
 }
 
@@ -129,37 +166,18 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
         _ => unreachable!("Last.fm session must be resident under persistence gate"),
     };
     let (change, result) = prepare(previous.as_deref())?;
-    let Some(SessionMutation { change, edit }) = change else {
+    let Some(SessionMutation(change)) = change else {
         return Ok(result);
     };
     let current = Arc::clone(current);
     let store = store.clone();
     tokio::spawn(async move {
-        let next = tokio::task::spawn_blocking(move || -> Result<_, String> {
-            match change {
-                Change::Replace(next) => {
-                    if let Some(session) = &next {
-                        store.save(session)?;
-                    }
-                    Ok(next.map(|session| *session))
-                }
-                Change::Matches(updates) => {
-                    let session = previous.expect("validated resident match session");
-                    let incremental = store.save_matches(&session, &updates)?;
-                    let mut next = (*session).clone();
-                    next.matches.extend(updates);
-                    if !incremental {
-                        store.save(&next)?;
-                    }
-                    Ok(Some(next))
-                }
-            }
-        })
-        .await
-        .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
-        .and_then(|saved| saved)
-        .inspect_err(|_| recovery_required())?;
-        current.lock().await.publish(next, edit);
+        let saved = tokio::task::spawn_blocking(move || change.persist(previous, &store))
+            .await
+            .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
+            .and_then(|saved| saved)
+            .inspect_err(|_| recovery_required())?;
+        saved.publish(&mut *current.lock().await);
         drop(gate);
         Ok::<_, String>(result)
     })

@@ -50,6 +50,13 @@ pub(crate) struct SessionSnapshot {
     _lease: SessionLease,
 }
 
+impl SessionSnapshot {
+    /// Keep the review resident without forcing a copy at publication.
+    pub(super) fn into_lease(self) -> SessionLease {
+        self._lease
+    }
+}
+
 impl std::ops::Deref for SessionSnapshot {
     type Target = LastFmImportSessionV2;
 
