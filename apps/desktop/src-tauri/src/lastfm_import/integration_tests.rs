@@ -15454,3 +15454,67 @@ async fn delayed_add_respects_failed_retry_even_when_page_number_changes() {
         ApplyJobStatus::Failed
     );
 }
+
+#[test]
+#[ignore = "release rerank across four selected albums"]
+fn audit_selected_album_rerank() {
+    let rows = (0..1_000)
+        .map(|index| {
+            let title = (index as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(17);
+            collection_test_row(&format!("{title:016x}"))
+        })
+        .collect::<Vec<_>>();
+    let mut session = collection_session(&rows);
+    let batch_id = session.batches[0].page;
+    let albums = (0..8)
+        .map(|album| {
+            let start = album * 25;
+            collection_album_for_rows(
+                &format!("spotify:album:collection-{album}"),
+                &rows,
+                &(start..start + 25).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    session.collection_album_matches.insert(
+        batch_id,
+        CollectionAlbumMatchState {
+            cached_candidates: albums,
+            selected_album_uris: (0..4)
+                .map(|album| format!("spotify:album:collection-{album}"))
+                .collect(),
+            ..CollectionAlbumMatchState::default()
+        },
+    );
+
+    let mut times = Vec::new();
+    for i in 0..6 {
+        let mut work = session.clone();
+        let start = std::time::Instant::now();
+        rerank_collection_session(
+            &mut work,
+            batch_id,
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let count = work
+            .matches
+            .values()
+            .filter(|result| !result.track_matches.is_empty())
+            .count();
+        assert_eq!(count, 100);
+        assert!(work.matches.values().all(|r| r.candidates.len() == 10));
+        if i > 0 {
+            times.push(elapsed);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "RERANK median_ms={:.3} min={:.3} max={:.3}",
+        times[2], times[0], times[4]
+    );
+}
