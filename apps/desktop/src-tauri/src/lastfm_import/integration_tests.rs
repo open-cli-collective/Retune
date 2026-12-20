@@ -4111,6 +4111,13 @@ async fn all_pages_are_present_before_aggregation_and_review() {
     assert!(complete.rows.is_empty());
     service.aggregate_cached(None).await.unwrap();
     let review = service.snapshot().await.unwrap();
+    let mut reopened = cluster_store::ClusterStore::default();
+    assert!(!reopened
+        .for_session(
+            &ImportSessionStore::new(dir.path()),
+            cluster_store::Scope::new(&review)
+        )
+        .is_empty());
     assert_eq!(review.phase, ImportPhase::Review);
     assert_eq!(
         review
@@ -13455,4 +13462,36 @@ async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_r
         service.sync_snapshot().await.backlog,
         vec![event("Different", "Release", "Unresolved", from - 10)]
     );
+}
+
+#[test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+fn audit_cluster_import() {
+    use std::time::Instant;
+    let session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let start = Instant::now();
+    let expected = build_review_batches(&session.rows);
+    let plain = start.elapsed();
+    let mut graph = retune_app::lastfm::review::ReviewClusterCache::default();
+    let start = Instant::now();
+    let actual = graph.build_batches(&session.rows);
+    let capture = start.elapsed();
+    assert_eq!(actual, expected);
+    let mut cache = cluster_store::ClusterStore::seeded(cluster_store::Scope::new(&session), graph);
+    let start = Instant::now();
+    cache.save(&store);
+    let write = start.elapsed();
+    drop(cache);
+    let mut reopened = cluster_store::ClusterStore::default();
+    let start = Instant::now();
+    let replay = reopened
+        .for_session(&store, cluster_store::Scope::new(&session))
+        .build_batches(&session.rows);
+    let restore = start.elapsed();
+    assert_eq!(replay, expected);
+    eprintln!("IMPORT plain={plain:?} capture={capture:?} write={write:?} restore={restore:?}");
 }

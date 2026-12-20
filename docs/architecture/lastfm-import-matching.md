@@ -557,6 +557,8 @@ Singles titles. Changed named tracks invalidate their cluster and all other
 candidates of any affected Singles artist, in processing order. Both paths
 preserve custom pages and presentation names.
 
+Initial history aggregation seeds the graph while constructing review batches.
+The host publishes it after the review commits.
 The host reads a disposable clustering snapshot on the first structural
 reconciliation only. Startup, repeats and unchanged polls do not read it.
 An 8 MiB file limit, checksum over the format version, exact owner, snapshot

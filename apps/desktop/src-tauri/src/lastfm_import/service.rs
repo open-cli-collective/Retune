@@ -2262,12 +2262,14 @@ impl Service {
             sort_scrobbles(&mut scrobbles);
             let mut rows = Vec::new();
             aggregate_scrobbles(&mut rows, &scrobbles);
-            let batches = build_review_batches(&rows);
-            Ok::<_, String>((rows, batches))
+            let mut graph = retune_app::lastfm::review::ReviewClusterCache::default();
+            let batches = graph.build_batches(&rows);
+            let cache = ClusterStore::seeded(Scope::new(&blocking_session), graph);
+            Ok::<_, String>((rows, batches, cache))
         })
         .await
         .map_err(|_| "Last.fm import aggregation task stopped.".to_string())?;
-        let (rows, batches) = match aggregation {
+        let (rows, batches, mut cache) = match aggregation {
             Ok(result) => result,
             Err(error) => {
                 self.invalidate_snapshot_if_identity(&cache_id, &lastfm_username, history_to)
@@ -2307,6 +2309,25 @@ impl Service {
             },
             None => commit().await?,
         };
+        // Only publish a graph for a committed import that is still active.
+        {
+            let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+            if self.owner_phase().await.is_some_and(|owner| {
+                owner.cache_id == cache_id
+                    && owner.lastfm_username == lastfm_username
+                    && owner.spotify_account_id == spotify_account_id
+                    && review_phase_allowed(owner.phase)
+            }) {
+                let slot = Arc::clone(&self.cluster_cache);
+                let store = self.store.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let _gate = gate;
+                    cache.save(&store);
+                    *slot.lock().expect("review cluster cache poisoned") = cache;
+                })
+                .await;
+            }
+        }
         if let Err(error) = self.remove_snapshot(&cache_id).await {
             log::warn!("Could not remove completed Last.fm import cache: {error}");
         }

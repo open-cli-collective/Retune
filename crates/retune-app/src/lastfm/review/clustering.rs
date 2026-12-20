@@ -785,6 +785,10 @@ enum SnapshotDrift {
 }
 
 impl ReviewClusterCache {
+    pub fn build_batches(&mut self, rows: &[SourceRow]) -> Vec<ImportBatch> {
+        batches_with_cache(rows, Some(self))
+    }
+
     pub fn needs_snapshot(&self) -> bool {
         !self.is_empty() && matches!(self.drift, SnapshotDrift::Refresh)
     }

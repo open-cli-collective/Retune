@@ -38,6 +38,13 @@ pub(super) struct ClusterStore {
 }
 
 impl ClusterStore {
+    pub fn seeded(scope: Scope, graph: ReviewClusterCache) -> Self {
+        Self {
+            scope: Some(scope),
+            graph,
+        }
+    }
+
     pub fn for_session(
         &mut self,
         store: &ImportSessionStore,
