@@ -187,6 +187,31 @@ impl ReviewLayout {
         {
             return Err("The Last.fm review layout does not match its checkpoint.".into());
         }
+        // Validate the full reconstructed partition before moving any data
+        // into the session. A syntactically valid partial layout could hide
+        // rows indefinitely because their backlog totals already match.
+        let mut members = HashSet::new();
+        let mut pages = HashSet::new();
+        let historical = s
+            .rows
+            .iter()
+            .filter(|r| !s.incremental_source_keys.contains_key(&r.stable_id));
+        if historical
+            .chain(&self.rows)
+            .any(|r| !members.insert(r.stable_id.as_str()))
+            || self.batches.iter().any(|batch| {
+                batch.page == 0
+                    || !pages.insert(batch.page)
+                    || batch.source_ids.is_empty()
+                    || batch
+                        .source_ids
+                        .iter()
+                        .any(|id| !members.remove(id.as_str()))
+            })
+            || !members.is_empty()
+        {
+            return Err("The Last.fm review layout has invalid batch membership.".into());
+        }
         let expected = (
             self.matches.len(),
             self.decisions.len(),

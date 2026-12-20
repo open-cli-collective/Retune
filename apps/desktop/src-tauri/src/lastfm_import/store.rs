@@ -24,7 +24,7 @@ const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredLayout<T> {
-    checkpoint: u128,
+    checkpoint: String,
     layout: T,
 }
 
@@ -603,7 +603,7 @@ impl ImportSessionStore {
         };
         let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
-        if layout.checkpoint == generation {
+        if layout.checkpoint == format!("{generation:032x}") {
             validate_session_size(bytes.len() + data.len())?;
             layout.layout.restore(session)?;
         }
@@ -626,8 +626,11 @@ impl ImportSessionStore {
         }
         let base_size = file.metadata().map_err(|e| e.to_string())?.len();
         drop(file);
-        let bytes =
-            serde_json::to_vec(&StoredLayout { checkpoint, layout }).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&StoredLayout {
+            checkpoint: format!("{checkpoint:032x}"),
+            layout,
+        })
+        .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_LAYOUT_BYTES
             || base_size + bytes.len() as u64 > MAX_SERIALIZED_SESSION_BYTES as u64
             || bytes.len() as u64 >= base_size

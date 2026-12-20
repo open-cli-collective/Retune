@@ -3163,6 +3163,27 @@ async fn structural_backlog_layout_survives_removal_readdition_and_compaction() 
     startup.set_importer_window_open(true);
     assert_eq!(startup.snapshot().await.unwrap(), expected);
     let stale = fs::read(&layout).unwrap();
+    for corrupt in ["missing", "duplicate", "unknown", "duplicate row"] {
+        let mut record: serde_json::Value = serde_json::from_slice(&stale).unwrap();
+        let body = &mut record["layout"];
+        match corrupt {
+            "missing" => body["batches"] = serde_json::json!([]),
+            "duplicate" => {
+                body["batches"][0]["sourceIds"][1] = body["batches"][0]["sourceIds"][0].clone()
+            }
+            "unknown" => body["batches"][0]["sourceIds"][0] = serde_json::json!("missing"),
+            _ => body["rows"][1] = body["rows"][0].clone(),
+        }
+        fs::write(&layout, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(
+            ImportSessionStore::new(dir.path())
+                .load()
+                .unwrap_err()
+                .contains("membership"),
+            "{corrupt}"
+        );
+    }
+    fs::write(&layout, &stale).unwrap();
     // A failed replacement must preserve the prior durable and live layouts.
     service
         .mutate_sync(|sync| {
