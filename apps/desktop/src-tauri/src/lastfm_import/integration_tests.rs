@@ -16174,3 +16174,30 @@ fn audit_fresh_status() {
         times[10], times[0], times[20]
     );
 }
+
+#[tokio::test]
+#[ignore = "release timing for an idle apply worker and unchanged sync status"]
+async fn audit_worker_controls() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    set_sync_problem(&service, Some("previous error".into()))
+        .await
+        .unwrap();
+    set_sync_problem(&service, None).await.unwrap();
+    let mut idle = vec![];
+    let mut clear = vec![];
+    for _ in 0..23 {
+        let start = std::time::Instant::now();
+        assert!(service.apply_work().await.is_none());
+        assert!(!enqueue_next_accept_all_job(&service).await.unwrap());
+        assert!(!apply_work_pending(&service).await);
+        idle.push(start.elapsed().as_nanos());
+        let start = std::time::Instant::now();
+        set_sync_problem(&service, None).await.unwrap();
+        set_sync_problem(&service, None).await.unwrap();
+        clear.push(start.elapsed().as_nanos());
+    }
+    idle.sort_unstable();
+    clear.sort_unstable();
+    println!("WORKER idle_ns={} clear_pair_ns={}", idle[11], clear[11]);
+}
