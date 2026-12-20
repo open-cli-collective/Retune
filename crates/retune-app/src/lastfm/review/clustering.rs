@@ -217,7 +217,7 @@ struct SourceCandidateIndex {
 }
 
 /// Only tokens with an actual one-edit partner need typo index keys.
-type SourceTypoAvailability = HashSet<String>;
+type SourceTypoAvailability = HashMap<String, Vec<usize>>;
 
 impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
@@ -387,40 +387,96 @@ fn source_typo_availability(
         .flat_map(|group| normalized_word_sequences(&group.artist))
         .filter(|word| word.chars().count() >= 5 && !indexed.contains(word))
         .collect::<HashSet<_>>();
-    let mut eligible = HashSet::new();
+    // Give each actual pair a shared key. The key includes the other words
+    // at lookup time, so two edits in one title still cannot form a match.
+    let mut pairs = SourceTypoAvailability::new();
+    let mut next = 0;
+    let mut connect = |a: &str, b: &str| {
+        if indexed.contains(a) || indexed.contains(b) {
+            pairs.entry(a.to_owned()).or_default().push(next);
+            pairs.entry(b.to_owned()).or_default().push(next);
+            next += 1;
+        }
+    };
+    // Ordinary words have a small, bounded edit neighborhood. For long
+    // strings compare actual words of compatible lengths in a linear pass
+    // per pair instead of materializing O(length²) bytes of possible edits.
+    const LIMIT: usize = 32;
+    let mut long = HashMap::<usize, Vec<&str>>::new();
     for word in indexed.iter().chain(&query_only) {
-        let supplies_partner = indexed.contains(word);
-        let mut characters = word.chars().collect::<Vec<_>>();
+        let len = word.chars().count();
+        if len >= LIMIT && indexed.contains(word) {
+            long.entry(len).or_default().push(word);
+        }
+        if len > LIMIT {
+            continue;
+        }
         let mut edit = String::with_capacity(word.len());
-        if characters.len() > 5 {
+        if len > 5 {
+            let mut previous = None;
             for (start, ch) in word.char_indices() {
+                if previous == Some(ch) {
+                    continue;
+                }
+                previous = Some(ch);
                 edit.clear();
                 edit.push_str(&word[..start]);
                 edit.push_str(&word[start + ch.len_utf8()..]);
-                let shorter_indexed = indexed.contains(&edit);
-                if shorter_indexed {
-                    eligible.insert(word.clone());
-                }
-                if supplies_partner && (shorter_indexed || query_only.contains(&edit)) {
-                    eligible.insert(edit.clone());
+                if indexed.contains(&edit) || query_only.contains(&edit) {
+                    connect(word, &edit);
                 }
             }
         }
+        let mut characters = word.chars().collect::<Vec<_>>();
         for i in 1..characters.len() {
-            if characters[i - 1] == characters[i] {
+            // Visit a transposed pair only in descending character order.
+            if characters[i - 1] <= characters[i] {
                 continue;
             }
             characters.swap(i - 1, i);
             edit.clear();
             edit.extend(&characters);
             characters.swap(i - 1, i);
-            if indexed.contains(&edit) {
-                eligible.insert(word.clone());
-                break;
+            if indexed.contains(&edit) || query_only.contains(&edit) {
+                connect(word, &edit);
             }
         }
     }
-    eligible
+    for (a, b) in long_typo_candidates(&long, &query_only, LIMIT) {
+        if differs_by_one_adjacent_transposition(a, b) || differs_by_one_inserted_character(a, b) {
+            connect(a, b);
+        }
+    }
+    pairs
+}
+
+// Only named words can supply matches. Query-only words probe both
+// insertion directions, but never scan one another.
+fn long_typo_candidates<'a>(
+    indexed: &'a HashMap<usize, Vec<&'a str>>,
+    queries: &'a HashSet<String>,
+    limit: usize,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let named = indexed
+        .iter()
+        .filter(move |&(&len, _)| len > limit)
+        .flat_map(|(&len, words)| {
+            let shorter = indexed.get(&(len - 1)).into_iter().flatten();
+            words.iter().enumerate().flat_map(move |(i, &word)| {
+                words[..i]
+                    .iter()
+                    .chain(shorter.clone())
+                    .map(move |&other| (word, other))
+            })
+        });
+    let singles = queries.iter().flat_map(move |word| {
+        let len = word.chars().count();
+        (len.saturating_sub(1)..=len + 1)
+            .filter(move |&n| n.max(len) > limit)
+            .flat_map(|n| indexed.get(&n).into_iter().flatten())
+            .map(move |&other| (word.as_str(), other))
+    });
+    named.chain(singles)
 }
 
 fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<String> {
@@ -429,93 +485,6 @@ fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<S
     for left in 0..tokens.len() {
         for right in (left + 1)..tokens.len() {
             keys.insert(format!("{prefix}:{}|{}", tokens[left], tokens[right]));
-        }
-    }
-    keys
-}
-
-fn source_index_typo_index_keys(
-    tokens: &BTreeSet<String>,
-    availability: &SourceTypoAvailability,
-) -> BTreeSet<String> {
-    let tokens = tokens.iter().collect::<Vec<_>>();
-    let mut keys = BTreeSet::new();
-    for typo_index in 0..tokens.len() {
-        let typo = tokens[typo_index];
-        if !availability.contains(typo) {
-            continue;
-        }
-        let characters = typo.chars().collect::<Vec<_>>();
-        let context = tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(index, token)| (index != typo_index).then_some(token.as_str()))
-            .collect::<Vec<_>>()
-            .join("|");
-        let length = characters.len();
-        keys.insert(format!("typo-token:{typo}|len:{length}|context:{context}"));
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(typo.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
-                }
-            }
-            keys.insert(format!(
-                "typo-delete:{deletion}|len:{length}|context:{context}"
-            ));
-        }
-    }
-    keys
-}
-
-fn source_index_typo_query_keys(
-    tokens: &BTreeSet<String>,
-    availability: &SourceTypoAvailability,
-) -> BTreeSet<String> {
-    let tokens = tokens.iter().collect::<Vec<_>>();
-    let mut keys = BTreeSet::new();
-    for typo_index in 0..tokens.len() {
-        let typo = tokens[typo_index];
-        if !availability.contains(typo) {
-            continue;
-        }
-        let characters = typo.chars().collect::<Vec<_>>();
-        let context = tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(index, token)| (index != typo_index).then_some(token.as_str()))
-            .collect::<Vec<_>>()
-            .join("|");
-        let length = characters.len();
-        keys.insert(format!(
-            "typo-delete:{typo}|len:{}|context:{context}",
-            length + 1
-        ));
-        if length > 5 {
-            for index in 0..characters.len() {
-                let mut deletion = String::with_capacity(typo.len());
-                for (position, character) in characters.iter().enumerate() {
-                    if position != index {
-                        deletion.push(*character);
-                    }
-                }
-                keys.insert(format!(
-                    "typo-token:{deletion}|len:{}|context:{context}",
-                    length - 1
-                ));
-            }
-        }
-        for index in 0..characters.len().saturating_sub(1) {
-            let mut swapped = characters.clone();
-            swapped.swap(index, index + 1);
-            if swapped == characters {
-                continue;
-            }
-            let swapped = swapped.into_iter().collect::<String>();
-            keys.insert(format!(
-                "typo-token:{swapped}|len:{length}|context:{context}"
-            ));
         }
     }
     keys
@@ -567,8 +536,21 @@ fn source_title_index_data(
         query_keys.extend(source_index_pair_keys("significant-pair", &significant));
     }
 
-    index_keys.extend(source_index_typo_index_keys(&words, typo_availability));
-    query_keys.extend(source_index_typo_query_keys(&words, typo_availability));
+    for word in &words {
+        if let Some(pairs) = typo_availability.get(word) {
+            let context = words
+                .iter()
+                .filter(|other| *other != word)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("|");
+            for pair in pairs {
+                let key = format!("typo:{pair}|context:{context}");
+                index_keys.insert(key.clone());
+                query_keys.insert(key);
+            }
+        }
+    }
     (index_keys, query_keys)
 }
 
@@ -694,37 +676,191 @@ fn source_row_matches_cluster(
     prepared_release_match(row, &targets).is_some()
 }
 
-fn source_cluster_for_empty_row(
-    row: &SourceRow,
-    artist_candidates: &BTreeSet<usize>,
-    cluster_for_group: &[usize],
-    clusters: &[SourceCluster],
-    groups: &[SourceGroup],
-    rows: &ClusterRows<'_>,
-) -> Option<usize> {
-    let mut matches = BTreeSet::new();
-    for group_index in artist_candidates {
-        if !source_artists_compatible(&row.artist, &groups[*group_index].artist) {
-            continue;
+/// A single review's candidate graph, not its final clustering. Edges depend
+/// only on the two groups' labels and tracks. Re-run the ordered merge and
+/// ambiguous Singles attachment passes even when every edge is reused.
+#[derive(Default)]
+pub struct ReviewClusterCache {
+    labels: Vec<GroupLabels>,
+    edges: Vec<(usize, usize)>,
+    support: Vec<((usize, usize), bool)>,
+}
+
+struct GroupLabels {
+    artist: String,
+    album: String,
+    tracks: Vec<String>,
+}
+
+impl ReviewClusterCache {
+    fn reuse(
+        &self,
+        groups: &[SourceGroup],
+        rows: &[SourceRow],
+        neighbors: &mut [BTreeSet<usize>],
+        support: &mut HashMap<(usize, usize), bool>,
+    ) -> Option<Vec<usize>> {
+        if self.labels.is_empty() {
+            return None;
         }
-        let cluster_index = cluster_for_group[*group_index];
-        if source_row_matches_cluster(row, &clusters[cluster_index], groups, rows) {
-            matches.insert(cluster_index);
+        let mut changed = Vec::new();
+        let mut remap = vec![None; self.labels.len()];
+        for (i, group) in groups.iter().enumerate() {
+            if let Ok(old) = self.labels.binary_search_by(|label| {
+                (label.artist.as_str(), label.album.as_str()).cmp(&source_group_sort_key(group))
+            }) {
+                // Albumless queries only use the artist to find candidates.
+                if group.album.is_empty()
+                    || self.labels[old]
+                        .tracks
+                        .iter()
+                        .map(String::as_str)
+                        .eq(group.row_indices.iter().map(|&j| rows[j].track.as_str()))
+                {
+                    remap[old] = Some(i);
+                    continue;
+                }
+            }
+            changed.push(i);
+            if changed.len() > 4 {
+                return None;
+            }
         }
+        for &(a, b) in &self.edges {
+            if let (Some(i), Some(j)) = (remap[a], remap[b]) {
+                neighbors[i].insert(j);
+                if !groups[i].album.is_empty() {
+                    neighbors[j].insert(i);
+                }
+            }
+        }
+        for &((a, b), result) in &self.support {
+            if let (Some(i), Some(j)) = (remap[a], remap[b]) {
+                support.insert((i, j), result);
+            }
+        }
+        Some(changed)
     }
-    (matches.len() == 1).then(|| *matches.first().expect("one match was inserted"))
+
+    fn capture(
+        &mut self,
+        groups: &[SourceGroup],
+        rows: &[SourceRow],
+        neighbors: &[BTreeSet<usize>],
+        support: HashMap<(usize, usize), bool>,
+    ) -> usize {
+        // Retain only inputs and sparse edges, never title indexes or rows.
+        // Skip retention entirely for dense graphs or unusually large labels.
+        let bytes = support.len() * std::mem::size_of::<((usize, usize), bool)>()
+            + groups.len() * std::mem::size_of::<GroupLabels>()
+            + groups
+                .iter()
+                .map(|g| g.artist.len() + g.album.len())
+                .sum::<usize>()
+            + rows
+                .iter()
+                .map(|r| std::mem::size_of::<String>() + r.track.len())
+                .sum::<usize>()
+            + neighbors
+                .iter()
+                .zip(groups)
+                .filter(|(_, g)| !g.album.is_empty())
+                .map(|(set, _)| set.len() * std::mem::size_of::<(usize, usize)>())
+                .sum::<usize>();
+        const BUDGET: usize = 8 * 1024 * 1024;
+        if bytes > BUDGET {
+            *self = Self::default();
+            return 0;
+        }
+        self.support = support.into_iter().collect();
+        self.labels = groups
+            .iter()
+            .map(|g| GroupLabels {
+                artist: g.artist.clone(),
+                album: g.album.clone(),
+                tracks: g
+                    .row_indices
+                    .iter()
+                    .map(|&j| rows[j].track.clone())
+                    .collect(),
+            })
+            .collect();
+        self.edges = neighbors
+            .iter()
+            .enumerate()
+            .flat_map(|(i, set)| {
+                set.iter()
+                    .copied()
+                    .filter(move |&j| !groups[i].album.is_empty() && i < j)
+                    .map(move |j| (i, j))
+            })
+            .collect();
+        (BUDGET - bytes) / std::mem::size_of::<(usize, usize)>()
+    }
+
+    fn remember_singles(&mut self, i: usize, matches: &BTreeSet<usize>, remaining: &mut usize) {
+        if self.labels.is_empty() {
+            return;
+        }
+        if matches.len() > *remaining {
+            // Never publish a partial cache as a complete candidate graph.
+            *self = Self::default();
+            return;
+        }
+        *remaining -= matches.len();
+        self.edges.extend(matches.iter().map(|&j| (i, j)));
+    }
 }
 
-fn source_clusters(rows: &[SourceRow]) -> Vec<SourceCluster> {
-    source_clusters_with_comparison_count(rows).0
+fn candidate_graph(
+    groups: &[SourceGroup],
+    named: &[usize],
+    rows: &[SourceRow],
+    cache: Option<&ReviewClusterCache>,
+    support: &mut HashMap<(usize, usize), bool>,
+    visits: &mut usize,
+) -> (Vec<BTreeSet<usize>>, Option<SourceCandidateIndex>) {
+    let mut neighbors = vec![BTreeSet::new(); groups.len()];
+    let changed = cache.and_then(|c| c.reuse(groups, rows, &mut neighbors, support));
+    // No pair involving the changed group can merge without artist support
+    // or (for different artists) album support and three tracks on each side.
+    let subset;
+    let selected = if let Some(changed) = &changed {
+        subset = named
+            .iter()
+            .copied()
+            .filter(|&i| {
+                changed.iter().any(|&j| {
+                    let (a, b) = (&groups[i], &groups[j]);
+                    i == j
+                        || source_artists_compatible(&a.artist, &b.artist)
+                        || (!b.album.is_empty()
+                            && a.row_indices.len().min(b.row_indices.len()) >= 3
+                            && source_album_support(&a.album, &b.album))
+                })
+            })
+            .collect::<Vec<_>>();
+        &subset[..]
+    } else {
+        named
+    };
+    if !selected.is_empty() {
+        let index = SourceCandidateIndex::new(groups, selected, rows);
+        for &i in selected {
+            for j in index.group_neighbors(i, groups, visits) {
+                neighbors[i].insert(j);
+                neighbors[j].insert(i);
+            }
+        }
+        return (neighbors, Some(index));
+    }
+    (neighbors, None)
 }
 
-pub fn source_clusters_with_comparison_count(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize) {
-    let (clusters, comparisons, _) = source_clusters_with_stats(rows);
-    (clusters, comparisons)
-}
-
-pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, usize, usize) {
+fn source_clusters_with_stats(
+    rows: &[SourceRow],
+    mut cache: Option<&mut ReviewClusterCache>,
+) -> (Vec<SourceCluster>, usize, usize) {
     let mut grouped = BTreeMap::<(String, String), Vec<usize>>::new();
     for (index, row) in rows.iter().enumerate() {
         grouped
@@ -745,15 +881,16 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .enumerate()
         .filter_map(|(index, group)| (!group.album.is_empty()).then_some(index))
         .collect::<Vec<_>>();
-    let index = SourceCandidateIndex::new(&groups, &named, rows);
     let mut candidate_bucket_visits = 0;
-    let mut candidate_neighbors = vec![BTreeSet::new(); groups.len()];
-    for &group_index in &named {
-        for neighbor in index.group_neighbors(group_index, &groups, &mut candidate_bucket_visits) {
-            candidate_neighbors[group_index].insert(neighbor);
-            candidate_neighbors[neighbor].insert(group_index);
-        }
-    }
+    let mut support_cache = HashMap::new();
+    let (mut candidate_neighbors, index) = candidate_graph(
+        &groups,
+        &named,
+        rows,
+        cache.as_deref(),
+        &mut support_cache,
+        &mut candidate_bucket_visits,
+    );
     let initial_clusters = named
         .iter()
         .copied()
@@ -779,7 +916,6 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
 
     let prepared = ClusterRows::new(rows);
     let mut comparisons = 0;
-    let mut support_cache = HashMap::new();
     for left in 0..active.len() {
         while active[left].is_some() {
             let candidate_clusters = active[left]
@@ -840,6 +976,9 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         }
     }
 
+    let mut remaining = cache.as_deref_mut().map_or(0, |c| {
+        c.capture(&groups, rows, &candidate_neighbors, support_cache)
+    });
     let mut stable_to_compact = vec![usize::MAX; active.len()];
     let mut clusters = Vec::new();
     for (stable_index, cluster) in active.into_iter().enumerate() {
@@ -862,18 +1001,34 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         .collect::<Vec<_>>();
     for empty_group_index in empty_group_indices {
         let group = groups[empty_group_index].clone();
-        let (_, query_keys) = source_artist_index_data(&group.artist, &index.typo_availability);
-        let artist_candidates = index.artist_candidates(&query_keys, &mut candidate_bucket_visits);
+
+        // Artist compatibility and named membership are constant across
+        // this artist's Singles. Track targets still evolve after each join.
+        // Stream raw artist hits one Singles group at a time. A common
+        // word pair can put almost every named artist in the same bucket.
+        let mut compatible = std::mem::take(&mut candidate_neighbors[empty_group_index]);
+        if let Some(index) = &index {
+            let (_, keys) = source_artist_index_data(&group.artist, &index.typo_availability);
+            compatible.extend(
+                index
+                    .artist_candidates(&keys, &mut candidate_bucket_visits)
+                    .into_iter()
+                    .filter(|&i| source_artists_compatible(&group.artist, &groups[i].artist)),
+            );
+        }
+        if let Some(c) = cache.as_deref_mut() {
+            c.remember_singles(empty_group_index, &compatible, &mut remaining);
+        }
+        let candidates = compatible
+            .into_iter()
+            .map(|i| cluster_for_group[i])
+            .collect::<BTreeSet<_>>();
         let mut residual = Vec::new();
         for row_index in group.row_indices {
-            let Some(cluster_index) = source_cluster_for_empty_row(
-                &rows[row_index],
-                &artist_candidates,
-                &cluster_for_group,
-                &clusters,
-                &groups,
-                &prepared,
-            ) else {
+            let mut matches = candidates.iter().copied().filter(|&i| {
+                source_row_matches_cluster(&rows[row_index], &clusters[i], &groups, &prepared)
+            });
+            let (Some(cluster_index), None) = (matches.next(), matches.next()) else {
                 residual.push(row_index);
                 continue;
             };
@@ -926,7 +1081,15 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
 }
 
 pub fn build_review_batches(rows: &[SourceRow]) -> Vec<ImportBatch> {
-    source_clusters(rows)
+    batches_with_cache(rows, None)
+}
+
+pub(super) fn batches_with_cache(
+    rows: &[SourceRow],
+    cache: Option<&mut ReviewClusterCache>,
+) -> Vec<ImportBatch> {
+    source_clusters_with_stats(rows, cache)
+        .0
         .into_iter()
         .enumerate()
         .map(|(index, cluster)| ImportBatch {
@@ -1087,6 +1250,94 @@ mod tests {
     }
 
     #[test]
+    fn dense_singles_stream_incompatible_hits_and_discard_partial_caches() {
+        let mut rows = Vec::new();
+        for i in 0..64 {
+            aggregate_scrobbles(
+                &mut rows,
+                &[
+                    scrobble(
+                        &format!("Shared Words A{i}"),
+                        &format!("Album{i}"),
+                        "Song",
+                        1,
+                    ),
+                    scrobble(&format!("Shared Words B{i}"), "", "Song", 2),
+                ],
+            );
+        }
+        let mut cache = ReviewClusterCache::default();
+        let expected = build_review_batches(&rows);
+        assert_eq!(expected.len(), 128);
+        assert_eq!(batches_with_cache(&rows, Some(&mut cache)), expected);
+        assert!(!cache.labels.is_empty());
+        assert!(cache.edges.is_empty());
+        let mut budget = 1;
+        cache.remember_singles(0, &BTreeSet::from([1]), &mut budget);
+        assert_eq!(budget, 0);
+        cache.remember_singles(0, &BTreeSet::from([2]), &mut budget);
+        assert!(cache.labels.is_empty() && cache.edges.is_empty());
+        assert_eq!(batches_with_cache(&rows, Some(&mut cache)), expected);
+    }
+
+    #[test]
+    fn unchanged_pairs_reuse_both_positive_and_negative_support() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Artist", "Concert", "Overture", 1),
+                scrobble("Artist", "Concert Live", "Prelude", 2),
+                scrobble("Artist", "Other", "Overture", 3),
+            ],
+        );
+        let mut cache = ReviewClusterCache::default();
+        let (original, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
+        assert!(comparisons >= 2);
+        assert!(cache.support.iter().any(|(_, supported)| *supported));
+        assert!(cache.support.iter().any(|(_, supported)| !supported));
+        let (reused, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
+        assert_eq!(comparisons, 0);
+        assert_eq!(original, reused);
+    }
+
+    #[test]
+    fn cached_candidates_follow_merges_splits_and_ambiguous_singles() {
+        let mut cache = ReviewClusterCache::default();
+        let mut rows = Vec::new();
+        let check = |rows: &[SourceRow], cache: &mut ReviewClusterCache| {
+            assert_eq!(
+                batches_with_cache(rows, Some(cache)),
+                build_review_batches(rows)
+            );
+        };
+        for (artist, album, track) in [
+            ("Orchestra", "Concert", "Overture"),
+            ("Orchestra", "Concert", "Finale"),
+            ("Orchestras", "", "Overture"),
+            ("Orchestra", "Live", "Overture"),
+            ("Orchestra", "Live", "Finale"),
+            ("Orchestra", "Live", "Encore"),
+            ("Ensemble", "Live", "Overture"),
+            ("Ensemble", "Live", "Finale"),
+            ("Ensemble", "Live", "Encore"),
+            ("Ensemble", "", "Overture"),
+            ("A", "B", "First"),
+        ] {
+            aggregate_scrobbles(&mut rows, &[scrobble(artist, album, track, 1)]);
+            check(&rows, &mut cache);
+        }
+        rows.reverse();
+        check(&rows, &mut cache);
+        rows[2].track = "Other".into();
+        check(&rows, &mut cache);
+        while !rows.is_empty() {
+            rows.pop();
+            check(&rows, &mut cache);
+        }
+    }
+
+    #[test]
     fn source_artist_compatibility_preserves_word_boundaries() {
         assert!(source_artists_compatible(
             "Sarah Brightman",
@@ -1150,6 +1401,95 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual release timing for long typo partners"]
+    fn audit_long_typo_words() {
+        for len in [1024, 2048, 4096, 8192, 1024 * 1024] {
+            let mut rows = Vec::new();
+            let word = "ab".repeat(len / 2);
+            aggregate_scrobbles(
+                &mut rows,
+                &[
+                    scrobble(&word, "Album", "One", 1),
+                    scrobble(&format!("{word}x"), "Album", "Two", 2),
+                ],
+            );
+            let start = std::time::Instant::now();
+            let batches = build_review_batches(&rows);
+            eprintln!("TYPO {len} {:?}", start.elapsed());
+            assert_eq!(batches.len(), 1);
+        }
+    }
+
+    #[test]
+    fn long_singles_only_probe_named_words_in_both_directions() {
+        let queries = (0..2000)
+            .map(|i| format!("{i:033}"))
+            .collect::<HashSet<_>>();
+        let short = "a".repeat(32);
+        let long = "a".repeat(34);
+        let named = HashMap::from([(32, vec![short.as_str()]), (34, vec![long.as_str()])]);
+        assert_eq!(
+            long_typo_candidates(&named, &queries, 32).count(),
+            2 * queries.len()
+        );
+        assert_eq!(
+            long_typo_candidates(&HashMap::new(), &queries, 32).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn typo_pairs_match_the_exact_predicate_across_the_length_boundary() {
+        let mut words = vec![
+            "hello".to_string(),
+            "helol".to_string(),
+            "helloo".to_string(),
+            "holle".to_string(),
+        ];
+        for n in [29, 30, 31, 32, 100] {
+            let prefix = "β".repeat(n);
+            for suffix in ["αδ", "δα", "α", "ααδ", "εε"] {
+                words.push(format!("{prefix}{suffix}"));
+            }
+        }
+        let groups = words
+            .iter()
+            .map(|artist| SourceGroup {
+                artist: artist.clone(),
+                album: "Album".into(),
+                row_indices: vec![],
+            })
+            .collect::<Vec<_>>();
+        let pairs = source_typo_availability(&groups, &(0..groups.len()).collect::<Vec<_>>(), &[]);
+        for (i, left) in words.iter().enumerate() {
+            for right in &words[..i] {
+                let linked = pairs
+                    .get(left)
+                    .zip(pairs.get(right))
+                    .is_some_and(|(a, b)| a.iter().any(|key| b.contains(key)));
+                assert_eq!(
+                    linked,
+                    titles_share_contained_words(left, right),
+                    "{left} vs {right}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn albumless_typo_can_find_its_only_named_partner() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Violin", "Album", "Song", 1),
+                scrobble("Violins", "", "Song", 2),
+            ],
+        );
+        assert_eq!(build_review_batches(&rows).len(), 1);
+    }
+
+    #[test]
     fn typo_partners_are_named_and_use_character_boundaries() {
         let group = |artist: &str, album: &str| SourceGroup {
             artist: artist.to_owned(),
@@ -1167,12 +1507,13 @@ mod tests {
         ];
         let eligible = source_typo_availability(&groups, &[0, 1, 2], &[]);
         assert_eq!(
-            eligible,
+            eligible.into_keys().collect::<HashSet<_>>(),
             [
                 "helios",
                 "heliso",
                 "αβγδεζ",
                 "αβγδε",
+                "violin",
                 "violins",
                 "violi",
                 "vioiln"
@@ -1206,7 +1547,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let (clusters, comparisons, candidate_bucket_visits) = source_clusters_with_stats(&rows);
+        let (clusters, comparisons, candidate_bucket_visits) =
+            source_clusters_with_stats(&rows, None);
 
         assert_eq!(clusters.len(), GROUPS);
         assert!(comparisons <= GROUPS);

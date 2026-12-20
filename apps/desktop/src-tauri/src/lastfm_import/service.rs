@@ -98,6 +98,7 @@ pub(crate) struct Service {
     pub(super) review_transaction_store: ReviewTransactionStore,
     session: Arc<Mutex<SessionResidency>>,
     queue_hints: std::sync::Mutex<QueueRowHints>,
+    cluster_cache: Arc<std::sync::Mutex<retune_app::lastfm::review::ReviewClusterCache>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
     sync_mutation_gate: Arc<Mutex<()>>,
     review_transition: Mutex<()>,
@@ -272,6 +273,7 @@ impl Service {
             mappings_store,
             review_transaction_store,
             queue_hints: Default::default(),
+            cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
             sync_state: Arc::new(Mutex::new(sync_state)),
             sync_mutation_gate: Arc::new(Mutex::new(())),
@@ -304,6 +306,7 @@ impl Service {
             mappings_store: MappingsStore::new(app_data_dir),
             review_transaction_store: ReviewTransactionStore::new(app_data_dir),
             queue_hints: Default::default(),
+            cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
             sync_state: Arc::new(Mutex::new(LastFmSyncState {
                 version: LASTFM_SYNC_VERSION,
@@ -1311,6 +1314,7 @@ impl Service {
         let slot = Arc::clone(&self.session);
         let username = username.to_owned();
         let account = spotify_account_id.map(str::to_owned);
+        let cluster_cache = Arc::clone(&self.cluster_cache);
         // Move the gate into the worker so a cancelled caller cannot release
         // it while a repeat update is still being published.
         let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
@@ -1359,7 +1363,10 @@ impl Service {
             session.spotify_account_id = account;
             if rebuild {
                 if let Err(projection) = projection.refresh(&mut session) {
-                    projection.replace(&mut session);
+                    projection.replace_cached(
+                        &mut session,
+                        &mut cluster_cache.lock().expect("review cluster cache poisoned"),
+                    );
                 }
             }
             (gate, Some(session))

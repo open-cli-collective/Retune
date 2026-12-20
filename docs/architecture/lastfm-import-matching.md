@@ -143,6 +143,11 @@ numbered series entries never merge, including context-marked Roman numerals.
 An empty-album row joins a named cluster only when its artist and track identify
 exactly one cluster; otherwise it remains in `Singles`.
 
+The typo index connects actual one-character insertions and adjacent
+transpositions, including empty-album queries against named artists. Long
+words are compared directly within compatible character lengths to avoid
+copying a whole title for each possible edit.
+
 The highest-play exact group supplies the cluster's representative artist and
 album label. A cluster containing more than one exact group is collection-shaped
 and retains all source album labels for disclosure and album-level review
@@ -536,4 +541,12 @@ When the ordered incremental source identities and original artist, album and
 track labels stay identical, repeat plays update totals, dates and variants
 in place. Automatic collections use the same representative selection as full
 clustering. Custom labels stay intact. Changed titles, additions, removals and
-incomplete batch membership take the full clustering path.
+incomplete batch membership still rebuild the review. The desktop service keeps
+one in-memory candidate graph in `retune-app` with an 8 MiB payload budget.
+Matching artist, album and ordered track labels allow reuse of candidate
+edges and pairwise merge decisions. Albumless artist queries are streamed
+one at a time. Only compatible links fit for reuse count toward the budget.
+Overflow drops the whole cache and leaves the current clustering intact. Up to four changed groups
+can be reindexed with their possible partners. Larger changes or a cold cache
+build the complete index. Both paths run the same deterministic merge and
+Singles attachment passes and preserve custom pages and presentation names.
