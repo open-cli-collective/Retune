@@ -2185,10 +2185,16 @@ describe('mounted native interaction boundaries', () => {
     const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     expect(filter.placeholder).toBe('Filter')
     const reviewRow = view.querySelector('[data-import-nav="source"][data-import-row="1"]')
-    await typeInput(filter, 'Release Two')
-    expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(2)
-    expect(view.querySelector('[data-import-nav="source"][data-import-row="1"]')).toBe(reviewRow)
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 110)) })
+    // Hold the next task until we have inspected the input-only render.
+    vi.useFakeTimers()
+    try {
+      await typeInput(filter, 'Release Two')
+      expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(2)
+      expect(view.querySelector('[data-import-nav="source"][data-import-row="1"]')).toBe(reviewRow)
+      await act(async () => { vi.advanceTimersByTime(0) })
+    } finally {
+      vi.useRealTimers()
+    }
     await waitFor(() => expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(1))
     expect(view.querySelector<HTMLButtonElement>('[data-import-nav="queue"]')?.textContent).toContain('Release Two')
     await typeInput(filter, '')
