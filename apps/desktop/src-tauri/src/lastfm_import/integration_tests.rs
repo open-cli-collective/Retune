@@ -8394,6 +8394,23 @@ fn historical_target_counts_preserve_release_fallback_and_collection_boundaries(
         ("spotify:track:two".to_owned(), 1),
     ]);
     assert_eq!(historical_counts_for_targets(&session, &targets), expected);
+    // A stale legacy selection cannot override the owning batch's opt-out.
+    let legacy = format!("{}\u{1f}{}", rows[1].artist, rows[1].album);
+    let saved = session.page_options[&batch_options_key(1)].clone();
+    session.page_options.insert(legacy.clone(), saved.clone());
+    session
+        .page_options
+        .get_mut(&batch_options_key(1))
+        .unwrap()
+        .include_historical_play_counts = false;
+    assert_eq!(
+        historical_counts_for_targets(&session, &targets)["spotify:track:two"],
+        0
+    );
+    session.page_options.remove(&batch_options_key(1));
+    assert_eq!(historical_counts_for_targets(&session, &targets), expected);
+    session.page_options.remove(&legacy);
+    session.page_options.insert(batch_options_key(1), saved);
     // Legacy batches derive their shape from source rows.
     session.batches[0].collection_shaped = None;
     assert_eq!(historical_counts_for_targets(&session, &targets), expected);

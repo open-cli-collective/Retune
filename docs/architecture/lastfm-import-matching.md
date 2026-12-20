@@ -20,6 +20,11 @@ the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
 
+History aggregation limits batch lookups to current rows and saved history
+selections that could match a requested track. It still checks the owning
+batch's options, completed status and legacy album fallback. An explicit
+collection conversion suppresses implicit release matches.
+
 ## Local review search
 
 The portable `ReviewSession` owns the selected batch and its neighbors for
