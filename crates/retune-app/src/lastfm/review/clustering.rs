@@ -216,11 +216,8 @@ struct SourceCandidateIndex {
     typo_availability: SourceTypoAvailability,
 }
 
-#[derive(Default)]
-struct SourceTypoAvailability {
-    full: HashSet<(String, usize)>,
-    deleted: HashSet<(String, usize)>,
-}
+/// Only tokens with an actual one-edit partner need typo index keys.
+type SourceTypoAvailability = HashSet<String>;
 
 impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
@@ -361,82 +358,69 @@ fn source_typo_availability(
     named: &[usize],
     rows: &[SourceRow],
 ) -> SourceTypoAvailability {
-    let mut availability = SourceTypoAvailability::default();
+    let mut indexed = HashSet::new();
+    let mut add = |title: &str| {
+        indexed.extend(
+            normalized_word_sequences(title)
+                .into_iter()
+                .filter(|word| word.chars().count() >= 5),
+        )
+    };
     for &group_index in named {
-        source_add_typo_availability(&mut availability, &groups[group_index].artist);
-        source_add_typo_availability(&mut availability, &groups[group_index].album);
-        for &row_index in &groups[group_index].row_indices {
+        let group = &groups[group_index];
+        add(&group.artist);
+        add(&group.album);
+        for &row_index in &group.row_indices {
             let row = &rows[row_index];
-            source_add_typo_availability(&mut availability, &row.track);
+            add(&row.track);
             let title = without_known_source_suffix(&row.track, &row.artist, &row.album);
             if title != row.track {
-                source_add_typo_availability(&mut availability, &title);
+                add(&title);
             }
         }
     }
-    availability
-}
 
-fn source_add_typo_availability(availability: &mut SourceTypoAvailability, title: &str) {
-    for token in normalized_word_sequences(title)
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-    {
-        let characters = token.chars().collect::<Vec<_>>();
-        if characters.len() < 5 {
-            continue;
-        }
-        let length = characters.len();
-        availability.full.insert((token.clone(), length));
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(token.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
+    // Albumless artists query the named index but never supply partners.
+    let query_only = groups
+        .iter()
+        .filter(|group| group.album.is_empty())
+        .flat_map(|group| normalized_word_sequences(&group.artist))
+        .filter(|word| word.chars().count() >= 5 && !indexed.contains(word))
+        .collect::<HashSet<_>>();
+    let mut eligible = HashSet::new();
+    for word in indexed.iter().chain(&query_only) {
+        let supplies_partner = indexed.contains(word);
+        let mut characters = word.chars().collect::<Vec<_>>();
+        let mut edit = String::with_capacity(word.len());
+        if characters.len() > 5 {
+            for (start, ch) in word.char_indices() {
+                edit.clear();
+                edit.push_str(&word[..start]);
+                edit.push_str(&word[start + ch.len_utf8()..]);
+                let shorter_indexed = indexed.contains(&edit);
+                if shorter_indexed {
+                    eligible.insert(word.clone());
+                }
+                if supplies_partner && (shorter_indexed || query_only.contains(&edit)) {
+                    eligible.insert(edit.clone());
                 }
             }
-            availability.deleted.insert((deletion, length));
         }
-    }
-}
-
-fn source_typo_token_has_neighbor(token: &str, availability: &SourceTypoAvailability) -> bool {
-    let characters = token.chars().collect::<Vec<_>>();
-    let length = characters.len();
-    if length < 5 {
-        return false;
-    }
-    if availability
-        .deleted
-        .contains(&(token.to_owned(), length + 1))
-    {
-        return true;
-    }
-    if length > 5 {
-        for index in 0..characters.len() {
-            let mut deletion = String::with_capacity(token.len());
-            for (position, character) in characters.iter().enumerate() {
-                if position != index {
-                    deletion.push(*character);
-                }
+        for i in 1..characters.len() {
+            if characters[i - 1] == characters[i] {
+                continue;
             }
-            if availability.full.contains(&(deletion, length - 1)) {
-                return true;
+            characters.swap(i - 1, i);
+            edit.clear();
+            edit.extend(&characters);
+            characters.swap(i - 1, i);
+            if indexed.contains(&edit) {
+                eligible.insert(word.clone());
+                break;
             }
         }
     }
-    for index in 0..characters.len().saturating_sub(1) {
-        let mut swapped = characters.clone();
-        swapped.swap(index, index + 1);
-        if swapped != characters
-            && availability
-                .full
-                .contains(&(swapped.into_iter().collect(), length))
-        {
-            return true;
-        }
-    }
-    false
+    eligible
 }
 
 fn source_index_pair_keys(prefix: &str, tokens: &BTreeSet<String>) -> BTreeSet<String> {
@@ -458,10 +442,10 @@ fn source_index_typo_index_keys(
     let mut keys = BTreeSet::new();
     for typo_index in 0..tokens.len() {
         let typo = tokens[typo_index];
-        let characters = typo.chars().collect::<Vec<_>>();
-        if !source_typo_token_has_neighbor(typo, availability) {
+        if !availability.contains(typo) {
             continue;
         }
+        let characters = typo.chars().collect::<Vec<_>>();
         let context = tokens
             .iter()
             .enumerate()
@@ -493,10 +477,10 @@ fn source_index_typo_query_keys(
     let mut keys = BTreeSet::new();
     for typo_index in 0..tokens.len() {
         let typo = tokens[typo_index];
-        let characters = typo.chars().collect::<Vec<_>>();
-        if !source_typo_token_has_neighbor(typo, availability) {
+        if !availability.contains(typo) {
             continue;
         }
+        let characters = typo.chars().collect::<Vec<_>>();
         let context = tokens
             .iter()
             .enumerate()
@@ -1162,6 +1146,40 @@ mod tests {
         assert_eq!(
             source_track_match_count(&larger, &smaller, &ClusterRows::new(&rows)),
             0
+        );
+    }
+
+    #[test]
+    fn typo_partners_are_named_and_use_character_boundaries() {
+        let group = |artist: &str, album: &str| SourceGroup {
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+            row_indices: vec![],
+        };
+        let groups = [
+            group("Helios", "Heliso"),
+            group("ΑΒΓΔΕΖ", "ΑΒΓΔΕ"),
+            group("Violin", "Jazz"),
+            group("Violins", ""),
+            group("Violi", ""),
+            group("Vioiln", ""),
+            group("Jazzy", ""),
+        ];
+        let eligible = source_typo_availability(&groups, &[0, 1, 2], &[]);
+        assert_eq!(
+            eligible,
+            [
+                "helios",
+                "heliso",
+                "αβγδεζ",
+                "αβγδε",
+                "violins",
+                "violi",
+                "vioiln"
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect()
         );
     }
 
