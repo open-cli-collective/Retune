@@ -1,4 +1,3 @@
-#[cfg(test)]
 use std::sync::Arc;
 use std::{
     collections::VecDeque,
@@ -149,7 +148,7 @@ pub(super) struct ScrobbleLedgerV2 {
     pub(super) version: u8,
     pub(super) pending: VecDeque<Scrobble>,
     #[serde(default)]
-    pub(super) accepted: Vec<AcceptedScrobbleReceipt>,
+    pub(super) accepted: Arc<Vec<AcceptedScrobbleReceipt>>,
     #[serde(default)]
     pub(super) owner: Option<String>,
 }
@@ -161,7 +160,7 @@ impl ScrobbleLedgerV2 {
         Self {
             version: SCROBBLE_LEDGER_VERSION,
             pending: VecDeque::new(),
-            accepted: Vec::new(),
+            accepted: Arc::default(),
             owner: None,
         }
     }

@@ -4,6 +4,7 @@ pub mod history;
 pub mod history_worker;
 pub mod layout;
 pub mod page_window;
+pub mod receipts;
 pub mod reconciliation;
 pub mod residency;
 pub mod review;
