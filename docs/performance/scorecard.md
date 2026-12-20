@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#132](https://github.com/open-cli-collective/Retune/pull/132) · 42 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#133](https://github.com/open-cli-collective/Retune/pull/133) · 43 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -327,6 +327,15 @@ Release diagnostics `audit_discovery_classification` and `audit_collection_ident
 | Observed range | 10.209–12.656 ms | 9.682–12.216 ms |
 
 Release `audit_collection_preview_commit`, 1,000 synthetic rows, 25 album tracks, 11 timed samples after warmup with fresh temporary stores. The test harness waits for durable writes. Production previously queued the first mutation, so the overlapping ranges do not establish an end-to-end speedup. The combined preview still awaits persistence. Excludes Spotify, IPC and paint. Outside the fixed importer workload.
+
+### [#133](https://github.com/open-cli-collective/Retune/pull/133) · Selected album reranking
+
+| Local reranking | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 source rows, 4 selected albums, 100 selected tracks | 380.584 ms | 12.476 ms | 96.7% |
+| Observed range | 376.619–390.350 ms | 12.268–12.674 ms | |
+
+Release `audit_selected_album_rerank`, five timed runs after warmup on synthetic titles, 8 cached albums total. Both paths produced 100 mapped rows and 10 candidates per row. This measures the initial in-memory rerank, excluding fixture cloning, membership construction, persistence, provider calls, IPC and paint. The separate ranking test checks 252 combinations against full candidate ranking and ambiguity detection. The fixed importer workload is unchanged.
 
 ## Updating this record
 

@@ -109,12 +109,7 @@ struct CoverageRow<'a> {
 
 impl<'a> CoverageRow<'a> {
     fn new(row: &SourceRow, result: Option<&MatchResult>, selected: &[Track<'a>]) -> Self {
-        let mut titles = vec![Title::new(&row.track)];
-        for variant in &row.variants {
-            if variant.track != row.track {
-                titles.push(Title::new(&variant.track));
-            }
-        }
+        let titles = source_titles(row);
         let resolved = result.and_then(|result| matched_track_uri(result, &row.stable_id));
         let mut evidence = Evidence::default();
         evidence.extend(&titles, selected);
@@ -417,6 +412,189 @@ fn extending_coverage_matches_full_title_ranking() {
                     );
                     assert_eq!(result.exact, exact);
                 }
+            }
+        }
+    }
+}
+
+fn source_titles(row: &SourceRow) -> Vec<Title> {
+    let mut titles = vec![Title::new(&row.track)];
+    for variant in &row.variants {
+        if variant.track != row.track {
+            titles.push(Title::new(&variant.track));
+        }
+    }
+    titles
+}
+
+// The selected album union has one title and artist per URI. Prepare them
+// once per edit, independent of the number of source rows being reranked.
+struct SelectedTrack<'a> {
+    candidate: &'a AlbumCandidate,
+    title: Title,
+    artist: String,
+    sort_name: String,
+}
+
+pub(super) struct SelectedTracks<'a>(Vec<SelectedTrack<'a>>);
+
+impl<'a> SelectedTracks<'a> {
+    pub(super) fn new(tracks: &'a [AlbumCandidate]) -> Self {
+        Self(
+            tracks
+                .iter()
+                .map(|candidate| SelectedTrack {
+                    candidate,
+                    title: Title::new(&candidate.name),
+                    artist: normalize_catalog_text(&candidate.artist),
+                    sort_name: normalize_for_match(&candidate.name),
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn rank(
+        &self,
+        row: &SourceRow,
+        baseline: &[AlbumCandidate],
+        membership: &CollectionMembership,
+    ) -> (Vec<AlbumCandidate>, Vec<&'a AlbumCandidate>) {
+        let titles = source_titles(row);
+        let artists = std::iter::once(&row.artist)
+            .chain(row.variants.iter().map(|v| &v.artist))
+            .map(|artist| normalize_catalog_text(artist))
+            .collect::<Vec<_>>();
+        let mut best = None;
+        let mut supported = Vec::new();
+        let mut ranked = Vec::with_capacity(self.0.len());
+        for (index, track) in self.0.iter().enumerate() {
+            let candidate = track.candidate;
+            let strength = titles
+                .iter()
+                .filter_map(|title| tier(title, &track.title))
+                .max();
+            if strength.is_some() && strength >= best {
+                if strength > best {
+                    supported.clear();
+                    best = strength;
+                }
+                supported.push(candidate);
+            }
+            // Baseline metadata wins a URI collision. Keep its selected
+            // edition in the evidence above, including ties outside the ten.
+            if baseline.iter().any(|c| c.uri == candidate.uri) {
+                continue;
+            }
+            let relation = match strength {
+                Some(Tier::Exact) => Some(AlbumRelation::BestMatch),
+                Some(Tier::Compatible) => Some(AlbumRelation::SameSongs),
+                _ => None,
+            };
+            let overlap = titles
+                .iter()
+                .map(|title| title.words.intersection(&track.title.words).count())
+                .max()
+                .unwrap_or_default();
+            let key = (
+                relation_rank(relation, candidate.in_library),
+                track.artist.is_empty() || !artists.contains(&track.artist),
+                std::cmp::Reverse(overlap),
+                &track.sort_name,
+                &candidate.uri,
+                index,
+            );
+            ranked.push((key, index, relation));
+        }
+        // Only ten selected tracks can survive the final merge. Restore
+        // provider order before appending them to the baseline.
+        if ranked.len() > 10 {
+            ranked.select_nth_unstable_by_key(10, |entry| entry.0);
+            ranked.truncate(10);
+            ranked.sort_unstable_by_key(|entry| entry.1);
+        }
+        let mut candidates = baseline.to_vec();
+        candidates.extend(ranked.into_iter().map(|(_, i, relation)| {
+            let mut candidate = self.0[i].candidate.clone();
+            candidate.relation = relation;
+            candidate
+        }));
+        if !baseline.is_empty() {
+            rank_collection_candidates(row, &mut candidates, membership);
+        }
+        (candidates, supported)
+    }
+}
+
+#[test]
+fn prepared_selection_matches_full_ranking_before_and_after_cutoff() {
+    let titles = [
+        "Björk — Aurora",
+        "bjork aurora",
+        "Aurora (Live)",
+        "aurroa",
+        "Blue Moon Lights",
+        "Moon Blue Lights Stars",
+        "Lights Blue Ocean",
+        "Ocean Lights Blue",
+        "One",
+        "Two",
+        "∞",
+        "",
+    ];
+    let mut membership = CollectionMembership::default();
+    let candidates = titles
+        .iter()
+        .cycle()
+        .take(36)
+        .enumerate()
+        .map(|(i, title)| {
+            let uri = format!("spotify:track:{i}");
+            if i % 3 == 0 {
+                membership.track_uris.insert(uri.clone());
+            }
+            AlbumCandidate {
+                in_library: membership.contains(&uri),
+                uri,
+                name: title.to_string(),
+                track_names: vec![title.to_string()],
+                artist: if i % 2 == 0 { "artist" } else { "other" }.into(),
+                ..Default::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    for title in titles {
+        let row = SourceRow {
+            stable_id: "id".into(),
+            artist: "artist".into(),
+            album: String::new(),
+            track: title.into(),
+            variants: vec![SourceVariant {
+                artist: "alias".into(),
+                track: "Moon".into(),
+                album: String::new(),
+                earliest: 0,
+                latest: 1,
+                play_count: 1,
+            }],
+            earliest: 0,
+            latest: 1,
+            play_count: 2,
+        };
+        for end in [0, 1, 9, 10, 11, 24, 36] {
+            let tracks = &candidates[..end];
+            let prepared = SelectedTracks::new(tracks);
+            for n in [0, 1, 5] {
+                let mut baseline = candidates[..n].to_vec();
+                if let Some(first) = baseline.first_mut() {
+                    first.name = "Different title".into();
+                    first.track_names = vec!["Other".into()];
+                }
+                let mut expected = baseline.clone();
+                expected.extend(tracks.iter().skip(n).cloned());
+                rank_collection_candidates(&row, &mut expected, &membership);
+                let (ranked, best) = prepared.rank(&row, &baseline, &membership);
+                assert_eq!(ranked, expected, "{title} {end} {n}");
+                assert_eq!(best, collection_best_title_matches(&row, tracks));
             }
         }
     }

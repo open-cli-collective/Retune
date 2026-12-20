@@ -15454,3 +15454,123 @@ async fn delayed_add_respects_failed_retry_even_when_page_number_changes() {
         ApplyJobStatus::Failed
     );
 }
+
+#[test]
+#[ignore = "release rerank across four selected albums"]
+fn audit_selected_album_rerank() {
+    let rows = (0..1_000)
+        .map(|index| {
+            let title = (index as u64)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .rotate_left(17);
+            collection_test_row(&format!("{title:016x}"))
+        })
+        .collect::<Vec<_>>();
+    let mut session = collection_session(&rows);
+    let batch_id = session.batches[0].page;
+    let albums = (0..8)
+        .map(|album| {
+            let start = album * 25;
+            collection_album_for_rows(
+                &format!("spotify:album:collection-{album}"),
+                &rows,
+                &(start..start + 25).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    session.collection_album_matches.insert(
+        batch_id,
+        CollectionAlbumMatchState {
+            cached_candidates: albums,
+            selected_album_uris: (0..4)
+                .map(|album| format!("spotify:album:collection-{album}"))
+                .collect(),
+            ..CollectionAlbumMatchState::default()
+        },
+    );
+
+    let mut times = Vec::new();
+    for i in 0..6 {
+        let mut work = session.clone();
+        let start = std::time::Instant::now();
+        rerank_collection_session(
+            &mut work,
+            batch_id,
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let count = work
+            .matches
+            .values()
+            .filter(|result| !result.track_matches.is_empty())
+            .count();
+        assert_eq!(count, 100);
+        assert!(work.matches.values().all(|r| r.candidates.len() == 10));
+        if i > 0 {
+            times.push(elapsed);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "RERANK median_ms={:.3} min={:.3} max={:.3}",
+        times[2], times[0], times[4]
+    );
+}
+
+#[test]
+fn selected_album_cutoff_does_not_resolve_ties_or_leak_removed_tracks() {
+    let row = collection_test_row("One");
+    let mut session = collection_session(std::slice::from_ref(&row));
+    let cached_candidates = (0..12)
+        .map(|index| {
+            collection_album(
+                &format!("spotify:album:{index}"),
+                "Artist",
+                &[("One", &format!("spotify:track:{index}"))],
+            )
+        })
+        .collect::<Vec<_>>();
+    session.collection_album_matches.insert(
+        1,
+        CollectionAlbumMatchState {
+            selected_album_uris: cached_candidates
+                .iter()
+                .map(|c| c.matching.uri.clone())
+                .collect(),
+            cached_candidates,
+            ..Default::default()
+        },
+    );
+    let rerank = |session: &mut LastFmImportSessionV2| {
+        rerank_collection_session(
+            session,
+            1,
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .unwrap()
+    };
+    rerank(&mut session);
+    let first = session.matches[&row.stable_id].clone();
+    assert_eq!(first.candidates.len(), 10);
+    assert!(first.track_matches.is_empty());
+    let remaining = (0..12)
+        .map(|i| format!("spotify:track:{i}"))
+        .find(|uri| !first.candidates.iter().any(|c| &c.uri == uri))
+        .unwrap();
+    rerank(&mut session);
+    assert_eq!(session.matches[&row.stable_id], first);
+    let selected = &mut session
+        .collection_album_matches
+        .get_mut(&1)
+        .unwrap()
+        .selected_album_uris;
+    let album = remaining.replace("spotify:track:", "spotify:album:");
+    selected.retain(|uri| uri == &album);
+    rerank(&mut session);
+    let result = &session.matches[&row.stable_id];
+    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(result.track_matches[&row.stable_id], remaining);
+}
