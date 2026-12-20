@@ -3148,7 +3148,13 @@ async fn incremental_cache_resumes_and_filters_the_padded_query_window() {
         .await
         .unwrap();
 
-    let events = read_incremental_events(&service, "user").await.unwrap();
+    let events = retune_app::lastfm::transaction::read_incremental_events(
+        &service.store,
+        &service.sync_snapshot().await,
+        "user",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         events
             .iter()
@@ -3166,10 +3172,14 @@ async fn incremental_cache_resumes_and_filters_the_padded_query_window() {
         })
         .await
         .unwrap();
-    assert!(read_incremental_events(&service, "user")
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(retune_app::lastfm::transaction::read_incremental_events(
+        &service.store,
+        &service.sync_snapshot().await,
+        "user"
+    )
+    .await
+    .unwrap()
+    .is_empty());
 }
 
 #[tokio::test]

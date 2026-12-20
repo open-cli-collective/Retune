@@ -110,7 +110,7 @@ pub(crate) use service::Service;
 use source::aggregate_scrobbles;
 use source::{
     discard_post_cutoff, download_page_window_with_checkpoint, fetch_incremental_page_with_retry,
-    fetch_source_page, read_incremental_events, run_import, SourceWindowOutcome,
+    fetch_source_page, run_import, SourceWindowOutcome,
 };
 #[cfg(test)]
 use source::{

@@ -37,7 +37,12 @@ pub(super) async fn apply_completed_incremental_range(
     if range.next_page != 0 {
         return Err("Last.fm incremental range is not complete.".into());
     }
-    let downloaded = read_incremental_events(service, username).await?;
+    let downloaded = retune_app::lastfm::transaction::read_incremental_events(
+        &service.store,
+        &sync_before,
+        username,
+    )
+    .await?;
     if lastfm.state().await.username.as_deref() != Some(username) {
         return Err("The Last.fm account changed during incremental reconciliation.".into());
     }

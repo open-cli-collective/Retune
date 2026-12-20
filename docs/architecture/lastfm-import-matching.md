@@ -812,7 +812,9 @@ Reconciliation honors ignores, resolves exact track mappings before album mappin
 remaining mapped play, and groups unresolved events for review. A pass
 reuses mapping outcomes for up to 4,096 exact artist, album and title
 spellings. Receipt matching always precedes this lookup for each play.
-Only mapped targets consult the catalog URI index. Downloaded ranges also
+Only mapped targets consult the catalog URI index. The completed range reader validates pages against the captured sync
+snapshot, filters the padded interval and sorts on a blocking worker.
+Downloaded ranges also
 check archived identities on an index miss. A mapping sweep is limited to
 the visible catalog. Desktop owns
 account binding, download checkpoints, storage, recovery and notifications.
