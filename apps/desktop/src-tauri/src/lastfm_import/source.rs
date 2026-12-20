@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::model::{ExternalScrobble, ParsedRecentTracksPage, ParsedScrobble, RetryableError};
 #[cfg(test)]
 use super::model::{ImportPhase, LastFmImportSessionV2};
-use super::{incremental_cache_session, set_sync_problem, Service, LASTFM_PAGE_WINDOW_SIZE};
+use super::{incremental_cache_session, set_sync_problem, Service};
 
 pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
     let recent = value
@@ -116,21 +116,15 @@ pub(super) use retune_app::lastfm::history_worker::SourceWindowOutcome;
 #[cfg(test)]
 pub(super) use retune_app::lastfm::history_worker::{source_runner_step, SourceRunnerStep};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum SourcePageFetchResult {
-    Success(ParsedRecentTracksPage),
-    AccountMismatch(String),
-    Retryable(String),
-    Permanent(String),
-}
+#[cfg(test)]
+pub(super) use retune_app::lastfm::page_window::source_page_window;
+use retune_app::lastfm::page_window::{
+    fetch_window, FetchFailure, SourcePageFetchResult, WindowFailure,
+};
 
-pub(super) fn source_page_window(next_page: u32, total_pages: u32) -> Vec<u32> {
-    if next_page == 0 || next_page > total_pages {
-        return Vec::new();
-    }
-    (next_page.saturating_sub(LASTFM_PAGE_WINDOW_SIZE - 1).max(1)..=next_page)
-        .rev()
-        .collect()
+pub(super) enum DownloadOwner {
+    History,
+    Incremental,
 }
 
 pub(super) async fn download_page_window<F, Fut>(
@@ -145,6 +139,7 @@ where
 {
     let checkpoint_service = Arc::clone(&service);
     download_page_window_with_checkpoint(
+        DownloadOwner::History,
         service,
         next_page,
         total_pages,
@@ -158,6 +153,7 @@ where
 }
 
 pub(super) async fn download_page_window_with_checkpoint<F, Fut, C, CFut>(
+    owner: DownloadOwner,
     service: Arc<Service>,
     next_page: u32,
     total_pages: u32,
@@ -170,68 +166,41 @@ where
     C: Fn(u32, ParsedRecentTracksPage) -> CFut + Clone + Send + Sync + 'static,
     CFut: Future<Output = Result<(), String>> + Send,
 {
-    let pages = source_page_window(next_page, total_pages);
-    if pages.is_empty() {
-        return Err("Last.fm import page window is empty.".into());
-    }
-    let mut requests = pages
-        .iter()
-        .copied()
-        .map(|page| {
-            let fetch = fetch.clone();
-            tokio::spawn(async move { fetch(page).await })
-        })
-        .collect::<Vec<_>>();
-    let mut checkpointed = Vec::with_capacity(requests.len());
-
-    for page in pages {
-        let request = requests.remove(0);
-        let parsed = match request.await {
-            Ok(SourcePageFetchResult::Success(parsed)) => parsed,
-            Ok(failure) => {
-                for request in &requests {
-                    request.abort();
-                }
-                return match failure {
-                    SourcePageFetchResult::AccountMismatch(_) => {
-                        service.suspend_for_account_mismatch().await?;
-                        Ok(SourceWindowOutcome::Suspended)
-                    }
-                    SourcePageFetchResult::Retryable(message) => {
-                        let attempt = service
-                            .snapshot_for_work()
-                            .await?
-                            .and_then(|snapshot| snapshot.session.retryable_error.clone())
-                            .filter(|error| error.retryable)
-                            .map(|error| error.attempt.saturating_add(1))
-                            .unwrap_or(1);
-                        service
-                            .set_retryable_error(Some(RetryableError {
-                                message,
-                                attempt,
-                                retryable: true,
-                            }))
-                            .await?;
-                        Ok(SourceWindowOutcome::Retryable)
-                    }
-                    SourcePageFetchResult::Permanent(message) => {
-                        service
-                            .set_retryable_error(Some(RetryableError {
-                                message: message.clone(),
-                                attempt: 0,
-                                retryable: false,
-                            }))
-                            .await?;
-                        Err(message)
-                    }
-                    SourcePageFetchResult::Success(_) => unreachable!(),
-                };
+    let failure = match fetch_window(next_page, total_pages, fetch, checkpoint).await {
+        Ok(pages) => return Ok(SourceWindowOutcome::Complete(pages)),
+        Err(WindowFailure::Checkpoint(error)) => return Err(error),
+        Err(WindowFailure::Fetch(failure)) => failure,
+    };
+    match failure {
+        FetchFailure::AccountMismatch(_) => {
+            service.suspend_for_account_mismatch().await?;
+            Ok(SourceWindowOutcome::Suspended)
+        }
+        FetchFailure::Retryable(message) => {
+            if matches!(owner, DownloadOwner::History) {
+                let attempt = service
+                    .snapshot_for_work()
+                    .await?
+                    .and_then(|s| {
+                        s.retryable_error
+                            .as_ref()
+                            .filter(|e| e.retryable)
+                            .map(|e| e.attempt.saturating_add(1))
+                    })
+                    .unwrap_or(1);
+                service
+                    .set_retryable_error(Some(RetryableError {
+                        message,
+                        attempt,
+                        retryable: true,
+                    }))
+                    .await?;
             }
-            Err(error) => {
-                for request in &requests {
-                    request.abort();
-                }
-                let message = format!("Last.fm page fetch task stopped: {error}");
+            // Incremental retry publication belongs to wait_for_incremental_window_retry.
+            Ok(SourceWindowOutcome::Retryable)
+        }
+        FetchFailure::Permanent(message) => {
+            if matches!(owner, DownloadOwner::History) {
                 service
                     .set_retryable_error(Some(RetryableError {
                         message: message.clone(),
@@ -239,19 +208,10 @@ where
                         retryable: false,
                     }))
                     .await?;
-                return Err(message);
             }
-        };
-        if let Err(error) = checkpoint(page, parsed.clone()).await {
-            for request in &requests {
-                request.abort();
-            }
-            return Err(error);
+            Err(message)
         }
-        checkpointed.push(page);
     }
-
-    Ok(SourceWindowOutcome::Complete(checkpointed))
 }
 
 pub(super) async fn fetch_source_page(
@@ -266,15 +226,10 @@ pub(super) async fn fetch_source_page(
         .import_recent_tracks_page(username, generation, page, from, history_to)
         .await
     {
-        Ok(payload) => match parse_recent_tracks_page(&payload) {
-            Ok(parsed) => SourcePageFetchResult::Success(parsed),
-            Err(message) => SourcePageFetchResult::Permanent(message),
-        },
-        Err(error) if error.account_mismatch => {
-            SourcePageFetchResult::AccountMismatch(error.message)
-        }
-        Err(error) if error.retryable => SourcePageFetchResult::Retryable(error.message),
-        Err(error) => SourcePageFetchResult::Permanent(error.message),
+        Ok(payload) => parse_recent_tracks_page(&payload).map_err(FetchFailure::Permanent),
+        Err(error) if error.account_mismatch => Err(FetchFailure::AccountMismatch(error.message)),
+        Err(error) if error.retryable => Err(FetchFailure::Retryable(error.message)),
+        Err(error) => Err(FetchFailure::Permanent(error.message)),
     }
 }
 

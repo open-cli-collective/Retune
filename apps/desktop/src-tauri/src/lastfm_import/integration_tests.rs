@@ -5,6 +5,7 @@ use crate::{
     spotify_membership::SpotifyMembership,
     store::{FsSpotifyLibraryStore, SavedAlbumRecord, SpotifyLibraryState},
 };
+use retune_app::lastfm::page_window::FetchFailure;
 use retune_core::model::SourceId;
 use retune_spotify::{
     client::{fake_client, Response},
@@ -2738,7 +2739,7 @@ async fn source_page_window_overlaps_fetches_and_checkpoints_in_descending_order
                 barrier.wait().await;
                 release.notified().await;
                 completed.lock().await.push(page);
-                SourcePageFetchResult::Success(parsed_page(
+                Ok(parsed_page(
                     page,
                     4,
                     vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2793,9 +2794,9 @@ async fn source_page_window_keeps_only_the_contiguous_prefix_and_resumes_at_fail
                 requested.lock().await.push(page);
                 barrier.wait().await;
                 if page == 3 {
-                    SourcePageFetchResult::Permanent("failed page 3".into())
+                    Err(FetchFailure::Permanent("failed page 3".into()))
                 } else {
-                    SourcePageFetchResult::Success(parsed_page(
+                    Ok(parsed_page(
                         page,
                         4,
                         vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2830,7 +2831,7 @@ async fn source_page_window_keeps_only_the_contiguous_prefix_and_resumes_at_fail
         partial.next_page,
         4,
         move |page| async move {
-            SourcePageFetchResult::Success(parsed_page(
+            Ok(parsed_page(
                 page,
                 4,
                 vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -2860,9 +2861,9 @@ async fn source_page_window_retryable_failure_preserves_prefix_and_retry_owner()
             async move {
                 barrier.wait().await;
                 if page == 3 {
-                    SourcePageFetchResult::Retryable("rate limited page 3".into())
+                    Err(FetchFailure::Retryable("rate limited page 3".into()))
                 } else {
-                    SourcePageFetchResult::Success(parsed_page(
+                    Ok(parsed_page(
                         page,
                         4,
                         vec![scrobble("Artist", "Album", "Track", page as u64)],
@@ -16275,4 +16276,81 @@ async fn progress_only_notification_still_suspends_a_changed_owner() {
         service.owner_phase().await.unwrap().phase,
         ImportPhase::Suspended
     );
+}
+
+#[tokio::test]
+#[ignore = "release page handoff without network or disk"]
+async fn audit_page_handoff() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let tracks: Vec<_> = (0..200)
+        .map(|i| scrobble("Album Artist", "Release", "Track", i + 1))
+        .collect();
+    let mut timings = vec![];
+    for _ in 0..51 {
+        let pages: Arc<Vec<_>> = Arc::new(
+            (1..=4)
+                .map(|n| std::sync::Mutex::new(Some(parsed_page(n, 4, tracks.clone()))))
+                .collect(),
+        );
+        let start = std::time::Instant::now();
+        let outcome = download_page_window_with_checkpoint(
+            super::source::DownloadOwner::Incremental,
+            Arc::clone(&service),
+            4,
+            4,
+            move |n| {
+                let page = pages[n as usize - 1].lock().unwrap().take().unwrap();
+                std::future::ready(Ok(page))
+            },
+            |n, page| {
+                assert_eq!(n, page.page);
+                assert_eq!(page.tracks.len(), 200);
+                std::hint::black_box(page);
+                std::future::ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        timings.push(start.elapsed().as_nanos());
+        assert_eq!(outcome, SourceWindowOutcome::Complete(vec![4, 3, 2, 1]));
+    }
+    timings.sort_unstable();
+    println!("HANDOFF median_ns={} p95_ns={}", timings[25], timings[48]);
+}
+
+#[tokio::test]
+async fn incremental_window_errors_leave_history_retry_state_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = apply_test_session();
+    session.retryable_error = Some(RetryableError {
+        message: "unrelated history".into(),
+        attempt: 3,
+        retryable: true,
+    });
+    service.save(session.clone()).await.unwrap();
+    for failure in [
+        FetchFailure::Retryable("sync retry".into()),
+        FetchFailure::Permanent("sync failed".into()),
+    ] {
+        let retry = matches!(failure, FetchFailure::Retryable(_));
+        let result = download_page_window_with_checkpoint(
+            super::source::DownloadOwner::Incremental,
+            service.clone(),
+            1,
+            1,
+            move |_| std::future::ready(Err(failure.clone())),
+            |_, _| async { panic!("failed page should not be saved") },
+        )
+        .await;
+        if retry {
+            assert_eq!(result.unwrap(), SourceWindowOutcome::Retryable);
+        } else {
+            assert_eq!(result.unwrap_err(), "sync failed");
+        }
+        let current = service.snapshot().await.unwrap();
+        assert_eq!(current.phase, session.phase);
+        assert_eq!(current.retryable_error, session.retryable_error);
+    }
 }
