@@ -107,7 +107,7 @@ export function createDraftWrites(send: typeof lastfmGateway.saveOptions) {
       // Accept supplies the latest controls, superseding unsent edits.
       pending.delete(scope)
       try {
-        await draining?.catch(() => {})
+        if (draining) await draining.catch(() => {})
         return await submit()
       } finally { accepting = undefined }
     },
