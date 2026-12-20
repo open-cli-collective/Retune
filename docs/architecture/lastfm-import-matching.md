@@ -556,3 +556,12 @@ are reusable only with identical group labels, named membership and ordered
 Singles titles. Changed named tracks invalidate their cluster and all other
 candidates of any affected Singles artist, in processing order. Both paths
 preserve custom pages and presentation names.
+
+The host reads a disposable clustering snapshot on the first structural
+reconciliation only. Startup, repeats and unchanged polls do not read it.
+An 8 MiB file limit, checksum over the format version, exact owner, snapshot
+identity and payload, and validation of graph indices guard reuse. The
+algorithm version must change when matching or clustering semantics change.
+The file includes source labels, so desktop writes it atomically with private
+permissions. Missing, stale or damaged data falls back to normal clustering.
+A failed cache write never invalidates a committed review.

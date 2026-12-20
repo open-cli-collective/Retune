@@ -1,3 +1,4 @@
+use super::cluster_store::{ClusterStore, Scope};
 use super::*;
 use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
@@ -108,7 +109,7 @@ pub(crate) struct Service {
     pub(super) review_transaction_store: ReviewTransactionStore,
     session: Arc<Mutex<SessionResidency>>,
     queue_hints: std::sync::Mutex<QueueRowHints>,
-    cluster_cache: Arc<std::sync::Mutex<retune_app::lastfm::review::ReviewClusterCache>>,
+    cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
     sync_mutation_gate: Arc<Mutex<()>>,
     review_transition: Mutex<()>,
@@ -1345,11 +1346,12 @@ impl Service {
                         }
                     }
                     if clean && session.spotify_account_id == account {
+                        let scope = Scope::new(session);
                         let plan = projection.plan(session);
                         drop(guard);
-                        let layout = plan.build(Some(
-                            &mut cluster_cache.lock().expect("review cluster cache poisoned"),
-                        ));
+                        let mut cache =
+                            cluster_cache.lock().expect("review cluster cache poisoned");
+                        let layout = plan.build(Some(cache.for_session(&store, scope)));
                         let saved = store
                             .save_layout(&layout)
                             .inspect_err(|_| restore.mark_recovery_required())?;
@@ -1359,6 +1361,8 @@ impl Service {
                         };
                         if saved {
                             layout.apply(current);
+                            drop(guard);
+                            cache.save(&store);
                             return Ok(());
                         }
                         let mut next = current.clone();
@@ -1368,6 +1372,7 @@ impl Service {
                             .save(&next)
                             .inspect_err(|_| restore.mark_recovery_required())?;
                         *slot.blocking_lock() = SessionResidency::Resident(Some(next));
+                        cache.save(&store);
                         return Ok(());
                     }
                     (session.clone(), rebuild)
@@ -1387,18 +1392,22 @@ impl Service {
             // Structural work and binding changes still publish only after
             // the durable save. Readers can use the old session while clustering.
             session.spotify_account_id = account;
+            let mut updated = None;
             if rebuild {
                 if let Err(projection) = projection.refresh(&mut session) {
-                    projection.replace_cached(
-                        &mut session,
-                        &mut cluster_cache.lock().expect("review cluster cache poisoned"),
-                    );
+                    let scope = Scope::new(&session);
+                    let mut cache = cluster_cache.lock().expect("review cluster cache poisoned");
+                    projection.replace_cached(&mut session, cache.for_session(&store, scope));
+                    updated = Some(cache);
                 }
             }
             store
                 .save(&session)
                 .inspect_err(|_| restore.mark_recovery_required())?;
             *slot.blocking_lock() = SessionResidency::Resident(Some(session));
+            if let Some(cache) = updated {
+                cache.save(&store);
+            }
             Ok(())
         })
         .await

@@ -678,7 +678,7 @@ fn source_row_matches_cluster(
 
 /// A single review's candidate graph and ordered Singles attachments.
 /// The ordered named-cluster merge always runs before replaying attachments.
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct ReviewClusterCache {
     named: Vec<usize>,
     targets: Vec<Option<usize>>,
@@ -687,11 +687,89 @@ pub struct ReviewClusterCache {
     support: Vec<((usize, usize), bool)>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct GroupLabels {
     artist: String,
     album: String,
     tracks: Vec<String>,
 }
+
+// Persisted graphs are disposable. Never let serialized indices reach
+// clustering unless they satisfy the same bounds as a captured graph.
+impl<'de> serde::Deserialize<'de> for ReviewClusterCache {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Snapshot {
+            named: Vec<usize>,
+            targets: Vec<Option<usize>>,
+            labels: Vec<GroupLabels>,
+            edges: Vec<(usize, usize)>,
+            support: Vec<((usize, usize), bool)>,
+        }
+        let Snapshot {
+            named,
+            targets,
+            labels,
+            edges,
+            support,
+        } = Snapshot::deserialize(deserializer)?;
+        let mut singles = 0;
+        let mut cluster_count = 0;
+        let mut bytes = std::mem::size_of_val(named.as_slice())
+            + std::mem::size_of_val(targets.as_slice())
+            + std::mem::size_of_val(edges.as_slice())
+            + std::mem::size_of_val(support.as_slice())
+            + std::mem::size_of_val(labels.as_slice());
+        let invalid = || serde::de::Error::custom("invalid Last.fm cluster cache");
+        if labels.is_empty() || named.len() != labels.len() {
+            return Err(invalid());
+        }
+        let mut previous = None;
+        for (group, &cluster) in labels.iter().zip(&named) {
+            let key = (&group.artist, &group.album);
+            if previous.is_some_and(|prev| prev >= key) || group.tracks.is_empty() {
+                return Err(invalid());
+            }
+            previous = Some(key);
+            bytes += group.artist.len()
+                + group.album.len()
+                + std::mem::size_of_val(group.tracks.as_slice())
+                + group.tracks.iter().map(String::len).sum::<usize>();
+            if group.album.is_empty() {
+                if cluster != usize::MAX {
+                    return Err(invalid());
+                }
+                singles += group.tracks.len();
+            } else if cluster == cluster_count {
+                cluster_count += 1;
+            } else if cluster > cluster_count {
+                return Err(invalid());
+            }
+        }
+        let is_named = |i: usize| named.get(i).is_some_and(|&v| v != usize::MAX);
+        if bytes > CLUSTER_BUDGET
+            || singles != targets.len()
+            || targets.iter().flatten().any(|&v| v >= cluster_count)
+            || edges
+                .iter()
+                .any(|&(a, b)| a >= named.len() || !is_named(b) || (is_named(a) && a >= b))
+            || support
+                .iter()
+                .any(|&((a, b), _)| a >= b || !is_named(a) || !is_named(b))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            named,
+            targets,
+            labels,
+            edges,
+            support,
+        })
+    }
+}
+
+const CLUSTER_BUDGET: usize = 8 * 1024 * 1024;
 
 // A Singles row can join a named cluster and become evidence for later
 // rows. Invalidate every candidate of an affected artist before continuing.
@@ -701,6 +779,10 @@ struct SinglesReplay {
 }
 
 impl ReviewClusterCache {
+    pub fn is_empty(&self) -> bool {
+        self.labels.is_empty()
+    }
+
     fn take_singles(
         &mut self,
         groups: &[SourceGroup],
@@ -822,8 +904,7 @@ impl ReviewClusterCache {
                 .filter(|(_, g)| !g.album.is_empty())
                 .map(|(set, _)| set.len() * std::mem::size_of::<(usize, usize)>())
                 .sum::<usize>();
-        const BUDGET: usize = 8 * 1024 * 1024;
-        if bytes > BUDGET {
+        if bytes > CLUSTER_BUDGET {
             *self = Self::default();
             return 0;
         }
@@ -852,7 +933,7 @@ impl ReviewClusterCache {
                     .map(move |j| (i, j))
             })
             .collect();
-        (BUDGET - bytes) / std::mem::size_of::<(usize, usize)>()
+        (CLUSTER_BUDGET - bytes) / std::mem::size_of::<(usize, usize)>()
     }
 
     fn remember_singles(&mut self, i: usize, matches: &BTreeSet<usize>, remaining: &mut usize) {
@@ -1418,6 +1499,30 @@ mod tests {
         let (reused, comparisons, _) = source_clusters_with_stats(&rows, Some(&mut cache));
         assert_eq!(comparisons, 0);
         assert_eq!(original, reused);
+    }
+
+    #[test]
+    fn persisted_clustering_rejects_out_of_bounds_indices() {
+        let mut rows = Vec::new();
+        aggregate_scrobbles(
+            &mut rows,
+            &[
+                scrobble("Artist", "Release", "First", 1),
+                scrobble("Artist", "", "First", 2),
+            ],
+        );
+        let mut cache = ReviewClusterCache::default();
+        batches_with_cache(&rows, Some(&mut cache));
+        for (field, bad) in [
+            ("named", serde_json::json!([0, 42])),
+            ("edges", serde_json::json!([[0, 42]])),
+            ("support", serde_json::json!([[[1, 42], true]])),
+            ("targets", serde_json::json!([42])),
+        ] {
+            let mut graph = serde_json::to_value(&cache).unwrap();
+            graph[field] = bad;
+            assert!(serde_json::from_value::<ReviewClusterCache>(graph).is_err());
+        }
     }
 
     #[test]

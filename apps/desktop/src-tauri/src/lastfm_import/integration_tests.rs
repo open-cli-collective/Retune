@@ -13085,6 +13085,88 @@ async fn audit_accept_all_preview() {
 
 #[tokio::test]
 #[ignore = "requires RETUNE_APPLY_FIXTURE"]
+async fn audit_cluster_restart() {
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    service.set_importer_window_open(true);
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    session.phase = ImportPhase::Review;
+    service.install_session_for_test(session).await;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = (0..800)
+                .map(|i| event("Artist", "Album", &format!("Song {}", i % 400), i + 1))
+                .collect();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let start = std::time::Instant::now();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    eprintln!("RESTART seed {:?}", start.elapsed());
+    eprintln!(
+        "RESTART bytes {}",
+        fs::metadata(directory.path().join("lastfm-import-clusters.cache"))
+            .unwrap()
+            .len()
+    );
+    drop(service);
+    for i in 0..3 {
+        let service = Service::new_unhydrated_with_restore_state(
+            directory.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        service.set_importer_window_open(true);
+        let start = std::time::Instant::now();
+        service.hydrate().await.unwrap();
+        let hydration = start.elapsed();
+        let mut reference = service.snapshot().await.unwrap();
+        for j in 0..2 {
+            service
+                .mutate_sync(|sync| {
+                    sync.backlog.push(event(
+                        "Artist",
+                        "Album",
+                        &format!("Added {i}-{j}"),
+                        900 + i * 2 + j,
+                    ));
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let start = std::time::Instant::now();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            eprintln!(
+                "RESTART {i} {j} hydrate={hydration:?} update={:?}",
+                start.elapsed()
+            );
+        }
+        retune_app::lastfm::reconciliation::ReviewBacklog::aggregate(
+            &service.sync_snapshot().await.backlog,
+        )
+        .replace(&mut reference);
+        assert!(
+            reference == service.snapshot().await.unwrap(),
+            "session differs from full rebuild"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
 async fn audit_unchanged_backlog() {
     let mut session: LastFmImportSessionV2 =
         serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())

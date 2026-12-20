@@ -973,6 +973,7 @@ impl ImportSessionStore {
         quarantine_file(&self.path, "the Last.fm import session")?;
         *self.checkpoint.lock().unwrap() = None;
         self.retire_layout();
+        super::cluster_store::discard(self);
         #[cfg(test)]
         if let Some(hook) = self.quarantine_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;

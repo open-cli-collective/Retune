@@ -51,6 +51,7 @@ Removed recordings still use the checkpoint path.
 | `lastfm-scrobbles.json` | V2 ordered pending queue plus accepted local-scrobble receipts; excluded from backup |
 | `lastfm-import.json` | Versioned, account-bound Last.fm snapshot/review session; excluded from backup |
 | `lastfm-import-layout.json` | Optional structural review projection tied to one import checkpoint, excluded from backup |
+| `lastfm-import-clusters.cache` | Disposable account- and snapshot-scoped clustering index, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
 | `lastfm-mappings.json` | Account-bound reusable track/album mappings and permanent ignore rules; optional in backup |
 | `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, and the account/session-bound review-apply queue; excluded from backup |
