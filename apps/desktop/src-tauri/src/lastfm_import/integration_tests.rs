@@ -14807,3 +14807,55 @@ fn changing_review_overlay_kind_requires_compaction_in_both_directions() {
     assert!(!store.save_layout(&layout).unwrap());
     assert_eq!(store.load().unwrap().unwrap(), current);
 }
+
+#[test]
+#[ignore = "release audit of picker selection without transport or disk IO"]
+fn audit_picker_selection() {
+    use std::time::Instant;
+    let rows = (0..64)
+        .map(|i| collection_test_row(&format!("Title {i}")))
+        .collect::<Vec<_>>();
+    let mut session = collection_session(&rows);
+    assert_eq!(session.batches.len(), 1);
+    let target = "spotify:track:choice";
+    session
+        .matches
+        .get_mut(&rows[0].stable_id)
+        .unwrap()
+        .candidates
+        .push(collection_candidate(target, "Choice", "Artist", false));
+    let template = session.batches[0].clone();
+    for page in 2..=5000 {
+        let row = collection_test_row(&format!("Other {page}"));
+        let mut batch = template.clone();
+        batch.page = page;
+        batch.source_ids = vec![row.stable_id.clone()];
+        session.rows.push(row);
+        session.batches.push(batch);
+    }
+    for count in [1, 64] {
+        let picks = rows
+            .iter()
+            .take(count)
+            .map(|row| (row.stable_id.clone(), target.to_owned()))
+            .collect::<Vec<_>>();
+        let mut times = vec![];
+        for i in 0..6 {
+            let copy = session.clone();
+            let start = Instant::now();
+            let (next, _) = review::select_matches_in_session(copy, 1, &picks).unwrap();
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            for (id, uri) in &picks {
+                assert_eq!(matched_track_uri(&next.matches[id], id).as_ref(), Some(uri));
+            }
+            if i > 0 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "PICKER_SELECTION batches=5000 count={count} median_ms={:.4} min={:.4} max={:.4}",
+            times[2], times[0], times[4]
+        );
+    }
+}
