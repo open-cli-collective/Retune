@@ -13432,7 +13432,12 @@ async fn audit_cached_review_detail() {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         serde_json::to_vec(&page).unwrap().hash(&mut hasher);
-        eprintln!("DETAIL {elapsed:?} hash={}", hasher.finish());
+        eprintln!(
+            "DETAIL {elapsed:?} hash={} sources={} groups={}",
+            hasher.finish(),
+            page.rows.len(),
+            page.fuzzy_groups.len()
+        );
     }
     assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
