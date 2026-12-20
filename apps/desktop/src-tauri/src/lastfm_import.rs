@@ -365,8 +365,9 @@ async fn current_import_view(
 fn cached_spotify_account(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> Option<String> {
-    let library = spotify_membership.snapshot();
-    (!library.account_id.is_empty()).then_some(library.account_id)
+    // Sync can use an established account even when saved tracks are incomplete.
+    spotify_membership
+        .inspect(|library| (!library.account_id.is_empty()).then(|| library.account_id.clone()))
 }
 
 async fn recover_before_apply_job(

@@ -15226,6 +15226,30 @@ async fn audit_collection_identity() {
         times.sort_by(f64::total_cmp);
         println!("IDENTITY old={old} median_us={:.4}", times[10]);
     }
+    drop(guard);
+    let mut partial = state.spotify_membership.snapshot();
+    partial.complete = false;
+    state.spotify_membership.set_for_test(partial);
+    for old in [true, false] {
+        let mut times = vec![];
+        let n = if old { 1 } else { 1000 };
+        for _ in 0..22 {
+            let start = std::time::Instant::now();
+            for _ in 0..n {
+                let id = if old {
+                    let cached = state.spotify_membership.snapshot();
+                    (!cached.account_id.is_empty()).then_some(cached.account_id)
+                } else {
+                    cached_spotify_account(&state.spotify_membership)
+                };
+                assert_eq!(id.as_deref(), Some("spotify"));
+            }
+            times.push(start.elapsed().as_secs_f64() * 1e6 / n as f64);
+        }
+        times.remove(0);
+        times.sort_by(f64::total_cmp);
+        println!("SYNC_IDENTITY old={old} median_us={:.4}", times[10]);
+    }
 }
 
 #[tokio::test]
