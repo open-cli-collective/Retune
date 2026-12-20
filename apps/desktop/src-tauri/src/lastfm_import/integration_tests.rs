@@ -15109,3 +15109,34 @@ fn audit_picker_search_setup() {
         println!("PICKER_PLAN album={album} median_ms={:.5}", times[15]);
     }
 }
+
+#[test]
+fn picker_projection_falls_back_to_legacy_batch_rows() {
+    let (mut session, rows, _) = selected_release_session();
+    session.batches[0].representative_artist = None;
+    session.batches[0].album_labels.clear();
+    let mut duplicate = rows[0].clone();
+    duplicate.artist = "Different artist".into();
+    session.rows.push(duplicate);
+    for ids in [
+        vec![rows[0].stable_id.clone()],
+        vec![
+            rows[1].stable_id.clone(),
+            rows[0].stable_id.clone(),
+            "missing".into(),
+        ],
+    ] {
+        session.batches[0].source_ids = ids;
+        let batch = &session.batches[0];
+        let expected = batch_projection(batch, &batch_rows(batch, &source_row_map(&session)));
+        let plan = TrackPickerSearch::new(&session, 1, &rows[0].stable_id, "").unwrap();
+        assert_eq!(
+            plan.term(),
+            track_search_term(&rows[0].artist, &rows[0].track)
+        );
+        assert_eq!(
+            plan.finish(vec![], &CollectionMembership::default()).1,
+            expected
+        );
+    }
+}

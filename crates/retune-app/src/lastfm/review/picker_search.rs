@@ -34,9 +34,9 @@ impl<'a> TrackPickerSearch<'a> {
         query: &str,
     ) -> Result<Self, String> {
         let (row, batch) = target(session, batch_id, id)?;
-        let rows_by_id = source_row_map(session);
-        let projection = batch_projection(&batch, &batch_rows(&batch, &rows_by_id));
-        let collection_shaped = batch_is_collection_shaped_for_id(session, batch_id);
+        let projection = picker::picker_projection(session, &batch);
+        let collection_shaped = projection.collection_shaped
+            || session.collection_album_matches.contains_key(&batch_id);
         let search_term = if query.trim().is_empty() {
             track_search_term(&row.artist, &row.track)
         } else {
@@ -105,8 +105,7 @@ impl<'a> AlbumPickerSearch<'a> {
         query: &str,
     ) -> Result<Self, String> {
         let (row, batch) = target(session, batch_id, id)?;
-        let rows_by_id = source_row_map(session);
-        let related_rows = batch_rows(&batch, &rows_by_id)
+        let related_rows = preview::scoped_rows(session, &batch)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
