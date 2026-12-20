@@ -81,8 +81,8 @@ use model::{AcceptAllCursor, ApplyJobStage, LastFmSyncState, ReviewAction, Revie
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
-    LastFmImportSessionV2, LastFmMappings, MatchResult, ParsedRecentTracksPage,
-    PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
+    LastFmImportSessionV2, LastFmMappings, MatchResult, PersistedLastFmMappings, RowStatus,
+    SourceRow,
 };
 #[cfg(test)]
 use model::{
@@ -94,7 +94,10 @@ pub(crate) use model::{
     ReconciliationResult,
 };
 #[cfg(test)]
-use model::{CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest};
+use model::{
+    CachedRawPage, CollectionTrackMatchStatus, ParsedRecentTracksPage, QueueStatus,
+    RawCacheManifest, RetryableError,
+};
 #[cfg(test)]
 use reconciliation::apply_incremental_updates;
 #[cfg(test)]

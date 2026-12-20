@@ -31,60 +31,248 @@ pub async fn resume_history(
     }
 }
 
-pub trait HistoryHost {
+use super::{
+    download::PageSource,
+    history::{HistoryCheckpoint, ParsedRecentTracksPage},
+    page_window::{fetch_window, FetchFailure, SourcePageFetchResult, WindowFailure},
+    review::model::RetryableError,
+};
+use std::sync::Arc;
+
+/// Hosts supply durable mutations and page storage. A page write must finish
+/// before its cursor is acknowledged, even when a worker is cancelled.
+pub trait HistoryHost: Sync {
     type Snapshot: Deref<Target = LastFmImportSessionV2> + Send;
     fn snapshot(&self) -> impl Future<Output = Result<Option<Self::Snapshot>, String>> + Send;
-    fn probe(&self, cutoff: u64) -> impl Future<Output = Result<(), String>> + Send;
-    fn download(
+    fn update(
+        &self,
+        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn cache(
+        &self,
+        before: Self::Snapshot,
+        total: u32,
+        parsed: ParsedRecentTracksPage,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// Bind page responses and errors to the snapshot that issued the request.
+pub struct HistoryDownload<'a, H> {
+    host: &'a H,
+    user: Arc<str>,
+    cache_id: String,
+    cutoff: u64,
+}
+impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
+    pub fn new(host: &'a H, session: &LastFmImportSessionV2) -> Self {
+        Self {
+            host,
+            user: session.lastfm_username.as_str().into(),
+            cache_id: session.cache_id.clone(),
+            cutoff: session.history_to,
+        }
+    }
+    fn check(&self, s: &LastFmImportSessionV2) -> Result<(), String> {
+        if s.cache_id != self.cache_id
+            || s.lastfm_username != self.user.as_ref()
+            || s.history_to != self.cutoff
+        {
+            return Err("Last.fm history snapshot changed during download.".into());
+        }
+        Ok(())
+    }
+    async fn edit(
+        &self,
+        change: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        self.host
+            .update(|s| {
+                self.check(s)?;
+                if !matches!(s.phase, ImportPhase::Downloading | ImportPhase::Aggregating) {
+                    return Err("Last.fm history download is no longer active.".into());
+                }
+                change(s)
+            })
+            .await
+    }
+    pub async fn checkpoint(
+        &self,
+        page: u32,
+        mut parsed: ParsedRecentTracksPage,
+    ) -> Result<(), String> {
+        let before = self
+            .host
+            .snapshot()
+            .await?
+            .ok_or("No Last.fm import session is active.")?;
+        self.check(&before)?;
+        let Some(checkpoint) = HistoryCheckpoint::prepare(&before, page, &mut parsed)? else {
+            return Ok(());
+        };
+        self.host
+            .cache(before, checkpoint.total_pages(), parsed)
+            .await?;
+        self.edit(|s| checkpoint.acknowledge(s)).await
+    }
+    async fn suspend(&self) -> Result<(), String> {
+        self.edit(|s| {
+            s.suspend_for_account_change();
+            Ok(())
+        })
+        .await
+    }
+    async fn failure(&self, failure: FetchFailure) -> Result<SourceWindowOutcome, String> {
+        match failure {
+            FetchFailure::Permanent(message) => Err(message),
+            FetchFailure::AccountMismatch(_) => {
+                self.suspend().await?;
+                Ok(SourceWindowOutcome::Suspended)
+            }
+            FetchFailure::Retryable(message) => {
+                self.edit(|s| {
+                    let attempt = s
+                        .retryable_error
+                        .as_ref()
+                        .filter(|e| e.retryable)
+                        .map_or(1, |e| e.attempt.saturating_add(1));
+                    s.retryable_error = Some(RetryableError {
+                        message,
+                        attempt,
+                        retryable: true,
+                    });
+                    Ok(())
+                })
+                .await?;
+                Ok(SourceWindowOutcome::Retryable)
+            }
+        }
+    }
+    pub async fn window<F, Fut>(
         &self,
         page: u32,
         total: u32,
-        cutoff: u64,
-    ) -> impl Future<Output = Result<SourceWindowOutcome, String>> + Send;
-    fn wait_retry(&self) -> impl Future<Output = Result<(), String>> + Send;
-    fn aggregate(&self) -> impl Future<Output = Result<(), String>> + Send;
-    fn failed(&self, message: String) -> impl Future<Output = ()> + Send;
-}
-
-pub async fn drive_history<F: Future<Output = ()>>(
-    host: &impl HistoryHost,
-    mut changed: impl FnMut() -> F,
-) {
-    let result = async {
-        while let Some(session) = host.snapshot().await? {
-            match session.phase {
+        fetch: F,
+    ) -> Result<SourceWindowOutcome, String>
+    where
+        F: Fn(u32) -> Fut + Clone + Send + 'static,
+        Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
+    {
+        match fetch_window(page, total, fetch, |n, parsed| self.checkpoint(n, parsed)).await {
+            Ok(pages) => Ok(SourceWindowOutcome::Complete(pages)),
+            Err(WindowFailure::Checkpoint(error)) => Err(error),
+            Err(WindowFailure::Fetch(failure)) => self.failure(failure).await,
+        }
+    }
+    async fn probe(&self, source: &impl PageSource) -> Result<SourceWindowOutcome, String> {
+        let parsed = match source.fetch(&self.user, 1, 0, self.cutoff).await {
+            Ok(parsed) => parsed,
+            Err(error) => return self.failure(error).await,
+        };
+        let total = parsed
+            .total_pages
+            .ok_or("Last.fm metadata did not include a total page count.")?;
+        if (total > 0 && parsed.page != 1) || (total == 0 && !parsed.tracks.is_empty()) {
+            return Err("Last.fm history probe has inconsistent page metadata.".into());
+        }
+        self.edit(|s| s.record_history_metadata(total, parsed.total.unwrap_or_default()))
+            .await?;
+        // Persist metadata first so a crash during the cache write leaves a
+        // valid cursor. With one page the probe is already the whole window.
+        if total == 1 {
+            self.checkpoint(1, parsed).await?;
+            return Ok(SourceWindowOutcome::Complete(vec![1]));
+        }
+        Ok(SourceWindowOutcome::Complete(Vec::new()))
+    }
+    async fn run<F: Future<Output = ()>, A: Future<Output = Result<(), String>>>(
+        &self,
+        first: H::Snapshot,
+        source: &impl PageSource,
+        mut aggregate: impl FnMut() -> A,
+        changed: &mut impl FnMut() -> F,
+    ) -> Result<(), String> {
+        let mut first = Some(first);
+        loop {
+            let session = match first.take() {
+                Some(s) => s,
+                None => match self.host.snapshot().await? {
+                    Some(s) => s,
+                    None => break,
+                },
+            };
+            self.check(&session)?;
+            let outcome = match session.phase {
                 ImportPhase::Downloading => match source_runner_step(&session) {
-                    SourceRunnerStep::Probe => host.probe(session.history_to).await?,
-                    SourceRunnerStep::Aggregate => host.aggregate().await?,
+                    SourceRunnerStep::Probe => self.probe(source).await?,
                     SourceRunnerStep::Page(page) => {
                         let total = session.total_pages.ok_or("Missing history metadata.")?;
-                        match host.download(page, total, session.history_to).await? {
-                            SourceWindowOutcome::Complete(_) => {}
-                            SourceWindowOutcome::Retryable => {
-                                changed().await;
-                                host.wait_retry().await?;
-                                continue;
-                            }
-                            SourceWindowOutcome::Suspended => break,
-                        }
+                        let user = self.user.clone();
+                        let source = source.clone();
+                        let cutoff = self.cutoff;
+                        self.window(page, total, move |page| {
+                            let user = user.clone();
+                            let source = source.clone();
+                            async move { source.fetch(&user, page, 0, cutoff).await }
+                        })
+                        .await?
+                    }
+                    SourceRunnerStep::Aggregate => {
+                        aggregate().await?;
+                        continue;
                     }
                 },
                 ImportPhase::Aggregating => {
-                    host.aggregate().await?;
+                    aggregate().await?;
                     continue;
                 }
-                ImportPhase::Review | ImportPhase::Done | ImportPhase::Suspended => break,
+                _ => break,
+            };
+            if outcome == SourceWindowOutcome::Suspended {
+                break;
             }
             changed().await;
+            if outcome == SourceWindowOutcome::Retryable && source.wait(&self.user).await.is_err() {
+                self.suspend().await?;
+                break;
+            }
         }
-        Ok::<(), String>(())
+        Ok(())
+    }
+}
+
+pub async fn drive_history<F: Future<Output = ()>, A: Future<Output = Result<(), String>>>(
+    host: &impl HistoryHost,
+    source: &impl PageSource,
+    username: &str,
+    aggregate: impl FnMut() -> A,
+    mut changed: impl FnMut() -> F,
+) -> Result<(), String> {
+    let result = async {
+        let Some(session) = host.snapshot().await? else {
+            return Ok(());
+        };
+        let job = HistoryDownload::new(host, &session);
+        if username != job.user.as_ref() {
+            return Err("Last.fm history runner belongs to another account.".into());
+        }
+        if let Err(message) = job.run(session, source, aggregate, &mut changed).await {
+            job.edit(|s| {
+                s.retryable_error = Some(RetryableError {
+                    message,
+                    attempt: 0,
+                    retryable: false,
+                });
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
     }
     .await;
-    if let Err(error) = result {
-        host.failed(error).await;
-    }
     changed().await;
+    result
 }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceRunnerStep {
     Probe,

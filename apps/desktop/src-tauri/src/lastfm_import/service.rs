@@ -41,7 +41,7 @@ enum SessionWrite {
     Draft,
 }
 
-pub(super) struct SessionSnapshot {
+pub(crate) struct SessionSnapshot {
     pub(super) session: Arc<LastFmImportSessionV2>,
     _lease: SessionLease,
 }
@@ -1703,6 +1703,7 @@ impl Service {
         result
     }
 
+    #[cfg(test)]
     pub(super) async fn set_metadata(
         &self,
         total_pages: u32,
@@ -1719,39 +1720,20 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn checkpoint_page(
         &self,
         page: u32,
-        mut parsed: ParsedRecentTracksPage,
+        parsed: ParsedRecentTracksPage,
     ) -> Result<ImportStateView, String> {
-        let Some(before) = self.snapshot_for_work().await? else {
-            return Err("No Last.fm import session is active.".into());
-        };
-        let Some(checkpoint) =
-            retune_app::lastfm::history::HistoryCheckpoint::prepare(&before, page, &mut parsed)?
-        else {
-            return Ok(state_view(Some(&before)));
-        };
-        let SessionSnapshot {
-            session: mut cache_session,
-            _lease,
-        } = before;
-        if cache_session.total_pages.is_none() {
-            Arc::make_mut(&mut cache_session).total_pages = Some(checkpoint.total_pages());
-        }
-        let store = self.store.clone();
-        tauri::async_runtime::spawn_blocking(move || store.write_page(&cache_session, &parsed))
-            .await
-            .map_err(|_| "Last.fm import cache task stopped.".to_string())??;
-        self.mutate_session(|current| {
-            let Some(mut session) = current else {
-                return Err("No Last.fm import session is active.".into());
-            };
-            checkpoint.acknowledge(&mut session)?;
-            let view = state_view(Some(&session));
-            Ok((Some(session), view))
-        })
-        .await
+        let snapshot = self
+            .snapshot_for_work()
+            .await?
+            .ok_or("No Last.fm import session is active.")?;
+        retune_app::lastfm::history_worker::HistoryDownload::new(self, &snapshot)
+            .checkpoint(page, parsed)
+            .await?;
+        Ok(self.state().await)
     }
 
     #[cfg(test)]
@@ -1935,6 +1917,7 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
+    #[cfg(test)]
     pub(super) async fn set_retryable_error(
         &self,
         error: Option<RetryableError>,

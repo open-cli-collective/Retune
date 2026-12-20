@@ -3,119 +3,27 @@ pub(crate) use retune_app::lastfm::review::normalize_for_match;
 pub(crate) use retune_app::lastfm::review::{aggregate_scrobbles, source_id};
 use std::{future::Future, sync::Arc};
 
-use serde_json::Value;
-
 #[cfg(test)]
-use super::model::{ImportPhase, LastFmImportSessionV2};
-use super::model::{ParsedRecentTracksPage, ParsedScrobble, RetryableError};
+use super::model::ImportPhase;
+use super::model::{LastFmImportSessionV2, ParsedRecentTracksPage};
+#[cfg(test)]
+use super::model::{ParsedScrobble, RetryableError};
 use super::Service;
-
-pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
-    let recent = value
-        .get("recenttracks")
-        .ok_or_else(|| "Last.fm response did not contain recent tracks.".to_string())?;
-    let attributes = recent.get("@attr");
-    let page = attributes
-        .and_then(|value| value.get("page"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let total_pages = attributes
-        .and_then(|value| value.get("totalPages"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok());
-    let total = attributes
-        .and_then(|value| value.get("total"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok());
-    let entries = match recent.get("track") {
-        Some(Value::Array(entries)) => entries.iter().collect::<Vec<_>>(),
-        Some(Value::Object(_)) => vec![recent.get("track").expect("track was just checked")],
-        Some(Value::Null) | None => Vec::new(),
-        Some(_) => return Err("Last.fm recent tracks had an invalid track list.".into()),
-    };
-    let mut parsed = ParsedRecentTracksPage {
-        page,
-        total_pages,
-        total,
-        ..ParsedRecentTracksPage::default()
-    };
-    for entry in entries {
-        if is_now_playing(entry) {
-            parsed.skipped_now_playing += 1;
-            continue;
-        }
-        let artist = entry.get("artist").and_then(value_text).unwrap_or_default();
-        let track = entry.get("name").and_then(value_string).unwrap_or_default();
-        let album = entry.get("album").and_then(value_text).unwrap_or_default();
-        let timestamp = entry
-            .get("date")
-            .and_then(|date| date.get("uts"))
-            .and_then(value_string)
-            .and_then(|value| value.parse().ok())
-            .filter(|timestamp| *timestamp > 0);
-        let Some(timestamp) = timestamp else {
-            parsed.skipped_undated += 1;
-            continue;
-        };
-        if artist.trim().is_empty() || track.trim().is_empty() {
-            parsed.skipped_undated += 1;
-            continue;
-        }
-        parsed.tracks.push(ParsedScrobble {
-            artist: artist.trim().to_owned(),
-            album: album.trim().to_owned(),
-            track: track.trim().to_owned(),
-            timestamp,
-        });
-    }
-    Ok(parsed)
-}
 
 #[cfg(test)]
 use retune_app::lastfm::history::sort_scrobbles;
+pub(super) use retune_app::lastfm::recent_tracks::parse_recent_tracks_page;
 
-fn value_string(value: &Value) -> Option<&str> {
-    value.as_str()
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| value.get("#text").and_then(value_string).map(str::to_owned))
-        .or_else(|| value.get("text").and_then(value_string).map(str::to_owned))
-}
-
-fn is_now_playing(value: &Value) -> bool {
-    matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::String(value)) if value == "1" || value.eq_ignore_ascii_case("true")
-    ) || matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::Number(value)) if value.as_u64() == Some(1)
-    ) || matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::Bool(true))
-    )
-}
-
+#[cfg(test)]
 pub(super) use retune_app::lastfm::history_worker::SourceWindowOutcome;
 #[cfg(test)]
 pub(super) use retune_app::lastfm::history_worker::{source_runner_step, SourceRunnerStep};
 
 #[cfg(test)]
 pub(super) use retune_app::lastfm::page_window::source_page_window;
-use retune_app::lastfm::page_window::{
-    fetch_window, FetchFailure, SourcePageFetchResult, WindowFailure,
-};
+use retune_app::lastfm::page_window::{FetchFailure, SourcePageFetchResult};
 
+#[cfg(test)]
 pub(super) async fn download_page_window<F, Fut>(
     service: Arc<Service>,
     next_page: u32,
@@ -126,52 +34,10 @@ where
     F: Fn(u32) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
 {
-    let checkpoint_service = Arc::clone(&service);
-    let checkpoint = move |page, parsed| {
-        let service = Arc::clone(&checkpoint_service);
-        async move { service.checkpoint_page(page, parsed).await.map(|_| ()) }
-    };
-    let failure = match fetch_window(next_page, total_pages, fetch, checkpoint).await {
-        Ok(pages) => return Ok(SourceWindowOutcome::Complete(pages)),
-        Err(WindowFailure::Checkpoint(error)) => return Err(error),
-        Err(WindowFailure::Fetch(failure)) => failure,
-    };
-    match failure {
-        FetchFailure::AccountMismatch(_) => {
-            service.suspend_for_account_mismatch().await?;
-            Ok(SourceWindowOutcome::Suspended)
-        }
-        FetchFailure::Retryable(message) => {
-            let attempt = service
-                .snapshot_for_work()
-                .await?
-                .and_then(|s| {
-                    s.retryable_error
-                        .as_ref()
-                        .filter(|e| e.retryable)
-                        .map(|e| e.attempt.saturating_add(1))
-                })
-                .unwrap_or(1);
-            service
-                .set_retryable_error(Some(RetryableError {
-                    message,
-                    attempt,
-                    retryable: true,
-                }))
-                .await?;
-            Ok(SourceWindowOutcome::Retryable)
-        }
-        FetchFailure::Permanent(message) => {
-            service
-                .set_retryable_error(Some(RetryableError {
-                    message: message.clone(),
-                    attempt: 0,
-                    retryable: false,
-                }))
-                .await?;
-            Err(message)
-        }
-    }
+    let snapshot = service.snapshot_for_work().await?.unwrap();
+    history_worker::HistoryDownload::new(service.as_ref(), &snapshot)
+        .window(next_page, total_pages, fetch)
+        .await
 }
 
 pub(super) async fn fetch_source_page(
@@ -216,82 +82,68 @@ pub(super) fn startup_lastfm_identity_matches(
         || live_username == Some(session.lastfm_username.as_str())
 }
 
-struct HistoryWorker {
-    lastfm: Arc<crate::lastfm::Service>,
-    service: Arc<Service>,
-    username: String,
-    generation: u64,
+use retune_app::lastfm::{
+    download::PageSource,
+    history_worker::{self, HistoryHost},
+};
+use std::time::Duration;
+#[derive(Clone)]
+pub(super) struct LastFmPageSource {
+    pub(super) lastfm: Arc<crate::lastfm::Service>,
+    pub(super) generation: u64,
+    pub(super) delay: Duration,
 }
-impl retune_app::lastfm::history_worker::HistoryHost for HistoryWorker {
+impl PageSource for LastFmPageSource {
+    async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
+        fetch_source_page(&self.lastfm, user, self.generation, page, from, to).await
+    }
+    async fn wait(&self, user: &str) -> Result<(), String> {
+        self.lastfm
+            .wait_for_import_retry(user, self.generation, self.delay)
+            .await
+            .map_err(|e| e.message)
+    }
+}
+
+impl LastFmPageSource {
+    pub(super) fn new(lastfm: Arc<crate::lastfm::Service>) -> Self {
+        Self {
+            generation: lastfm.import_generation(),
+            lastfm,
+            delay: crate::lastfm::import_retry_delay(usize::MAX),
+        }
+    }
+}
+
+impl HistoryHost for Service {
     type Snapshot = super::service::SessionSnapshot;
     async fn snapshot(&self) -> Result<Option<Self::Snapshot>, String> {
-        self.service.snapshot_for_work().await
+        self.snapshot_for_work().await
     }
-    async fn probe(&self, cutoff: u64) -> Result<(), String> {
-        let payload = fetch_import_page_with_retry(
-            &self.lastfm,
-            &self.service,
-            &self.username,
-            self.generation,
-            1,
-            cutoff,
-        )
-        .await?;
-        let parsed = parse_recent_tracks_page(&payload)?;
-        let total = parsed
-            .total_pages
-            .ok_or("Last.fm metadata did not include a total page count.")?;
-        self.service
-            .set_metadata(total, parsed.total.unwrap_or_default())
-            .await?;
-        Ok(())
-    }
-    async fn aggregate(&self) -> Result<(), String> {
-        self.service
-            .aggregate_cached(Some(self.lastfm.as_ref()))
-            .await?;
-        Ok(())
-    }
-    async fn download(
+    async fn update(
         &self,
-        page: u32,
-        total: u32,
-        cutoff: u64,
-    ) -> Result<SourceWindowOutcome, String> {
-        let generation = self.generation;
-        let connector = Arc::clone(&self.lastfm);
-        let user: Arc<str> = Arc::from(self.username.as_str());
-        download_page_window(Arc::clone(&self.service), page, total, move |page| {
-            let lastfm = Arc::clone(&connector);
-            let username = Arc::clone(&user);
-            async move { fetch_source_page(&lastfm, &username, generation, page, 0, cutoff).await }
+        edit: impl FnOnce(&mut LastFmImportSessionV2) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        self.mutate_session(|current| {
+            let mut session = current.ok_or("No Last.fm import session is active.")?;
+            edit(&mut session)?;
+            Ok((Some(session), ()))
         })
         .await
     }
-    async fn wait_retry(&self) -> Result<(), String> {
-        if let Err(error) = self
-            .lastfm
-            .wait_for_import_retry(
-                &self.username,
-                self.generation,
-                crate::lastfm::import_retry_delay(usize::MAX),
-            )
-            .await
-        {
-            self.service.suspend_for_account_mismatch().await?;
-            return Err(error.message);
+    async fn cache(
+        &self,
+        mut before: Self::Snapshot,
+        total: u32,
+        parsed: ParsedRecentTracksPage,
+    ) -> Result<(), String> {
+        if before.total_pages.is_none() {
+            Arc::make_mut(&mut before.session).total_pages = Some(total);
         }
-        Ok(())
-    }
-    async fn failed(&self, message: String) {
-        let _ = self
-            .service
-            .set_retryable_error(Some(RetryableError {
-                message,
-                attempt: 0,
-                retryable: false,
-            }))
-            .await;
+        let store = self.store.clone();
+        tauri::async_runtime::spawn_blocking(move || store.write_page(&before, &parsed))
+            .await
+            .map_err(|_| "Last.fm import cache task stopped.".to_string())?
     }
 }
 
@@ -304,89 +156,28 @@ pub(super) async fn run_import<F, Fut>(
     F: FnMut() -> Fut + Send,
     Fut: Future<Output = ()> + Send,
 {
-    let generation = lastfm.import_generation();
-    let worker = HistoryWorker {
-        lastfm,
-        service,
-        username,
-        generation,
-    };
-    retune_app::lastfm::history_worker::drive_history(&worker, progress).await;
-}
-
-async fn fetch_import_page_with_retry(
-    lastfm: &Arc<crate::lastfm::Service>,
-    service: &Service,
-    username: &str,
-    generation: u64,
-    page: u32,
-    history_to: u64,
-) -> Result<Value, String> {
-    loop {
-        match lastfm
-            .import_recent_tracks_page(username, generation, page, 0, history_to)
-            .await
-        {
-            Ok(payload) => {
-                service.set_retryable_error(None).await?;
-                return Ok(payload);
-            }
-            Err(error) if error.account_mismatch => {
-                service.suspend_for_account_mismatch().await?;
-                return Err(error.message);
-            }
-            Err(error) if error.retryable => {
-                let attempt = service
-                    .snapshot_for_work()
-                    .await?
-                    .and_then(|snapshot| snapshot.session.retryable_error.clone())
-                    .map(|error| error.attempt.saturating_add(1))
-                    .unwrap_or(1);
-                service
-                    .set_retryable_error(Some(RetryableError {
-                        message: error.message,
-                        attempt,
-                        retryable: true,
-                    }))
-                    .await?;
-                if let Err(error) = lastfm
-                    .wait_for_import_retry(
-                        username,
-                        generation,
-                        crate::lastfm::import_retry_delay(usize::MAX),
-                    )
-                    .await
-                {
-                    service.suspend_for_account_mismatch().await?;
-                    return Err(error.message);
-                }
-            }
-            Err(error) => {
-                service
-                    .set_retryable_error(Some(RetryableError {
-                        message: error.message.clone(),
-                        attempt: 0,
-                        retryable: false,
-                    }))
-                    .await?;
-                return Err(error.message);
-            }
-        }
+    let source = LastFmPageSource::new(lastfm.clone());
+    if let Err(error) = history_worker::drive_history(
+        service.as_ref(),
+        &source,
+        &username,
+        || async {
+            service
+                .aggregate_cached(Some(lastfm.as_ref()))
+                .await
+                .map(|_| ())
+        },
+        progress,
+    )
+    .await
+    {
+        log::warn!(target:crate::diagnostics::LOG_TARGET,"Last.fm history worker stopped: {error}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn response(entries: Value) -> Value {
-        serde_json::json!({
-            "recenttracks": {
-                "track": entries,
-                "@attr": {"page": "2", "totalPages": "4", "total": "601"}
-            }
-        })
-    }
 
     fn scrobble(artist: &str, album: &str, track: &str, timestamp: u64) -> ParsedScrobble {
         ParsedScrobble {
@@ -395,34 +186,6 @@ mod tests {
             track: track.into(),
             timestamp,
         }
-    }
-
-    #[test]
-    fn parses_nowplaying_and_undated_rows_without_retaining_them() {
-        let parsed = parse_recent_tracks_page(&response(serde_json::json!([
-            {"artist": {"#text": "Artist"}, "album": {"#text": "Album"}, "name": "Song", "date": {"uts": "20"}},
-            {"artist": {"#text": "Live"}, "name": "Now", "@attr": {"nowplaying": "1"}},
-            {"artist": {"#text": "Live"}, "name": "Now too", "@attr": {"nowplaying": true}},
-            {"artist": {"#text": "Old"}, "name": "Missing date"},
-        ])))
-        .unwrap();
-
-        assert_eq!(parsed.page, 2);
-        assert_eq!(parsed.total_pages, Some(4));
-        assert_eq!(parsed.total, Some(601));
-        assert_eq!(parsed.tracks.len(), 1);
-        assert_eq!(parsed.skipped_now_playing, 2);
-        assert_eq!(parsed.skipped_undated, 1);
-        assert_eq!(parsed.tracks[0].timestamp, 20);
-    }
-
-    #[test]
-    fn parses_a_single_track_object_and_text_fields() {
-        let parsed = parse_recent_tracks_page(&response(serde_json::json!({
-            "artist": "Artist", "album": "Album", "name": "Song", "date": {"uts": "9"}
-        })))
-        .unwrap();
-        assert_eq!(parsed.tracks, vec![scrobble("Artist", "Album", "Song", 9)]);
     }
 
     #[test]

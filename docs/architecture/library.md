@@ -298,10 +298,14 @@ selected album-match union. Wrong-artist, low-confidence, and multiple-target
 near matches use the same album-labelled chooser; low-confidence matches remain
 unresolved.
 
-The source importer is V2. It records a fixed profile-bound `historyTo`, probes
+The source importer is V2. The historical worker in `retune-app` owns the probe,
+retry policy and ordered cursor updates. Desktop provides session leases, atomic
+publication, page storage and connector I/O. It records a fixed profile-bound `historyTo`, probes
 Last.fm metadata once, downloads pages at the documented 200-row limit; Last.fm's
 page total is oldest, so Retune moves toward page 1, and stores parsed raw pages under a snapshot-specific
-machine cache. The metadata probe remains sequential; after the total is known,
+machine cache. The metadata probe remains sequential. A single-page history checkpoints the
+probe itself after the metadata save. A crash before acknowledgement resumes
+at page 1. For longer histories,
 bounded windows of four source requests are launched together and
 processed/checkpointed in descending page order. Rows at or after `historyTo` are rejected before caching or
 counting; the exact Last.fm username is recorded in the manifest and each page.
@@ -346,7 +350,7 @@ under the import and connector locks and holds both through publication. It does
 older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental
-download reuses the historical parser, 200-row pages, four-page downloader,
+download reuses the historical parser in `retune-app`, 200-row pages, four-page downloader,
 manifest/cache, retry protections, and oldest-to-newest checkpoints.
 `retune-app` owns activation, window planning, the probe, ordered acknowledgements,
 resumption and retry decisions. The adapter supplies generation-bound fetches,

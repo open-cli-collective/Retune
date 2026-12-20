@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#152](https://github.com/open-cli-collective/Retune/pull/152) · 62 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#153](https://github.com/open-cli-collective/Retune/pull/153) · 63 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**.
 
@@ -537,6 +537,21 @@ Release `audit_incremental_download` with a fake Last.fm executor, temporary fil
 Activation issues no request. Each poll issues one request. The resume fixture already has a persisted page total, so it exercises the ordinary cache path. These background operations overlap the transaction measurements in #151 and stay separate from the interactive totals.
 
 These measurements include the account lock added during review. A previous 12-pair run before that fix measured 46.38 → 47.72 ms on resumption. Given the reversal and wide filesystem variation, there is no clear speedup for that path.
+
+### [#153](https://github.com/open-cli-collective/Retune/pull/153) · Historical Last.fm downloads and shared response parsing
+
+| Historical import | Before | After | Less time or work |
+| --- | ---: | ---: | ---: |
+| Parse 200 tracks | 33.89 µs | 24.52 µs | 27.6% |
+| Single page, empty, through Done | 53.55 ms | 53.92 ms | −0.7% |
+| Single page, 20 titles, through Review | 66.64 ms | 65.89 ms | 1.1% |
+| Requests for a single-page history | 2 | 1 | 50% |
+
+Release `audit_history_download`, median of six run medians per revision with alternating execution order. The parsing fixture measures conversion from an existing JSON value including dropping the output, using 31 timed groups of 100 parses after warmup. Each import case measures 11 runs after one warmup, from the started session through aggregation and publication. The fake Last.fm executor returns a single page. Temporary stores use real durable writes. Setup and network time are excluded.
+
+This measures the historical runner separately from the interactive scorecard totals. The one-request saving applies only when the probe reports exactly one page.
+
+Parsing improved in every pair. Local end-to-end changes were small and mixed. The fake transport does not measure network latency saved by removing the second request.
 
 ## Updating this record
 

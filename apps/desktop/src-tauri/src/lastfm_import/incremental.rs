@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::*;
 
 pub(super) async fn set_sync_problem(
@@ -127,10 +125,7 @@ pub(super) async fn recover_pending_incremental_journal(
     .await
 }
 
-use retune_app::lastfm::{
-    download::{self, DownloadHost, PageSource},
-    page_window::SourcePageFetchResult,
-};
+use retune_app::lastfm::download::{self, DownloadHost};
 impl DownloadHost for Service {
     async fn problem(&self, message: Option<String>) -> Result<(), String> {
         set_sync_problem(self, message).await
@@ -140,23 +135,6 @@ impl DownloadHost for Service {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct IncrementalSource {
-    pub(super) lastfm: Arc<crate::lastfm::Service>,
-    pub(super) generation: u64,
-    pub(super) delay: Duration,
-}
-impl PageSource for IncrementalSource {
-    async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
-        super::source::fetch_source_page(&self.lastfm, user, self.generation, page, from, to).await
-    }
-    async fn wait(&self, user: &str) -> Result<(), String> {
-        self.lastfm
-            .wait_for_import_retry(user, self.generation, self.delay)
-            .await
-            .map_err(|e| e.message)
-    }
-}
 pub(super) async fn run_incremental_sync(
     library: &crate::library_state::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
@@ -164,11 +142,7 @@ pub(super) async fn run_incremental_sync(
     service: &Arc<Service>,
     username: &str,
 ) -> Result<(), String> {
-    let source = IncrementalSource {
-        lastfm: lastfm.clone(),
-        generation: lastfm.import_generation(),
-        delay: crate::lastfm::import_retry_delay(usize::MAX),
-    };
+    let source = super::source::LastFmPageSource::new(lastfm.clone());
     download::run(
         library,
         service.as_ref(),
