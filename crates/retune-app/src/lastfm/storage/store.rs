@@ -25,12 +25,17 @@ use crate::durable_file::{durable_remove, read_limited, sync_parent};
 
 use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
+mod match_journal;
+use match_journal::{MatchFile, MatchJournal};
+
 const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredLayout<T, M = MatchResult> {
     checkpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compacted: Option<MatchFile<M>>,
     layout: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     drafts: Option<ReviewDrafts>,
@@ -44,12 +49,19 @@ enum Overlay {
     Structure,
     Drafts,
     Matches(BTreeSet<String>),
+    Journal(MatchJournal),
 }
 
 #[derive(Clone)]
 struct Checkpoint {
     id: u128,
     overlay: Overlay,
+}
+
+fn fits(base: u64, size: usize) -> bool {
+    size <= MAX_LAYOUT_BYTES
+        && (size as u64) < base
+        && base.saturating_add(size as u64) <= MAX_SERIALIZED_SESSION_BYTES as u64
 }
 
 fn restore_matches(
@@ -680,6 +692,7 @@ impl ImportSessionStore {
         let overlay = match layout? {
             None => Overlay::Base,
             Some(StoredLayout {
+                compacted: None,
                 layout: Some(layout),
                 drafts: None,
                 matches: None,
@@ -689,6 +702,7 @@ impl ImportSessionStore {
                 Overlay::Structure
             }
             Some(StoredLayout {
+                compacted: None,
                 layout: None,
                 drafts: Some(drafts),
                 matches: None,
@@ -698,11 +712,19 @@ impl ImportSessionStore {
                 Overlay::Drafts
             }
             Some(StoredLayout {
+                compacted: None,
                 layout: None,
                 drafts: None,
                 matches: Some(results),
                 ..
             }) => Overlay::Matches(restore_matches(&mut session, results)?),
+            Some(StoredLayout {
+                compacted: Some(file),
+                layout: None,
+                drafts: None,
+                matches: None,
+                ..
+            }) => Overlay::Journal(self.restore_journal(&mut session, file, bytes.len())?),
             _ => return Err("Invalid Last.fm review overlay.".into()),
         };
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
@@ -788,8 +810,8 @@ impl ImportSessionStore {
         )
     }
 
-    /// Keep only changed keys between saves. Each atomic replacement contains
-    /// all their latest values, including changes loaded on a previous launch.
+    /// Keep only changed keys between saves. Fold the pending journal into
+    /// a new match generation when its working set reaches the threshold.
     pub(crate) fn save_matches(
         &self,
         session: &LastFmImportSessionV2,
@@ -802,14 +824,19 @@ impl ImportSessionStore {
         let mut keys = match overlay {
             Overlay::Base => BTreeSet::new(),
             Overlay::Matches(keys) => keys,
+            Overlay::Journal(mut journal) => {
+                journal.pending.extend(updates.keys().cloned());
+                if self.save_journal(id, &journal, session, updates)? {
+                    return Ok(true);
+                }
+                let mut keys = journal.pending;
+                keys.extend(journal.compacted.iter().cloned());
+                keys
+            }
             _ => return Ok(false),
         };
         keys.extend(updates.keys().cloned());
-        let Some(values) = keys
-            .iter()
-            .map(|key| updates.get(key).or_else(|| session.matches.get(key)))
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(values) = match_journal::values(&keys, session, updates) else {
             return Ok(false);
         };
         self.write_overlay(id, Overlay::Matches(keys), None, None, Some(values))
@@ -823,6 +850,37 @@ impl ImportSessionStore {
         drafts: Option<ReviewDrafts>,
         matches: Option<Vec<&MatchResult>>,
     ) -> Result<bool, String> {
+        let base_size = self.base_size(checkpoint)?;
+        let mut stored = StoredLayout {
+            checkpoint: format!("{checkpoint:032x}"),
+            compacted: None,
+            layout,
+            drafts,
+            matches,
+        };
+        let overlay = match overlay {
+            Overlay::Matches(keys) if keys.len() >= match_journal::COMPACT_AT => {
+                let generation = format!("{:032x}", rand::random::<u128>());
+                stored.compacted = Some(MatchFile {
+                    generation: generation.clone(),
+                    results: stored.matches.take().expect("match overlay"),
+                });
+                Overlay::Journal(MatchJournal {
+                    generation,
+                    compacted: std::sync::Arc::new(keys),
+                    pending: BTreeSet::new(),
+                })
+            }
+            other => other,
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(|e| e.to_string())?;
+        if !fits(base_size, bytes.len()) {
+            return Ok(false);
+        }
+        self.commit_overlay(checkpoint, overlay, &self.layout_path(), &bytes)
+    }
+
+    fn base_size(&self, checkpoint: u128) -> Result<u64, String> {
         use std::io::Read;
         let mut file = fs::File::open(&self.path)
             .map_err(|_| "Cannot open the Last.fm review checkpoint.".to_string())?;
@@ -832,26 +890,21 @@ impl ImportSessionStore {
         if checkpoint_id(&header) != Some(checkpoint) {
             return Err("The Last.fm review checkpoint changed on disk.".into());
         }
-        let base_size = file.metadata().map_err(|e| e.to_string())?.len();
-        drop(file);
-        let bytes = serde_json::to_vec(&StoredLayout {
-            checkpoint: format!("{checkpoint:032x}"),
-            layout,
-            drafts,
-            matches,
-        })
-        .map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_LAYOUT_BYTES
-            || base_size + bytes.len() as u64 > MAX_SERIALIZED_SESSION_BYTES as u64
-            || bytes.len() as u64 >= base_size
-        {
-            return Ok(false);
-        }
+        file.metadata().map(|m| m.len()).map_err(|e| e.to_string())
+    }
+
+    fn commit_overlay(
+        &self,
+        checkpoint: u128,
+        overlay: Overlay,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        crate::durable_file::atomic_write(&self.layout_path(), &bytes, Some(0o600))
+        crate::durable_file::atomic_write(path, bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
         *self.checkpoint.lock().unwrap() = Some(Checkpoint {
             id: checkpoint,
@@ -903,9 +956,10 @@ impl ImportSessionStore {
     }
 
     fn retire_layout(&self) {
-        let path = self.layout_path();
-        if path.exists() && durable_remove(&path).is_err() {
-            log::warn!("Could not remove a superseded Last.fm review layout.");
+        for path in [self.layout_path(), self.match_journal_path()] {
+            if path.exists() && durable_remove(&path).is_err() {
+                log::warn!("Could not remove a superseded Last.fm review layout.");
+            }
         }
     }
 

@@ -17160,7 +17160,10 @@ async fn audit_match_overlay_growth() {
             }
         }
         samples.sort_unstable();
-        let bytes = fs::metadata(service.store.layout_path()).unwrap().len();
+        let bytes = fs::metadata(dir.path().join("lastfm-import-matches.json"))
+            .or_else(|_| fs::metadata(service.store.layout_path()))
+            .unwrap()
+            .len();
         eprintln!(
             "GROWTH keys={count} bytes={bytes} seed_ns={seed_ns} median_ns={}",
             samples[5]
@@ -17203,6 +17206,7 @@ async fn audit_match_overlay_growth_sequence() {
     service.save(session).await.unwrap();
     let mut saves = Vec::new();
     let mut compact = Vec::new();
+    let mut generation = None;
     for (batch, updates) in batches {
         let start = std::time::Instant::now();
         service
@@ -17211,7 +17215,17 @@ async fn audit_match_overlay_growth_sequence() {
             .unwrap();
         let elapsed = start.elapsed().as_nanos();
         saves.push(elapsed);
-        if !service.store.layout_path().try_exists().unwrap() {
+        // Inspect the compacted generation outside the timed call.
+        use std::io::Read;
+        let mut header = [0; 128];
+        if let Ok(mut file) = fs::File::open(service.store.layout_path()) {
+            file.read_exact(&mut header).unwrap();
+            if String::from_utf8_lossy(&header).contains("compacted") && generation != Some(header)
+            {
+                compact.push(elapsed);
+                generation = Some(header);
+            }
+        } else {
             compact.push(elapsed);
         }
     }
@@ -17227,4 +17241,102 @@ async fn audit_match_overlay_growth_sequence() {
     );
     let disk = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
     assert_eq!(disk, service.snapshot().await.unwrap());
+}
+
+#[tokio::test]
+async fn match_journal_replays_edits_and_ignores_the_previous_generation_after_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let path = dir.path().join("lastfm-import-matches.json");
+    let mut expected = collection_edit_fixture(512);
+    let mut batch = expected.batches[1].clone();
+    batch.source_ids = expected
+        .batches
+        .drain(1..)
+        .flat_map(|b| b.source_ids)
+        .collect();
+    expected.batches.push(batch.clone());
+    store.save(&expected).unwrap();
+    let base = fs::read(store.path()).unwrap();
+    let mut stale = vec![];
+    for (range, term) in [
+        (0..256, "initial"),
+        (0..1, "old"),
+        (0..1, "new"),
+        (256..510, "more"),
+        (510..511, "compact"),
+    ] {
+        let mut updates = Vec::new();
+        for id in &batch.source_ids[range] {
+            let result = expected.matches.get_mut(id).unwrap();
+            result.search_term = term.into();
+            updates.push(result.clone());
+        }
+        Service::new(dir.path())
+            .set_matches("user", "spotify", batch.page, updates, None)
+            .await
+            .unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), expected);
+        if term == "old" {
+            stale = fs::read(&path).unwrap();
+        }
+    }
+    assert_eq!(fs::read(store.path()).unwrap(), base);
+    fs::write(&path, stale).unwrap();
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+    expected.batches[0].presentation_name = Some("draft".into());
+    store.save_drafts_or_checkpoint(&expected).unwrap();
+    assert!(!path.exists());
+    assert!(!store.layout_path().exists());
+    assert_eq!(store.load().unwrap().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn failed_match_journal_compaction_preserves_committed_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = collection_edit_fixture(512);
+    let mut batch = session.batches[1].clone();
+    batch.source_ids = session
+        .batches
+        .drain(1..)
+        .flat_map(|b| b.source_ids)
+        .collect();
+    session.batches.push(batch.clone());
+    let service = Service::new(dir.path());
+    service.save(session.clone()).await.unwrap();
+    let mut results = Vec::new();
+    for id in &batch.source_ids {
+        let result = session.matches.get_mut(id).unwrap();
+        result.search_term = "new".into();
+        results.push(result.clone());
+    }
+    for updates in [&results[..256], &results[256..511]] {
+        service
+            .set_matches("user", "spotify", batch.page, updates.to_vec(), None)
+            .await
+            .unwrap();
+    }
+    let store = ImportSessionStore::new(dir.path());
+    let before = store.load().unwrap().unwrap();
+    let hook = crate::store::SaveHook::new(true);
+    service.store.arm_save(Arc::clone(&hook));
+    let writer = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move {
+            service
+                .set_match("user", "spotify", batch.page, results.pop().unwrap())
+                .await
+        })
+    };
+    while !hook.is_reached() {
+        assert!(!writer.is_finished());
+        tokio::task::yield_now().await;
+    }
+    hook.wait_until_reached();
+    hook.release();
+    assert!(writer.await.unwrap().is_err());
+    assert_eq!(store.load().unwrap().unwrap(), before);
+    let path = dir.path().join("lastfm-import-matches.json");
+    fs::write(&path, b"{").unwrap();
+    assert!(store.load().is_err());
 }

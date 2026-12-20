@@ -33,15 +33,16 @@ fn identify(path: &Path, hash: &mut DefaultHasher) -> Option<()> {
     Some(())
 }
 
-// Both files are replaced atomically. A same-size replacement must also
+// All files are replaced atomically. A same-size replacement must also
 // invalidate the summary, including after a journal recovery.
 pub fn identity(store: &ImportSessionStore) -> Option<u64> {
     let mut hash = DefaultHasher::new();
     VERSION.hash(&mut hash);
     identify(&store.path, &mut hash)?;
-    let layout = store.layout_path();
-    if layout.try_exists().ok()? {
-        identify(&layout, &mut hash)?;
+    for path in [store.layout_path(), store.match_journal_path()] {
+        if path.try_exists().ok()? {
+            identify(&path, &mut hash)?;
+        }
     }
     Some(hash.finish())
 }
