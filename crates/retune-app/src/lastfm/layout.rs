@@ -1,9 +1,9 @@
 //! Absolute review changes relative to one full session checkpoint.
 //! No provider matches, decisions or historical rows are duplicated here.
 use super::review::{
-    batches_preserving_names,
+    batch_options_key, batches_preserving_names,
     model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
-    review_phase_allowed, ReviewClusterCache,
+    review_phase_allowed, validated_batch_name, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -36,15 +36,34 @@ impl ReviewDrafts {
         {
             return Err("Invalid Last.fm review draft options.".into());
         }
+        // Earlier sessions can contain legacy keys and presentation names.
+        // New values must be reachable through the same edits as live drafts.
+        let mut added = HashSet::new();
+        for key in self
+            .options
+            .keys()
+            .filter(|key| !s.page_options.contains_key(*key))
+        {
+            let page = option_page(key)
+                .filter(|&page| batch_options_key(page) == *key)
+                .ok_or("Invalid Last.fm review draft key.")?;
+            added.insert(page);
+        }
         let mut matched = 0;
         for batch in &s.batches {
-            if self.names.contains_key(&batch.page) {
+            added.remove(&batch.page);
+            if let Some(name) = self.names.get(&batch.page) {
+                if batch.presentation_name.as_ref() != Some(name)
+                    && validated_batch_name(name)? != name
+                {
+                    return Err("Invalid Last.fm review draft name.".into());
+                }
                 matched += 1;
             } else if batch.presentation_name.is_some() {
                 return Err("Missing Last.fm review draft name.".into());
             }
         }
-        if matched != self.names.len() {
+        if !added.is_empty() || matched != self.names.len() {
             return Err("Unknown Last.fm review draft batch.".into());
         }
         for batch in &mut s.batches {

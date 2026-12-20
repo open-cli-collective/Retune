@@ -14621,6 +14621,9 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
     service.set_importer_window_open(true);
     let mut expected = apply_test_session();
     expected.batches[0].collection_shaped = Some(false);
+    expected
+        .page_options
+        .insert("legacy".into(), PageOptions::default());
     service.save(expected.clone()).await.unwrap();
     let base = fs::read(&service.store.path).unwrap();
     let path = service.store.layout_path();
@@ -14660,10 +14663,22 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
     expected.batches[0].presentation_name = Some("Edited".into());
     assert_eq!(load().unwrap().unwrap(), expected);
     let stale = fs::read(&path).unwrap();
-    for bad in ["options", "names", "missing"] {
+    for bad in [
+        "options",
+        "names",
+        "missing",
+        "invalid name",
+        "batch:999",
+        "batch:01",
+        "old key",
+    ] {
         let mut record: serde_json::Value = serde_json::from_slice(&stale).unwrap();
         match bad {
             "options" => record["drafts"]["options"]["batch:1"]["rating"] = serde_json::json!(9),
+            "invalid name" => record["drafts"]["names"]["1"] = serde_json::json!("Bad\nName"),
+            "batch:999" | "batch:01" | "old key" => {
+                record["drafts"]["options"][bad] = record["drafts"]["options"]["batch:1"].clone()
+            }
             "names" => record["drafts"]["names"]["999"] = serde_json::json!("Unknown"),
             _ => record["drafts"] = serde_json::Value::Null,
         }

@@ -84,19 +84,7 @@ fn rename(
     album: &str,
     name: &str,
 ) -> Result<bool, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Batch name cannot be empty.".into());
-    }
-    if name
-        .chars()
-        .any(|character| character == '\n' || character == '\r')
-    {
-        return Err("Batch name cannot contain line breaks.".into());
-    }
-    if name.chars().count() > 120 {
-        return Err("Batch name must be 120 characters or fewer.".into());
-    }
+    let name = validated_batch_name(name)?;
     let Some(batch) = requested_batch(session, batch_id, artist, album) else {
         return Err("Unknown Last.fm import review batch.".into());
     };
@@ -112,4 +100,21 @@ fn rename(
     }
     Arc::make_mut(session).batches[index].presentation_name = Some(name.to_owned());
     Ok(true)
+}
+
+pub(crate) fn validated_batch_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Batch name cannot be empty.".into());
+    }
+    if name
+        .chars()
+        .any(|character| character == '\n' || character == '\r')
+    {
+        return Err("Batch name cannot contain line breaks.".into());
+    }
+    if name.chars().count() > 120 {
+        return Err("Batch name must be 120 characters or fewer.".into());
+    }
+    Ok(name)
 }

@@ -7,6 +7,7 @@ mod actions;
 mod draft;
 mod edits;
 pub use draft::*;
+pub(crate) use edits::validated_batch_name;
 pub use edits::DraftEdit;
 mod clustering;
 mod jobs;
