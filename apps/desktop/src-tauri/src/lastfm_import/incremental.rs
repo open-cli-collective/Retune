@@ -37,8 +37,7 @@ pub(super) async fn apply_completed_incremental_range(
     if range.next_page != 0 {
         return Err("Last.fm incremental range is not complete.".into());
     }
-    let mut events = sync_before.backlog.clone();
-    events.extend(read_incremental_events(service, username).await?);
+    let downloaded = read_incremental_events(service, username).await?;
     if lastfm.state().await.username.as_deref() != Some(username) {
         return Err("The Last.fm account changed during incremental reconciliation.".into());
     }
@@ -68,7 +67,10 @@ pub(super) async fn apply_completed_incremental_range(
         .collect::<BTreeSet<_>>();
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
     let mappings = service.mappings_for(username, spotify_account_id).await?;
-    let result = reconcile_incremental(&events, &receipts, &mappings, &available, 0, u64::MAX);
+    // A single pass preserves receipt consumption across the boundary.
+    let events = sync_before.backlog.iter().chain(&downloaded);
+    let result = reconcile_incremental(events, &receipts, &mappings, &available, 0, u64::MAX);
+    drop(downloaded);
     // With no library writes the sync file alone is the transaction.
     // Never serialize two full libraries for an empty poll.
     let valid = |state: &super::model::LastFmSyncState| {

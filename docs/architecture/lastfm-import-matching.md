@@ -300,7 +300,9 @@ the host requires a full checkpoint before publishing another layout.
 
 Sync readers share an immutable snapshot of committed state. Reconciliation
 can aggregate its borrowed plays off the UI thread without retaining the sync
-lock. A writer publishes a replacement snapshot only after durable success.
+lock. Range reconciliation chains backlog and downloaded plays in order,
+so a receipt can be consumed only once across both groups. A writer publishes
+a replacement snapshot only after durable success.
 
 The host recovers pending transactions and holds the persistence gate and
 reader lease through the blocking reconciliation task. The `retune-app`

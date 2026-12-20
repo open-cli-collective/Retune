@@ -80,8 +80,8 @@ fn mapped_target(event: &ExternalScrobble, mappings: &LastFmMappings) -> Option<
         .map(Some)
 }
 
-pub fn reconcile_incremental(
-    events: &[ExternalScrobble],
+pub fn reconcile_incremental<'a>(
+    events: impl IntoIterator<Item = &'a ExternalScrobble>,
     receipts: &[AcceptedScrobbleReceipt],
     mappings: &LastFmMappings,
     available_library_uris: &BTreeSet<String>,
@@ -91,7 +91,7 @@ pub fn reconcile_incremental(
     let mut result = ReconciliationResult::default();
     let mut consumed = vec![false; receipts.len()];
     for event in events
-        .iter()
+        .into_iter()
         .filter(|event| event.timestamp >= from && event.timestamp < to)
     {
         if let Some(index) = receipts.iter().enumerate().find_map(|(index, receipt)| {
