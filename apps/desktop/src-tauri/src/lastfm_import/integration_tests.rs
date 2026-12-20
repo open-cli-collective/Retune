@@ -17402,3 +17402,152 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
         assert_eq!(disk.matches[&next.source_id], later);
     }
 }
+
+#[tokio::test]
+#[ignore = "release successive review actions with synthetic Spotify responses"]
+async fn audit_review_progression() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    service.set_importer_window_open(true);
+    let mut session = apply_test_session();
+    session.lastfm_username = lastfm_username(&lastfm).await.unwrap();
+    session.cache_id =
+        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    let template = session.rows.pop().unwrap();
+    let batch = session.batches.pop().unwrap();
+    let mut keys = vec![];
+    let mut responses = vec![];
+    for i in 1..=10_000 {
+        let artist = format!("Artist {i:05}");
+        let mut row = template.clone();
+        row.artist = artist.clone();
+        row.variants[0].artist = artist.clone();
+        row.stable_id = source_id(&artist, &row.album, &row.track);
+        let mut b = batch.clone();
+        b.source_ids = vec![row.stable_id.clone()];
+        b.page = i;
+        b.collection_shaped = Some(false);
+        if i <= 13 {
+            let id = format!("{i:022}");
+            responses.push(album_search_response(vec![album_summary_json(
+                &id, "Album", &artist, 1,
+            )]));
+            responses.push(album_response(&id, "Album", &artist, &["Song"]));
+            keys.push((
+                ReviewBatchKey {
+                    batch_id: i,
+                    artist,
+                    album: "Album".into(),
+                },
+                row.stable_id.clone(),
+            ));
+        }
+        session.rows.push(row);
+        session.batches.push(b);
+    }
+    service.save(session).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let client = Arc::new(fake_client(responses, ""));
+    let app = application::UseCases::new(
+        application::Owners {
+            service: &service,
+            lastfm: &lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        || Ok(true),
+    );
+    let provider = || Ok(client.clone());
+    let connected = || Ok(true);
+    let fetch = |key| {
+        lazy_match_page(
+            &service,
+            &lastfm,
+            &state.spotify_membership,
+            &state.library,
+            &state.cooldown_store,
+            &provider,
+            &connected,
+            key,
+        )
+    };
+    let mut revision = app
+        .queue_view(projection_open())
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut page = fetch(keys[0].0.clone()).await.unwrap().0.unwrap();
+    for n in 0..12 {
+        let (key, id) = &keys[n];
+        assert_eq!(page.batch_id, key.batch_id);
+        let next = keys[n + 1].0.clone();
+        let start = Instant::now();
+        let (mut prefetch, changed, _) = fetch(next.clone()).await.unwrap();
+        let membership =
+            super::review::collection_membership_from(&state.library, &state.spotify_membership);
+        super::review::project_snapshot_matches(prefetch.as_mut().unwrap(), &membership);
+        assert!(changed);
+        std::hint::black_box(serde_json::to_vec(&prefetch).unwrap());
+        let matched = start.elapsed().as_nanos();
+        app.apply(
+            key.clone(),
+            std::slice::from_ref(id),
+            true,
+            false,
+            page.controls,
+            || {},
+            || {},
+        )
+        .await
+        .unwrap();
+        let accepted = start.elapsed().as_nanos();
+        let (opened, changed, _) = app.page(next).await.unwrap();
+        assert!(!changed);
+        std::hint::black_box(serde_json::to_vec(&opened).unwrap());
+        page = opened.unwrap();
+        let shown = start.elapsed().as_nanos();
+        let window = app
+            .queue_view(resume_review(revision, ""))
+            .await
+            .unwrap()
+            .unwrap();
+        revision = window.revision;
+        std::hint::black_box(serde_json::to_vec(&window).unwrap());
+        let total = start.elapsed().as_nanos();
+        if n > 0 {
+            for (sample, value) in samples.iter_mut().zip([
+                matched,
+                accepted - matched,
+                shown - accepted,
+                total - shown,
+                total,
+            ]) {
+                sample.push(value);
+            }
+        }
+    }
+    assert_eq!(client.transport().requests().len(), 26);
+    assert_eq!(
+        service.incremental_store.load().unwrap().apply_queue.len(),
+        12
+    );
+    for (stage, mut values) in ["match", "accept", "open", "refresh", "cycle"]
+        .into_iter()
+        .zip(samples)
+    {
+        let last = values[10];
+        values.sort_unstable();
+        eprintln!("PROGRESSION {stage} median_ns={} last_ns={last}", values[5]);
+    }
+}
