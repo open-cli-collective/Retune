@@ -52,13 +52,25 @@ function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: Qu
   }
   for (const page of touched) snapshot.rows.delete(page)
   cacheQueueRows(snapshot, window.items)
-  const entries = previous.filter(item => !touched.has(item.page))
-  for (const [rank, entry] of patch.entries) {
-    if (rank < 0 || rank > entries.length) throw new Error('Invalid Last.fm queue rank.')
-    entries.splice(rank, 0, navigationEntry(entry, rank, snapshot))
+  // Changed rows already carry final ranks. Merge them into the untouched
+  // sequence without shifting the tail for every insertion.
+  const entries: ImportQueueItem[] = []
+  let changed = 0
+  const changes = patch.entries
+  function insertChanges() {
+    while (changes[changed]?.[0] === entries.length) {
+      entries.push(navigationEntry(changes[changed++][1], entries.length, snapshot))
+    }
   }
+  for (const item of previous) {
+    if (touched.has(item.page)) continue
+    if (changed < changes.length) insertChanges()
+    entries.push({ ...item, rank: entries.length, snapshot })
+  }
+  insertChanges()
+  if (changed !== patch.entries.length) throw new Error('Invalid Last.fm queue rank.')
   if (base.matches) snapshot.matches = queueMatches(entries.filter(({ page }) => touched.has(page) ? hits.has(page) : base.matches?.has(page)).map(item => item.page))
-  return entries.map((item, rank) => item.snapshot === snapshot ? item : { ...item, rank, snapshot })
+  return entries
 }
 
 export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>): Promise<QueueWindow> {

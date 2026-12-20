@@ -72,6 +72,17 @@ test('review patches preserve untouched labels, move entries and replace search 
   expect((await loadImportQueue(() => true, request, next)).map(item => item.page)).toEqual([8])
 })
 
+test('a patch can replace every batch and rejects gaps in final ranks', async () => {
+  vi.spyOn(lastfmGateway, 'queueView')
+    .mockResolvedValueOnce({ revision: 1, index: [[1, 1]], items: [] })
+    .mockResolvedValueOnce({ revision: 2, items: [], patch: { base: 1, removed: [1], entries: [[0, [2, 2], true], [1, [3, 1], true]] } })
+    .mockResolvedValueOnce({ revision: 3, items: [], patch: { base: 2, removed: [], entries: [[3, [4, 1], true]] } })
+  const initial = await loadImportQueue(() => true, request)
+  const edited = await loadImportQueue(() => true, request, initial)
+  expect(edited.map(row => row.page)).toEqual([2, 3])
+  await expect(loadImportQueue(() => true, request, edited)).rejects.toThrow('Invalid Last.fm queue rank')
+})
+
 test('cursor respects the search scope and skips optimistically hidden neighbors', async () => {
   const cursor = { selected: 1, next: 3, previous: null }
   vi.spyOn(lastfmGateway, 'queueView').mockResolvedValue({ revision: 1, index: [[1, 3], [2, 2], [3, 1]], items: [], cursor })
