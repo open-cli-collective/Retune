@@ -20,6 +20,14 @@ lookup when a page has moved. It projects live metadata from a browse
 snapshot and a saved-membership interface, checking the Spotify account.
 The desktop supplies snapshots and owns synchronization.
 
+## Review batch edits
+
+The portable review layer checks ownership and historical count locks for
+count-mode changes. It validates combined batch sources and options before
+editing the session, retaining source order and the lowest requested page.
+A duplicate or missing source rejects the change. The host serializes edits
+against apply jobs and persists the resulting session and mappings.
+
 ## Review drafts
 
 The page sends editable controls instead of persisted options. The host

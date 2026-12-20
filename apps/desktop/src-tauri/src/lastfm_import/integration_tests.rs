@@ -16017,3 +16017,12 @@ fn detail_pages_validate_cached_positions_and_fall_back_after_reordering() {
     session.rows.pop();
     assert!(detail(&session).is_none());
 }
+
+#[test]
+fn combine_rejects_duplicate_source_records_without_editing_batches() {
+    let mut session = collection_edit_fixture(3);
+    session.rows.push(session.rows[3].clone());
+    let original = session.clone();
+    assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
+    assert_eq!(session, original);
+}
