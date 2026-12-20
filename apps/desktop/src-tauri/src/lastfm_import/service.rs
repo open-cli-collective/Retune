@@ -2314,6 +2314,7 @@ impl Service {
         read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob], u32, &str, &str) -> Option<T>,
     ) -> Result<Option<(T, SessionLease)>, String> {
         let slot = self.lock_resident_session().await?;
+        let lease = self.session_lease();
         let SessionResidency::Resident(Some(session), _) = &*slot else {
             return Ok(None);
         };
@@ -2325,7 +2326,7 @@ impl Service {
             &key.artist,
             &key.album,
         )
-        .map(|work| (work, self.session_lease())))
+        .map(|work| (work, lease)))
     }
 
     pub(crate) async fn page_for_work(
@@ -3341,6 +3342,24 @@ mod hydration_tests {
             .await
             .unwrap();
         assert_eq!(service.store.load().unwrap().unwrap().rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_detail_search_reparks_a_closed_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        let key = super::ReviewBatchKey {
+            batch_id: 42,
+            artist: "missing".into(),
+            album: "missing".into(),
+        };
+        assert!(service.prepare_detail_search(&key).await.unwrap().is_none());
+        wait_until_parked(&service).await;
     }
 
     #[tokio::test]
