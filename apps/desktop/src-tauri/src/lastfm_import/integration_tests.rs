@@ -14479,7 +14479,13 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
 fn review_step_follows_frozen_work_and_excludes_completed_history() {
     let mut session = apply_test_session_with_two_batches();
     let mut plan = apply_test_plan(&session);
-    plan.batch_source_ids = vec!["source".into(), "source-two".into()];
+    session.batches.truncate(1);
+    session.batches[0].source_ids.push("source-two".into());
+    assert_eq!(
+        PreparedApply::Retry(plan.clone()).next_step(&session),
+        ReviewStep::Stay
+    );
+    plan.batch_source_ids = session.batches[0].source_ids.clone();
     plan.archive_batch = true;
     assert_eq!(
         PreparedApply::Enqueue(plan.clone()).next_step(&session),

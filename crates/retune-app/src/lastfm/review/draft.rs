@@ -81,13 +81,25 @@ impl PreparedApply {
         let plan = match self {
             Self::Enqueue(plan) | Self::Retry(plan) => plan,
         };
-        // An old retry can only act on its frozen membership.
-        let has_remainder = plan
-            .batch_source_ids
-            .iter()
-            .filter(|id| is_actionable(session, id))
-            .nth(plan.committed_ids.len())
-            .is_some();
+        // A legacy plan may cover only part of its original page. Use the
+        // same verified membership as retry validation, never a page ID alone.
+        let legacy;
+        let members = if plan.batch_source_ids.is_empty() {
+            legacy = decision_batch(session, plan);
+            legacy
+                .as_ref()
+                .map_or(&[][..], |batch| batch.source_ids.as_slice())
+        } else {
+            &plan.batch_source_ids
+        };
+        let has_remainder = if members.len() == plan.committed_ids.len() {
+            false
+        } else {
+            let committed = plan.committed_ids.iter().collect::<HashSet<_>>();
+            members
+                .iter()
+                .any(|id| !committed.contains(id) && is_actionable(session, id))
+        };
         match (has_remainder, plan.archive_remainder) {
             (false, _) => ReviewStep::Advance,
             (true, false) => ReviewStep::Stay,
