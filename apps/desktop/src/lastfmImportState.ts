@@ -425,6 +425,19 @@ export function trackPickerQuery(source: Pick<ImportSourceRow, 'artist' | 'track
   return `track:"${quote(simplified || source.track)}" artist:"${quote(source.artist)}"`
 }
 
+export function pickerPool<T extends { uri: string }>(rows: Array<{ source: { stableId: string }; matchResult: { candidates: T[] } | null }>, ids: string[]): T[] {
+  const index = new Map<string, typeof rows[number]>()
+  if (ids.length > 1) {
+    for (const row of rows) if (!index.has(row.source.stableId)) index.set(row.source.stableId, row)
+  }
+  const pool = new Map<string, T>()
+  for (const id of ids) {
+    const row = ids.length === 1 ? rows.find((item) => item.source.stableId === id) : index.get(id)
+    for (const candidate of row?.matchResult?.candidates ?? []) pool.set(candidate.uri, candidate)
+  }
+  return [...pool.values()]
+}
+
 export function pickerCandidates<T extends { uri: string }>(kind: ImportPickerKind, candidates: T[]): T[] {
   const prefix = `spotify:${kind}:`
   return candidates.filter((candidate) => candidate.uri.startsWith(prefix))
