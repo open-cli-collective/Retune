@@ -563,7 +563,14 @@ Parsing improved in every pair. Local end-to-end changes were small and mixed. T
 
 Release `audit_history_publication`, six alternating pairs of binaries. Each figure is the median of six run medians with one warmup and seven timed imports per case. Synthetic 200-play pages are prewritten in reverse chronological order. Timing includes page reads and validation, aggregation, clustering, owner checks, durable session publication, cluster cache installation, raw cache retirement and backlog refresh. Fixture creation, network and UI are excluded. Each run checks phase, title count, summed plays and cleanup.
 
-For the 40,000-play cases the scan holds at most one 200-play decoded page alongside 400 exact spelling summaries. The former path collected all 40,000 decoded plays before sorting. These record counts describe the scan only. Process memory was not measured. These operations stay separate from interactive totals.
+For the 40,000-play cases the scan holds at most one 200-play decoded page alongside 400 exact spelling summaries. The former path collected all 40,000 decoded plays before sorting. These record counts describe the scan only. These operations stay separate from interactive totals.
+
+| Peak memory across the three synthetic workloads | Before | After | Less memory |
+| --- | ---: | ---: | ---: |
+| Maximum resident set size | 82.89 MiB | 34.19 MiB | 58.8% |
+| macOS peak memory footprint | 70.68 MiB | 21.98 MiB | 68.9% |
+
+Separate macOS `/usr/bin/time -l` runs, median of four alternating process pairs per metric using the same two release binaries. Both peaks fell in every pair. Each process includes test setup, fixture buffers, all three cases and cleanup. These measures overlap and describe the test process only. They do not measure Retune at idle or WebKit.
 
 Both repeat-heavy workloads improved in every pair. The all-unique case was essentially unchanged.
 
