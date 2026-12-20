@@ -306,11 +306,11 @@ Changed files, owners, membership or invalid summaries fall back to ordinary
 hydration. Opening a review loads and validates the authoritative files.
 
 When the importer window closes and no session lease, runner, or queued writer is
-active, `Service` parks the large in-memory session while keeping its durable
+active, `retune_app::lastfm::residency` parks the large session while keeping its durable
 session file and raw-page cache. Status reads use a compact cached view. Any UI
 or background operation that needs session data reloads it under the serialized
 persistence gate and checks its cache ID, Last.fm username, Spotify account, and
-phase before installing it. A missing or changed file returns an error and keeps
+phase before borrowing sync state. Installation rechecks the parked identity. A missing or changed file returns an error and keeps
 the cached owner visible; it is not treated as an absent session. Active work
 and pending writes keep the session resident, and the writer tail retries
 parking after it finishes. Retune drops the session outside its locks on a

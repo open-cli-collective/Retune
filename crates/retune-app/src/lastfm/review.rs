@@ -598,26 +598,40 @@ pub fn aggregate_scrobbles(rows: &mut Vec<SourceRow>, scrobbles: &[ParsedScrobbl
 }
 
 pub fn add_variant(row: &mut SourceRow, scrobble: &ParsedScrobble) {
+    record_variant(
+        row,
+        &scrobble.artist,
+        &scrobble.album,
+        &scrobble.track,
+        scrobble.timestamp,
+    );
+}
+
+pub(super) fn record_variant(
+    row: &mut SourceRow,
+    artist: &str,
+    album: &str,
+    track: &str,
+    timestamp: u64,
+) {
     row.play_count = row.play_count.saturating_add(1);
-    row.earliest = row.earliest.min(scrobble.timestamp);
-    row.latest = row.latest.max(scrobble.timestamp);
+    row.earliest = row.earliest.min(timestamp);
+    row.latest = row.latest.max(timestamp);
     if let Some(variant) = row.variants.iter_mut().find(|variant| {
-        variant.artist == scrobble.artist
-            && variant.album == scrobble.album
-            && variant.track == scrobble.track
+        variant.artist == artist && variant.album == album && variant.track == track
     }) {
         variant.play_count = variant.play_count.saturating_add(1);
-        variant.earliest = variant.earliest.min(scrobble.timestamp);
-        variant.latest = variant.latest.max(scrobble.timestamp);
+        variant.earliest = variant.earliest.min(timestamp);
+        variant.latest = variant.latest.max(timestamp);
         return;
     }
     row.variants.push(SourceVariant {
-        artist: scrobble.artist.clone(),
-        album: scrobble.album.clone(),
-        track: scrobble.track.clone(),
+        artist: artist.to_owned(),
+        album: album.to_owned(),
+        track: track.to_owned(),
         play_count: 1,
-        earliest: scrobble.timestamp,
-        latest: scrobble.timestamp,
+        earliest: timestamp,
+        latest: timestamp,
     });
 }
 
