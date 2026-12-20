@@ -59,7 +59,26 @@ enum SessionResidency {
     },
 }
 
+pub(super) enum QueueEdit {
+    Rebuild,
+    Batch(u32),
+    Unchanged,
+}
+
 impl SessionResidency {
+    fn publish(&mut self, next: Option<LastFmImportSessionV2>, edit: QueueEdit) {
+        if let Self::Resident(current, changes) = self {
+            match edit {
+                QueueEdit::Batch(page) => changes.changed(page),
+                QueueEdit::Rebuild => *changes = QueueChanges::default(),
+                QueueEdit::Unchanged => {}
+            }
+            *current = next;
+        } else {
+            *self = Self::resident(next);
+        }
+    }
+
     fn resident(session: Option<LastFmImportSessionV2>) -> Self {
         Self::Resident(session, QueueChanges::default())
     }
@@ -1006,7 +1025,7 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
-    async fn mutate_review_state<R, F>(&self, mutation: F) -> Result<R, String>
+    async fn mutate_review_state<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
@@ -1065,7 +1084,7 @@ impl Service {
             };
             let mut session = current_session.lock().await;
             let mut mappings = current_mappings.lock().await;
-            *session = SessionResidency::resident(Some(next_session));
+            session.publish(Some(next_session), edit);
             *mappings = next_mappings;
             drop(persistence_gate);
             Ok::<_, String>(result)
@@ -1105,7 +1124,10 @@ impl Service {
             return Ok(result);
         }
         self.restore_mutations.ensure_allowed()?;
-        *self.session.lock().await = SessionResidency::resident(Some(next_session));
+        self.session
+            .lock()
+            .await
+            .publish(Some(next_session), QueueEdit::Unchanged);
         *self.mappings.lock().await = next_mappings;
         self.enqueue_review_save().await;
         drop(persistence_gate);
@@ -1672,6 +1694,29 @@ impl Service {
         ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
         R: Send + 'static,
     {
+        self.mutate_session_edit(QueueEdit::Rebuild, mutation).await
+    }
+
+    async fn mutate_session_edit<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        R: Send + 'static,
+    {
+        self.mutate_session_with_edit(|session| {
+            mutation(session).map(|(next, result)| (next, result, edit))
+        })
+        .await
+    }
+
+    pub(super) async fn mutate_session_with_edit<R, F>(&self, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R, QueueEdit), String>,
+        R: Send + 'static,
+    {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -1683,7 +1728,7 @@ impl Service {
             SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
-        let (next, result) = mutation(previous)?;
+        let (next, result, edit) = mutation(previous)?;
         let unchanged = matches!(
             &*self.session.lock().await,
             SessionResidency::Resident(current, _) if current == &next
@@ -1691,7 +1736,8 @@ impl Service {
         if unchanged {
             return Ok(result);
         }
-        self.publish_session(persistence_gate, next, result).await
+        self.publish_session(persistence_gate, next, result, edit)
+            .await
     }
 
     async fn publish_session<R: Send + 'static>(
@@ -1699,6 +1745,7 @@ impl Service {
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
         next: Option<LastFmImportSessionV2>,
         result: R,
+        edit: QueueEdit,
     ) -> Result<R, String> {
         let store = self.store.clone();
         let current = Arc::clone(&self.session);
@@ -1724,7 +1771,7 @@ impl Service {
             } else {
                 None
             };
-            *current.lock().await = SessionResidency::resident(next);
+            current.lock().await.publish(next, edit);
             drop(persistence_gate);
             Ok::<_, String>(result)
         })
@@ -1732,7 +1779,7 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
-    async fn mutate_session_queued<R, F>(&self, mutation: F) -> Result<R, String>
+    async fn mutate_session_queued<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
     where
         F: FnOnce(
             Option<LastFmImportSessionV2>,
@@ -1758,7 +1805,7 @@ impl Service {
         if !unchanged {
             self.restore_mutations.ensure_allowed()?;
             let has_session = next.is_some();
-            *self.session.lock().await = SessionResidency::resident(next);
+            self.session.lock().await.publish(next, edit);
             if has_session {
                 self.enqueue_session_save().await;
             }
@@ -1773,13 +1820,14 @@ impl Service {
         username: &str,
         spotify_account_id: &str,
         allowed_phase: fn(ImportPhase) -> bool,
+        edit: QueueEdit,
         mutation: F,
     ) -> Result<R, String>
     where
         F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
         R: Send + 'static,
     {
-        self.mutate_session(|session| {
+        self.mutate_session_edit(edit, |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
             };
@@ -1804,11 +1852,12 @@ impl Service {
     }
 
     #[allow(dead_code)]
-    pub(super) async fn mutate_owned_session<R, F>(
+    async fn mutate_owned_session<R, F>(
         &self,
         username: &str,
         spotify_account_id: &str,
         allowed_phase: fn(ImportPhase) -> bool,
+        edit: QueueEdit,
         mutation: F,
     ) -> Result<R, String>
     where
@@ -1817,10 +1866,16 @@ impl Service {
     {
         #[cfg(test)]
         return self
-            .mutate_owned_session_blocking(username, spotify_account_id, allowed_phase, mutation)
+            .mutate_owned_session_blocking(
+                username,
+                spotify_account_id,
+                allowed_phase,
+                edit,
+                mutation,
+            )
             .await;
         #[cfg(not(test))]
-        self.mutate_session_queued(|session| {
+        self.mutate_session_queued(edit, |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
             };
@@ -2442,7 +2497,7 @@ impl Service {
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
     ) -> Result<(), String> {
-        self.mutate_session(|session| {
+        self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
             };
@@ -2503,7 +2558,7 @@ impl Service {
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
-        self.mutate_session(|session| {
+        self.mutate_session_edit(QueueEdit::Batch(owner.batch_id), |session| {
             let mut session = session
                 .filter(|s| owner.is_current(s))
                 .ok_or_else(|| "Last.fm collection changed while loading details.".to_string())?;
@@ -2519,7 +2574,7 @@ impl Service {
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
-        self.mutate_session(|session| {
+        self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
             };
@@ -2544,6 +2599,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 activate_collection_session(
                     &mut session,
@@ -2571,6 +2627,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 requested_collection_batch(&session, batch_id, artist)?;
                 if !candidate.matching.uri.starts_with("spotify:album:")
@@ -2613,6 +2670,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 requested_collection_batch(&session, batch_id, artist)?;
                 if let Some(candidate) = candidate {
@@ -2674,6 +2732,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 requested_collection_batch(&session, batch_id, artist)?;
                 if session.collection_album_matches.contains_key(&batch_id) {
@@ -2726,6 +2785,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 requested_collection_batch(&session, batch_id, artist)?;
                 let state = session
@@ -2759,6 +2819,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 requested_collection_batch(&session, batch_id, artist)?;
                 let state = session
@@ -2787,7 +2848,7 @@ impl Service {
         target_uri: &str,
         mode: CountMode,
     ) -> Result<(), String> {
-        self.mutate_review_state(|session, persisted| {
+        self.mutate_review_state(QueueEdit::Unchanged, |session, persisted| {
             let (session, persisted) = set_count_mode_in_review(
                 session,
                 persisted,
@@ -2833,6 +2894,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Unchanged,
             |mut session| {
                 session.search_terms = search_terms;
                 Ok((session, ()))
@@ -2856,6 +2918,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Unchanged,
             |mut session| {
                 session.search_terms = search_terms;
                 Ok((session, ()))
@@ -3028,6 +3091,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |session| {
                 update_options_in_session(session, batch_id, artist, album, options)
                     .map(|session| (session, ()))
@@ -3063,6 +3127,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |session| {
                 update_options_in_session(session, batch_id, artist, album, options)
                     .map(|session| (session, ()))
@@ -3097,6 +3162,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Rebuild,
             |mut session| {
                 let result = combine_review_batches(&mut session, batch_ids)?;
                 Ok((session, result))
@@ -3118,6 +3184,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |session| {
                 rename_batch_in_session(session, batch_id, artist, album, name)
                     .map(|session| (session, ()))
@@ -3136,7 +3203,12 @@ impl Service {
         artist: &str,
         album: &str,
     ) -> Result<(), String> {
-        self.mutate_review_state(|session, persisted| {
+        let edit = match action {
+            ReviewAction::ArchiveBatch | ReviewAction::UnarchiveBatch => QueueEdit::Batch(batch_id),
+            // Album and artist scope can span several independently numbered batches.
+            _ => QueueEdit::Rebuild,
+        };
+        self.mutate_review_state(edit, |session, persisted| {
             let (session, persisted) = apply_review_action(
                 session,
                 persisted,
@@ -3168,6 +3240,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |mut session| {
                 let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
                     return Err("Unknown Last.fm import review batch.".into());
@@ -3247,6 +3320,7 @@ impl Service {
             username,
             spotify_account_id,
             review_phase_allowed,
+            QueueEdit::Batch(batch_id),
             |session| select_matches_in_session(session, batch_id, selections),
         )
         .await
@@ -3463,7 +3537,9 @@ mod hydration_tests {
         service.store.arm_save(Arc::clone(&hook));
 
         service
-            .mutate_session_queued(|_| Ok((Some(expected.clone()), ())))
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| {
+                Ok((Some(expected.clone()), ()))
+            })
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -3505,7 +3581,7 @@ mod hydration_tests {
         service.store.arm_save(Arc::clone(&hook));
 
         service
-            .mutate_session_queued(|_| Ok((Some(expected), ())))
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| Ok((Some(expected), ())))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -3742,7 +3818,9 @@ mod hydration_tests {
         let service = Service::new(directory.path());
         let session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
         service
-            .mutate_session_queued(|_| Ok((Some(session.clone()), ())))
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| {
+                Ok((Some(session.clone()), ()))
+            })
             .await
             .unwrap();
         assert_eq!(service.snapshot().await, Some(session));

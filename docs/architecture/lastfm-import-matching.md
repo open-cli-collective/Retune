@@ -35,7 +35,10 @@ Opening a view advances its revision. The resident session tracks changes
 since the previous projection. Replacements and structural edits start with a
 full rebuild. Unchanged batches retain their projected search text. Queued
 jobs mask entries in the index, sort, filter and direct row lookups. Previous
-and current failures are reprojected with the live retry deadline. Scrolling
+and current failures are reprojected with the live retry deadline.
+Batch-local edits accumulate at session publication. An apply records the
+page resolved from frozen membership, which can differ from the original page.
+Album and artist actions that span multiple batches request a full rebuild. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
 If a bound Spotify account lacks an exact cached identity, the adapter uses

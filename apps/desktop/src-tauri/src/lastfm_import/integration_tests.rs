@@ -13953,3 +13953,110 @@ fn audit_incremental_projection() {
         }
     }
 }
+
+#[tokio::test]
+async fn queue_projection_follows_published_edits_and_live_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let session = apply_test_session_with_two_batches();
+    service.save(session.clone()).await.unwrap();
+    let open = || service.queue_view(projection_open(), None);
+    assert_eq!(open().await.unwrap().unwrap().items.len(), 2);
+    service
+        .rename_batch(
+            "lastfm-user",
+            "spotify-user",
+            2,
+            "Artist",
+            "Album",
+            "Custom title",
+        )
+        .await
+        .unwrap();
+    service
+        .review_action(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            ReviewAction::ArchiveBatch,
+            "Artist",
+            "Album",
+        )
+        .await
+        .unwrap();
+    let window = open().await.unwrap().unwrap();
+    assert_eq!(window.items.len(), 1);
+    assert_eq!(window.items[0].name, "Custom title");
+    service
+        .review_action(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            ReviewAction::UnarchiveBatch,
+            "Artist",
+            "Album",
+        )
+        .await
+        .unwrap();
+    let plan = apply_test_plan(&session);
+    service
+        .enqueue_apply_plan(plan.clone(), None)
+        .await
+        .unwrap();
+    let hidden = open().await.unwrap().unwrap();
+    assert_eq!(hidden.index.unwrap().len(), 1);
+    assert!(service
+        .queue_view(
+            QueueRequest::Rows {
+                revision: hidden.revision,
+                pages: vec![1]
+            },
+            None
+        )
+        .await
+        .is_err());
+    service
+        .fail_apply_job_with(
+            &format!("{}:1", session.cache_id),
+            ApplyFailure {
+                code: ApplyFailureCode::ApplyFailed,
+                message: "retry".into(),
+                endpoint_family: None,
+                retry_at: None,
+                ambiguous_outcome: false,
+            },
+        )
+        .await
+        .unwrap();
+    let failed = open().await.unwrap().unwrap();
+    assert_eq!(
+        failed
+            .items
+            .iter()
+            .find(|item| item.page == 1)
+            .unwrap()
+            .status,
+        Some(QueueStatus::Failed)
+    );
+    service
+        .mutate_sync(|sync| {
+            sync.apply_queue.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(open()
+        .await
+        .unwrap()
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.status.is_none()));
+    super::apply::commit_apply_plan(&service, &plan)
+        .await
+        .unwrap();
+    let complete = open().await.unwrap().unwrap();
+    assert_eq!(complete.items.len(), 1);
+    assert_eq!(complete.items[0].page, 2);
+}

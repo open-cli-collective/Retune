@@ -13,7 +13,7 @@ use super::{
     Service,
 };
 use retune_app::lastfm::review::{
-    finish_decision, next_job, prepare_apply, retry_plan, ReviewJobs,
+    finish_decision_with_page, next_job, prepare_apply, retry_plan, ReviewJobs,
 };
 
 impl ApplyFailure {
@@ -244,7 +244,10 @@ pub(super) fn retire_displaced_decisions(
 }
 pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Result<(), String> {
     service
-        .mutate_session(|current| finish_decision(current, plan).map(|session| (Some(session), ())))
+        .mutate_session_with_edit(|current| {
+            finish_decision_with_page(current, plan)
+                .map(|(session, page)| (Some(session), (), super::service::QueueEdit::Batch(page)))
+        })
         .await
 }
 
