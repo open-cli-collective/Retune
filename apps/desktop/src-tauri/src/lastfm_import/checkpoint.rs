@@ -26,6 +26,10 @@ fn parallel(bytes: &[u8]) -> Option<LastFmImportSessionV2> {
     let (rows, rest) = rest.split_once(r#","matches":"#)?;
     let (matches, tail) = rest.rsplit_once(r#","decisions":"#)?;
     let matches = matches.strip_prefix('{')?.strip_suffix('}')?;
+    // Bound the temporary shell even for unusual field distributions.
+    if tail.len() > 8 * 1024 * 1024 {
+        return None;
+    }
     let shell = format!(r#"{head},"batches":[],"rows":[],"matches":{{}},"decisions":{tail}"#);
     let mut session: LastFmImportSessionV2 = serde_json::from_str(&shell).ok()?;
 
@@ -66,7 +70,23 @@ fn parallel(bytes: &[u8]) -> Option<LastFmImportSessionV2> {
 }
 
 fn decode_matches(part: &str) -> Option<BTreeMap<String, MatchResult>> {
-    serde_json::from_str(&format!("{{{part}}}")).ok()
+    // Each shard starts at a key and ends after a value. Decode both
+    // directly from the original buffer instead of copying a map per worker.
+    let mut results = BTreeMap::new();
+    let mut rest = part;
+    loop {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let key = keys.next()?.ok()?;
+        rest = rest[keys.byte_offset()..].strip_prefix(':')?;
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<MatchResult>();
+        let value = values.next()?.ok()?;
+        results.insert(key, value);
+        rest = &rest[values.byte_offset()..];
+        if rest.is_empty() {
+            return Some(results);
+        }
+        rest = rest.strip_prefix(',')?;
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +108,17 @@ mod tests {
             s.matches.insert(key, result);
         }
         s
+    }
+
+    #[test]
+    fn match_chunks_require_complete_entries_and_separators() {
+        let session = fixture();
+        let map = serde_json::to_string(&session.matches).unwrap();
+        let entries = &map[1..map.len() - 1];
+        assert_eq!(decode_matches(entries).unwrap(), session.matches);
+        assert!(decode_matches(&format!("{entries},")).is_none());
+        assert!(decode_matches(&entries.replacen("}},", "}}", 1)).is_none());
+        assert!(decode_matches(&entries[..entries.len() - 1]).is_none());
     }
 
     #[test]
