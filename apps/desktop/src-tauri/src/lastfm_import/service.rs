@@ -3163,6 +3163,84 @@ mod hydration_tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "release timings from committed backlog to published review"]
+    async fn audit_backlog_sync() {
+        for (count, titles) in [(800, 400), (20_000, 1000)] {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            let play = |i: usize| ExternalScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: format!("Song {}", i % titles),
+                timestamp: i as u64 + 1,
+                submitted: None,
+            };
+            service
+                .mutate_sync(|sync| {
+                    sync.lastfm_username = Some("user".into());
+                    sync.spotify_account_id = Some("spotify".into());
+                    sync.backlog = (0..count).map(play).collect();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            service
+                .mutate_session(|s| {
+                    let mut session = s.unwrap();
+                    for row in &session.rows {
+                        session.decisions.insert(
+                            row.stable_id.clone(),
+                            RowDecision {
+                                status: RowStatus::Done,
+                            },
+                        );
+                    }
+                    Ok((Some(session), ()))
+                })
+                .await
+                .unwrap();
+            let mut expected = count;
+            for mode in ["unchanged", "repeat", "parked"] {
+                if mode == "parked" {
+                    service.close_importer_window_and_park().await.unwrap();
+                }
+                let mut times = Vec::new();
+                for _ in 0..32 {
+                    if mode != "unchanged" {
+                        // Simulate a committed event. Exclude sync-file persistence.
+                        service.sync_state.lock().await.backlog.push(play(expected));
+                        expected += 1;
+                    }
+                    let start = std::time::Instant::now();
+                    service
+                        .sync_backlog_into_review("user", Some("spotify"))
+                        .await
+                        .unwrap();
+                    times.push(start.elapsed().as_nanos());
+                    assert_eq!(service.state().await.matched_scrobbles, expected as u64);
+                    assert_eq!(
+                        matches!(
+                            *service.session.lock().await,
+                            SessionResidency::Parked { .. }
+                        ),
+                        mode == "parked"
+                    );
+                }
+                times.remove(0);
+                times.sort_unstable();
+                eprintln!(
+                    "SYNC_REVIEW {mode} plays={count} median_ns={} p95_ns={}",
+                    times[15], times[29]
+                );
+            }
+        }
+    }
+
     async fn wait_until_parked(service: &Service) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
