@@ -489,30 +489,22 @@ pub fn requested_batch(
     artist: &str,
     album: &str,
 ) -> Option<ImportBatch> {
-    requested_batch_with_rows(session, batch_id, artist, album, &source_row_map(session))
+    requested_detail(session, batch_id, artist, album).map(|(batch, _)| batch)
 }
 
-fn requested_batch_with_rows(
-    session: &LastFmImportSessionV2,
+fn requested_detail<'a>(
+    session: &'a LastFmImportSessionV2,
     batch_id: u32,
     artist: &str,
     album: &str,
-    rows: &HashMap<&str, &SourceRow>,
-) -> Option<ImportBatch> {
+) -> Option<(ImportBatch, Vec<&'a SourceRow>)> {
     review_batches_for_read(session)
         .iter()
-        .find(|batch| {
-            if batch.page != batch_id {
-                return false;
-            }
-            let batch_rows = batch_rows(batch, rows);
-            if batch_rows.len() != batch.source_ids.len() {
-                return false;
-            }
-            let projection = batch_projection(batch, &batch_rows);
-            projection.representative_artist == artist && projection.representative_album == album
+        .filter(|batch| batch.page == batch_id)
+        .find_map(|batch| {
+            let (rows, _) = detail_rows(session, batch, artist, album)?;
+            Some((batch.clone(), rows))
         })
-        .cloned()
 }
 
 pub fn is_converted_collection_batch(

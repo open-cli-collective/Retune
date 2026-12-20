@@ -133,18 +133,24 @@ pub fn detail_rows<'a>(
     album: &str,
 ) -> Option<(Vec<&'a SourceRow>, BatchProjection)> {
     use std::collections::HashSet;
-    let requested_ids = batch
-        .source_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    let rows_by_id = session
-        .rows
-        .iter()
-        .filter(|row| requested_ids.contains(row.stable_id.as_str()))
-        .map(|row| (row.stable_id.as_str(), row))
-        .collect::<HashMap<_, _>>();
-    let rows = batch_rows(batch, &rows_by_id);
+    // A single source needs only a comparison. Match the last-wins
+    // semantics of source_row_map even on a legacy duplicate ID.
+    let rows = if let [id] = batch.source_ids.as_slice() {
+        vec![session.rows.iter().rfind(|row| &row.stable_id == id)?]
+    } else {
+        let requested_ids = batch
+            .source_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let rows_by_id = session
+            .rows
+            .iter()
+            .filter(|row| requested_ids.contains(row.stable_id.as_str()))
+            .map(|row| (row.stable_id.as_str(), row))
+            .collect::<HashMap<_, _>>();
+        batch_rows(batch, &rows_by_id)
+    };
     if rows.len() != batch.source_ids.len() {
         return None;
     }
