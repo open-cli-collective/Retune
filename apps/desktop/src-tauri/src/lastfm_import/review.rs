@@ -61,7 +61,7 @@ pub(super) fn page_view(
         || session.collection_album_matches.contains_key(&batch_id))
     .then(|| collection_match_view(session, batch_id, &rows));
     let archived = has_archived_review_work(session, &rows);
-    let draft = super::ReviewDraft::project(&items, &options, archived);
+    let draft = super::ReviewDraft::project(&items, archived);
     Some(ImportPageView {
         controls: super::ReviewControls::project(session, batch, &options, &draft),
         draft,

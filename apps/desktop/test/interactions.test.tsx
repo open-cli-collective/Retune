@@ -13,10 +13,9 @@ const invokeMock = vi.hoisted(() => vi.fn<(command: string, args?: Record<string
 function withFixtureDraft(value: unknown) {
   if (!value || typeof value !== 'object' || !('rows' in value) || !('options' in value) || 'draft' in value) return value
   const page = value as Omit<import('../src/lastfmGateway.ts').PageView, 'draft' | 'controls'> & { options: { importContent: boolean; includeHistoricalPlayCounts: boolean; wholeAlbum: boolean; genre: string | null; rating: number | null; selectedTrackIds: string[] }; suggestedGenre?: string }
-  const draft: import('../src/lastfmGateway.ts').ReviewDraft = { mapped: [], missing: [], retained: [], albumRow: null, toggle: null }
+  const draft: import('../src/lastfmGateway.ts').ReviewDraft = { mapped: [], missing: [], albumRow: null, toggle: null }
   page.rows.forEach(({ source, matchResult: match, decision }, index) => {
     if (match?.selectedUri?.startsWith('spotify:album:')) draft.albumRow ??= index
-    if (decision.status === 'done' && page.options.selectedTrackIds.includes(source.stableId)) draft.retained.push(index)
     if (page.archived || !['pending', 'skipped'].includes(decision.status)) return
     draft.toggle = decision.status === 'pending' ? 'skip-album' : draft.toggle ?? 'restore'
     const uri = match?.trackMatches[source.stableId] ?? match?.selectedUri

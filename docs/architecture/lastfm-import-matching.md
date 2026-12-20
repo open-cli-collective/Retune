@@ -30,9 +30,9 @@ preserving source order within both groups. It builds shared candidate
 suggestions only for those missing matches.
 
 The portable review draft classifies original page rows once. Mapped and
-unmapped work, retained history, the selected album and skip or restore intent
+unmapped work, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before
-sorting. Row decisions always come from the latest page. Local controls keep
+sorting. Completed history selections remain in Rust. Row decisions always come from the latest page. Local controls keep
 uncommitted option edits without copying the page into a second decision map.
 
 After validating an apply, retune-app derives the next step from actionable

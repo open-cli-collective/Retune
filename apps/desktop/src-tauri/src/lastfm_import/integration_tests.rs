@@ -14482,10 +14482,9 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     let mut options = PageOptions::default();
     options.selected_track_ids.insert("done".into());
     let mut rows = [missing, mapped, done];
-    let draft = ReviewDraft::project(&rows, &options, false);
+    let draft = ReviewDraft::project(&rows, false);
     assert_eq!(draft.mapped, [1]);
     assert_eq!(draft.missing, [0]);
-    assert_eq!(draft.retained, [2]);
     assert_eq!(draft.album_row, Some(0));
     assert_eq!(draft.toggle, Some(ReviewAction::SkipAlbum));
     let mut session = apply_test_session();
@@ -14514,6 +14513,13 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
             .options(session, 1, "Artist", "Album", selected)
     };
     let expected = BTreeSet::from(["done".to_owned(), mapped_id.clone()]);
+    assert!(resolve(&session, Some(&[mapped_id.clone(), mapped_id.clone()])).is_err());
+    let mut other = session.clone();
+    other.cache_id.push('x');
+    assert!(resolve(&other, None).is_err());
+    let view = serde_json::to_value(&controls).unwrap();
+    assert!(view.get("selectedTrackIds").is_none());
+    assert_eq!(view["scope"].as_str().unwrap().len(), 16);
     assert_eq!(
         resolve(&session, None).unwrap().selected_track_ids,
         expected
@@ -14537,12 +14543,11 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     assert!(resolve(&session, None).is_err());
     rows[1].decision.status = RowStatus::Skipped;
     assert_eq!(
-        ReviewDraft::project(&rows, &options, false).toggle,
+        ReviewDraft::project(&rows, false).toggle,
         Some(ReviewAction::Restore)
     );
-    let archived = ReviewDraft::project(&rows, &options, true);
+    let archived = ReviewDraft::project(&rows, true);
     assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
-    assert_eq!(archived.retained, [2]);
 }
 
 #[test]

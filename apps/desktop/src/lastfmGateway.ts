@@ -12,7 +12,6 @@ export type LibraryMatchInfo = { inLibrary: boolean; albumInLibrary: boolean; ge
 export type ReviewDraft = {
   mapped: number[]
   missing: number[]
-  retained: number[]
   albumRow: number | null
   toggle: 'skip-album' | 'restore' | null
 }

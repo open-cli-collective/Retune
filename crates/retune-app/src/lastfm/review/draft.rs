@@ -16,13 +16,12 @@ pub struct ImportPageItem {
 pub struct ReviewDraft {
     pub mapped: Vec<usize>,
     pub missing: Vec<usize>,
-    pub retained: Vec<usize>,
     pub album_row: Option<usize>,
     pub toggle: Option<ReviewAction>,
 }
 
 impl ReviewDraft {
-    pub fn project(rows: &[ImportPageItem], options: &PageOptions, archived: bool) -> Self {
+    pub fn project(rows: &[ImportPageItem], archived: bool) -> Self {
         let mut draft = Self::default();
         for (index, row) in rows.iter().enumerate() {
             let result = row.match_result.as_ref();
@@ -35,9 +34,6 @@ impl ReviewDraft {
             }
             let id = &row.source.stable_id;
             match row.decision.status {
-                RowStatus::Done if options.selected_track_ids.contains(id) => {
-                    draft.retained.push(index)
-                }
                 RowStatus::Pending | RowStatus::Skipped if !archived => {
                     if row.decision.status == RowStatus::Pending {
                         draft.toggle = Some(ReviewAction::SkipAlbum);
@@ -285,7 +281,7 @@ fn page_item(session: &LastFmImportSessionV2, row: &SourceRow) -> ImportPageItem
     }
 }
 
-fn draft_mapping(result: Option<&MatchResult>, id: &String) -> bool {
+fn draft_mapping(result: Option<&MatchResult>, id: &str) -> bool {
     result.is_some_and(|r| {
         let uri = r.track_matches.get(id).or_else(|| {
             r.selected_uri
@@ -369,25 +365,25 @@ impl ReviewControls {
             .get(&batch_options_key(batch_id))
             .or_else(|| session.page_options.get(&format!("{artist}\u{1f}{album}")));
         let mut selected_track_ids = BTreeSet::new();
-        let selected = selection.map(|ids| ids.iter().collect::<HashSet<_>>());
+        let mut selected = selection.map(|ids| ids.iter().collect::<HashSet<_>>());
+        if selected
+            .as_ref()
+            .zip(selection)
+            .is_some_and(|(set, ids)| set.len() != ids.len())
+        {
+            return Err("Duplicate Last.fm selection.".into());
+        }
         let archived = batch
             .source_ids
             .iter()
             .any(|id| session.archived_source_ids.contains(id) && is_reviewable(session, id));
-        let mut found = 0;
         for id in &batch.source_ids {
             let keep = match default_decision(session, id).status {
                 RowStatus::Done => previous.is_some_and(|o| o.selected_track_ids.contains(id)),
                 RowStatus::Pending | RowStatus::Skipped => {
                     !archived
                         && draft_mapping(session.matches.get(id), id)
-                        && selected.as_ref().is_none_or(|ids| {
-                            let included = ids.contains(id);
-                            if included {
-                                found += 1;
-                            }
-                            included
-                        })
+                        && selected.as_mut().is_none_or(|ids| ids.remove(id))
                 }
                 _ => false,
             };
@@ -395,7 +391,7 @@ impl ReviewControls {
                 selected_track_ids.insert(id.clone());
             }
         }
-        if selection.is_some_and(|ids| ids.len() != found) {
+        if selected.is_some_and(|ids| !ids.is_empty()) {
             return Err("The selected Last.fm tracks changed. Refresh before accepting.".into());
         }
         Ok(PageOptions {
