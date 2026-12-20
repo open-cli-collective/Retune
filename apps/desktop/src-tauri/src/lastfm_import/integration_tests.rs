@@ -8665,8 +8665,7 @@ fn album_title_and_track_coverage_outweigh_compilation_artist_credit() {
     );
 }
 
-#[test]
-fn cached_supported_album_is_selected_without_another_spotify_search() {
+fn unselected_cached_release() -> LastFmImportSessionV2 {
     let rows = ["Offering", "Call"]
         .into_iter()
         .map(|track| SourceRow {
@@ -8710,6 +8709,54 @@ fn cached_supported_album_is_selected_without_another_spotify_search() {
         );
     }
 
+    session
+}
+
+#[tokio::test]
+async fn structural_backlog_checkpoints_cached_selections_before_extending_an_album() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut initial = unselected_cached_release();
+    for i in 0..200 {
+        initial
+            .count_modes
+            .insert(format!("spotify:track:{i}"), CountMode::Sum);
+    }
+    let store = ImportSessionStore::new(dir.path());
+    store.save(&initial).unwrap();
+    let service = Service::new_unhydrated_with_restore_state(
+        dir.path(),
+        Arc::new(crate::restore_latch::RestoreMutationState::default()),
+    );
+    service.set_importer_window_open(true);
+    service.hydrate().await.unwrap();
+    let selected = service.snapshot().await.unwrap().matches;
+    assert!(selected
+        .values()
+        .all(|m| m.selected_uri.is_some() && !m.track_matches.is_empty()));
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = vec![event("Michael W. Smith", "Freedom", "Unmatched", 20)];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let next = service.snapshot().await.unwrap();
+    assert_eq!(next.batches[0].source_ids.len(), 3);
+    assert_eq!(next.matches, selected);
+    assert_eq!(store.load().unwrap().unwrap(), next);
+    assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), next);
+}
+
+#[test]
+fn cached_supported_album_is_selected_without_another_spotify_search() {
+    let mut session = unselected_cached_release();
+    let rows = session.rows.clone();
     assert!(refresh_cached_album_matches(&mut session));
     for row in &rows {
         let result = &session.matches[&row.stable_id];

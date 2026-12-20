@@ -382,6 +382,9 @@ source cannot resurrect an old choice. Load applies the layout before replaying
 absolute totals. A fresh random `reviewCheckpoint` field in the V2 file binds
 each layout to one exact base. Full writes and journal replay replace the base
 before removing the previous layout, which is ignored on a generation mismatch.
+Recovery rejects incomplete or duplicate membership. If hydration or a parked
+reload changes cached album selections, the next structural change writes
+a full checkpoint so those values survive an unmatched addition.
 Legacy untagged sessions, account binding, queued edits and layouts larger than
 16 MiB or the base fall back to a full checkpoint. The combined files stay
 within the session size limit. A parked importer keeps up to 1 MiB of incremental

@@ -581,6 +581,10 @@ impl ImportSessionStore {
         Ok(Some(session))
     }
 
+    pub(super) fn require_full_checkpoint(&self) {
+        *self.checkpoint.lock().unwrap() = None;
+    }
+
     fn layout_path(&self) -> PathBuf {
         self.path.with_file_name("lastfm-import-layout.json")
     }

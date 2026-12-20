@@ -1,6 +1,16 @@
 use super::*;
 use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
+fn load_review(store: &ImportSessionStore) -> Result<Option<LastFmImportSessionV2>, String> {
+    let mut session = store.load()?;
+    // Layouts retain match keys, not their values. Auto-selection during
+    // load changes values that a later, larger batch may no longer derive.
+    if session.as_mut().is_some_and(refresh_cached_album_matches) {
+        store.require_full_checkpoint();
+    }
+    Ok(session)
+}
+
 /// Reproject absolute totals only. A different owner or changed membership
 /// must go through normal reconciliation, never a speculative startup write.
 fn restore_review_totals(session: &mut LastFmImportSessionV2, sync: &LastFmSyncState) {
@@ -212,13 +222,8 @@ impl Service {
             .sync_parent()
             .expect("Last.fm review transaction directory sync failed");
         let mut load_problems = Vec::new();
-        let mut session = match store.load() {
-            Ok(mut session) => {
-                if let Some(session) = session.as_mut() {
-                    refresh_cached_album_matches(session);
-                }
-                session
-            }
+        let mut session = match load_review(&store) {
+            Ok(session) => session,
             Err(error) => {
                 log::warn!("Last.fm importer state is unavailable: {error}");
                 None
@@ -514,10 +519,9 @@ impl Service {
         let store = self.store.clone();
         let sync = self.sync_state.lock().await.clone();
         let (mut session, sync) = tauri::async_runtime::spawn_blocking(move || {
-            let mut session = store.load()?.ok_or_else(|| {
+            let mut session = load_review(&store)?.ok_or_else(|| {
                 "The parked Last.fm import session is missing from disk.".to_string()
             })?;
-            refresh_cached_album_matches(&mut session);
             restore_review_totals(&mut session, &sync);
             Ok::<_, String>((session, sync))
         })
@@ -604,10 +608,7 @@ impl Service {
             let mut load_problems = Vec::new();
             // A failed layout read must not be mistaken for an empty queue
             // that the next poll could overwrite.
-            let mut session = store.load()?;
-            if let Some(session) = session.as_mut() {
-                refresh_cached_album_matches(session);
-            }
+            let mut session = load_review(&store)?;
             let mut sync_state = match incremental_store.load() {
                 Ok(state) => state,
                 Err(error) => {
