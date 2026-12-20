@@ -2,23 +2,7 @@ use super::cluster_store::{ClusterStore, Scope};
 use super::*;
 use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
-fn restore_review(
-    store: &ImportSessionStore,
-    session: &mut LastFmImportSessionV2,
-    sync: &LastFmSyncState,
-) {
-    // Layouts retain match keys only. A refreshed selection must survive
-    // even when a later structural edit changes its source batch.
-    if retune_app::lastfm::reconciliation::restore_review(
-        session,
-        sync.lastfm_username.as_deref(),
-        sync.spotify_account_id.as_deref(),
-        &sync.backlog,
-    ) {
-        store.require_full_checkpoint();
-    }
-}
-
+use super::store::{restore_review, ImportStorage, LoadedImport, StoredSession};
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -199,109 +183,32 @@ impl Service {
         app_data_dir: impl AsRef<Path>,
         restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     ) -> Arc<Self> {
-        let app_data_dir = app_data_dir.as_ref().to_path_buf();
-        let store = ImportSessionStore::new(&app_data_dir);
-        let incremental_store = IncrementalStore::new(&app_data_dir);
-        let mappings_store = MappingsStore::new(&app_data_dir);
-        let review_transaction_store = ReviewTransactionStore::new(&app_data_dir);
-        review_transaction_store
-            .recover(&store, &incremental_store, &mappings_store)
-            .map(drop)
-            .expect("Last.fm review transaction recovery failed");
-        review_transaction_store
-            .sync_parent()
-            .expect("Last.fm review transaction directory sync failed");
-        let mut load_problems = Vec::new();
-        let mut session = match store.load() {
-            Ok(session) => session,
-            Err(error) => {
-                log::warn!("Last.fm importer state is unavailable: {error}");
-                None
-            }
+        let service = Self::new_unhydrated_with_restore_state(app_data_dir, restore_mutations);
+        let loaded = service
+            .review_files()
+            .load()
+            .expect("Last.fm storage recovery failed");
+        let StoredSession::Resident(session) = loaded.session else {
+            unreachable!("full load cannot park")
         };
-        let mut sync_state = match incremental_store.load() {
-            Ok(state) => state,
-            Err(error) => {
-                log::warn!("Last.fm incremental sync state is unavailable: {error}");
-                load_problems.push(error);
-                LastFmSyncState {
-                    version: LASTFM_SYNC_VERSION,
-                    ..LastFmSyncState::default()
-                }
-            }
-        };
-        let mappings = match mappings_store.load() {
-            Ok(mappings) => mappings,
-            Err(error) => {
-                log::warn!("Last.fm mappings are unavailable: {error}");
-                load_problems.push(error);
-                PersistedLastFmMappings {
-                    version: LASTFM_MAPPINGS_VERSION,
-                    ..PersistedLastFmMappings::default()
-                }
-            }
-        };
-        if let Some(session) = session.as_mut() {
-            restore_review(&store, session, &sync_state);
-            if super::apply::retire_displaced_decisions(session, &mut sync_state) {
-                incremental_store
-                    .save(&sync_state)
-                    .expect("Last.fm decision recovery failed");
-            }
-            if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
-                store.require_full_checkpoint();
-                if let Err(error) = store.save(session) {
-                    log::warn!("Could not persist upgraded Last.fm review batches: {error}");
-                }
-            }
-        }
-        if !load_problems.is_empty() {
-            let problem = load_problems.join(" ");
-            sync_state.sync_problem = Some(match sync_state.sync_problem.take() {
-                Some(existing) => format!("{existing} {problem}"),
-                None => problem,
-            });
-        }
-        Arc::new_cyclic(|self_weak| Self {
-            self_weak: self_weak.clone(),
-            store,
-            incremental_store,
-            mappings_store,
-            review_transaction_store,
-            review_session: Default::default(),
-            queue_hints: Default::default(),
-            cluster_cache: Default::default(),
-            session: Arc::new(Mutex::new(SessionResidency::resident(session))),
-            sync_state: Arc::new(Mutex::new(sync_state)),
-            sync_mutation_gate: Arc::new(Mutex::new(())),
-            review_transition: Mutex::new(()),
-            mappings: Arc::new(Mutex::new(mappings)),
-            persistence_gate: Arc::new(Mutex::new(())),
-            session_writes: Arc::new(DirtyWriteQueue::new()),
-            review_writes: Arc::new(DirtyWriteQueue::new()),
-            reconciliation_lock: Mutex::new(()),
-            lazy_match_lock: Mutex::new(()),
-            running: Arc::new(AtomicBool::new(false)),
-            apply_running: Arc::new(AtomicBool::new(false)),
-            sync_running: Arc::new(AtomicBool::new(false)),
-            importer_window_open: AtomicBool::new(false),
-            active_session_leases: std::sync::atomic::AtomicUsize::new(0),
-            restore_mutations,
-            hydration: std::sync::atomic::AtomicU8::new(1),
-        })
+        *service.session.try_lock().unwrap() = SessionResidency::resident(session.map(|s| *s));
+        *service.sync_state.try_lock().unwrap() = loaded.sync_state;
+        *service.mappings.try_lock().unwrap() = loaded.mappings;
+        service.hydration.store(1, Ordering::Release);
+        service
     }
 
     pub(crate) fn new_unhydrated_with_restore_state(
         app_data_dir: impl AsRef<Path>,
         restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     ) -> Arc<Self> {
-        let app_data_dir = app_data_dir.as_ref();
+        let files = ImportStorage::new(app_data_dir);
         Arc::new_cyclic(|self_weak| Self {
             self_weak: self_weak.clone(),
-            store: ImportSessionStore::new(app_data_dir),
-            incremental_store: IncrementalStore::new(app_data_dir),
-            mappings_store: MappingsStore::new(app_data_dir),
-            review_transaction_store: ReviewTransactionStore::new(app_data_dir),
+            store: files.sessions,
+            incremental_store: files.sync,
+            mappings_store: files.mappings,
+            review_transaction_store: files.journal,
             review_session: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
@@ -581,78 +488,26 @@ impl Service {
     }
 
     pub(crate) async fn hydrate(&self) -> Result<(), String> {
-        let store = self.store.clone();
-        let incremental_store = self.incremental_store.clone();
-        let mappings_store = self.mappings_store.clone();
-        let review_transaction_store = self.review_transaction_store.clone();
+        let files = self.review_files();
         let closed = !self.importer_window_open.load(Ordering::Acquire);
-        let (session, sync_state, mappings) = load_importer_stores(move || {
-            review_transaction_store
-                .recover(&store, &incremental_store, &mappings_store)
-                .map(drop)?;
-            review_transaction_store.sync_parent()?;
-            let mut load_problems = Vec::new();
-            // A failed layout read must not be mistaken for an empty queue
-            // that the next poll could overwrite.
-
-            let mut sync_state = match incremental_store.load() {
-                Ok(state) => state,
-                Err(error) => {
-                    log::warn!("Last.fm incremental sync state is unavailable: {error}");
-                    load_problems.push(error);
-                    LastFmSyncState {
-                        version: LASTFM_SYNC_VERSION,
-                        ..LastFmSyncState::default()
-                    }
-                }
-            };
-            let mappings = match mappings_store.load() {
-                Ok(mappings) => mappings,
-                Err(error) => {
-                    log::warn!("Last.fm mappings are unavailable: {error}");
-                    load_problems.push(error);
-                    PersistedLastFmMappings {
-                        version: LASTFM_MAPPINGS_VERSION,
-                        ..PersistedLastFmMappings::default()
-                    }
-                }
-            };
-            if closed && load_problems.is_empty() {
-                if let Some((owner, view, review)) = super::summary::load(&store, &sync_state) {
-                    return Ok((
-                        SessionResidency::Parked {
-                            owner,
-                            view: Box::new(view),
-                            review: Some(review),
-                        },
-                        sync_state,
-                        mappings,
-                    ));
-                }
-            }
-            let mut session = store.load()?;
-            if let Some(session) = session.as_mut() {
-                restore_review(&store, session, &sync_state);
-                if super::apply::retire_displaced_decisions(session, &mut sync_state) {
-                    incremental_store.save(&sync_state)?;
-                }
-                if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
-                    store.require_full_checkpoint();
-                    if let Err(error) = store.save(session) {
-                        log::warn!("Could not persist upgraded Last.fm review batches: {error}");
-                    }
-                }
-            }
-            if !load_problems.is_empty() {
-                let problem = load_problems.join(" ");
-                sync_state.sync_problem = Some(match sync_state.sync_problem.take() {
-                    Some(existing) => format!("{existing} {problem}"),
-                    None => problem,
-                });
-            }
-            Ok::<_, String>((SessionResidency::resident(session), sync_state, mappings))
-        })
-        .await??;
+        let LoadedImport {
+            session,
+            sync_state,
+            mappings,
+        } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
+            .await??;
+        let session = match session {
+            StoredSession::Resident(value) => SessionResidency::resident(value.map(|s| *s)),
+            StoredSession::Parked {
+                owner,
+                view,
+                review,
+            } => SessionResidency::Parked {
+                owner,
+                view,
+                review: Some(review),
+            },
+        };
         *self.session.lock().await = session;
         *self.sync_state.lock().await = sync_state;
         *self.mappings.lock().await = mappings;
@@ -960,8 +815,8 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
-    fn review_files(&self) -> super::store::ReviewFiles {
-        super::store::ReviewFiles {
+    fn review_files(&self) -> ImportStorage {
+        ImportStorage {
             journal: self.review_transaction_store.clone(),
             sessions: self.store.clone(),
             sync: self.incremental_store.clone(),

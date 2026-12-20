@@ -76,7 +76,7 @@ pub type ReviewTransaction = crate::lastfm::ReviewTransaction<
 >;
 
 #[derive(Clone)]
-pub struct ReviewFiles {
+pub struct ImportStorage {
     pub journal: ReviewTransactionStore,
     pub sessions: ImportSessionStore,
     pub sync: IncrementalStore,
@@ -99,13 +99,13 @@ fn encode_review(record: &ReviewTransaction) -> Result<EncodedReview, String> {
     })
 }
 
-impl ReviewFiles {
+impl ImportStorage {
     pub fn commit(&self, transaction: &ReviewTransaction) -> Result<(), String> {
         encode_review(transaction)?.commit(self)
     }
 }
 
-impl crate::lastfm::ReviewStore<Json, Json, Json> for ReviewFiles {
+impl crate::lastfm::ReviewStore<Json, Json, Json> for ImportStorage {
     fn begin(&self, transaction: &EncodedReview) -> Result<(), String> {
         self.journal.save_encoded(transaction)
     }
@@ -243,7 +243,7 @@ impl ReviewTransactionStore {
         let Some(transaction) = self.load()? else {
             return Ok(None);
         };
-        encode_review(&transaction)?.replay(&ReviewFiles {
+        encode_review(&transaction)?.replay(&ImportStorage {
             journal: self.clone(),
             sessions: sessions.clone(),
             sync: sync.clone(),

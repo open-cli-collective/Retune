@@ -206,18 +206,6 @@ pub(super) async fn apply_page(
     Ok(step)
 }
 
-pub(super) fn retire_displaced_decisions(
-    session: &LastFmImportSessionV2,
-    sync: &mut super::LastFmSyncState,
-) -> bool {
-    retune_app::lastfm::review::retire_displaced_decisions(
-        session,
-        &mut sync.apply_queue,
-        sync.accept_all.is_some(),
-        sync.lastfm_username.as_deref(),
-        sync.spotify_account_id.as_deref(),
-    )
-}
 pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Result<(), String> {
     service
         .mutate_session_with_edit(|current| {

@@ -12649,7 +12649,7 @@ async fn only_displaced_complete_decisions_are_retired_on_reload() {
     let mut sync = service.sync_snapshot().await;
     sync.apply_queue[0].status = ApplyJobStatus::Failed;
     sync.apply_queue[0].stage = ApplyJobStage::Decision;
-    assert!(!super::apply::retire_displaced_decisions(
+    assert!(!super::store::retire_displaced_decisions(
         &session, &mut sync
     ));
     session.decisions.insert(
@@ -12665,7 +12665,7 @@ async fn only_displaced_complete_decisions_are_retired_on_reload() {
             1 => unsafe_sync.apply_queue[0].plan.spotify_account_id = "other".into(),
             _ => unsafe_sync.apply_queue[0].bulk_index = Some(2),
         }
-        assert!(!super::apply::retire_displaced_decisions(
+        assert!(!super::store::retire_displaced_decisions(
             &session,
             &mut unsafe_sync
         ));

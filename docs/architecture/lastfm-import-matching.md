@@ -213,7 +213,10 @@ cursor transitions. The planner freezes selections, memberships, history
 and mappings and validates final decisions. The host lends it a coherent session and job
 queue, retains a residency lease through enqueue, and executes durable effects.
 
-The file adapters live in `retune_app::lastfm::storage`. The desktop
+A host can call `retune_app::lastfm::storage::ImportStorage::new(root).load()`
+on a blocking thread to recover transactions and load the full importer.
+Hosts serialize writes per directory. Closed windows can opt into a verified
+summary with `load_with_summary` and supply their own rate-limit type. The desktop
 `lastfm_import` facade hosts the serialized runtime and Spotify calls.
 The Rust service receives compact Last.fm `SourceRow` values, searches through the shared Spotify
 client, persists candidates and choices in the import session, and projects an

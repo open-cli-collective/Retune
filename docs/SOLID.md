@@ -1132,7 +1132,7 @@ initially. Mechanically split inside the desktop crate along proven sections:
 - lastfm_import/matching.rs for ranking/classification
 - lastfm_import/reconciliation.rs for history/mapping decisions
 - lastfm_import/apply.rs for durable apply plans and worker
-- lastfm_import/store.rs for session, incremental, mapping, cache, and journal
+- retune-app/src/lastfm/storage/store.rs for session, incremental, mapping, cache, and journal
   persistence, separated internally where useful
 - lastfm_import/commands.rs for thin Tauri adapters
 
