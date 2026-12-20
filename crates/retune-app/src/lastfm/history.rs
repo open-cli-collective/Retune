@@ -251,6 +251,22 @@ impl HistoryAggregation {
         Self::from_rows(session, rows.finish())
     }
 
+    /// Keep only one decoded page and the distinct spellings during the scan.
+    /// A bad final page discards the entire provisional aggregation.
+    pub fn from_cache(
+        session: &LastFmImportSessionV2,
+        store: &super::storage::ImportSessionStore,
+    ) -> Result<(Self, ReviewClusterCache), String> {
+        let mut rows = HistoryRows::default();
+        store.visit_validated_pages(session, |page| {
+            for play in page.tracks {
+                if play.timestamp < session.history_to {
+                    rows.push(play);
+                }
+            }
+        })?;
+        Ok(Self::from_rows(session, rows.finish()))
+    }
     fn from_rows(
         session: &LastFmImportSessionV2,
         rows: Vec<SourceRow>,

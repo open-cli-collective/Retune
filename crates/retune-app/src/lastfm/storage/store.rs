@@ -922,7 +922,9 @@ impl ImportSessionStore {
         self.visit_validated_pages(session, |_| {})
     }
 
-    fn visit_validated_pages(
+    // Callbacks may run before a later page fails validation. Only publish
+    // the accumulated result after this method returns success.
+    pub(in crate::lastfm) fn visit_validated_pages(
         &self,
         session: &LastFmImportSessionV2,
         mut visit: impl FnMut(ParsedRecentTracksPage),

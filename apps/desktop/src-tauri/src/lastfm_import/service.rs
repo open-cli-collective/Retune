@@ -1774,11 +1774,10 @@ impl Service {
             _lease,
         } = session;
         let aggregation = tauri::async_runtime::spawn_blocking(move || {
-            let scrobbles = store.read_pages(&blocking_session)?;
-            let (result, graph) = retune_app::lastfm::history::HistoryAggregation::build(
+            let (result, graph) = retune_app::lastfm::history::HistoryAggregation::from_cache(
                 &blocking_session,
-                scrobbles,
-            );
+                &store,
+            )?;
             let cache = ClusterStore::seeded(Scope::new(&blocking_session), graph);
             Ok::<_, String>((result, cache))
         })
