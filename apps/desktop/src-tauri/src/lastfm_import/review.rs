@@ -75,6 +75,12 @@ pub(super) struct CollectionSnapshot {
     spotify: std::sync::Arc<crate::spotify_membership::PublishedMembership>,
 }
 
+impl CollectionSnapshot {
+    pub(super) fn matches_owner(&self, expected: &str) -> bool {
+        super::cached_spotify_identity_matches(expected, &self.spotify.state) == Some(true)
+    }
+}
+
 impl CollectionLookup for CollectionSnapshot {
     fn contains(&self, uri: &str) -> bool {
         let spotify = &self.spotify.state;

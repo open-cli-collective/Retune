@@ -17429,6 +17429,111 @@ async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
 }
 
 #[tokio::test]
+async fn review_receipt_only_attaches_ready_visible_neighbors() {
+    check_review_receipt(false).await;
+    check_review_receipt(true).await;
+}
+
+async fn check_review_receipt(contended: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    let mut session = apply_test_session_with_two_batches();
+    session.lastfm_username = "user".into();
+    session.cache_id =
+        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+    session.spotify_account_id = Some("spotify".into());
+    assert!(QueueRowHints::default()
+        .ready_detail_page(&session, &[], 2, "Artist", "Album")
+        .is_none());
+    for row in &session.rows {
+        let mut matched = collection_match(row);
+        matched
+            .candidates
+            .push(exact_collection_track(row, "spotify:track:shared"));
+        matched.confidence = Some(Confidence::Exact);
+        matched.selected_uri = Some("spotify:track:shared".into());
+        matched
+            .track_matches
+            .insert(row.stable_id.clone(), "spotify:track:shared".into());
+        session.matches.insert(row.stable_id.clone(), matched);
+    }
+    service.save(session).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let provider_calls = std::sync::atomic::AtomicUsize::new(0);
+    let use_cases = application::UseCases::new(
+        application::Owners {
+            service: &state.lastfm_import,
+            lastfm: &state.lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || {
+            provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+        },
+        || Ok(true),
+    )
+    .with_receipt_budget(Duration::from_secs(10));
+
+    let key = |batch_id| {
+        Some(ReviewBatchKey {
+            batch_id,
+            artist: "Artist".into(),
+            album: "Album".into(),
+        })
+    };
+    let catalog = || review::collection_membership_from(&state.library, &state.spotify_membership);
+    assert!(service
+        .ready_neighbor(key(2).unwrap(), "other", catalog())
+        .is_none());
+    assert!(service
+        .ready_neighbor(key(3).unwrap(), "user", catalog())
+        .is_none());
+    let controls = service
+        .page_for_work(1, "Artist", "Album")
+        .await
+        .unwrap()
+        .unwrap()
+        .controls;
+    let mut held = None;
+    let receipt = use_cases
+        .apply(
+            key(1).unwrap(),
+            &["source".into()],
+            true,
+            false,
+            controls,
+            key(2),
+            || {
+                if contended {
+                    held = Some(service.sync_state.clone().try_lock_owned().unwrap());
+                }
+            },
+            || {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.step, ReviewStep::Advance);
+    if contended {
+        assert!(receipt.prepared.is_none());
+    } else {
+        assert_eq!(receipt.prepared.unwrap().batch_id, 2);
+    }
+    drop(held);
+    assert_eq!(
+        service.incremental_store.load().unwrap().apply_queue.len(),
+        1
+    );
+    assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 #[ignore = "release successive review actions with synthetic Spotify responses"]
 async fn audit_review_progression() {
     use std::time::Instant;
@@ -17534,6 +17639,7 @@ async fn audit_review_progression() {
             true,
             false,
             page.controls,
+            None,
             || {},
             || {},
         )

@@ -67,6 +67,14 @@ pub enum ReviewStep {
     ArchiveRemainder,
 }
 
+/// Only the step is authoritative. A host may attach an already matched
+/// neighbor after enqueue, without making acceptance depend on that read.
+#[derive(Serialize)]
+pub struct ReviewReceipt {
+    pub step: ReviewStep,
+    pub prepared: Option<ImportPageView>,
+}
+
 impl PreparedApply {
     pub fn next_step(&self, session: &LastFmImportSessionV2) -> ReviewStep {
         let plan = match self {

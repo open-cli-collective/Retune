@@ -1075,3 +1075,11 @@ test('a synchronous draft transport failure does not stall later saves', async (
   assert.equal(await writes.save(target, options), true)
   assert.equal(calls, 2)
 })
+
+test('accept starts in the click handler when no draft save is pending', async () => {
+  const writes = createDraftWrites(async () => {})
+  let submitted = false
+  const receipt = writes.accept('ready', async () => { submitted = true })
+  assert.equal(submitted, true)
+  await receipt
+})

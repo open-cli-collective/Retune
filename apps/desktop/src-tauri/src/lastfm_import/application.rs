@@ -22,6 +22,7 @@ pub(super) struct UseCases<'a, Provider, Connected> {
     cooldown_store: &'a crate::store::FsCooldownStore,
     provider: Provider,
     connected: Connected,
+    receipt_budget: std::time::Duration,
 }
 
 pub(super) struct Owners<'a> {
@@ -126,7 +127,14 @@ where
             cooldown_store: owners.cooldown_store,
             provider,
             connected,
+            receipt_budget: std::time::Duration::from_millis(5),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_receipt_budget(mut self, budget: std::time::Duration) -> Self {
+        self.receipt_budget = budget;
+        self
     }
 
     async fn readable(&self) -> Result<bool, String> {
@@ -591,9 +599,10 @@ where
         archive_batch: bool,
         archive_remainder: bool,
         options: ReviewControls,
+        next: Option<ReviewBatchKey>,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<super::ReviewStep, String>
+    ) -> Result<retune_app::lastfm::review::ReviewReceipt, String>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -623,7 +632,31 @@ where
         .await?;
         start_worker();
         changed();
-        Ok(step)
+        let mut receipt = retune_app::lastfm::review::ReviewReceipt {
+            step,
+            prepared: None,
+        };
+        let Some(key) = next.filter(|_| step != super::ReviewStep::Stay) else {
+            return Ok(receipt);
+        };
+        // Never report a failed enqueue because the optional read missed its budget.
+        receipt.prepared = tokio::time::timeout(self.receipt_budget, async {
+            let user = lastfm_username(self.lastfm).await.ok()?;
+            // Acquiring the catalog and projecting a large batch can both
+            // block. Keep them off the accepting task, even on a cache hit.
+            let service = self.service.clone();
+            let library = self.library.clone();
+            let membership = self.membership.clone();
+            tokio::task::spawn_blocking(move || {
+                let catalog = super::review::collection_membership_from(&library, &membership);
+                service.ready_neighbor(key, &user, catalog)
+            })
+            .await
+            .ok()?
+        })
+        .await
+        .unwrap_or_default();
+        Ok(receipt)
     }
 
     pub(super) async fn retry_apply<StartWorker, Changed>(

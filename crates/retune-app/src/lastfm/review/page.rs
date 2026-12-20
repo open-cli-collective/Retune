@@ -43,6 +43,22 @@ pub struct ImportPageView {
 }
 
 impl QueueRowHints {
+    /// An optional neighbor must never initiate a search, seed or rerank.
+    pub fn ready_detail_page(
+        &self,
+        session: &LastFmImportSessionV2,
+        jobs: &[ReviewApplyJob],
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+    ) -> Option<ImportPageView> {
+        let work = detail_work(session, jobs, batch_id, artist, album)?;
+        if work.seed || work.needs_match || work.collection_owner.is_some() {
+            return None;
+        }
+        self.detail_page(session, jobs, batch_id, artist, album)
+    }
+
     pub fn detail_page(
         &self,
         session: &LastFmImportSessionV2,
