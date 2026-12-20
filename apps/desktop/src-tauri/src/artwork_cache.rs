@@ -79,22 +79,28 @@ impl LocalArtworkCache {
     where
         F: FnOnce(&Path) -> Result<Option<Artwork>, String>,
     {
-        let mut budget = self
-            .io_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache_path = self.entry_path(uri);
+        // Atomic replacement lets a reader finish from a complete file while
+        // another miss owns the writer. Never remove anything on this path.
+        let mut budget = match self.io_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Ok(stamp) = SourceStamp::read(source_path) {
+                    if let Ok(artwork) = read_current(&cache_path, source_path, stamp) {
+                        return Ok(Some(artwork));
+                    }
+                }
+                // Recheck under the writer lock. A concurrent load may have
+                // filled this exact entry while we were waiting.
+                self.io_gate.lock().unwrap_or_else(|p| p.into_inner())
+            }
+        };
         let source_before = SourceStamp::read(source_path).ok();
 
         if let Some(source_before) = source_before {
-            match read_entry(&cache_path, source_before) {
-                Ok(artwork) if SourceStamp::read(source_path).ok() == Some(source_before) => {
-                    touch(&cache_path);
-                    return Ok(Some(artwork));
-                }
-                Ok(_) => {
-                    let _ = fs::remove_file(&cache_path);
-                }
+            match read_current(&cache_path, source_path, source_before) {
+                Ok(artwork) => return Ok(Some(artwork)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
                     let _ = fs::remove_file(&cache_path);
@@ -230,6 +236,15 @@ fn encode_entry(source: SourceStamp, artwork: &Artwork) -> Option<Vec<u8>> {
     encoded.extend_from_slice(mime.as_bytes());
     encoded.extend_from_slice(&artwork.bytes);
     Some(encoded)
+}
+
+fn read_current(path: &Path, source_path: &Path, expected: SourceStamp) -> io::Result<Artwork> {
+    let artwork = read_entry(path, expected)?;
+    if SourceStamp::read(source_path).ok() != Some(expected) {
+        return Err(invalid_entry());
+    }
+    touch(path);
+    Ok(artwork)
 }
 
 fn read_entry(path: &Path, expected_source: SourceStamp) -> io::Result<Artwork> {
@@ -410,6 +425,45 @@ mod tests {
             "four",
         );
         assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn cached_hit_does_not_wait_for_unrelated_extraction() {
+        use std::sync::mpsc::channel;
+        let dir = tempfile::tempdir().unwrap();
+        let source = source(dir.path(), "source.mp3", b"audio");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        cache
+            .get_or_load("hit", &source, |_| Ok(Some(artwork(b"hit"))))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let (started, wait) = channel();
+            let (release, resume) = channel();
+            let slow = cache.clone();
+            let path = &source;
+            scope.spawn(move || {
+                slow.get_or_load("miss", path, |_| {
+                    started.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(None)
+                })
+                .unwrap();
+            });
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (done, result) = channel();
+            let start = std::time::Instant::now();
+            scope.spawn(move || {
+                let hit = cache
+                    .get_or_load("hit", path, |_| panic!("warm hit"))
+                    .unwrap()
+                    .unwrap();
+                done.send(hit).unwrap();
+            });
+            let hit = result.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            assert_eq!(hit.unwrap().bytes, b"hit");
+            println!("HIT elapsed_us={}", start.elapsed().as_micros());
+        });
     }
 
     #[test]
