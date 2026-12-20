@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#123](https://github.com/open-cli-collective/Retune/pull/123) · 33 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#124](https://github.com/open-cli-collective/Retune/pull/124) · 34 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
 ## Cumulative results
 
@@ -236,6 +236,18 @@ Three release runs measured six warm reads each for one cached release without p
 The release audit alternated edits in an isolated 38,319-source review. Each median covers five warm samples after one warmup. Every iteration waited for the queue to drain and verified the saved value by reloading the file outside the timed interval. Publication includes scheduling the writer. The longer measurement includes publication, so the two timings cannot be added. Neither includes IPC, UI updates or external account checks.
 
 In-place publication alone took 1.15 ms for either edit, with writer completion at 157.09 ms for a rating and 155.07 ms for a rename. Sharing the immutable snapshot with the writer reduced completion time further. A reader that remains active through an edit can still trigger copy-on-write. These additional operations are outside the fixed scorecard totals.
+
+### [#124](https://github.com/open-cli-collective/Retune/pull/124) · Last.fm draft persistence
+
+| Isolated review operation | Full checkpoint | Draft overlay | Reduction |
+| --- | ---: | ---: | ---: |
+| Bytes written per warm edit | 84,377,495 | 137,252 | 99.84% |
+| Rating, direct store call | 100.16 ms | 9.05 ms | 91.0% |
+| Rename, direct store call | 100.47 ms | 8.95 ms | 91.1% |
+| Rating through observed writer drain | 102.27 ms | 14.18 ms | 86.1% |
+| Rename through observed writer drain | 103.31 ms | 14.18 ms | 86.3% |
+
+Release medians on an isolated 38,319-source review, five warm samples per edit after one warmup. The direct comparison writes the same session first in full and then as a draft in a separate temporary store. The service comparison checks for drain every 10 ms and includes publication, which stayed near 1.2 ms. Each service iteration reloaded and compared the entire session outside the timed write. Median store reloads were 53–54 ms before and about 52 ms after. Treat that small difference as noise. These timings exclude IPC and rendering and do not contribute to the fixed action totals.
 
 ## Updating this record
 
