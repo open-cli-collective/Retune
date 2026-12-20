@@ -397,7 +397,9 @@ startup recovery succeeds; any surviving review journal is replayed then.
 unresolved backlog, sync error, and the before/after application journal. The
 first activation records `syncedThrough=now` and does not backfill. A range is
 locally filtered to `[syncedThrough, cutoff)` and is not applied until every
-page is cached. The journal records exact affected-library values plus
+page is cached. The `retune-app` transaction module commits windows without
+library changes directly to the sync file. For mapped plays it retires receipts
+only after the final checkpoint is durable. The journal records library values plus
 checkpoint, backlog, and receipt effects before `library.json` changes. Recovery
 finalizes only an exact before or after match and reports a typed conflict for
 anything else. Disconnect or Last.fm account replacement clears this machine

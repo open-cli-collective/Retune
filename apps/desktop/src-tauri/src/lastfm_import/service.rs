@@ -1064,68 +1064,8 @@ impl Service {
         username: &str,
         spotify_account_id: &str,
     ) -> Result<(), String> {
-        let _reconciliation_guard = self.reconciliation_lock.lock().await;
-        let before = self.committed_sync().await;
-        if before.backlog.is_empty() || before.active.is_some() {
-            return self
-                .sync_backlog_into_review(username, Some(spotify_account_id))
-                .await;
-        }
-        if !before.owns_backlog(username, Some(spotify_account_id)) {
-            return Ok(());
-        }
-        let library_transaction = library.begin_transaction()?;
-        let available = library
-            .lock()
-            .expect("library mutex poisoned")
-            .tracks()
-            .iter()
-            .map(|track| track.uri.clone())
-            .collect::<BTreeSet<_>>();
-        let mappings = self
-            .mappings_for(username, Some(spotify_account_id))
-            .await?;
-        let result =
-            reconcile_incremental(&before.backlog, &[], &mappings, &available, 0, u64::MAX);
-        if result.unresolved == before.backlog {
-            drop(library_transaction);
-            return self
-                .sync_backlog_into_review(username, Some(spotify_account_id))
-                .await;
-        }
-        let (before_library, after_library) = {
-            let library = library.lock().expect("library mutex poisoned");
-            let before = library.clone();
-            let mut after = before.clone();
-            apply_incremental_updates(&mut after, &result.increments, &result.latest);
-            (before, after)
-        };
-        let journal = LastFmApplicationJournal {
-            before_library,
-            after_library: after_library.clone(),
-            checkpoint_before: before.synced_through,
-            checkpoint_after: before.synced_through,
-            backlog_before: before.backlog.clone(),
-            backlog_after: result.unresolved.clone(),
-            consumed_receipts: Vec::new(),
-        };
-        self.mutate_sync(|state| state.stage_mapping_sweep(&before, journal))
-            .await?;
-        let library_transaction = if !result.increments.is_empty() {
-            let (transaction, ()) = library
-                .replace_in_transaction(library_transaction, after_library, ())
-                .await?;
-            transaction
-        } else {
-            library_transaction
-        };
-        self.mutate_sync(|state| state.finish_mapping_sweep(&before, result.unresolved))
-            .await?;
-        let result = self
-            .sync_backlog_into_review(username, Some(spotify_account_id))
-            .await;
-        drop(library_transaction);
-        result
+        retune_app::lastfm::transaction::sweep_backlog(library, self, username, spotify_account_id)
+            .await
     }
 
     pub(super) fn claim_sync_runner(&self) -> Option<RunnerGuard> {

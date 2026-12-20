@@ -87,8 +87,10 @@ updates state, advances the queue, and records threshold-based play counts.
 
 ### Last.fm import
 
-The shell owns historical import and incremental reconciliation behind one
-`lastfm_import` facade; `retune-core` remains deterministic and Last.fm-free.
+The shell exposes historical import and incremental reconciliation behind one
+`lastfm_import` facade. The `retune-app` transaction module coordinates completed
+windows, mapping sweeps, library writes, recovery and receipt retirement.
+`retune-core` remains deterministic and Last.fm-free.
 The connector owns authentication, API requests, scrobble receipts, and its
 queue, while the importer depends inward on those connector models. The Tauri
 composition root coordinates account changes and incremental scheduling.

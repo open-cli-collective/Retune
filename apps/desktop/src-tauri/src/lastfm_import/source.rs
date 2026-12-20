@@ -5,10 +5,10 @@ use std::{future::Future, sync::Arc};
 
 use serde_json::Value;
 
-use super::model::{ExternalScrobble, ParsedRecentTracksPage, ParsedScrobble, RetryableError};
 #[cfg(test)]
 use super::model::{ImportPhase, LastFmImportSessionV2};
-use super::{incremental_cache_session, set_sync_problem, Service};
+use super::model::{ParsedRecentTracksPage, ParsedScrobble, RetryableError};
+use super::{set_sync_problem, Service};
 
 pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
     let recent = value
@@ -457,52 +457,6 @@ pub(super) async fn fetch_incremental_page_with_retry(
             }
         }
     }
-}
-
-pub(super) async fn read_incremental_events(
-    service: &Service,
-    username: &str,
-) -> Result<Vec<ExternalScrobble>, String> {
-    let Some((from, to, session)) = service
-        .inspect_sync(|state| {
-            state.active.as_ref().map(|range| {
-                (
-                    range.from,
-                    range.to,
-                    incremental_cache_session(state, username),
-                )
-            })
-        })
-        .await
-    else {
-        return Ok(Vec::new());
-    };
-    let session = session?;
-    let store = service.store.clone();
-    let parsed = tauri::async_runtime::spawn_blocking(move || store.read_pages(&session))
-        .await
-        .map_err(|_| "Last.fm incremental aggregation task stopped.".to_string())??;
-    let mut events = parsed
-        .into_iter()
-        .filter(|scrobble| scrobble.timestamp >= from && scrobble.timestamp < to)
-        .map(|scrobble| ExternalScrobble {
-            artist: scrobble.artist,
-            album: scrobble.album,
-            track: scrobble.track,
-            timestamp: scrobble.timestamp,
-            submitted: None,
-        })
-        .collect::<Vec<_>>();
-    events.sort_by(|left, right| {
-        left.timestamp
-            .cmp(&right.timestamp)
-            .then_with(|| {
-                normalize_for_match(&left.artist).cmp(&normalize_for_match(&right.artist))
-            })
-            .then_with(|| normalize_for_match(&left.album).cmp(&normalize_for_match(&right.album)))
-            .then_with(|| normalize_for_match(&left.track).cmp(&normalize_for_match(&right.track)))
-    });
-    Ok(events)
 }
 
 #[cfg(test)]

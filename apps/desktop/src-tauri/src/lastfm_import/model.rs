@@ -9,8 +9,11 @@ pub(crate) use retune_app::lastfm::review::ImportPageView;
 pub(crate) use retune_app::lastfm::history::ParsedRecentTracksPage;
 
 #[cfg(test)]
+pub(crate) use retune_app::lastfm::storage::model::LastFmApplicationJournal;
+pub(crate) use retune_app::lastfm::storage::model::LastFmSyncState;
+#[cfg(test)]
 pub(super) use retune_app::lastfm::storage::model::{CachedRawPage, RawCacheManifest};
-pub(crate) use retune_app::lastfm::storage::model::{LastFmApplicationJournal, LastFmSyncState};
+#[cfg(test)]
 pub(crate) use retune_app::lastfm::{JournalRecovery, JournalRecoveryError};
 #[cfg(test)]
 mod tests {

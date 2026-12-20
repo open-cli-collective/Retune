@@ -75,12 +75,14 @@ use matching::{
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
+#[cfg(test)]
+use model::LastFmApplicationJournal;
 use model::{AcceptAllCursor, ApplyJobStage, LastFmSyncState, ReviewAction, ReviewApplyJob};
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
-    JournalRecovery, LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult,
-    ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
+    LastFmImportSessionV2, LastFmMappings, MatchResult, ParsedRecentTracksPage,
+    PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
 };
 #[cfg(test)]
 use model::{
@@ -88,17 +90,18 @@ use model::{
 };
 #[allow(unused_imports)]
 pub(crate) use model::{
-    ApplyFailureCode, Confidence, ExternalScrobble, HistoryUpdate, JournalRecoveryError,
-    ParsedScrobble, ReconciliationResult,
+    ApplyFailureCode, Confidence, ExternalScrobble, HistoryUpdate, ParsedScrobble,
+    ReconciliationResult,
 };
 #[cfg(test)]
 use model::{CachedRawPage, CollectionTrackMatchStatus, QueueStatus, RawCacheManifest};
+#[cfg(test)]
+use reconciliation::apply_incremental_updates;
+#[cfg(test)]
+use reconciliation::reconcile_incremental;
 use reconciliation::source_album_key;
 #[allow(unused_imports)]
 pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
-pub(crate) use reconciliation::{
-    apply_incremental_updates, reconcile_incremental, recover_application_journal,
-};
 #[cfg(test)]
 use retune_app::lastfm::worker::apply_failure_event;
 use review::*;
@@ -110,7 +113,7 @@ pub(crate) use service::Service;
 use source::aggregate_scrobbles;
 use source::{
     discard_post_cutoff, download_page_window_with_checkpoint, fetch_incremental_page_with_retry,
-    fetch_source_page, read_incremental_events, run_import, SourceWindowOutcome,
+    fetch_source_page, run_import, SourceWindowOutcome,
 };
 #[cfg(test)]
 use source::{

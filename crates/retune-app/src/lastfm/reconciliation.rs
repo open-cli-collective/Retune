@@ -61,7 +61,7 @@ enum Target<'a> {
 fn mapped_target<'a>(
     event: &ExternalScrobble,
     mappings: &'a LastFmMappings,
-    available: &BTreeSet<String>,
+    available: &impl Fn(&str) -> bool,
 ) -> Target<'a> {
     let album = (!mappings.ignored_albums.is_empty() || !mappings.album_mappings.is_empty())
         .then(|| source_album_key(&event.artist, &event.album));
@@ -90,7 +90,7 @@ fn mapped_target<'a>(
             .get(&normalize_for_match(&event.track))
     });
     match uri {
-        Some(uri) if available.contains(uri) => Target::Track(uri),
+        Some(uri) if available(uri) => Target::Track(uri),
         _ => Target::Unresolved,
     }
 }
@@ -100,6 +100,69 @@ pub fn reconcile_incremental<'a>(
     receipts: &[AcceptedScrobbleReceipt],
     mappings: &LastFmMappings,
     available_library_uris: &BTreeSet<String>,
+    from: u64,
+    to: u64,
+) -> ReconciliationResult {
+    reconcile_with(
+        events,
+        receipts,
+        mappings,
+        |uri| available_library_uris.contains(uri),
+        from,
+        to,
+    )
+}
+
+/// Remote history includes archived identities. Manual mapping sweeps use
+/// only visible tracks, as before. Defer both indexes until a mapping hits.
+pub fn reconcile_history<'a>(
+    events: impl IntoIterator<Item = &'a ExternalScrobble>,
+    receipts: &[AcceptedScrobbleReceipt],
+    mappings: &LastFmMappings,
+    catalog: &crate::library::BrowseSnapshot,
+) -> ReconciliationResult {
+    let archived = std::cell::OnceCell::new();
+    reconcile_with(
+        events,
+        receipts,
+        mappings,
+        |uri| {
+            catalog.position_at_uri(uri).is_some()
+                || archived
+                    .get_or_init(|| {
+                        catalog
+                            .library()
+                            .archived_tracks()
+                            .map(|t| t.uri.as_str())
+                            .collect::<std::collections::HashSet<_>>()
+                    })
+                    .contains(uri)
+        },
+        0,
+        u64::MAX,
+    )
+}
+
+pub fn reconcile_visible(
+    backlog: &[ExternalScrobble],
+    mappings: &LastFmMappings,
+    catalog: &crate::library::BrowseSnapshot,
+) -> ReconciliationResult {
+    reconcile_with(
+        backlog,
+        &[],
+        mappings,
+        |uri| catalog.position_at_uri(uri).is_some(),
+        0,
+        u64::MAX,
+    )
+}
+
+fn reconcile_with<'a>(
+    events: impl IntoIterator<Item = &'a ExternalScrobble>,
+    receipts: &[AcceptedScrobbleReceipt],
+    mappings: &LastFmMappings,
+    available: impl Fn(&str) -> bool,
     from: u64,
     to: u64,
 ) -> ReconciliationResult {
@@ -125,7 +188,7 @@ pub fn reconcile_incremental<'a>(
         } else if let Some(&known) = targets.get(&event.spelling()) {
             known
         } else {
-            let resolved = mapped_target(event, mappings, available_library_uris);
+            let resolved = mapped_target(event, mappings, &available);
             if targets.len() < MAX_SPELLINGS {
                 targets.insert(event.spelling(), resolved);
             }
@@ -889,4 +952,37 @@ fn audit_receipt_misses() {
     times.remove(0);
     times.sort_unstable();
     eprintln!("MISSES median_ns={} p95_ns={}", times[10], times[19]);
+}
+
+#[test]
+fn only_downloaded_history_recognizes_archived_targets() {
+    use retune_core::model::{NewTrack, SourceId};
+    let mut library = Library::new();
+    let id = library.add(NewTrack {
+        source: SourceId::Music,
+        uri: "removed".into(),
+        ..Default::default()
+    });
+    library.remove_tracks(&[id]).unwrap();
+    let snapshot = crate::library::LibrarySession::new(library).browse_snapshot(None);
+    let event = ExternalScrobble {
+        artist: "Artist".into(),
+        album: "".into(),
+        track: "Song".into(),
+        timestamp: 7,
+        submitted: None,
+    };
+    let mut mappings = LastFmMappings::default();
+    mappings
+        .track_mappings
+        .insert(source_id("Artist", "", "Song"), "removed".into());
+    let events = [event];
+    assert_eq!(
+        reconcile_history(&events, &[], &mappings, &snapshot).increments["removed"],
+        1
+    );
+    assert_eq!(
+        reconcile_visible(&events, &mappings, &snapshot).unresolved,
+        events
+    );
 }
