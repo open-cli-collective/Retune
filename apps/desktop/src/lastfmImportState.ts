@@ -450,6 +450,12 @@ export function collectionPreviewCoverageCopy(coverage: { selected: boolean; mat
 
 export type ImportDecision = { status: ReviewStatus }
 
+export function reviewSelection(selectableIds: string[], mappedIds: string[], selection?: ReadonlySet<string>) {
+  const selectable = new Set(selectableIds)
+  const accepted = new Set(selection ? [...selection].filter(id => selectable.has(id)) : mappedIds)
+  return { selectable, accepted }
+}
+
 export type ReviewState = {
   rows: ImportSourceRow[]
   decisions: Record<string, ImportDecision>
