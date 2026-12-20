@@ -2156,103 +2156,36 @@ impl Service {
     pub(super) async fn checkpoint_page(
         &self,
         page: u32,
-        parsed: &ParsedRecentTracksPage,
+        mut parsed: ParsedRecentTracksPage,
     ) -> Result<ImportStateView, String> {
         let Some(before) = self.snapshot_for_work().await? else {
             return Err("No Last.fm import session is active.".into());
         };
-        if before.phase != ImportPhase::Downloading {
+        let Some(checkpoint) =
+            retune_app::lastfm::history::HistoryCheckpoint::prepare(&before, page, &mut parsed)?
+        else {
             return Ok(state_view(Some(&before)));
-        }
-        if parsed.page != page {
-            return Err(format!(
-                "Last.fm response was for page {}, expected page {page}.",
-                parsed.page
-            ));
-        }
-        let total_pages = before
-            .total_pages
-            .or(parsed.total_pages)
-            .ok_or_else(|| "Last.fm import metadata is not available yet.".to_string())?;
-        if parsed.total_pages.is_some_and(|value| value != total_pages) {
-            return Err("Last.fm page metadata changed during the snapshot.".into());
-        }
-        let expected_page = if before.next_page == 0 {
-            page
-        } else {
-            before.next_page
         };
-        if page != expected_page {
-            if page < expected_page {
-                return Err("Last.fm import pages must be checkpointed sequentially.".into());
-            }
-            return Ok(state_view(Some(&before)));
-        }
-        let history_to = before.history_to;
         let SessionSnapshot {
             session: mut cache_session,
             _lease,
         } = before;
         if cache_session.total_pages.is_none() {
-            Arc::make_mut(&mut cache_session).total_pages = Some(total_pages);
+            Arc::make_mut(&mut cache_session).total_pages = Some(checkpoint.total_pages());
         }
-        let mut filtered = parsed.clone();
-        discard_post_cutoff(&mut filtered, history_to);
         let store = self.store.clone();
-        let cached_page = filtered.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            store.write_page(&cache_session, &cached_page)
+        tauri::async_runtime::spawn_blocking(move || store.write_page(&cache_session, &parsed))
+            .await
+            .map_err(|_| "Last.fm import cache task stopped.".to_string())??;
+        self.mutate_session(|current| {
+            let Some(mut session) = current else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            checkpoint.acknowledge(&mut session)?;
+            let view = state_view(Some(&session));
+            Ok((Some(session), view))
         })
         .await
-        .map_err(|_| "Last.fm import cache task stopped.".to_string())??;
-        let result = self
-            .mutate_session(|current| {
-                let Some(mut session) = current else {
-                    return Err("No Last.fm import session is active.".into());
-                };
-                if session.phase != ImportPhase::Downloading {
-                    let view = state_view(Some(&session));
-                    return Ok((Some(session), view));
-                }
-                if session.next_page != 0 && session.next_page != page {
-                    return Err("Last.fm import cursor changed before page acknowledgement.".into());
-                }
-                session.total_pages = Some(total_pages);
-                session.total_scrobbles = filtered.total.unwrap_or(session.total_scrobbles);
-                session.included_scrobbles = session
-                    .included_scrobbles
-                    .saturating_add(filtered.tracks.len() as u64);
-                session.skipped_now_playing = session
-                    .skipped_now_playing
-                    .saturating_add(filtered.skipped_now_playing);
-                session.skipped_undated = session
-                    .skipped_undated
-                    .saturating_add(filtered.skipped_undated);
-                if let Some(latest) = filtered
-                    .tracks
-                    .iter()
-                    .map(|scrobble| scrobble.timestamp)
-                    .filter(|timestamp| *timestamp > 0)
-                    .max()
-                {
-                    session.downloaded_through = Some(
-                        session
-                            .downloaded_through
-                            .map_or(latest, |current| current.max(latest)),
-                    );
-                }
-                session.downloaded_pages = session.downloaded_pages.saturating_add(1);
-                session.next_page = page.saturating_sub(1);
-                if session.downloaded_pages >= total_pages {
-                    session.next_page = 0;
-                    session.phase = ImportPhase::Aggregating;
-                }
-                session.retryable_error = None;
-                let view = state_view(Some(&session));
-                Ok((Some(session), view))
-            })
-            .await?;
-        Ok(result)
     }
 
     pub(super) async fn checkpoint_incremental_page(

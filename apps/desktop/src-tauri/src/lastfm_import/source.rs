@@ -186,7 +186,7 @@ where
         fetch,
         move |page, parsed| {
             let service = Arc::clone(&checkpoint_service);
-            async move { service.checkpoint_page(page, &parsed).await.map(|_| ()) }
+            async move { service.checkpoint_page(page, parsed).await.map(|_| ()) }
         },
     )
     .await

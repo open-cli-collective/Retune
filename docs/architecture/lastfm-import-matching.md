@@ -39,6 +39,12 @@ pending apply requires per-row checks. The portable session owns metadata,
 suspension and resume transitions. The host validates credentials and cache
 files, and persists a suspension even when resume reports a username mismatch.
 
+The portable history checkpoint validates the requested page and filters
+the snapshot cutoff before caching. The host moves the page to a blocking
+writer. After the cache and manifest writes, only the checkpoint summary
+crosses back into session mutation. A changed owner, cutoff, cache identity,
+page count or cursor cannot receive the old acknowledgement.
+
 ## Review drafts
 
 The page sends editable controls instead of persisted options. The host
