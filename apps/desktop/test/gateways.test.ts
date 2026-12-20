@@ -5,7 +5,7 @@ import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
 import { createOrderedView } from '../src/orderedView.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
-import { createLastFmGateway } from '../src/lastfmGateway.ts'
+import { createDraftWrites, createLastFmGateway } from '../src/lastfmGateway.ts'
 import { createPlaybackGateway } from '../src/playbackGateway.ts'
 import { createSpotifyGateway } from '../src/spotifyGateway.ts'
 import { createMainEventSubscription, dispatchMainEvent, subscribeInvalidationThenSnapshot, subscribeThenSnapshot, subscriptionsThenSnapshot, type Invoker, type MainEvent } from '../src/ipc.ts'
@@ -1038,4 +1038,38 @@ test('new display orders supersede queued publications without racing playback h
   assert.deepEqual(published, [[0, 1], [1, 0]])
   assert.deepEqual(library.playbackOrder(last)?.order, { display: 2 })
   assert.deepEqual(library.playbackOrder(first)?.order, { positions: [0, 1] })
+})
+
+test('slow draft writes retain only the address and coalesce by scope across regrouping', async () => {
+  const first = Promise.withResolvers<void>()
+  const sent: string[] = []
+  const page = { batchId: 1, artist: 'A', album: 'B', rows: ['unused'] }
+  const controls = { scope: 'old', importContent: true, includeHistoricalPlayCounts: true, genre: '', rating: 1, wholeAlbum: false }
+  const writes = createDraftWrites(async (target, options) => {
+    assert.equal('rows' in target, false)
+    sent.push(options.scope + options.rating)
+    await first.promise
+  })
+  const a = writes.save(page, controls)
+  const b = writes.save(page, { ...controls, rating: 2 })
+  const c = writes.save(page, { ...controls, scope: 'new' })
+  const d = writes.save(page, { ...controls, scope: 'new', rating: 3 })
+  const accept = writes.accept('old', async () => sent.push('accepted'))
+  assert.equal(await writes.save(page, controls), false)
+  first.resolve()
+  await Promise.all([a,b,c,d,accept])
+  assert.deepEqual(sent, ['old1', 'new3', 'accepted'])
+})
+
+test('a synchronous draft transport failure does not stall later saves', async () => {
+  let calls = 0
+  const writes = createDraftWrites(() => {
+    if (++calls === 1) throw new Error('offline')
+    return Promise.resolve()
+  })
+  const target = { batchId: 1, artist: 'A', album: 'B' }
+  const options = { scope: 'same', importContent: true, includeHistoricalPlayCounts: true, genre: '', rating: 1, wholeAlbum: false }
+  await assert.rejects(writes.save(target, options), /offline/)
+  assert.equal(await writes.save(target, options), true)
+  assert.equal(calls, 2)
 })

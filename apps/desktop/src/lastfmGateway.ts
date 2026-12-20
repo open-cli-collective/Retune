@@ -68,3 +68,47 @@ export function createLastFmGateway(invoke: Invoker) {
 }
 
 export const lastfmGateway = createLastFmGateway(tauriInvoker)
+
+// One transport queue per mounted editor. Only the address and editable
+// fields survive a slow invoke, even if the user opens another large page.
+export function createDraftWrites(send: typeof lastfmGateway.saveOptions) {
+  const pending = new Map<string, { target: Batch; options: ReviewState }>()
+  let draining: Promise<void> | undefined
+  let generation = 0
+  let accepting: string | undefined
+
+  // Normalize synchronous adapter failures into rejected promises so
+  // draining is assigned before the cleanup runs.
+  const dispatch = async (target: Batch, options: ReviewState) => send(target, options)
+  async function drain() {
+    let failure: unknown
+    try {
+      for (const [scope, { target, options }] of pending) {
+        pending.delete(scope)
+        try { await dispatch(target, options) } catch (error) { failure = error }
+      }
+      if (failure !== undefined) throw failure
+    } finally { draining = undefined }
+  }
+
+  return {
+    async save({ batchId, artist, album }: Batch, options: ReviewState) {
+      if (accepting === options.scope) return false
+      const current = ++generation
+      pending.set(options.scope, { target: { batchId, artist, album }, options })
+      draining ??= drain()
+      await draining
+      return current === generation && accepting === undefined
+    },
+    async accept<T>(scope: string, submit: () => Promise<T>) {
+      if (accepting !== undefined) throw new Error('Already accepting a Last.fm batch.')
+      accepting = scope
+      // Accept supplies the latest controls, superseding unsent edits.
+      pending.delete(scope)
+      try {
+        await draining?.catch(() => {})
+        return await submit()
+      } finally { accepting = undefined }
+    },
+  }
+}

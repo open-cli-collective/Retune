@@ -307,8 +307,8 @@ text or cancel its pending update, and keystrokes do not reconcile the visible r
 draft on every character. The genre field likewise owns its live draft and
 flushes it on blur or Enter and before any whole-options write or Apply; page
 refreshes still merge authoritative rows with the current batch draft.
-Option writes retain one in-flight save and only the newest queued options per
-batch. Acceptance supplies the complete current options, drops superseded queued
+The transport adapter retains one in-flight save and only the newest queued
+controls and address per draft scope. It never queues page rows. Acceptance supplies the complete current options, drops superseded queued
 options for that batch, and waits for an already-started write before enqueueing.
 `Accept` acknowledges the durable apply job without waiting for a full
 queue refresh. Its batch stays visible with frozen choices and an applying

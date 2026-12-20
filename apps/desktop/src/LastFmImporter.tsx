@@ -7,7 +7,7 @@ import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './s
 import { ErrorNotice, ModalDialog } from './viewShared.tsx'
 import type { Appearance, LastFmImportDefaults, LastFmImportState } from './types.ts'
 import { libraryGateway } from './libraryGateway.ts'
-import { lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewStep } from './lastfmGateway.ts'
+import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewStep } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
 import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
@@ -461,8 +461,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const selectedAlbumUri = selectedAlbumItem?.matchResult?.selectedUri
   const [reviewDraft, setReview] = useState<ReviewState>(page.controls)
   const review = reviewDraft.wholeAlbum && !selectedAlbumUri ? { ...reviewDraft, wholeAlbum: false } : reviewDraft
-  const optionSaves = useRef<Promise<unknown>>(Promise.resolve())
-  const optionWrites = useRef({ pending: new Map<string, { page: PageView; options: ReviewState }>(), running: false, generation: 0, accepting: false })
+  const [optionWrites] = useState(() => createDraftWrites(lastfmGateway.saveOptions))
   const genreDraft = useRef(review.genre)
   const genreEdited = useRef(false)
   const updateGenreDraft = useCallback((genre: string) => { genreDraft.current = genre; genreEdited.current = true }, [])
@@ -505,27 +504,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     return () => { active = false }
   }, [onError])
   const withGenreDraft = (next: ReviewState): ReviewState => next.genre === genreDraft.current ? next : { ...next, genre: genreDraft.current }
-  const saveOptions = (next: ReviewState) => {
-    const options = withGenreDraft(next)
-    const writes = optionWrites.current
-    const generation = ++writes.generation
-    writes.pending.set(options.scope, { page, options })
-    if (!writes.running) {
-      writes.running = true
-      optionSaves.current = (async () => {
-        let failure: unknown
-        try {
-          while (writes.pending.size) {
-            const [scope, next] = writes.pending.entries().next().value!
-            writes.pending.delete(scope)
-            try { await lastfmGateway.saveOptions(next.page, next.options) } catch (error) { failure = error }
-          }
-          if (failure !== undefined) throw failure
-        } finally { writes.running = false }
-      })()
-    }
-    return optionSaves.current.then(() => generation === writes.generation && !writes.accepting)
-  }
+  const saveOptions = (next: ReviewState) => optionWrites.save(page, withGenreDraft(next))
   const persist = async (next: ReviewState, refreshQueue = false) => {
     next = withGenreDraft(next)
     setReview(next)
@@ -589,13 +568,9 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setReview(currentReview)
       setPageError(undefined)
       setApplyState('enqueueing')
-      optionWrites.current.accepting = true
-      // Apply carries the complete latest options; only an already-started save must finish.
-      optionWrites.current.pending.delete(currentReview.scope)
-      await optionSaves.current.catch(() => {})
-      step = await onApply(page, selectedMappedIds, currentReview, shouldArchiveRemainder)
+      step = await optionWrites.accept(currentReview.scope, () => onApply(page, selectedMappedIds, currentReview, shouldArchiveRemainder))
       setApplyState('loading')
-    } catch (error) { setApplyState('error'); setPageError('Couldn’t apply this batch. Your library is unchanged. Try again.'); onError(error) } finally { optionWrites.current.accepting = false; onMutation(false); setBusy(false) }
+    } catch (error) { setApplyState('error'); setPageError('Couldn’t apply this batch. Your library is unchanged. Try again.'); onError(error) } finally { onMutation(false); setBusy(false) }
     if (step) await onApplied(step)
   }
   const retry = async () => {
