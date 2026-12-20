@@ -180,7 +180,7 @@ export function filterImportQueue(items: ImportQueueItem[], query: string, cache
     }
     for (const term of terms) {
       if (searchable.includes(term)) continue
-      if (flags && [item.customBatch, item.collectionShaped, item.remaining, item.archived].some(flag => flag != null && String(flag).includes(term))) continue
+      if (flags && [item.customBatch ?? false, item.collectionShaped ?? false, item.remaining, item.archived ?? false].some(flag => String(flag).includes(term))) continue
       if (numbers && [item.page, item.albumLabelCount, item.playCount, item.importedPlayCount, item.remainingPlayCount, item.latest, item.sourceCount, item.albumEntities, item.trackEntities, item.retryAt].some(n => n != null && String(n).includes(term))) continue
       return false
     }

@@ -170,7 +170,7 @@ fn append_label(text: &mut String, label: &str) {
     if !text.is_empty() {
         text.push(' ');
     }
-    text.push_str(&normalize_catalog_text(label));
+    append_catalog_text(text, label);
 }
 
 fn append_source(text: &mut String, projection: &BatchProjection, row: &SourceRow) {
@@ -208,7 +208,13 @@ pub fn queue_item(
     let archived = has_archived_review_work(session, rows);
     let mut remaining = false;
     let mut has_match = false;
-    let mut source_search = normalize_catalog_text(&projection.representative_artist);
+    let mut source_search = String::with_capacity(
+        projection.representative_artist.len()
+            + projection.representative_album.len()
+            + rows[0].track.len()
+            + 2,
+    );
+    append_label(&mut source_search, &projection.representative_artist);
     append_label(&mut source_search, &projection.representative_album);
     let (mut play_count, mut imported_play_count, mut remaining_play_count) = (0_u64, 0_u64, 0_u64);
     let mut latest = 0;
