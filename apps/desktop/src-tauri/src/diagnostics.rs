@@ -480,6 +480,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release diagnostics projection"]
+    fn audit_current_diagnostics() {
+        let marker = format!("[2026-01-01][10:00:00][INFO][{LOG_TARGET}] {SESSION_START_MARKER}\n");
+        let line =
+            "[2026-01-01][10:00:00][INFO][retune] finished refresh, added 34 library items\n";
+        for old in [0, 50_000] {
+            let contents = format!("{marker}{}{marker}{}", line.repeat(old), line.repeat(100));
+            let mut times = vec![];
+            for _ in 0..12 {
+                let start = std::time::Instant::now();
+                let entries = current_session_entries(&contents);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(entries.len(), 100);
+            }
+            times.remove(0);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "DIAG old_lines={old} median_ms={:.5} min={} max={}",
+                times[5], times[0], times[10]
+            );
+        }
+    }
+
+    #[test]
     fn missing_log_is_empty_and_unreadable_log_is_an_error() {
         let directory = tempdir().unwrap();
         assert!(read_current_session(&directory.path().join("missing.log"))
