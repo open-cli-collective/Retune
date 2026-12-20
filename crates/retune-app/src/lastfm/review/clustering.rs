@@ -748,7 +748,7 @@ impl ReviewClusterCache {
         rows: &[SourceRow],
         neighbors: &[BTreeSet<usize>],
         support: HashMap<(usize, usize), bool>,
-    ) {
+    ) -> usize {
         // Retain only inputs and sparse edges, never title indexes or rows.
         // Skip retention entirely for dense graphs or unusually large labels.
         let bytes = support.len() * std::mem::size_of::<((usize, usize), bool)>()
@@ -763,11 +763,14 @@ impl ReviewClusterCache {
                 .sum::<usize>()
             + neighbors
                 .iter()
-                .map(|set| set.len() * std::mem::size_of::<(usize, usize)>())
+                .zip(groups)
+                .filter(|(_, g)| !g.album.is_empty())
+                .map(|(set, _)| set.len() * std::mem::size_of::<(usize, usize)>())
                 .sum::<usize>();
-        if bytes > 8 * 1024 * 1024 {
+        const BUDGET: usize = 8 * 1024 * 1024;
+        if bytes > BUDGET {
             *self = Self::default();
-            return;
+            return 0;
         }
         self.support = support.into_iter().collect();
         self.labels = groups
@@ -788,10 +791,24 @@ impl ReviewClusterCache {
             .flat_map(|(i, set)| {
                 set.iter()
                     .copied()
-                    .filter(move |&j| groups[i].album.is_empty() || i < j)
+                    .filter(move |&j| !groups[i].album.is_empty() && i < j)
                     .map(move |j| (i, j))
             })
             .collect();
+        (BUDGET - bytes) / std::mem::size_of::<(usize, usize)>()
+    }
+
+    fn remember_singles(&mut self, i: usize, matches: &BTreeSet<usize>, remaining: &mut usize) {
+        if self.labels.is_empty() {
+            return;
+        }
+        if matches.len() > *remaining {
+            // Never publish a partial cache as a complete candidate graph.
+            *self = Self::default();
+            return;
+        }
+        *remaining -= matches.len();
+        self.edges.extend(matches.iter().map(|&j| (i, j)));
     }
 }
 
@@ -802,7 +819,7 @@ fn candidate_graph(
     cache: Option<&ReviewClusterCache>,
     support: &mut HashMap<(usize, usize), bool>,
     visits: &mut usize,
-) -> Vec<BTreeSet<usize>> {
+) -> (Vec<BTreeSet<usize>>, Option<SourceCandidateIndex>) {
     let mut neighbors = vec![BTreeSet::new(); groups.len()];
     let changed = cache.and_then(|c| c.reuse(groups, rows, &mut neighbors, support));
     // No pair involving the changed group can merge without artist support
@@ -835,21 +852,14 @@ fn candidate_graph(
                 neighbors[j].insert(i);
             }
         }
-        for (i, group) in groups
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.album.is_empty())
-        {
-            let (_, keys) = source_artist_index_data(&group.artist, &index.typo_availability);
-            neighbors[i].extend(index.artist_candidates(&keys, visits));
-        }
+        return (neighbors, Some(index));
     }
-    neighbors
+    (neighbors, None)
 }
 
 fn source_clusters_with_stats(
     rows: &[SourceRow],
-    cache: Option<&mut ReviewClusterCache>,
+    mut cache: Option<&mut ReviewClusterCache>,
 ) -> (Vec<SourceCluster>, usize, usize) {
     let mut grouped = BTreeMap::<(String, String), Vec<usize>>::new();
     for (index, row) in rows.iter().enumerate() {
@@ -873,7 +883,7 @@ fn source_clusters_with_stats(
         .collect::<Vec<_>>();
     let mut candidate_bucket_visits = 0;
     let mut support_cache = HashMap::new();
-    let candidate_neighbors = candidate_graph(
+    let (mut candidate_neighbors, index) = candidate_graph(
         &groups,
         &named,
         rows,
@@ -966,9 +976,9 @@ fn source_clusters_with_stats(
         }
     }
 
-    if let Some(cache) = cache {
-        cache.capture(&groups, rows, &candidate_neighbors, support_cache);
-    }
+    let mut remaining = cache.as_deref_mut().map_or(0, |c| {
+        c.capture(&groups, rows, &candidate_neighbors, support_cache)
+    });
     let mut stable_to_compact = vec![usize::MAX; active.len()];
     let mut clusters = Vec::new();
     for (stable_index, cluster) in active.into_iter().enumerate() {
@@ -994,10 +1004,24 @@ fn source_clusters_with_stats(
 
         // Artist compatibility and named membership are constant across
         // this artist's Singles. Track targets still evolve after each join.
-        let candidates = candidate_neighbors[empty_group_index]
-            .iter()
-            .filter(|&&i| source_artists_compatible(&group.artist, &groups[i].artist))
-            .map(|&i| cluster_for_group[i])
+        // Stream raw artist hits one Singles group at a time. A common
+        // word pair can put almost every named artist in the same bucket.
+        let mut compatible = std::mem::take(&mut candidate_neighbors[empty_group_index]);
+        if let Some(index) = &index {
+            let (_, keys) = source_artist_index_data(&group.artist, &index.typo_availability);
+            compatible.extend(
+                index
+                    .artist_candidates(&keys, &mut candidate_bucket_visits)
+                    .into_iter()
+                    .filter(|&i| source_artists_compatible(&group.artist, &groups[i].artist)),
+            );
+        }
+        if let Some(c) = cache.as_deref_mut() {
+            c.remember_singles(empty_group_index, &compatible, &mut remaining);
+        }
+        let candidates = compatible
+            .into_iter()
+            .map(|i| cluster_for_group[i])
             .collect::<BTreeSet<_>>();
         let mut residual = Vec::new();
         for row_index in group.row_indices {
@@ -1223,6 +1247,37 @@ mod tests {
                 BTreeSet::from(["Artist C"]),
             ]
         );
+    }
+
+    #[test]
+    fn dense_singles_stream_incompatible_hits_and_discard_partial_caches() {
+        let mut rows = Vec::new();
+        for i in 0..64 {
+            aggregate_scrobbles(
+                &mut rows,
+                &[
+                    scrobble(
+                        &format!("Shared Words A{i}"),
+                        &format!("Album{i}"),
+                        "Song",
+                        1,
+                    ),
+                    scrobble(&format!("Shared Words B{i}"), "", "Song", 2),
+                ],
+            );
+        }
+        let mut cache = ReviewClusterCache::default();
+        let expected = build_review_batches(&rows);
+        assert_eq!(expected.len(), 128);
+        assert_eq!(batches_with_cache(&rows, Some(&mut cache)), expected);
+        assert!(!cache.labels.is_empty());
+        assert!(cache.edges.is_empty());
+        let mut budget = 1;
+        cache.remember_singles(0, &BTreeSet::from([1]), &mut budget);
+        assert_eq!(budget, 0);
+        cache.remember_singles(0, &BTreeSet::from([2]), &mut budget);
+        assert!(cache.labels.is_empty() && cache.edges.is_empty());
+        assert_eq!(batches_with_cache(&rows, Some(&mut cache)), expected);
     }
 
     #[test]
