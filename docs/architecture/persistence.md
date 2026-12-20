@@ -401,7 +401,12 @@ before removing the previous layout, which is ignored on a generation mismatch.
 Recovery rejects incomplete or duplicate membership. If hydration or a parked
 reload changes cached album selections, the next structural change writes
 a full checkpoint so those values survive an unmatched addition.
-Legacy untagged sessions, account binding, queued edits and layouts larger than
+For draft-only changes the same file holds a complete set of page options
+and batch names against that exact generation. The application validates the
+draft before applying it. A switch between structural and draft changes
+writes a full checkpoint, so neither can discard the other. Older builds
+that expect structural layouts cannot read a pending draft overlay.
+Legacy untagged sessions, account binding, other queued edits and layouts larger than
 16 MiB or the base fall back to a full checkpoint. The combined files stay
 within the session size limit. A parked importer keeps up to 1 MiB of incremental
 source labels and completion flags so repeat plays can refresh the matched

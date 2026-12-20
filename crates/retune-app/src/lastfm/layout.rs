@@ -1,12 +1,59 @@
-//! Absolute structural changes produced by replacing the unresolved backlog.
+//! Absolute review changes relative to one full session checkpoint.
 //! No provider matches, decisions or historical rows are duplicated here.
 use super::review::{
     batches_preserving_names,
-    model::{ImportBatch, ImportPhase, LastFmImportSessionV2, SourceRow},
+    model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
     review_phase_allowed, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// A draft never changes membership. Page numbers are stable within the
+/// exact checkpoint generation selected by the host.
+#[derive(Serialize, Deserialize)]
+pub struct ReviewDrafts {
+    options: BTreeMap<String, PageOptions>,
+    names: BTreeMap<u32, String>,
+}
+
+impl ReviewDrafts {
+    pub fn capture(s: &LastFmImportSessionV2) -> Self {
+        Self {
+            options: s.page_options.clone(),
+            names: s
+                .batches
+                .iter()
+                .filter_map(|b| Some((b.page, b.presentation_name.clone()?)))
+                .collect(),
+        }
+    }
+
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+        if !review_phase_allowed(s.phase)
+            || s.spotify_account_id.is_none()
+            || self.options.values().any(|o| o.validate().is_err())
+            || !s.page_options.keys().all(|k| self.options.contains_key(k))
+        {
+            return Err("Invalid Last.fm review draft options.".into());
+        }
+        let mut matched = 0;
+        for batch in &s.batches {
+            if self.names.contains_key(&batch.page) {
+                matched += 1;
+            } else if batch.presentation_name.is_some() {
+                return Err("Missing Last.fm review draft name.".into());
+            }
+        }
+        if matched != self.names.len() {
+            return Err("Unknown Last.fm review draft batch.".into());
+        }
+        for batch in &mut s.batches {
+            batch.presentation_name = self.names.remove(&batch.page);
+        }
+        s.page_options = self.options;
+        Ok(())
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
