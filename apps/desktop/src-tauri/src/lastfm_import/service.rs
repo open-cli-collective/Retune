@@ -3285,7 +3285,7 @@ async fn audit_draft_publication() {
             let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
             assert!(snapshot.session.as_ref() == &disk);
             let bytes = std::fs::metadata(service.store.layout_path())
-                .or_else(|_| std::fs::metadata(&service.store.path))
+                .or_else(|_| std::fs::metadata(service.store.path()))
                 .unwrap()
                 .len();
             if kind == "rename" {
@@ -3475,7 +3475,9 @@ mod hydration_tests {
         let cache = dir.path().join("lastfm-import-summary.cache");
         let bytes = std::fs::read(&cache).unwrap();
         let sync = LastFmSyncState::default();
-        let load = |sync: &LastFmSyncState| crate::lastfm_import::summary::load(&next.store, sync);
+        let load = |sync: &LastFmSyncState| {
+            crate::lastfm_import::summary::load::<crate::store::Cooldown>(&next.store, sync)
+        };
         assert!(load(&sync).is_some());
         assert!(load(&LastFmSyncState {
             spotify_account_id: Some("other".into()),
@@ -3711,7 +3713,7 @@ mod hydration_tests {
             .await
             .unwrap();
         service.close_importer_window_and_park().await.unwrap();
-        let original = std::fs::read(&service.store.path).unwrap();
+        let original = std::fs::read(service.store.path()).unwrap();
         for count in 2..=3 {
             service
                 .mutate_sync(|sync| {
@@ -3730,7 +3732,7 @@ mod hydration_tests {
             ));
             assert_eq!(service.state().await.matched_scrobbles, count);
         }
-        assert_eq!(std::fs::read(&service.store.path).unwrap(), original);
+        assert_eq!(std::fs::read(service.store.path()).unwrap(), original);
         // The summary predates both repeats. Replay absolute totals from
         // the durable backlog before any detail is loaded.
         let restarted = Service::new_unhydrated_with_restore_state(
@@ -3773,7 +3775,7 @@ mod hydration_tests {
         service.save(session).await.unwrap();
         service.set_importer_window_open(false);
         wait_until_parked(&service).await;
-        std::fs::remove_file(&service.store.path).unwrap();
+        std::fs::remove_file(service.store.path()).unwrap();
         service
             .migrate_spotify_account_id("other", "new")
             .await
@@ -3782,7 +3784,7 @@ mod hydration_tests {
             &*service.session.lock().await,
             SessionResidency::Parked { .. }
         ));
-        assert!(!service.store.path.exists());
+        assert!(!service.store.path().exists());
     }
 
     #[tokio::test]
@@ -3794,7 +3796,7 @@ mod hydration_tests {
         service.save(session).await.unwrap();
         service.set_importer_window_open(false);
         wait_until_parked(&service).await;
-        std::fs::remove_file(&service.store.path).unwrap();
+        std::fs::remove_file(service.store.path()).unwrap();
 
         let reload = service.snapshot_for_work().await;
         assert!(matches!(

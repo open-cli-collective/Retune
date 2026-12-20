@@ -1,10 +1,8 @@
 //! Disposable closed-window status. The checkpoint and layout remain
 //! authoritative and are always reloaded before accessing review rows.
-use super::{
-    model::{ImportStateView, LastFmSyncState},
-    store::ImportSessionStore,
-};
-use retune_app::lastfm::{
+use super::{model::LastFmSyncState, store::ImportSessionStore};
+use crate::lastfm::status::ImportStateView;
+use crate::lastfm::{
     reconciliation::{ImportOwnerPhase, ParkedReview},
     review::snapshot_cache_id,
 };
@@ -37,7 +35,7 @@ fn identify(path: &Path, hash: &mut DefaultHasher) -> Option<()> {
 
 // Both files are replaced atomically. A same-size replacement must also
 // invalidate the summary, including after a journal recovery.
-pub(super) fn identity(store: &ImportSessionStore) -> Option<u64> {
+pub fn identity(store: &ImportSessionStore) -> Option<u64> {
     let mut hash = DefaultHasher::new();
     VERSION.hash(&mut hash);
     identify(&store.path, &mut hash)?;
@@ -54,10 +52,10 @@ fn checksum(id: u64, bytes: &[u8]) -> [u8; 8] {
     hash.finish().to_le_bytes()
 }
 
-pub(super) fn encode(
+pub fn encode<L: serde::Serialize>(
     store: &ImportSessionStore,
     owner: &ImportOwnerPhase,
-    view: &ImportStateView,
+    view: &ImportStateView<L>,
     review: &ParkedReview,
 ) -> Option<Vec<u8>> {
     let id = store.summary_identity()?;
@@ -71,27 +69,27 @@ pub(super) fn encode(
     Some(bytes)
 }
 
-pub(super) fn save(store: &ImportSessionStore, bytes: &[u8]) {
+pub fn save(store: &ImportSessionStore, bytes: &[u8]) {
     let path = store.path.with_file_name(FILE);
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
         return;
     }
-    if crate::persistence::read_limited(&path, LIMIT as u64).is_ok_and(|old| old == bytes) {
+    if crate::durable_file::read_limited(&path, LIMIT as u64).is_ok_and(|old| old == bytes) {
         return;
     }
-    if crate::persistence::atomic_write(&path, bytes, Some(0o600)).is_err() {
+    if crate::durable_file::atomic_write(&path, bytes, Some(0o600)).is_err() {
         log::debug!("Could not cache closed Last.fm review");
     }
 }
 
-pub(super) fn discard(store: &ImportSessionStore) {
+pub fn discard(store: &ImportSessionStore) {
     let _ = fs::remove_file(store.path.with_file_name(FILE));
 }
 
-pub(super) fn load(
+pub fn load<L: serde::de::DeserializeOwned>(
     store: &ImportSessionStore,
     sync: &LastFmSyncState,
-) -> Option<(ImportOwnerPhase, ImportStateView, ParkedReview)> {
+) -> Option<(ImportOwnerPhase, ImportStateView<L>, ParkedReview)> {
     if !sync.apply_queue.is_empty() || sync.accept_all.is_some() {
         return None;
     }
@@ -99,12 +97,12 @@ pub(super) fn load(
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let bytes = crate::persistence::read_limited(&path, LIMIT as u64).ok()?;
+    let bytes = crate::durable_file::read_limited(&path, LIMIT as u64).ok()?;
     let payload = bytes.get(8..)?;
     if checksum(identity(store)?, payload) != bytes[..8] {
         return None;
     }
-    let (owner, mut view, review): (ImportOwnerPhase, ImportStateView, ParkedReview) =
+    let (owner, mut view, review): (ImportOwnerPhase, ImportStateView<L>, ParkedReview) =
         serde_json::from_slice(payload).ok()?;
     if view.phase != Some(owner.phase)
         || view.username.as_ref() != Some(&owner.lastfm_username)

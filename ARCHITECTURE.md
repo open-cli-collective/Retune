@@ -58,9 +58,9 @@ crates depends on Tauri.
   and user-facing playback state.
 - React owns view selection, navigation, dialog state, and transient gestures.
 - `retune-app::lastfm` owns review sessions, queue projection, decision
-  planning, retry checkpoints and journal recovery. The desktop
-  `lastfm_import` service owns session residency, incremental scheduling,
-  raw-page caching, provider calls and filesystem adapters.
+  planning, retry checkpoints, journal recovery and file storage including
+  the raw-page cache. The desktop `lastfm_import` service owns session
+  residency, incremental scheduling and provider calls.
 
 ## Principal flows
 

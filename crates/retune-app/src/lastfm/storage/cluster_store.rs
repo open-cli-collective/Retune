@@ -1,6 +1,6 @@
 //! Best-effort acceleration only. The session and its layout are authoritative.
 use super::store::ImportSessionStore;
-use retune_app::lastfm::review::{model::LastFmImportSessionV2, ReviewClusterCache};
+use crate::lastfm::review::{model::LastFmImportSessionV2, ReviewClusterCache};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const FILE: &str = "lastfm-import-clusters.cache";
@@ -9,7 +9,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const VERSION: u32 = 1;
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Scope {
+pub struct Scope {
     snapshot: String,
     username: String,
     account: Option<String>,
@@ -32,7 +32,7 @@ impl Scope {
 }
 
 #[derive(Default)]
-pub(super) struct ClusterStore {
+pub struct ClusterStore {
     scope: Option<Scope>,
     graph: ReviewClusterCache,
 }
@@ -69,7 +69,7 @@ impl ClusterStore {
         let sum = scope.checksum(&bytes[8..]);
         bytes[..8].copy_from_slice(&sum);
         let path = store.path.with_file_name(FILE);
-        if crate::persistence::atomic_write(&path, &bytes, Some(0o600)).is_err() {
+        if crate::durable_file::atomic_write(&path, &bytes, Some(0o600)).is_err() {
             log::debug!("Could not update disposable Last.fm clustering cache");
         } else {
             self.graph.snapshot_saved();
@@ -82,7 +82,7 @@ fn read(store: &ImportSessionStore, scope: &Scope) -> Option<ReviewClusterCache>
     if !std::fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let bytes = crate::persistence::read_limited(&path, MAX_BYTES as u64).ok()?;
+    let bytes = crate::durable_file::read_limited(&path, MAX_BYTES as u64).ok()?;
     let data = bytes.get(8..)?;
     if scope.checksum(data) != bytes[..8] {
         return None;
@@ -90,14 +90,14 @@ fn read(store: &ImportSessionStore, scope: &Scope) -> Option<ReviewClusterCache>
     serde_json::from_slice(data).ok()
 }
 
-pub(super) fn discard(store: &ImportSessionStore) {
+pub fn discard(store: &ImportSessionStore) {
     let _ = std::fs::remove_file(store.path.with_file_name(FILE));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retune_app::lastfm::reconciliation::{ExternalScrobble, ReviewBacklog};
+    use crate::lastfm::reconciliation::{ExternalScrobble, ReviewBacklog};
 
     #[test]
     fn disk_graph_is_scoped_disposable_and_equivalent_to_a_full_rebuild() {

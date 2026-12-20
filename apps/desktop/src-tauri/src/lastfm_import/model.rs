@@ -1,78 +1,17 @@
 pub(crate) use retune_app::lastfm::reconciliation::{ExternalScrobble, ReconciliationResult};
 pub(crate) use retune_app::lastfm::review::model::*;
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Serialize};
-
-use crate::lastfm::AcceptedScrobbleReceipt;
-
 pub(crate) type ImportStateView =
     retune_app::lastfm::status::ImportStateView<crate::store::Cooldown>;
-pub(crate) use retune_app::lastfm::status::{SyncProgress, SyncStatus};
+pub(crate) use retune_app::lastfm::status::SyncStatus;
 
 pub(crate) use retune_app::lastfm::review::ImportPageView;
 
 pub(crate) use retune_app::lastfm::history::ParsedRecentTracksPage;
 
-pub(crate) type LastFmApplicationJournal =
-    retune_app::lastfm::ApplicationJournal<ExternalScrobble, AcceptedScrobbleReceipt>;
+#[cfg(test)]
+pub(super) use retune_app::lastfm::storage::model::{CachedRawPage, RawCacheManifest};
+pub(crate) use retune_app::lastfm::storage::model::{LastFmApplicationJournal, LastFmSyncState};
 pub(crate) use retune_app::lastfm::{JournalRecovery, JournalRecoveryError};
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct RawCacheManifest {
-    pub(super) version: u8,
-    pub(super) cache_id: String,
-    pub(super) lastfm_username: String,
-    pub(super) history_to: u64,
-    pub(super) total_pages: u32,
-    pub(super) pages: BTreeMap<u32, u64>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CachedRawPage<Page = ParsedRecentTracksPage> {
-    pub(super) lastfm_username: String,
-    pub(super) history_to: u64,
-    pub(super) total_pages: u32,
-    pub(super) parsed: Page,
-}
-
-pub(super) use retune_app::lastfm::sync::IncrementalRange;
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LastFmSyncState {
-    pub(super) version: u8,
-    pub(super) lastfm_username: Option<String>,
-    pub(super) spotify_account_id: Option<String>,
-    pub(super) synced_through: Option<u64>,
-    pub(super) last_synced_at: Option<u64>,
-    pub(super) active: Option<IncrementalRange>,
-    pub(super) backlog: Vec<ExternalScrobble>,
-    pub(super) sync_problem: Option<String>,
-    pub(super) journal: Option<LastFmApplicationJournal>,
-    #[serde(default)]
-    pub(super) apply_queue: Vec<ReviewApplyJob>,
-    #[serde(default)]
-    pub(super) accept_all: Option<AcceptAllCursor>,
-}
-
-impl LastFmSyncState {
-    pub(super) fn status(&self, syncing: bool) -> SyncStatus {
-        SyncStatus {
-            syncing,
-            sync_progress: self.active.as_ref().map(|range| SyncProgress {
-                downloaded_pages: range.downloaded_pages,
-                total_pages: range.total_pages,
-            }),
-            sync_problem: self.sync_problem.clone(),
-            last_synced_at: self.last_synced_at,
-            pending_review: self.backlog.len(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::ReviewAction;

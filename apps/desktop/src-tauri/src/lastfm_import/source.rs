@@ -1,6 +1,6 @@
+pub(crate) use retune_app::lastfm::review::normalize_for_match;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::review::{aggregate_scrobbles, source_id};
-pub(crate) use retune_app::lastfm::review::{normalize_for_match, snapshot_cache_id};
 use std::{future::Future, sync::Arc};
 
 use serde_json::Value;

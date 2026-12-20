@@ -213,8 +213,8 @@ cursor transitions. The planner freezes selections, memberships, history
 and mappings and validates final decisions. The host lends it a coherent session and job
 queue, retains a residency lease through enqueue, and executes durable effects.
 
-The desktop `lastfm_import` facade owns filesystem adapters in `store`, the
-serialized runtime in `service`, and Spotify search and page orchestration.
+The file adapters live in `retune_app::lastfm::storage`. The desktop
+`lastfm_import` facade hosts the serialized runtime and Spotify calls.
 The Rust service receives compact Last.fm `SourceRow` values, searches through the shared Spotify
 client, persists candidates and choices in the import session, and projects an
 `ImportPageView` to React. `retune-core` receives only resolved library mutations

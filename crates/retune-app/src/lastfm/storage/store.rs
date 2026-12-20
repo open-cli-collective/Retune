@@ -6,18 +6,24 @@ use std::{
 };
 
 use super::{
-    model::{
-        CachedRawPage, ImportDefaults, ImportPhase, LastFmImportSessionV2, LastFmSyncState,
-        ParsedRecentTracksPage, ParsedScrobble, PersistedLastFmMappings, RawCacheManifest,
-    },
-    source::snapshot_cache_id,
+    model::{CachedRawPage, LastFmSyncState, RawCacheManifest},
     LASTFM_MAPPINGS_VERSION, LASTFM_SYNC_VERSION, MAX_RAW_CACHE_BYTES,
     MAX_SERIALIZED_SESSION_BYTES, SESSION_VERSION,
 };
+use crate::lastfm::{
+    history::ParsedRecentTracksPage,
+    review::{
+        model::{
+            ImportDefaults, ImportPhase, LastFmImportSessionV2, ParsedScrobble,
+            PersistedLastFmMappings,
+        },
+        snapshot_cache_id,
+    },
+};
 
-use crate::persistence::{durable_remove, read_limited, sync_parent};
+use crate::durable_file::{durable_remove, read_limited, sync_parent};
 
-use retune_app::lastfm::layout::{ReviewDrafts, ReviewLayout};
+use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
 const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
@@ -63,14 +69,14 @@ fn validate_session_size(size: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) type ReviewTransaction = retune_app::lastfm::ReviewTransaction<
+pub type ReviewTransaction = crate::lastfm::ReviewTransaction<
     LastFmImportSessionV2,
     LastFmSyncState,
     PersistedLastFmMappings,
 >;
 
 #[derive(Clone)]
-pub(super) struct ReviewFiles {
+pub struct ReviewFiles {
     pub journal: ReviewTransactionStore,
     pub sessions: ImportSessionStore,
     pub sync: IncrementalStore,
@@ -78,7 +84,7 @@ pub(super) struct ReviewFiles {
 }
 
 type Json = Box<serde_json::value::RawValue>;
-type EncodedReview = retune_app::lastfm::ReviewTransaction<Json, Json, Json>;
+type EncodedReview = crate::lastfm::ReviewTransaction<Json, Json, Json>;
 
 fn encode_review(record: &ReviewTransaction) -> Result<EncodedReview, String> {
     let session = record
@@ -99,7 +105,7 @@ impl ReviewFiles {
     }
 }
 
-impl retune_app::lastfm::ReviewStore<Json, Json, Json> for ReviewFiles {
+impl crate::lastfm::ReviewStore<Json, Json, Json> for ReviewFiles {
     fn begin(&self, transaction: &EncodedReview) -> Result<(), String> {
         self.journal.save_encoded(transaction)
     }
@@ -118,55 +124,59 @@ impl retune_app::lastfm::ReviewStore<Json, Json, Json> for ReviewFiles {
 }
 
 #[derive(Clone)]
-pub(super) struct ReviewTransactionStore {
+pub struct ReviewTransactionStore {
     path: PathBuf,
-    #[cfg(test)]
-    recovery_hook: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::store::SaveHook>>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    recovery_hook:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
 
 #[derive(Clone)]
-pub(super) struct ImportSessionStore {
+pub struct ImportSessionStore {
     summary_id: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
     checkpoint: std::sync::Arc<std::sync::Mutex<Option<Checkpoint>>>,
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
-    #[cfg(test)]
-    save_hook: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::store::SaveHook>>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    save_hook:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
+    #[cfg(any(test, feature = "test-support"))]
     quarantine_hook:
-        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::store::SaveHook>>>>,
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
 
 #[derive(Clone)]
-pub(super) struct IncrementalStore {
+pub struct IncrementalStore {
     path: PathBuf,
-    #[cfg(test)]
-    save_hook: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::store::SaveHook>>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    save_hook:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
 
 #[derive(Clone)]
-pub(super) struct MappingsStore {
+pub struct MappingsStore {
     path: PathBuf,
-    #[cfg(test)]
-    save_hook: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::store::SaveHook>>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    save_hook:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
 
 impl ReviewTransactionStore {
-    pub(super) fn new(app_data_dir: impl AsRef<Path>) -> Self {
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-review-transaction.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             recovery_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn arm_recovery(&self, hook: std::sync::Arc<crate::store::SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_recovery(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.recovery_hook.lock().unwrap() = Some(hook);
     }
 
-    #[cfg(test)]
-    pub(super) fn save(&self, transaction: &ReviewTransaction) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save(&self, transaction: &ReviewTransaction) -> Result<(), String> {
         self.save_encoded(&encode_review(transaction)?)
     }
 
@@ -182,7 +192,7 @@ impl ReviewTransactionStore {
         use std::io::{BufWriter, Write};
         // Stream the envelope around the already serialized components. Never
         // allocate a second session-sized buffer or publish an unreadable record.
-        crate::persistence::atomic_write_stream(&self.path, Some(0o600), |file| {
+        crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
             let mut writer = BufWriter::new(file);
             serde_json::to_writer(&mut writer, transaction)?;
             writer.flush()?;
@@ -211,12 +221,12 @@ impl ReviewTransactionStore {
         Ok(Some(transaction))
     }
 
-    pub(super) fn clear(&self) -> Result<(), String> {
+    pub fn clear(&self) -> Result<(), String> {
         durable_remove(&self.path)
             .map_err(|_| "Could not finish the Last.fm review transaction.".to_string())
     }
 
-    pub(super) fn sync_parent(&self) -> Result<(), String> {
+    pub fn sync_parent(&self) -> Result<(), String> {
         match sync_parent(&self.path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -224,7 +234,7 @@ impl ReviewTransactionStore {
         }
     }
 
-    pub(super) fn recover(
+    pub fn recover(
         &self,
         sessions: &ImportSessionStore,
         sync: &IncrementalStore,
@@ -239,7 +249,7 @@ impl ReviewTransactionStore {
             sync: sync.clone(),
             mappings: mappings.clone(),
         })?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.recovery_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -308,20 +318,20 @@ fn validate_incremental_cache_id(state: &LastFmSyncState) -> Result<(), String> 
 }
 
 impl IncrementalStore {
-    pub(super) fn new(app_data_dir: impl AsRef<Path>) -> Self {
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-sync.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn arm_save(&self, hook: std::sync::Arc<crate::store::SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    pub(super) fn load(&self) -> Result<LastFmSyncState, String> {
+    pub fn load(&self) -> Result<LastFmSyncState, String> {
         let bytes = match read_limited(&self.path, MAX_INCREMENTAL_STATE_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -359,35 +369,35 @@ impl IncrementalStore {
         Ok(bytes)
     }
 
-    pub(super) fn save(&self, state: &LastFmSyncState) -> Result<(), String> {
+    pub fn save(&self, state: &LastFmSyncState) -> Result<(), String> {
         self.write_encoded(Self::encode(state)?.get().as_bytes())
     }
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
 
-        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
+        crate::durable_file::atomic_write(&self.path, bytes, Some(0o600))
             .map_err(|_| "Could not save Last.fm incremental sync state.".to_string())
     }
 }
 
 impl MappingsStore {
-    pub(super) fn new(app_data_dir: impl AsRef<Path>) -> Self {
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-mappings.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn arm_save(&self, hook: std::sync::Arc<crate::store::SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    pub(super) fn load(&self) -> Result<PersistedLastFmMappings, String> {
+    pub fn load(&self) -> Result<PersistedLastFmMappings, String> {
         let bytes = match read_limited(&self.path, MAX_MAPPINGS_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -428,20 +438,20 @@ impl MappingsStore {
         Ok(bytes)
     }
 
-    pub(super) fn save(&self, mappings: &PersistedLastFmMappings) -> Result<(), String> {
+    pub fn save(&self, mappings: &PersistedLastFmMappings) -> Result<(), String> {
         self.write_encoded(Self::encode(mappings)?.get().as_bytes())
     }
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
+        crate::durable_file::atomic_write(&self.path, bytes, Some(0o600))
             .map_err(|_| "Could not save Last.fm mappings.".to_string())
     }
 }
 
-pub(crate) fn normalize_restored_mappings(
+pub fn normalize_restored_mappings(
     imported: PersistedLastFmMappings,
 ) -> Result<PersistedLastFmMappings, String> {
     if imported.version != LASTFM_MAPPINGS_VERSION {
@@ -458,9 +468,7 @@ pub(crate) fn normalize_restored_mappings(
     Ok(normalized)
 }
 
-pub(crate) fn load_mappings_for_recovery(
-    app_data_dir: &Path,
-) -> Result<PersistedLastFmMappings, String> {
+pub fn load_mappings_for_recovery(app_data_dir: &Path) -> Result<PersistedLastFmMappings, String> {
     let store = MappingsStore::new(app_data_dir);
     let bytes = match read_limited(&store.path, MAX_MAPPINGS_BYTES) {
         Ok(bytes) => bytes,
@@ -480,16 +488,16 @@ pub(crate) fn load_mappings_for_recovery(
     Ok(mappings)
 }
 
-pub(crate) fn save_mappings_for_recovery(
+pub fn save_mappings_for_recovery(
     app_data_dir: &Path,
     mappings: &PersistedLastFmMappings,
 ) -> Result<(), String> {
     MappingsStore::new(app_data_dir).save(mappings)
 }
 
-use retune_app::lastfm::sync::incremental_cache_id;
+use crate::lastfm::sync::incremental_cache_id;
 
-pub(super) fn incremental_cache_session(
+pub fn incremental_cache_session(
     state: &LastFmSyncState,
     username: &str,
 ) -> Result<LastFmImportSessionV2, String> {
@@ -517,31 +525,39 @@ pub(super) fn incremental_cache_session(
 }
 
 impl ImportSessionStore {
-    pub(super) fn new(app_data_dir: impl AsRef<Path>) -> Self {
+    #[cfg(feature = "test-support")]
+    pub fn cache_root(&self) -> &Path {
+        &self.cache_root
+    }
+    #[cfg(feature = "test-support")]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         let app_data_dir = app_data_dir.as_ref();
         Self {
             checkpoint: Default::default(),
             summary_id: Default::default(),
             path: app_data_dir.join("lastfm-import.json"),
             cache_root: app_data_dir.join("lastfm-import-cache"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             quarantine_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn arm_save(&self, hook: std::sync::Arc<crate::store::SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    #[cfg(test)]
-    pub(super) fn arm_quarantine(&self, hook: std::sync::Arc<crate::store::SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_quarantine(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.quarantine_hook.lock().unwrap() = Some(hook);
     }
 
-    pub(super) fn load(&self) -> Result<Option<LastFmImportSessionV2>, String> {
+    pub fn load(&self) -> Result<Option<LastFmImportSessionV2>, String> {
         let before = super::summary::identity(self);
         let bytes = match read_limited(&self.path, MAX_SERIALIZED_SESSION_BYTES as u64) {
             Ok(bytes) => bytes,
@@ -638,11 +654,11 @@ impl ImportSessionStore {
         Ok(Some(session))
     }
 
-    pub(super) fn require_full_checkpoint(&self) {
+    pub fn require_full_checkpoint(&self) {
         *self.checkpoint.lock().unwrap() = None;
     }
 
-    pub(super) fn summary_identity(&self) -> Option<u64> {
+    pub fn summary_identity(&self) -> Option<u64> {
         *self.summary_id.lock().unwrap()
     }
 
@@ -650,7 +666,7 @@ impl ImportSessionStore {
         *self.summary_id.lock().unwrap() = super::summary::identity(self);
     }
 
-    pub(super) fn layout_path(&self) -> PathBuf {
+    pub fn layout_path(&self) -> PathBuf {
         self.path.with_file_name("lastfm-import-layout.json")
     }
 
@@ -674,14 +690,11 @@ impl ImportSessionStore {
         Ok(None)
     }
 
-    pub(super) fn save_layout(&self, layout: &ReviewLayout) -> Result<bool, String> {
+    pub fn save_layout(&self, layout: &ReviewLayout) -> Result<bool, String> {
         self.save_overlay(Some(layout), None, Overlay::Structure)
     }
 
-    pub(super) fn save_drafts_or_checkpoint(
-        &self,
-        session: &LastFmImportSessionV2,
-    ) -> Result<(), String> {
+    pub fn save_drafts_or_checkpoint(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
         validate_snapshot_cache_id(session)?;
         if self.save_overlay(None, Some(session), Overlay::Drafts)? {
             Ok(())
@@ -732,11 +745,11 @@ impl ImportSessionStore {
         {
             return Ok(false);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        crate::persistence::atomic_write(&self.layout_path(), &bytes, Some(0o600))
+        crate::durable_file::atomic_write(&self.layout_path(), &bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
         *self.checkpoint.lock().unwrap() = Some(Checkpoint {
             id: checkpoint,
@@ -754,11 +767,11 @@ impl ImportSessionStore {
         Ok(bytes)
     }
 
-    pub(super) fn save(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+    pub fn save(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
         self.write_encoded(Self::encode(session)?.get().as_bytes())
     }
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -769,7 +782,7 @@ impl ImportSessionStore {
         // A full write commits a fresh generation before retiring the old
         // layout. Any leftover layout is therefore inert after a crash.
         let tagged = bytes.len() + header.len() - 1 <= MAX_SERIALIZED_SESSION_BYTES;
-        crate::persistence::atomic_write_stream(&self.path, Some(0o600), |file| {
+        crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
             if tagged {
                 file.write_all(header.as_bytes())?;
                 file.write_all(&bytes[1..])
@@ -794,7 +807,7 @@ impl ImportSessionStore {
         }
     }
 
-    pub(super) fn cache_path(&self, cache_id: &str) -> Result<PathBuf, String> {
+    pub fn cache_path(&self, cache_id: &str) -> Result<PathBuf, String> {
         validate_cache_id(cache_id)?;
         reject_symlink(&self.cache_root)?;
         let path = self.cache_root.join(cache_id);
@@ -802,19 +815,19 @@ impl ImportSessionStore {
         Ok(path)
     }
 
-    pub(super) fn manifest_path(&self, cache_id: &str) -> Result<PathBuf, String> {
+    pub fn manifest_path(&self, cache_id: &str) -> Result<PathBuf, String> {
         let path = self.cache_path(cache_id)?.join("manifest.json");
         reject_symlink(&path)?;
         Ok(path)
     }
 
-    pub(super) fn page_path(&self, cache_id: &str, page: u32) -> Result<PathBuf, String> {
+    pub fn page_path(&self, cache_id: &str, page: u32) -> Result<PathBuf, String> {
         let path = self.cache_path(cache_id)?.join(format!("page-{page}.json"));
         reject_symlink(&path)?;
         Ok(path)
     }
 
-    pub(super) fn read_manifest(
+    pub fn read_manifest(
         &self,
         session: &LastFmImportSessionV2,
     ) -> Result<Option<RawCacheManifest>, String> {
@@ -834,7 +847,7 @@ impl ImportSessionStore {
             .map_err(|_| "The Last.fm import cache manifest is corrupt.".into())
     }
 
-    pub(super) fn write_page(
+    pub fn write_page(
         &self,
         session: &LastFmImportSessionV2,
         parsed: &ParsedRecentTracksPage,
@@ -889,7 +902,7 @@ impl ImportSessionStore {
         }
         fs::create_dir_all(self.cache_path(&session.cache_id)?)
             .map_err(|_| "Could not create the Last.fm import cache.".to_string())?;
-        crate::persistence::atomic_write(
+        crate::durable_file::atomic_write(
             &self.page_path(&session.cache_id, parsed.page)?,
             &bytes,
             Some(0o600),
@@ -897,7 +910,7 @@ impl ImportSessionStore {
         .map_err(|_| "Could not save the Last.fm import page.".to_string())?;
         let manifest_bytes = serde_json::to_vec(&manifest)
             .map_err(|_| "Could not serialize the Last.fm import cache manifest.".to_string())?;
-        crate::persistence::atomic_write(
+        crate::durable_file::atomic_write(
             &self.manifest_path(&session.cache_id)?,
             &manifest_bytes,
             Some(0o600),
@@ -905,7 +918,7 @@ impl ImportSessionStore {
         .map_err(|_| "Could not save the Last.fm import cache manifest.".to_string())
     }
 
-    pub(super) fn validate_cache(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+    pub fn validate_cache(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
         self.visit_validated_pages(session, |_| {})
     }
 
@@ -1004,7 +1017,7 @@ impl ImportSessionStore {
         Ok(())
     }
 
-    pub(super) fn read_pages(
+    pub fn read_pages(
         &self,
         session: &LastFmImportSessionV2,
     ) -> Result<Vec<ParsedScrobble>, String> {
@@ -1020,7 +1033,7 @@ impl ImportSessionStore {
         Ok(scrobbles)
     }
 
-    pub(super) fn remove_snapshot(&self, cache_id: &str) -> std::io::Result<()> {
+    pub fn remove_snapshot(&self, cache_id: &str) -> std::io::Result<()> {
         let path = self
             .cache_path(cache_id)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
@@ -1030,7 +1043,7 @@ impl ImportSessionStore {
         }
     }
 
-    pub(super) fn quarantine_snapshot(&self, cache_id: &str) -> Result<(), String> {
+    pub fn quarantine_snapshot(&self, cache_id: &str) -> Result<(), String> {
         let path = self.cache_path(cache_id)?;
         if !path.exists() {
             return Ok(());
@@ -1063,14 +1076,14 @@ impl ImportSessionStore {
         .map_err(|_| "Could not quarantine the Last.fm import cache.".to_string())
     }
 
-    pub(super) fn quarantine(&self) -> Result<(), String> {
+    pub fn quarantine(&self) -> Result<(), String> {
         quarantine_file(&self.path, "the Last.fm import session")?;
         *self.checkpoint.lock().unwrap() = None;
         self.retire_layout();
         super::cluster_store::discard(self);
         *self.summary_id.lock().unwrap() = None;
         super::summary::discard(self);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.quarantine_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -1093,14 +1106,14 @@ fn validate_session_cursor(session: &LastFmImportSessionV2) -> Result<(), String
     }
 }
 
-pub(super) fn suspended_source_phase(session: &LastFmImportSessionV2) -> bool {
+pub fn suspended_source_phase(session: &LastFmImportSessionV2) -> bool {
     session.phase == ImportPhase::Suspended && session.rows.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::IncrementalRange;
     use super::*;
-    use crate::lastfm_import::model::IncrementalRange;
 
     #[test]
     fn review_wire_format_and_limit_preserve_previous_journal() {

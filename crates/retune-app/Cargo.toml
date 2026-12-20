@@ -8,6 +8,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+serde_json = { workspace = true, features = ["raw_value"] }
 retune-audio = { path = "../retune-audio" }
 retune-core = { path = "../retune-core" }
 retune-spotify = { path = "../retune-spotify" }
@@ -23,6 +24,5 @@ rodio = { version = "0.21.1", default-features = false, features = ["playback"] 
 rand = "0.9"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["macros"] }
