@@ -126,3 +126,92 @@ fn suspension_error() -> RetryableError {
         retryable:false,
     }
 }
+
+impl LastFmImportSessionV2 {
+    pub fn suspend_for_account_change(&mut self) {
+        self.phase = ImportPhase::Suspended;
+        self.retryable_error = Some(suspension_error());
+    }
+
+    /// The host must persist a suspension even when the username check fails.
+    /// Spotify ownership and source cache validity are checked by the host first.
+    pub fn resume_history(&mut self, username: &str) -> Result<(), String> {
+        if self.lastfm_username != username {
+            self.suspend_for_account_change();
+            return Err("The saved Last.fm import belongs to a different account; it is suspended for safety.".into());
+        }
+        if self.phase == ImportPhase::Suspended {
+            self.phase = if self
+                .total_pages
+                .is_some_and(|total| self.downloaded_pages >= total)
+            {
+                if self.rows.is_empty() {
+                    ImportPhase::Aggregating
+                } else {
+                    ImportPhase::Review
+                }
+            } else {
+                ImportPhase::Downloading
+            };
+            self.retryable_error = None;
+        }
+        Ok(())
+    }
+
+    pub fn record_history_metadata(
+        &mut self,
+        total_pages: u32,
+        total_scrobbles: u64,
+    ) -> Result<(), String> {
+        if self.phase != ImportPhase::Downloading {
+            return Ok(());
+        }
+        if let Some(existing) = self.total_pages {
+            if existing != total_pages {
+                return Err("Last.fm import metadata changed during the snapshot.".into());
+            }
+            return Ok(());
+        }
+        self.total_pages = Some(total_pages);
+        self.total_scrobbles = total_scrobbles;
+        self.next_page = total_pages;
+        self.retryable_error = None;
+        if total_pages == 0 {
+            self.phase = ImportPhase::Aggregating;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn account_change_hides_history_and_resume_keeps_the_fixed_cutoff() {
+        let mut session = LastFmImportSessionV2::new("old".into(), "account".into(), 300);
+        session.record_history_metadata(2, 200).unwrap();
+        session.downloaded_pages = 1;
+        session.next_page = 1;
+        assert!(session.resume_history("new").is_err());
+        let view = ImportStateView::<()>::project(Some(&session));
+        assert_eq!(view.phase, Some(ImportPhase::Suspended));
+        assert_eq!(
+            (view.username, view.spotify_account_id, view.history_to),
+            (None, None, None)
+        );
+        assert_eq!(view.total_scrobbles, 0);
+        assert!(!view.retryable_error.unwrap().retryable);
+        session.resume_history("old").unwrap();
+        assert_eq!(
+            (session.phase, session.next_page, session.history_to),
+            (ImportPhase::Downloading, 1, 300)
+        );
+        let before = session.clone();
+        assert!(session.record_history_metadata(3, 400).is_err());
+        assert_eq!(session, before);
+        session.downloaded_pages = 2;
+        session.suspend_for_account_change();
+        session.resume_history("old").unwrap();
+        assert_eq!(session.phase, ImportPhase::Aggregating);
+    }
+}

@@ -1968,12 +1968,7 @@ impl Service {
             let Some(mut session) = session else {
                 return Ok((None, ()));
             };
-            session.phase = ImportPhase::Suspended;
-            session.retryable_error = Some(RetryableError {
-                message: "This import is suspended because the connected account changed. Reconnect Last.fm and Spotify to resume.".into(),
-                attempt: 0,
-                retryable: false,
-            });
+            session.suspend_for_account_change();
             Ok((Some(session), ()))
         })
         .await
@@ -2124,44 +2119,16 @@ impl Service {
             .mutate_session(|current| {
                 let session = match current {
                     Some(mut session) => {
-                        if session.lastfm_username != username {
-                            session.phase = ImportPhase::Suspended;
-                            session.retryable_error = Some(RetryableError {
-                                message: "This import is suspended because the connected account changed. Reconnect Last.fm and Spotify to resume.".into(),
-                                attempt: 0,
-                                retryable: false,
-                            });
-                            return Ok((
-                                Some(session),
-                                Err("The saved Last.fm import belongs to a different account; it is suspended for safety.".into()),
-                            ));
-                        }
-                        if session.phase == ImportPhase::Suspended {
-                            session.phase = if session
-                                .total_pages
-                                .is_some_and(|total_pages| {
-                                    total_pages == 0 || session.downloaded_pages >= total_pages
-                                })
-                            {
-                                if session.rows.is_empty() {
-                                    ImportPhase::Aggregating
-                                } else {
-                                    ImportPhase::Review
-                                }
-                            } else {
-                                ImportPhase::Downloading
-                            };
-                            session.retryable_error = None;
+                        if let Err(error) = session.resume_history(username) {
+                            return Ok((Some(session), Err(error)));
                         }
                         session
                     }
-                    None => {
-                        LastFmImportSessionV2::new_with_defaults(
-                            username.to_owned(),
-                            history_to,
-                            defaults.unwrap_or_default(),
-                        )
-                    }
+                    None => LastFmImportSessionV2::new_with_defaults(
+                        username.to_owned(),
+                        history_to,
+                        defaults.unwrap_or_default(),
+                    ),
                 };
                 let view = state_view(Some(&session));
                 Ok((Some(session), Ok(view)))
@@ -2179,24 +2146,7 @@ impl Service {
             let Some(mut session) = current else {
                 return Err("No Last.fm import session is active.".into());
             };
-            if session.phase != ImportPhase::Downloading {
-                let view = state_view(Some(&session));
-                return Ok((Some(session), view));
-            }
-            if let Some(existing) = session.total_pages {
-                if existing != total_pages {
-                    return Err("Last.fm import metadata changed during the snapshot.".into());
-                }
-                let view = state_view(Some(&session));
-                return Ok((Some(session), view));
-            }
-            session.total_pages = Some(total_pages);
-            session.total_scrobbles = total_scrobbles;
-            session.next_page = total_pages;
-            session.retryable_error = None;
-            if total_pages == 0 {
-                session.phase = ImportPhase::Aggregating;
-            }
+            session.record_history_metadata(total_pages, total_scrobbles)?;
             let view = state_view(Some(&session));
             Ok((Some(session), view))
         })

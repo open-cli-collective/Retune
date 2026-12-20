@@ -35,7 +35,9 @@ incremental sync status. The host supplies its Spotify cooldown type.
 Suspended imports retain the matched play total while hiding saved account
 identifiers, download history, defaults and remaining work. An untouched
 review can report the source count directly until a decision, archive or
-pending apply requires per-row checks.
+pending apply requires per-row checks. The portable session owns metadata,
+suspension and resume transitions. The host validates credentials and cache
+files, and persists a suspension even when resume reports a username mismatch.
 
 ## Review drafts
 
