@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs::{self, File, FileTimes},
     io,
     path::{Path, PathBuf},
@@ -42,12 +43,40 @@ impl SourceStamp {
     }
 }
 
-// Shared by every clone of the desktop's single cache owner. A removal
-// can only overstate usage. Recount before evicting to use current hit times.
+const RECOUNT_INTERVAL: u8 = 64;
+
+struct Victim {
+    path: PathBuf,
+    bytes: u64,
+    modified: SystemTime,
+}
+
+// Keep only the next few eviction candidates from a pressure scan. Never
+// retain the full directory or trust an old timestamp after a cache hit.
 struct CacheBudget {
     bytes: u64,
     directory_modified: SystemTime,
     writes: u8,
+    victims: VecDeque<Victim>,
+}
+
+impl CacheBudget {
+    fn make_room(&mut self, limit: u64, replacing: &Path) -> Option<()> {
+        while self.bytes > limit {
+            let victim = self.victims.pop_front()?;
+            let meta = fs::symlink_metadata(&victim.path).ok()?;
+            if victim.path == replacing
+                || !meta.is_file()
+                || meta.len() != victim.bytes
+                || meta.modified().ok()? != victim.modified
+            {
+                return None;
+            }
+            fs::remove_file(&victim.path).ok()?;
+            self.bytes = self.bytes.checked_sub(victim.bytes)?;
+        }
+        Some(())
+    }
 }
 
 #[derive(Clone)]
@@ -103,6 +132,9 @@ impl LocalArtworkCache {
                 Ok(artwork) => return Ok(Some(artwork)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
+                    // Removal invalidates both the byte count and the order,
+                    // even when directory timestamps have coarse resolution.
+                    *budget = None;
                     let _ = fs::remove_file(&cache_path);
                 }
             }
@@ -139,15 +171,18 @@ impl LocalArtworkCache {
         // Also bound stale estimates after out-of-band changes that don't
         // bump directory mtime (for example an in-place file edit).
         let cached = budget.take().filter(|b| {
-            b.bytes <= limit
-                && b.writes < 64
+            b.writes < RECOUNT_INTERVAL
                 && fs::metadata(&self.root).and_then(|m| m.modified()).ok()
                     == Some(b.directory_modified)
         });
-        let (used, writes) = match cached {
-            Some(b) => (b.bytes, b.writes),
+        // If a candidate changed or we ran out, rescan what remains.
+        let (used, writes, victims) = match cached.and_then(|mut b| {
+            b.make_room(limit, path)?;
+            Some(b)
+        }) {
+            Some(b) => (b.bytes, b.writes, b.victims),
             None => match self.prune_other_entries(limit, path) {
-                Ok(bytes) => (bytes, 0),
+                Ok((bytes, victims)) => (bytes, 0, victims),
                 Err(_) => return,
             },
         };
@@ -159,15 +194,22 @@ impl LocalArtworkCache {
                     bytes: used + entry_bytes,
                     directory_modified,
                     writes: writes + 1,
+                    victims,
                 });
             }
         }
     }
 
-    fn prune_other_entries(&self, max_bytes: u64, replacing: &Path) -> io::Result<u64> {
+    fn prune_other_entries(
+        &self,
+        max_bytes: u64,
+        replacing: &Path,
+    ) -> io::Result<(u64, VecDeque<Victim>)> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((0, VecDeque::new()))
+            }
             Err(error) => return Err(error),
         };
         let mut files = Vec::new();
@@ -186,26 +228,33 @@ impl LocalArtworkCache {
             let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
             let length = metadata.len();
             total = total.saturating_add(length);
-            files.push((path, length, modified));
+            files.push(Victim {
+                path,
+                bytes: length,
+                modified,
+            });
         }
         if total <= max_bytes {
-            return Ok(total);
+            return Ok((total, VecDeque::new()));
         }
-        files.sort_by_key(|(_, _, modified)| *modified);
-        for (path, length, _) in files {
-            if total <= max_bytes {
-                break;
+        files.sort_by_key(|v| v.modified);
+        let mut files = files.into_iter();
+        while total > max_bytes {
+            let Some(victim) = files.next() else {
+                return Err(io::Error::other(
+                    "could not trim artwork cache to its byte limit",
+                ));
+            };
+            if fs::remove_file(victim.path).is_ok() {
+                total = total.saturating_sub(victim.bytes);
             }
-            if fs::remove_file(path).is_ok() {
-                total = total.saturating_sub(length);
-            }
         }
-        if total > max_bytes {
-            return Err(io::Error::other(
-                "could not trim artwork cache to its byte limit",
-            ));
-        }
-        Ok(total)
+        let now = SystemTime::now();
+        let victims = files
+            .take(RECOUNT_INTERVAL as usize)
+            .take_while(|v| v.modified <= now)
+            .collect();
+        Ok((total, victims))
     }
 }
 
@@ -526,6 +575,53 @@ mod tests {
         store(64);
         assert!(total() <= limit);
         assert_eq!(cache.io_gate.lock().unwrap().as_ref().unwrap().writes, 1);
+    }
+
+    #[test]
+    fn eviction_rechecks_hits_and_reuses_the_remaining_order_for_larger_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "track.mp3", b"audio");
+        let root = dir.path().join("cache");
+        fs::create_dir(&root).unwrap();
+        let image = artwork(b"cover");
+        let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+        let limit = 4 * bytes.len() as u64;
+        let cache = LocalArtworkCache::with_max_bytes(&root, limit);
+        for (i, uri) in ["a", "b", "c", "d"].iter().enumerate() {
+            let entry = cache.entry_path(uri);
+            fs::write(&entry, &bytes).unwrap();
+            File::options()
+                .write(true)
+                .open(entry)
+                .unwrap()
+                .set_times(
+                    FileTimes::new()
+                        .set_modified(UNIX_EPOCH + Duration::from_secs(10 + i as u64 * 10)),
+                )
+                .unwrap();
+        }
+        let store = |uri: &str, art: Artwork| {
+            cache.get_or_load(uri, &path, |_| Ok(Some(art))).unwrap();
+            assert!(cache.entry_path(uri).exists());
+        };
+        store("e", image.clone());
+        assert!(!cache.entry_path("a").exists());
+        // b was next in line. A hit must protect it without changing the directory.
+        cache
+            .get_or_load("b", &path, |_| panic!("expected a cache hit"))
+            .unwrap();
+        store("f", image.clone());
+        assert!(cache.entry_path("b").exists());
+        assert!(!cache.entry_path("c").exists());
+        // Grow the next cover by one byte so it needs two evictions.
+        store("g", artwork(b"larger"));
+        assert!(!cache.entry_path("d").exists());
+        assert_eq!(cache.io_gate.lock().unwrap().as_ref().unwrap().writes, 2);
+        let total: u64 = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert_eq!(total, limit - bytes.len() as u64 + 1);
     }
 
     #[test]
