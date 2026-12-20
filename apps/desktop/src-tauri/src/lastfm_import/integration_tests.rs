@@ -16932,3 +16932,78 @@ async fn audit_review_mutation() {
         result
     );
 }
+
+#[tokio::test]
+async fn match_publication_validates_before_dedup_and_binds_even_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_edit_fixture(0);
+    let batch = &session.batches[0];
+    let page = batch.page;
+    let original = session.matches[&batch.source_ids[0]].clone();
+    session.spotify_account_id = None;
+    service.save(session).await.unwrap();
+    let publish =
+        |results| service.set_matches("user", "spotify", page, results, Some(CountMode::Overwrite));
+    let mut forbidden = original.clone();
+    forbidden.selected_uri = Some("spotify:album:other".into());
+    assert!(publish(vec![forbidden, original.clone()]).await.is_err());
+    assert_eq!(service.snapshot().await.unwrap().spotify_account_id, None);
+    publish(vec![original.clone()]).await.unwrap();
+    let reader = service.snapshot_for_work().await.unwrap().unwrap();
+    assert_eq!(reader.spotify_account_id.as_deref(), Some("spotify"));
+    assert_eq!(reader.default_count_mode, CountMode::Overwrite);
+    let mut changed = original.clone();
+    changed.search_term.push_str(" remastered");
+    publish(vec![changed.clone(), original.clone()])
+        .await
+        .unwrap();
+    let same = service.snapshot_for_work().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&reader.session, &same.session));
+    publish(vec![original.clone(), changed.clone()])
+        .await
+        .unwrap();
+    assert_eq!(reader.matches[&original.source_id], original);
+    let saved = Service::new(dir.path()).snapshot().await.unwrap();
+    assert_eq!(saved.matches[&original.source_id], changed);
+    assert_eq!(saved.default_count_mode, CountMode::Overwrite);
+}
+
+#[tokio::test]
+async fn abandoned_match_save_publishes_before_next_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_edit_fixture(0);
+    session.search_terms = false;
+    let page = session.batches[0].page;
+    let mut changed = session.matches.values().next().unwrap().clone();
+    changed.search_term.push_str(" remastered");
+    service.save(session).await.unwrap();
+    let hook = crate::store::SaveHook::new(false);
+    service.store.arm_save(Arc::clone(&hook));
+    let writer = {
+        let service = Arc::clone(&service);
+        let result = changed.clone();
+        tokio::spawn(async move {
+            service
+                .set_matches("user", "spotify", page, vec![result], None)
+                .await
+        })
+    };
+    while !hook.is_reached() {
+        assert!(!writer.is_finished());
+        tokio::task::yield_now().await;
+    }
+    hook.wait_until_reached();
+    writer.abort();
+    let cancelled = writer.await;
+    hook.release();
+    assert!(cancelled.unwrap_err().is_cancelled());
+    service
+        .set_search_terms("user", "spotify", true)
+        .await
+        .unwrap();
+    let saved = Service::new(dir.path()).snapshot().await.unwrap();
+    assert_eq!(saved.matches[&changed.source_id], changed);
+    assert!(saved.search_terms);
+}

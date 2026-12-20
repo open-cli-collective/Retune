@@ -1873,57 +1873,16 @@ impl Service {
         results: Vec<MatchResult>,
         persisted_default_count_mode: Option<CountMode>,
     ) -> Result<(), String> {
-        self.mutate_session_edit(QueueEdit::Display(batch_id), |session| {
-            let Some(mut session) = session else {
-                return Err("No Last.fm import session is active.".into());
-            };
-            if session.lastfm_username != username
-                || (session.spotify_account_id.is_some()
-                    && session.spotify_account_id.as_deref() != Some(spotify_account_id))
-                || !review_phase_allowed(session.phase)
-            {
-                return Err(
-                    "The Last.fm import is no longer active for this account or phase.".into(),
-                );
-            }
-            if session.spotify_account_id.is_none() {
-                if let Some(mode) = persisted_default_count_mode {
-                    session.default_count_mode = mode;
-                }
-            }
-            let Some(batch) = review_batches(&session)
-                .into_iter()
-                .find(|batch| batch.page == batch_id)
-            else {
-                return Err("Unknown Last.fm import review batch.".into());
-            };
-            if results
-                .iter()
-                .any(|result| !batch.source_ids.iter().any(|id| id == &result.source_id))
-            {
-                return Err("A match does not belong to this review batch.".into());
-            }
-            if session.collection_album_matches.contains_key(&batch_id)
-                && results.iter().any(|result| {
-                    result
-                        .selected_uri
-                        .as_deref()
-                        .is_some_and(|uri| uri.starts_with("spotify:album:"))
-                        || result
-                            .candidates
-                            .iter()
-                            .any(|candidate| candidate.uri.starts_with("spotify:album:"))
-                })
-            {
-                return Err(
-                    "Release matching is unavailable after switching to album matches.".into(),
-                );
-            }
-            session.spotify_account_id = Some(spotify_account_id.to_owned());
-            for result in results {
-                session.matches.insert(result.source_id.clone(), result);
-            }
-            Ok((Some(session), ()))
+        self.commit_session(|previous| {
+            let change = SessionMutation::matches(
+                previous,
+                username,
+                spotify_account_id,
+                batch_id,
+                results,
+                persisted_default_count_mode,
+            )?;
+            Ok((change, ()))
         })
         .await
     }
