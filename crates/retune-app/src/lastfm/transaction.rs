@@ -136,6 +136,9 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
         );
     }
     let _receipt_guard = connector.settle_and_lock().await;
+    if connector.accounts().await != (current_user, cached_spotify_account) {
+        return Err("Accounts changed while settling Last.fm submissions.".into());
+    }
     let receipts = connector.receipts().await;
     let mut library_transaction = library.begin_transaction()?;
     let spotify_account_id = sync_before.spotify_account_id.as_deref();
@@ -211,8 +214,15 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     connector
         .prune(&result.consumed_receipts, Some(range.to))
         .await?;
-    let store = host.store().clone();
-    let id = range.cache_id.clone();
+    remove_completed_cache(host.store(), &range.cache_id).await;
+    host.refresh(username, sync_before.spotify_account_id.as_deref())
+        .await?;
+    Ok(())
+}
+
+async fn remove_completed_cache(store: &ImportSessionStore, id: &str) {
+    let store = store.clone();
+    let id = id.to_owned();
     if let Err(error) = tokio::task::spawn_blocking(move || store.remove_snapshot(&id))
         .await
         .map_err(std::io::Error::other)
@@ -220,9 +230,6 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     {
         log::warn!("Could not remove completed Last.fm incremental cache: {error}");
     }
-    host.refresh(username, sync_before.spotify_account_id.as_deref())
-        .await?;
-    Ok(())
 }
 
 pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
@@ -246,6 +253,9 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
         return Err("The Spotify account changed before journal recovery.".into());
     }
     let _receipt_guard = connector.settle_and_lock().await;
+    if connector.accounts().await != (username.clone(), account) {
+        return Err("Accounts changed while settling Last.fm recovery.".into());
+    }
     let library_transaction = library.begin_transaction()?;
     let mut recovered = library.snapshot();
     let outcome =
@@ -271,7 +281,6 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
         sync.last_synced_at = Some(host.now());
         sync.backlog = sync.journal.take().expect("checked journal").backlog_after;
         sync.active = None;
-
         sync.sync_problem = None;
         Ok(())
     })
@@ -280,6 +289,16 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
         .prune(&journal.consumed_receipts, journal.checkpoint_after)
         .await?;
     drop(library_transaction);
+    // A mapping sweep has no window. Only remove a snapshot whose ID
+    // matches the recovered owner and boundaries.
+    if let (Some(user), Some(range)) = (username.as_deref(), state.active.as_ref()) {
+        if journal.checkpoint_after == Some(range.to)
+            && range.next_page == 0
+            && range.cache_id == super::sync::incremental_cache_id(user, range.from, range.to)
+        {
+            remove_completed_cache(host.store(), &range.cache_id).await;
+        }
+    }
     Ok(())
 }
 
