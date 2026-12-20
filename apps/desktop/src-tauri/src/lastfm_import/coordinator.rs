@@ -415,6 +415,8 @@ where
         )
         .await?
     };
+    let target = CollectionTarget::capture(&session, batch_id, artist)?;
+    drop(session);
     let (candidates, selected_uri, source) = automatic_collection_album_seed_with_source(
         resolved_provider
             .as_ref()
@@ -455,8 +457,7 @@ where
         .seed_collection_albums(
             &current_account.lastfm_username,
             &current_account.spotify_account_id,
-            batch_id,
-            artist,
+            target,
             candidates,
             selected_uri,
             &membership,

@@ -5296,13 +5296,14 @@ async fn named_collection_batches_seed_once_from_the_representative_release() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     session.collection_album_matches.clear();
+    let target =
+        CollectionTarget::capture(&session, batch.page, &projection.representative_artist).unwrap();
     service.save(session).await.unwrap();
     service
         .seed_collection_albums(
             "user",
             "spotify",
-            batch.page,
-            &projection.representative_artist,
+            target,
             candidates,
             None,
             &CollectionMembership::default(),
@@ -15330,4 +15331,51 @@ fn late_collection_preview_keeps_newer_cached_album_and_selection() {
             .fetch_uri(),
         None
     );
+}
+
+#[tokio::test]
+async fn collection_preview_cannot_commit_after_accept_all_freezes_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = collection_session(&[collection_test_row("One")]);
+    let uri = "spotify:album:one";
+    let request = AlbumRequest::prepare(&session, 1, "Artist", uri, false).unwrap();
+    let session_id = session.cache_id.clone();
+    service.save(session).await.unwrap();
+    service
+        .mutate_sync(|sync| {
+            sync.accept_all = Some(AcceptAllCursor {
+                session_id,
+                lastfm_username: "user".into(),
+                spotify_account_id: "spotify".into(),
+                next_batch_index: 0,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let error = service
+        .finish_album_request(
+            &AccountBinding {
+                lastfm_username: "user".into(),
+                spotify_account_id: "spotify".into(),
+            },
+            request,
+            Some(collection_album(
+                uri,
+                "Artist",
+                &[("One", "spotify:track:one")],
+            )),
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("Accept All"));
+    assert!(service
+        .snapshot()
+        .await
+        .unwrap()
+        .collection_album_matches
+        .is_empty());
 }

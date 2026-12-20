@@ -125,3 +125,94 @@ pub fn valid_collection_album_uri(uri: &str) -> bool {
     uri.strip_prefix("spotify:album:")
         .is_some_and(|id| !id.is_empty() && !id.contains(':'))
 }
+
+pub fn remove_collection_selection(
+    mut session: LastFmImportSessionV2,
+    batch_id: u32,
+    artist: &str,
+    uri: &str,
+    membership: &CollectionMembership,
+    mappings: &LastFmMappings,
+) -> Result<(LastFmImportSessionV2, String), String> {
+    let (_, album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
+    let state = session
+        .collection_album_matches
+        .get_mut(&batch_id)
+        .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
+    let before = state.selected_album_uris.len();
+    state.selected_album_uris.retain(|selected| selected != uri);
+    if state.selected_album_uris.len() == before {
+        return Err("That Spotify album is not in the match set.".into());
+    }
+    state.full_album_choices.remove(uri);
+    state.automatic_selection_disabled = true;
+    rerank_collection_session(&mut session, batch_id, membership, mappings)?;
+    Ok((session, album))
+}
+
+pub fn set_collection_import(
+    mut session: LastFmImportSessionV2,
+    batch_id: u32,
+    artist: &str,
+    uri: &str,
+    enabled: bool,
+) -> Result<(LastFmImportSessionV2, String), String> {
+    let (_, album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
+    let state = session
+        .collection_album_matches
+        .get_mut(&batch_id)
+        .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
+    if !state
+        .selected_album_uris
+        .iter()
+        .any(|selected| selected == uri)
+    {
+        return Err("That Spotify album is not in the match set.".into());
+    }
+    state.full_album_choices.insert(uri.to_owned(), enabled);
+    Ok((session, album))
+}
+
+impl CollectionTarget {
+    pub fn seed(
+        self,
+        mut session: LastFmImportSessionV2,
+        candidates: Vec<CollectionAlbumCandidate>,
+        selected_uri: Option<String>,
+        membership: &CollectionMembership,
+        mappings: &LastFmMappings,
+    ) -> Result<(LastFmImportSessionV2, ()), String> {
+        self.validate(&session)?;
+        let batch_id = self.batch_id;
+        if session.collection_album_matches.contains_key(&batch_id) {
+            return Ok((session, ()));
+        }
+        if candidates.iter().any(|candidate| {
+            !candidate.matching.uri.starts_with("spotify:album:")
+                || candidate.matching.track_uris.is_empty()
+        }) {
+            return Err("Spotify returned an invalid or empty album match.".into());
+        }
+        let selected_album_uris = match selected_uri {
+            Some(uri)
+                if candidates
+                    .iter()
+                    .any(|candidate| candidate.matching.uri == uri) =>
+            {
+                vec![uri]
+            }
+            Some(_) => return Err("The automatic Spotify album match is invalid.".into()),
+            None => Vec::new(),
+        };
+        session.collection_album_matches.insert(
+            batch_id,
+            CollectionAlbumMatchState {
+                cached_candidates: candidates,
+                selected_album_uris,
+                ..CollectionAlbumMatchState::default()
+            },
+        );
+        rerank_collection_session(&mut session, batch_id, membership, mappings)?;
+        Ok((session, ()))
+    }
+}

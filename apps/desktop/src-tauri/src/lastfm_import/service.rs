@@ -2604,6 +2604,7 @@ impl Service {
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
@@ -2624,16 +2625,11 @@ impl Service {
         .await
     }
 
-    pub(super) async fn finish_album_request(
+    async fn begin_collection_edit(
         &self,
-        binding: &AccountBinding,
-        request: AlbumRequest,
-        candidate: Option<CollectionAlbumCandidate>,
-        membership: &CollectionMembership,
-        mappings: &LastFmMappings,
-    ) -> Result<String, String> {
-        let batch_id = request.batch_id();
-        let _transition = self.begin_review_transition().await?;
+        batch_id: u32,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let transition = self.begin_review_transition().await?;
         ensure_review_mutable(self).await?;
         let (_, _lease) = self
             .with_review_jobs(|session, jobs| {
@@ -2643,6 +2639,19 @@ impl Service {
                 Ok(())
             })
             .await?;
+        Ok(transition)
+    }
+
+    pub(super) async fn finish_album_request(
+        &self,
+        binding: &AccountBinding,
+        request: AlbumRequest,
+        candidate: Option<CollectionAlbumCandidate>,
+        membership: &CollectionMembership,
+        mappings: &LastFmMappings,
+    ) -> Result<String, String> {
+        let batch_id = request.batch_id();
+        let _transition = self.begin_collection_edit(batch_id).await?;
         let adding = request.adding();
         let finish = |session| request.finish(session, candidate, membership, mappings);
         // Previews previously awaited durable reranking. Add retains queued persistence.
@@ -2730,51 +2739,20 @@ impl Service {
         &self,
         username: &str,
         spotify_account_id: &str,
-        batch_id: u32,
-        artist: &str,
+        target: CollectionTarget,
         candidates: Vec<CollectionAlbumCandidate>,
         selected_uri: Option<String>,
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
+        let batch_id = target.batch_id();
+        let _transition = self.begin_collection_edit(batch_id).await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Batch(batch_id),
-            |mut session| {
-                requested_collection_batch(&session, batch_id, artist)?;
-                if session.collection_album_matches.contains_key(&batch_id) {
-                    return Ok((session, ()));
-                }
-                if candidates.iter().any(|candidate| {
-                    !candidate.matching.uri.starts_with("spotify:album:")
-                        || candidate.matching.track_uris.is_empty()
-                }) {
-                    return Err("Spotify returned an invalid or empty album match.".into());
-                }
-                let selected_album_uris = match selected_uri {
-                    Some(uri)
-                        if candidates
-                            .iter()
-                            .any(|candidate| candidate.matching.uri == uri) =>
-                    {
-                        vec![uri]
-                    }
-                    Some(_) => return Err("The automatic Spotify album match is invalid.".into()),
-                    None => Vec::new(),
-                };
-                session.collection_album_matches.insert(
-                    batch_id,
-                    CollectionAlbumMatchState {
-                        cached_candidates: candidates,
-                        selected_album_uris,
-                        ..CollectionAlbumMatchState::default()
-                    },
-                );
-                rerank_collection_session(&mut session, batch_id, membership, mappings)?;
-                Ok((session, ()))
-            },
+            |session| target.seed(session, candidates, selected_uri, membership, mappings),
         )
         .await
     }
@@ -2789,27 +2767,15 @@ impl Service {
         uri: &str,
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Batch(batch_id),
-            |mut session| {
-                requested_collection_batch(&session, batch_id, artist)?;
-                let state = session
-                    .collection_album_matches
-                    .get_mut(&batch_id)
-                    .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
-                let before = state.selected_album_uris.len();
-                state.selected_album_uris.retain(|selected| selected != uri);
-                if state.selected_album_uris.len() == before {
-                    return Err("That Spotify album is not in the match set.".into());
-                }
-                state.full_album_choices.remove(uri);
-                state.automatic_selection_disabled = true;
-                rerank_collection_session(&mut session, batch_id, membership, mappings)?;
-                Ok((session, ()))
+            |session| {
+                remove_collection_selection(session, batch_id, artist, uri, membership, mappings)
             },
         )
         .await
@@ -2823,28 +2789,14 @@ impl Service {
         artist: &str,
         uri: &str,
         enabled: bool,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
         self.mutate_owned_session(
             username,
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Batch(batch_id),
-            |mut session| {
-                requested_collection_batch(&session, batch_id, artist)?;
-                let state = session
-                    .collection_album_matches
-                    .get_mut(&batch_id)
-                    .ok_or_else(|| "That Spotify album is not in the match set.".to_string())?;
-                if !state
-                    .selected_album_uris
-                    .iter()
-                    .any(|selected| selected == uri)
-                {
-                    return Err("That Spotify album is not in the match set.".into());
-                }
-                state.full_album_choices.insert(uri.to_owned(), enabled);
-                Ok((session, ()))
-            },
+            |session| set_collection_import(session, batch_id, artist, uri, enabled),
         )
         .await
     }
