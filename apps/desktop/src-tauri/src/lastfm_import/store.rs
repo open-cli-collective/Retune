@@ -906,6 +906,14 @@ impl ImportSessionStore {
     }
 
     pub(super) fn validate_cache(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+        self.visit_validated_pages(session, |_| {})
+    }
+
+    fn visit_validated_pages(
+        &self,
+        session: &LastFmImportSessionV2,
+        mut visit: impl FnMut(ParsedRecentTracksPage),
+    ) -> Result<(), String> {
         validate_session_cursor(session)?;
         let Some(manifest) = self.read_manifest(session)? else {
             return if session.downloaded_pages == 0 {
@@ -974,6 +982,7 @@ impl ImportSessionStore {
             {
                 return Err("An acknowledged Last.fm import page has mismatched metadata.".into());
             }
+            visit(cached.parsed);
         }
         Ok(())
     }
@@ -999,30 +1008,15 @@ impl ImportSessionStore {
         &self,
         session: &LastFmImportSessionV2,
     ) -> Result<Vec<ParsedScrobble>, String> {
-        self.validate_cache(session)?;
-        let Some(manifest) = self.read_manifest(session)? else {
-            return Ok(Vec::new());
-        };
+        // Publish only after the entire manifest and every page have passed.
         let mut scrobbles = Vec::new();
-        for (page, size) in &manifest.pages {
-            let bytes = read_limited(&self.page_path(&session.cache_id, *page)?, *size)
-                .map_err(|_| "An acknowledged Last.fm import page is missing.".to_string())?;
-            let cached = serde_json::from_slice::<CachedRawPage>(&bytes)
-                .map_err(|_| "An acknowledged Last.fm import page is corrupt.".to_string())?;
-            if cached.lastfm_username != session.lastfm_username {
-                return Err(
-                    "An acknowledged Last.fm import page belongs to another Last.fm account."
-                        .into(),
-                );
-            }
+        self.visit_validated_pages(session, |page| {
             scrobbles.extend(
-                cached
-                    .parsed
-                    .tracks
+                page.tracks
                     .into_iter()
-                    .filter(|scrobble| scrobble.timestamp < session.history_to),
+                    .filter(|row| row.timestamp < session.history_to),
             );
-        }
+        })?;
         Ok(scrobbles)
     }
 
@@ -1313,6 +1307,40 @@ mod tests {
 #[cfg(test)]
 mod timing {
     use super::*;
+    #[test]
+    fn late_page_mismatch_rejects_the_entire_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ImportSessionStore::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "account".into(), 1000);
+        session.total_pages = Some(2);
+        session.next_page = 0;
+        session.downloaded_pages = 2;
+        for page in [2, 1] {
+            store
+                .write_page(
+                    &session,
+                    &ParsedRecentTracksPage {
+                        page,
+                        total_pages: Some(2),
+                        tracks: vec![ParsedScrobble {
+                            artist: "A".into(),
+                            album: "B".into(),
+                            track: page.to_string(),
+                            timestamp: 99,
+                        }],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let path = store.page_path(&session.cache_id, 2).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        fs::write(path, raw.replacen("user", "fake", 1)).unwrap();
+        let error = store.read_pages(&session).unwrap_err();
+        assert!(error.contains("mismatched metadata"));
+        assert_eq!(store.validate_cache(&session).unwrap_err(), error);
+    }
+
     #[test]
     #[ignore = "release warm on-disk page reads with full validation"]
     fn audit_storage_reads() {
