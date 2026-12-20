@@ -1224,9 +1224,11 @@ describe('mounted native interaction boundaries', () => {
       writeFileSync(process.env.RETUNE_MAPPED_PREVIEW, '<!doctype html><html data-theme="light"><meta charset="utf-8"><style>' + ['src/index.css', 'src/App.css', 'src/lastfmImporter.css'].map((path) => readFileSync(path, 'utf8')).join('\n') + '</style><body>' + view.innerHTML + '</body></html>')
     }
     await act(async () => button('Accept').click())
-    expect(invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]).toMatchObject({
+    const applied = invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]
+    expect(applied?.options).not.toHaveProperty('selectedTrackIds')
+    expect(applied).toMatchObject({
       selectedIds: ['single-a', 'single-b', 'mapped-later'], archiveBatch: true, archiveRemainder: false,
-      options: { scope: expect.any(String) },
+      options: { scope: JSON.stringify([page.batchId, page.rows.map(row => row.source.stableId).sort()]) },
     })
     expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_review')).toBe(false)
     expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One')
@@ -1274,7 +1276,9 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector<HTMLInputElement>('[data-import-source-id="source-1"] input[type="checkbox"]')?.checked).toBe(true)
     expect(view.querySelector<HTMLInputElement>('[data-import-source-id="other"] input[type="checkbox"]')?.checked).toBe(false)
     await act(async () => button('Accept & Archive remainder').click())
-    expect(invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]).toMatchObject({ selectedIds: ['source-1'], archiveBatch: true, archiveRemainder: true, options: { scope: expect.any(String) } })
+    const applied = invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]
+    expect(applied?.options).not.toHaveProperty('selectedTrackIds')
+    expect(applied).toMatchObject({ selectedIds: ['source-1'], archiveBatch: true, archiveRemainder: true, options: { scope: JSON.stringify([page.batchId, page.rows.map(row => row.source.stableId).sort()]) } })
     await act(async () => acknowledgement.resolve())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
     expect([...view.querySelector<HTMLSelectElement>('select[aria-label="Queue view"]')!.options].find((option) => option.value === 'archives')?.textContent).toBe('Archives (1)')
