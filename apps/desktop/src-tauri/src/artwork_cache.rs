@@ -358,7 +358,17 @@ mod tests {
     #[test]
     #[ignore = "release local artwork cache writes"]
     fn audit_artwork_writes() {
-        for count in [0, 1000, 5000] {
+        audit_writes(&[0, 1000, 5000], false, 22);
+    }
+
+    #[test]
+    #[ignore = "release artwork eviction with periodic recounts"]
+    fn audit_artwork_eviction() {
+        audit_writes(&[100, 1000, 5000], true, 130);
+    }
+
+    fn audit_writes(counts: &[usize], full: bool, samples: usize) {
+        for &count in counts {
             let dir = tempfile::tempdir().unwrap();
             let path = source(dir.path(), "source.mp3", b"audio");
             let root = dir.path().join("artwork-cache");
@@ -368,9 +378,13 @@ mod tests {
             for i in 0..count {
                 fs::write(root.join(format!("{i:032x}")), &bytes).unwrap();
             }
-            let cache = LocalArtworkCache::new(root);
+            let cache = if full {
+                LocalArtworkCache::with_max_bytes(&root, (bytes.len() * count) as u64)
+            } else {
+                LocalArtworkCache::new(&root)
+            };
             let mut times = vec![];
-            for i in 0..22 {
+            for i in 0..samples {
                 let start = std::time::Instant::now();
                 let uri = format!("file:///track-{i}");
                 cache
@@ -379,11 +393,18 @@ mod tests {
                 times.push(start.elapsed().as_secs_f64() * 1e3);
                 assert!(cache.entry_path(&uri).exists());
             }
+            assert_eq!(
+                fs::read_dir(root).unwrap().count(),
+                if full { count } else { count + samples }
+            );
             let first = times.remove(0);
             times.sort_by(f64::total_cmp);
             println!(
-                "ART entries={count} first={first:.4} median={:.4} p95={:.4}",
-                times[10], times[19]
+                "ART entries={count} first={first:.4} median={:.4} p95={:.4} mean={:.4} max={:.4}",
+                times[times.len() / 2],
+                times[(times.len() * 95).div_ceil(100) - 1],
+                times.iter().sum::<f64>() / times.len() as f64,
+                times.last().unwrap()
             );
         }
     }
