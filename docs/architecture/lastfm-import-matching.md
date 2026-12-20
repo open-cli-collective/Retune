@@ -521,6 +521,14 @@ resolved variants.
 
 ## Collection matching
 
+After assembling the detail rows and collection coverage, the host calls
+`retune-app` to project picker hints once. A suggestion indexes the row's
+candidate array. Ambiguous choices reference the cached album and track
+positions and carry projected coverage and a recommendation flag. These
+positions belong to the current page response only. The client sorts rows
+for display and submits stable source IDs and Spotify URIs for validation.
+
+
 The selected collection albums form a deduplicated union of Spotify track URIs.
 Accepted mappings and manual choices win first. Remaining rows prefer exact
 normalized titles over near titles. Within the same title tier, existing Retune

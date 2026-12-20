@@ -7,6 +7,10 @@ pub struct ImportPageItem {
     pub source: SourceRow,
     pub decision: RowDecision,
     pub match_result: Option<MatchResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_choices: Vec<AlbumChoice>,
 }
 
 /// Indices refer to the authoritative page order, before any host sorting.
@@ -277,6 +281,8 @@ fn page_item(session: &LastFmImportSessionV2, row: &SourceRow) -> ImportPageItem
     ImportPageItem {
         source: row.clone(),
         decision: default_decision(session, &row.stable_id),
+        suggestion: None,
+        ambiguous_choices: vec![],
         match_result: session.matches.get(&row.stable_id).cloned(),
     }
 }

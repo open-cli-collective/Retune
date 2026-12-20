@@ -10,7 +10,7 @@ import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewStep } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
 import { appGateway } from './appGateway.ts'
-import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
+import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
@@ -83,7 +83,11 @@ function matchedTrack(item: PageItem) {
   }
 }
 
-function collectionSummary(page: PageView, selectedTrackUris: Iterable<string> = []) {
+function suggestedCandidate(item: PageItem) {
+  return item.suggestion === undefined ? null : item.matchResult?.candidates[item.suggestion] ?? null
+}
+
+function collectionSummary(page: PageView) {
   let imported = 0
   let automatic = 0
   let suggested = 0
@@ -92,7 +96,7 @@ function collectionSummary(page: PageView, selectedTrackUris: Iterable<string> =
     const track = matchedTrack(item)
     if (item.decision.status === 'done') imported += 1
     else if (track && !item.matchResult?.selectedUri && item.matchResult?.confidence === 'exact') automatic += 1
-    else if (collectionSuggestion(item.source, item.matchResult, selectedTrackUris)) suggested += 1
+    else if (suggestedCandidate(item)) suggested += 1
     else if (!track) needsReview += 1
   }
   return { imported, automatic, suggested, needsReview }
@@ -404,12 +408,12 @@ function LibraryMatchDetails({ info, kind }: { info?: LibraryMatchInfo; kind: 'T
   </small>
 }
 
-function ImporterRow({ playback, item, rowNumber, selected, highlighted, needsMatch, collection, selectedTrackUris, ambiguousChoices, libraryMatches, onSelect, onToggle, onChangeTrack, onUseTrack, onError, showQuery, locked }: { playback: ImporterPlayback | null; item: PageItem; rowNumber: number; selected: boolean; highlighted: boolean; needsMatch: boolean; collection: boolean; selectedTrackUris: Iterable<string>; ambiguousChoices: CollectionAmbiguousChoice[]; libraryMatches?: Record<string, LibraryMatchInfo>; onSelect: (event: ReactMouseEvent<HTMLDivElement>) => void; onToggle: () => void; onChangeTrack: () => void; onUseTrack: (uri: string) => void; onError: (error: unknown) => void; showQuery: boolean; locked: boolean }) {
+function ImporterRow({ playback, item, rowNumber, selected, highlighted, needsMatch, collection, ambiguousChoices, libraryMatches, onSelect, onToggle, onChangeTrack, onUseTrack, onError, showQuery, locked }: { playback: ImporterPlayback | null; item: PageItem; rowNumber: number; selected: boolean; highlighted: boolean; needsMatch: boolean; collection: boolean; ambiguousChoices: CollectionAmbiguousChoice[]; libraryMatches?: Record<string, LibraryMatchInfo>; onSelect: (event: ReactMouseEvent<HTMLDivElement>) => void; onToggle: () => void; onChangeTrack: () => void; onUseTrack: (uri: string) => void; onError: (error: unknown) => void; showQuery: boolean; locked: boolean }) {
   const match = item.matchResult
   const track = matchedTrack(item)
   const isPlaying = Boolean(track && playback?.uri === track.uri && playback.isPlaying)
   const displayedSearchTerm = collection && !track ? trackPickerQuery(item.source) : match?.searchTerm
-  const suggestion = collectionSuggestion(item.source, item.matchResult, selectedTrackUris)
+  const suggestion = suggestedCandidate(item)
   const trackConfidence: ImportConfidence = selectedImportTrackConfidence(item.source.stableId, match?.selectedUri ?? null, match?.trackMatches ?? {}, match?.confidence ?? null, match?.candidates ?? [])
   const imported = item.decision.status === 'done'
   const reviewable = ['pending', 'skipped'].includes(item.decision.status)
@@ -592,7 +596,8 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   }
   const pickerItem = picker ? page.rows.find((item) => item.source.stableId === picker.sourceId) : undefined
   const pickerMatch = pickerItem?.matchResult
-  const pickerCandidatePool = picker ? [...new Map(picker.sourceIds.flatMap((sourceId) => page.rows.find((item) => item.source.stableId === sourceId)?.matchResult?.candidates ?? []).map((candidate) => [candidate.uri, candidate])).values()] : []
+  const pickerIds = picker?.sourceIds
+  const pickerCandidatePool = useMemo(() => pickerIds ? pickerPool(page.rows, pickerIds) : [], [page.rows, pickerIds])
   const openTrackPicker = (sourceId: string) => {
     const item = page.rows.find((entry) => entry.source.stableId === sourceId)
     setPicker({ kind: 'track', sourceId, sourceIds: selectionTouched && selectedRowIds.length ? selectedRowIds : mergedIds(sourceId), query: item ? trackPickerQuery(item.source) : '' })
@@ -733,14 +738,6 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
   const addedCollectionAlbums = collectionMatches?.cachedAlbums.filter((candidate) => selectedCollectionUris.includes(candidate.uri)) ?? []
   const selectedCollectionAlbumSummary = `${selectedCollectionUris.length} ${selectedCollectionUris.length === 1 ? 'album' : 'albums'} added`
   const wholeAlbumDisabled = busy || failed || !review.importContent || !selectedAlbumUri
-  const selectedCollectionTrackUris = collectionMatches
-    ? new Set(collectionMatches.cachedAlbums.filter((candidate) => selectedCollectionUris.includes(candidate.uri)).flatMap((candidate) => candidate.trackUris))
-    : new Set<string>()
-  for (const item of page.rows) {
-    const chosen = item.matchResult?.selectedUri
-    const uri = chosen?.startsWith('spotify:track:') ? chosen : chosen ? item.matchResult?.trackMatches[item.source.stableId] : null
-    if (uri) selectedCollectionTrackUris.add(uri)
-  }
   const orderedRows = sortImportRows(page.rows, requiredMatchIds, rowSort)
   const mergeMembers = new Map(Object.entries(page.fuzzyGroups).map(([target, ids]) => [target, new Set(ids)]))
   const mergeGroups = new Map<string, PageItem[]>()
@@ -792,10 +789,10 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     const item = page.rows.find((entry) => entry.source.stableId === sourceId)
     if (sourceId && item) setPicker({ kind: 'track', sourceId, sourceIds: selectedRowIds, query: trackPickerQuery(item.source) })
   }
-  const summary = collection ? collectionSummary(page, selectedCollectionTrackUris) : null
+  const summary = collection ? collectionSummary(page) : null
   const suggestedMatches = collection ? orderedRows.flatMap((item) => {
     if (!['pending', 'skipped'].includes(item.decision.status)) return []
-    const suggestion = collectionSuggestion(item.source, item.matchResult, selectedCollectionTrackUris)
+    const suggestion = suggestedCandidate(item)
     return suggestion ? [{ id: item.source.stableId, uri: suggestion.uri }] : []
   }) : []
   const applySuggestedMatches = async () => {
@@ -817,9 +814,17 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       const group = mergedRows.get(item.source.stableId)
       const target = matchedTrack(item)?.uri
       const source = group ? { ...item.source, playCount: group.reduce((total, entry) => total + entry.source.playCount, 0), latest: group.reduce((latest, entry) => Math.max(latest, entry.source.latest), 0) } : item.source
-      const ambiguousChoices = collectionMatches ? collectionAmbiguousChoices(item.source.stableId, item.matchResult, collectionMatches.cachedAlbums, selectedCollectionUris, collectionMatches.coverage.selectedAlbums) : []
+      const ambiguousChoices = (item.ambiguousChoices ?? []).map((choice) => {
+        const album = collectionMatches!.cachedAlbums[choice.album]
+        const index = choice.track
+        return {
+          uri: album.trackUris[index], artist: album.trackArtists?.[index] || album.artist || '',
+          track: album.trackNames[index] || `Track ${index + 1}`, durationSecs: album.trackDurations?.[index] || null,
+          album: album.name, totalTracks: album.trackUris.length, projectedMatches: choice.projectedMatches, recommended: choice.recommended,
+        }
+      })
       const rowSelected = mergedIds(item.source.stableId).some((id) => accepted.has(id))
-      const row = <ImporterRow playback={playback} key={item.source.stableId} item={{ ...item, source }} rowNumber={index + 1} selected={rowSelected} highlighted={selectionTouched && rowSelected} needsMatch={requiredMatches.has(item.source.stableId)} collection={collection} selectedTrackUris={selectedCollectionTrackUris} ambiguousChoices={ambiguousChoices} libraryMatches={page.libraryMatches} onError={onError} showQuery={showQueries} onSelect={(event) => selectRow(item.source.stableId, event)} onToggle={() => toggleRow(item.source.stableId)} onChangeTrack={() => openTrackPicker(item.source.stableId)} onUseTrack={(uri) => void runPageMutation(() => lastfmGateway.selectMatch(page.batchId, item.source.stableId, uri)).then((next) => { if (next && selectionTouched) setRowSelection((current) => ({ ids: new Set([...current.ids, ...mergedIds(item.source.stableId)]), anchor: current.anchor })) })} locked={failed || busy} />
+      const row = <ImporterRow playback={playback} key={item.source.stableId} item={{ ...item, source }} rowNumber={index + 1} selected={rowSelected} highlighted={selectionTouched && rowSelected} needsMatch={requiredMatches.has(item.source.stableId)} collection={collection} ambiguousChoices={ambiguousChoices} libraryMatches={page.libraryMatches} onError={onError} showQuery={showQueries} onSelect={(event) => selectRow(item.source.stableId, event)} onToggle={() => toggleRow(item.source.stableId)} onChangeTrack={() => openTrackPicker(item.source.stableId)} onUseTrack={(uri) => void runPageMutation(() => lastfmGateway.selectMatch(page.batchId, item.source.stableId, uri)).then((next) => { if (next && selectionTouched) setRowSelection((current) => ({ ids: new Set([...current.ids, ...mergedIds(item.source.stableId)]), anchor: current.anchor })) })} locked={failed || busy} />
       return group && target ? <FuzzyPanel key={item.source.stableId} rows={group.map((entry) => entry.source)} targetUri={target} resultCount={page.resolvedCounts[target]} mode={page.countModes[target] ?? 'sum'} locked={failed || busy || page.lockedCountModes.includes(target)} expanded={!collapsedFuzzy.has(target)} onMode={(mode) => void run(() => lastfmGateway.countMode(target, mode))} onToggle={() => setCollapsedFuzzy((current) => { const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next })} onSeparate={separateRows}>{row}</FuzzyPanel> : row
     })}</div>
     {pageError && <ErrorNotice className="import-page-error" onDismiss={() => setPageError(undefined)}><span>{pageError}</span></ErrorNotice>}
