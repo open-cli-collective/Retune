@@ -8,6 +8,10 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Review drafts
 
+Importer progress is read through the status command. Detail pages carry
+only the requested review and keep the owner ID private to the Rust library
+metadata check. Opening or prefetching a detail never recalculates progress.
+
 The portable review draft classifies original page rows once. Mapped and
 unmapped work, retained history, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before

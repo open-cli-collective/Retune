@@ -66,7 +66,9 @@ pub(crate) struct LibraryMatchInfo {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportPageView {
-    pub state: ImportStateView,
+    // Used only to guard live library metadata projection.
+    #[serde(skip)]
+    pub spotify_account_id: Option<String>,
     pub batch_id: u32,
     pub name: String,
     pub artist: String,

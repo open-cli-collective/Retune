@@ -30,7 +30,7 @@ use super::{
     derived_batch_projection, exact_album_match_for_rows, historical_counts_for_targets,
     is_converted_collection_batch, matched_track_uri, normalize_catalog_text, requested_batch,
     resolved_batch_name, review_batches, review_batches_for_read, select_match_in_session,
-    source_row_map, state_view, LASTFM_MAPPINGS_VERSION,
+    source_row_map, LASTFM_MAPPINGS_VERSION,
 };
 
 pub(super) fn page_view(
@@ -149,7 +149,7 @@ pub(super) fn page_view(
     let archived = has_archived_review_work(session, &rows);
     Some(ImportPageView {
         draft: super::ReviewDraft::project(&items, &options, archived),
-        state: state_view(Some(session)),
+        spotify_account_id: session.spotify_account_id.clone(),
         batch_id,
         name: resolved_batch_name(batch, &projection),
         artist: artist.to_owned(),
@@ -225,7 +225,7 @@ pub(super) fn project_library_matches(
         .filter(|(uri, _)| wanted.contains(uri))
         .collect::<HashMap<_, _>>();
     let exact = spotify.is_exact()
-        && page.state.spotify_account_id.as_deref() == Some(spotify.account_id.as_str());
+        && page.spotify_account_id.as_deref() == Some(spotify.account_id.as_str());
     let mut album_tracks = if exact {
         spotify
             .saved_albums
@@ -1797,6 +1797,9 @@ mod tests {
 
         assert_eq!(page.page_number, 1);
         assert_eq!(page.page_count, 2);
+        assert_eq!(page.spotify_account_id.as_deref(), Some("spotify"));
+        let wire = serde_json::to_value(&page).unwrap();
+        assert!(wire.get("state").is_none() && wire.get("spotifyAccountId").is_none());
         assert_eq!(
             page.rows
                 .iter()
