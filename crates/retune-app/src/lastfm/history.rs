@@ -1,9 +1,8 @@
 //! Validate a history page before cache I/O and acknowledge only the same snapshot.
 use super::review::model::{ImportPhase, LastFmImportSessionV2, ParsedScrobble};
 use super::review::{
-    aggregate_scrobbles,
-    model::{ImportBatch, SourceRow},
-    normalize_for_match, ReviewClusterCache,
+    model::{ImportBatch, SourceRow, SourceVariant},
+    normalize_for_match, source_id, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +148,88 @@ pub fn sort_scrobbles(scrobbles: &mut [ParsedScrobble]) {
     });
 }
 
+#[derive(Default)]
+struct Plays {
+    count: u64,
+    earliest: u64,
+    latest: u64,
+}
+
+/// Retain one set of strings per exact spelling, independent of page order.
+#[derive(Default)]
+struct HistoryRows(std::collections::HashMap<(String, String, String), Plays>);
+
+impl HistoryRows {
+    fn push(&mut self, play: ParsedScrobble) {
+        let stats = self
+            .0
+            .entry((play.artist, play.album, play.track))
+            .or_insert_with(|| Plays {
+                earliest: play.timestamp,
+                ..Default::default()
+            });
+        stats.count = stats.count.saturating_add(1);
+        stats.earliest = stats.earliest.min(play.timestamp);
+        stats.latest = stats.latest.max(play.timestamp);
+    }
+
+    fn finish(self) -> Vec<SourceRow> {
+        // source_id joins normalized fields with a separator below every
+        // alphanumeric character, preserving field-wise lexicographic order.
+        let mut variants: Vec<_> = self
+            .0
+            .into_iter()
+            .map(|((artist, album, track), plays)| {
+                (
+                    source_id(&artist, &album, &track),
+                    SourceVariant {
+                        artist,
+                        album,
+                        track,
+                        play_count: plays.count,
+                        earliest: plays.earliest,
+                        latest: plays.latest,
+                    },
+                )
+            })
+            .collect();
+        // Within each normalized title the first spelling is the same one that
+        // would have appeared first in the chronologically sorted play list.
+        variants.sort_unstable_by(|(a, left), (b, right)| {
+            a.cmp(b)
+                .then_with(|| left.earliest.cmp(&right.earliest))
+                .then_with(|| left.artist.cmp(&right.artist))
+                .then_with(|| left.album.cmp(&right.album))
+                .then_with(|| left.track.cmp(&right.track))
+        });
+        let mut rows: Vec<SourceRow> = Vec::new();
+        for (stable_id, variant) in variants {
+            if let Some(row) = rows.last_mut().filter(|r| r.stable_id == stable_id) {
+                row.play_count = row.play_count.saturating_add(variant.play_count);
+                row.latest = row.latest.max(variant.latest);
+                row.variants.push(variant);
+            } else {
+                rows.push(SourceRow {
+                    stable_id,
+                    artist: variant.artist.clone(),
+                    album: variant.album.clone(),
+                    track: variant.track.clone(),
+                    earliest: variant.earliest,
+                    latest: variant.latest,
+                    play_count: variant.play_count,
+                    variants: vec![variant],
+                });
+            }
+        }
+        rows.sort_unstable_by(|a, b| {
+            a.earliest
+                .cmp(&b.earliest)
+                .then_with(|| a.stable_id.cmp(&b.stable_id))
+        });
+        rows
+    }
+}
+
 /// Build outside the session lock and publish only to the original snapshot.
 pub struct HistoryAggregation {
     cache_id: String,
@@ -161,12 +242,19 @@ pub struct HistoryAggregation {
 impl HistoryAggregation {
     pub fn build(
         session: &LastFmImportSessionV2,
-        mut tracks: Vec<ParsedScrobble>,
+        tracks: Vec<ParsedScrobble>,
     ) -> (Self, ReviewClusterCache) {
-        sort_scrobbles(&mut tracks);
-        let mut rows = Vec::new();
-        aggregate_scrobbles(&mut rows, &tracks);
-        drop(tracks);
+        let mut rows = HistoryRows::default();
+        for play in tracks {
+            rows.push(play);
+        }
+        Self::from_rows(session, rows.finish())
+    }
+
+    fn from_rows(
+        session: &LastFmImportSessionV2,
+        rows: Vec<SourceRow>,
+    ) -> (Self, ReviewClusterCache) {
         let mut graph = ReviewClusterCache::default();
         let batches = graph.build_batches(&rows);
         (
@@ -250,5 +338,44 @@ fn a_probe_cannot_skip_history_pages_before_metadata_is_recorded() {
                 .is_none());
         }
         assert_eq!(session.phase, ImportPhase::Aggregating);
+    }
+}
+
+#[test]
+fn compact_history_preserves_sorted_plays_and_variant_order() {
+    use super::review::aggregate_scrobbles;
+    let spellings = [
+        ("a", "b", "c"),
+        ("a", "b", "c!"),
+        ("A!", "B", "C"),
+        ("a", "bc", ""),
+        ("ab", "c", ""),
+        ("a", "", "z"),
+        ("á", "ç", "½"),
+        ("İ", "d", "𐐀"),
+        ("!", "a", "b"),
+        ("ß", " ", "  "),
+        ("A", "b", "c"),
+    ];
+    for seed in 0..11usize {
+        let mut tracks: Vec<_> = (0..997)
+            .map(|i| {
+                let (a, b, t) = spellings[(i * 7 + seed) % spellings.len()];
+                ParsedScrobble {
+                    artist: a.into(),
+                    album: b.into(),
+                    track: t.into(),
+                    timestamp: ((i * 13 + seed) % (seed + 1)) as u64,
+                }
+            })
+            .collect();
+        let mut rows = HistoryRows::default();
+        for play in tracks.iter().rev().cloned() {
+            rows.push(play);
+        }
+        sort_scrobbles(&mut tracks);
+        let mut expected = vec![];
+        aggregate_scrobbles(&mut expected, &tracks);
+        assert_eq!(rows.finish(), expected);
     }
 }

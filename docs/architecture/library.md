@@ -319,8 +319,9 @@ refetch only the unfinished part of one window. Concurrent workers return
 structured outcomes without mutating importer retry state; the ordered
 coordinator persists one attempt for a retryable failure, waits at the capped
 backoff, and re-enters from the failed cursor without advancing it. No aggregation happens until every page
-is acknowledged; then raw-page reads, sorting, and aggregation run off the
-async runtime before review is entered atomically (or Done when no rows remain)
+is acknowledged. A blocking worker counts exact spellings and their date ranges,
+then sorts distinct variants and rows by their first occurrence with deterministic
+ties. Review is entered atomically (or Done when no rows remain)
 and the cache is best-effort deleted. A saved Downloading or Aggregating session
 is claimed and resumed once by the Tauri shell after Last.fm hydration using its
 stored username and cutoff; Downloading remains Last.fm-only, while Aggregating
