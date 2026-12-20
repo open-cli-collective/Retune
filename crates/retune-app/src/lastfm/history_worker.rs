@@ -176,6 +176,12 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         }
         self.edit(|s| s.record_history_metadata(total, parsed.total.unwrap_or_default()))
             .await?;
+        // Persist metadata first so a crash during the cache write leaves a
+        // valid cursor. With one page the probe is already the whole window.
+        if total == 1 {
+            self.checkpoint(1, parsed).await?;
+            return Ok(SourceWindowOutcome::Complete(vec![1]));
+        }
         Ok(SourceWindowOutcome::Complete(Vec::new()))
     }
     async fn run<F: Future<Output = ()>, A: Future<Output = Result<(), String>>>(

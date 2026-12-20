@@ -303,7 +303,9 @@ retry policy and ordered cursor updates. Desktop provides session leases, atomic
 publication, page storage and connector I/O. It records a fixed profile-bound `historyTo`, probes
 Last.fm metadata once, downloads pages at the documented 200-row limit; Last.fm's
 page total is oldest, so Retune moves toward page 1, and stores parsed raw pages under a snapshot-specific
-machine cache. The metadata probe remains sequential; after the total is known,
+machine cache. The metadata probe remains sequential. A single-page history checkpoints the
+probe itself after the metadata save. A crash before acknowledgement resumes
+at page 1. For longer histories,
 bounded windows of four source requests are launched together and
 processed/checkpointed in descending page order. Rows at or after `historyTo` are rejected before caching or
 counting; the exact Last.fm username is recorded in the manifest and each page.

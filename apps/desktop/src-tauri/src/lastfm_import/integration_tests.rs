@@ -16671,9 +16671,7 @@ async fn audit_history_download() {
             let (lastfm, executor, service, _state) =
                 test_app_state_with_lastfm_executor(dir.path(), Library::new());
             service.start_or_resume("user", 1000, None).await.unwrap();
-            for _ in 0..2 {
-                executor.queue_json(response(n));
-            }
+            executor.queue_json(response(n));
             let start = std::time::Instant::now();
             run_import(lastfm, service.clone(), "user".into(), || async {}).await;
             times.push(start.elapsed().as_nanos());
@@ -16686,6 +16684,7 @@ async fn audit_history_download() {
                     ImportPhase::Review
                 }
             );
+            assert_eq!(executor.requests().len(), 1);
             assert_eq!(saved.included_scrobbles, n as u64);
             assert_eq!(saved.downloaded_pages, 1);
             assert_eq!(saved.rows.len(), n);
@@ -16694,4 +16693,37 @@ async fn audit_history_download() {
         times.sort_unstable();
         eprintln!("HISTORY_TX rows={n} median_ns={}", times[5]);
     }
+}
+
+#[tokio::test]
+async fn one_page_history_uses_probe_once_and_applies_cutoff_before_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, executor, service, _state) =
+        test_app_state_with_lastfm_executor(dir.path(), Library::new());
+    service.start_or_resume("user", 1000, None).await.unwrap();
+    executor.queue_json(recent_tracks_response(
+        1,
+        1,
+        serde_json::json!([
+        {"artist":" Artist ","album":" Album ","name":" Song ","date":{"uts":"999"}},
+        {"artist":"Artist","album":"Album","name":"Late","date":{"uts":"1000"}},
+        {"@attr":{"nowplaying":"true"}},
+        {"name":"Missing date"}
+        ]),
+    ));
+    run_import(lastfm, service.clone(), "user".into(), || async {}).await;
+    assert_eq!(executor.requests().len(), 1);
+    let saved = service.snapshot().await.unwrap();
+    assert_eq!(saved.phase, ImportPhase::Review);
+    assert_eq!(
+        (
+            saved.downloaded_pages,
+            saved.included_scrobbles,
+            saved.skipped_now_playing,
+            saved.skipped_undated
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(saved.rows.len(), 1);
+    assert_eq!(saved.rows[0].track, "Song");
 }

@@ -132,3 +132,35 @@ async fn aggregation_resumes_only_for_the_live_owner() {
         HistoryResume::Run(_)
     ));
 }
+
+#[tokio::test]
+async fn late_window_cannot_write_to_replacement_with_same_cutoff_and_user() {
+    let old = LastFmImportSessionV2::new("user".into(), "account".into(), 100);
+    let host = History {
+        session: Arc::new(Mutex::new(old.clone())),
+        calls: Arc::default(),
+    };
+    let job = retune_app::lastfm::history_worker::HistoryDownload::new(&host, &old);
+    host.session
+        .lock()
+        .unwrap()
+        .cache_id
+        .push_str("-replacement");
+    let before = host.session.lock().unwrap().clone();
+    for result in [
+        Ok(ParsedRecentTracksPage {
+            page: 1,
+            total_pages: Some(1),
+            ..Default::default()
+        }),
+        Err(FetchFailure::Retryable("late".into())),
+        Err(FetchFailure::AccountMismatch("stale".into())),
+    ] {
+        assert!(job
+            .window(1, 1, move |_| std::future::ready(result.clone()))
+            .await
+            .is_err());
+        assert_eq!(*host.session.lock().unwrap(), before);
+        assert!(host.calls.lock().unwrap().is_empty());
+    }
+}
