@@ -1,6 +1,8 @@
 use retune_app::{
     lastfm::{
+        download::{download, DownloadHost, PageSource},
         history::ParsedRecentTracksPage,
+        page_window::{FetchFailure, SourcePageFetchResult},
         reconciliation::AcceptedScrobbleReceipt,
         review::{
             model::{LastFmMappings, ParsedScrobble},
@@ -94,6 +96,9 @@ impl ReceiptHost for Host {
     async fn accounts(&self) -> (Option<String>, Option<String>) {
         let switched = self.change_user.load(Ordering::SeqCst) && self.ledger.try_lock().is_err();
         (Some(if switched { "other" } else { "user" }.into()), None)
+    }
+    async fn lock_activation(&self) -> impl Send + '_ {
+        self.ledger.lock().await
     }
     async fn settle_and_lock(&self) -> MutexGuard<'_, ()> {
         self.ledger.lock().await
@@ -219,4 +224,260 @@ async fn interrupted_recovery(journal_start: u64) {
         host.store.read_manifest(&session).unwrap().is_none(),
         journal_start == 10
     );
+}
+
+impl DownloadHost for Host {
+    async fn problem(&self, message: Option<String>) -> Result<(), String> {
+        self.mutate(|s| {
+            s.sync_problem = message;
+            Ok(())
+        })
+        .await
+    }
+    async fn suspend(&self) -> Result<(), String> {
+        panic!("unexpected suspension")
+    }
+}
+
+fn window() -> IncrementalRange {
+    IncrementalRange {
+        from: 10,
+        to: 20,
+        query_from: 9,
+        query_to: 21,
+        next_page: 1,
+        cache_id: incremental_cache_id("user", 10, 20),
+        ..Default::default()
+    }
+}
+
+fn download_host(dir: &tempfile::TempDir) -> Host {
+    Host {
+        gate: Gate::new(()),
+        ledger: Gate::new(()),
+        store: ImportSessionStore::new(dir.path()),
+        state: Mutex::new(Arc::new(LastFmSyncState {
+            lastfm_username: Some("user".into()),
+            synced_through: Some(10),
+            active: Some(window()),
+            ..Default::default()
+        })),
+        fail_checkpoint: false.into(),
+        change_user: false.into(),
+        pruned: Mutex::default(),
+    }
+}
+
+#[derive(Clone, Default)]
+struct Pages {
+    calls: Arc<Mutex<Vec<u32>>>,
+    waits: Arc<Mutex<usize>>,
+}
+impl PageSource for Pages {
+    async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
+        assert_eq!((user, from, to), ("user", 9, 21));
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(page);
+        if (page == 1 && calls.len() == 1)
+            || (page == 2 && calls.iter().filter(|n| **n == 2).count() == 1)
+        {
+            return Err(FetchFailure::Retryable("retry".into()));
+        }
+        Ok(ParsedRecentTracksPage {
+            page,
+            total_pages: Some(3),
+            tracks: vec![ParsedScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: page.to_string(),
+                timestamp: 14 - u64::from(page),
+            }],
+            ..Default::default()
+        })
+    }
+    async fn wait(&self, _: &str) -> Result<(), String> {
+        let mut waits = self.waits.lock().unwrap();
+        *waits += 1;
+        if *waits == 2 {
+            return Err("disconnected".into());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn interrupted_window_resumes_the_unacknowledged_suffix_after_a_probe_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let source = Pages::default();
+    assert_eq!(
+        download(&host, &source, "user", &window())
+            .await
+            .unwrap_err(),
+        "disconnected"
+    );
+    let saved = host.committed().await;
+    let cursor = saved.active.as_ref().unwrap();
+    assert_eq!((cursor.downloaded_pages, cursor.next_page), (1, 2));
+    assert_eq!(saved.sync_problem.as_deref(), Some("disconnected"));
+    download(&host, &source, "user", cursor).await.unwrap();
+    let state = host.committed().await;
+    let events = read_incremental_events(host.store(), &state, "user")
+        .await
+        .unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.timestamp).collect::<Vec<_>>(),
+        [11, 12, 13]
+    );
+    assert_eq!(
+        source
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| **n == 3)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_stale_page_cannot_advance_a_replacement_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let old = IncrementalRange {
+        total_pages: Some(1),
+        ..window()
+    };
+    let replacement = IncrementalRange {
+        to: 21,
+        query_to: 22,
+        cache_id: incremental_cache_id("user", 10, 21),
+        ..old.clone()
+    };
+    host.mutate(|s| {
+        s.active = Some(replacement.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let parsed = ParsedRecentTracksPage {
+        page: 1,
+        total_pages: Some(1),
+        ..Default::default()
+    };
+    assert!(
+        retune_app::lastfm::download::checkpoint_page(&host, "user", &old, 1, parsed)
+            .await
+            .is_err()
+    );
+    let state = host.committed().await;
+    assert_eq!(state.active.as_ref(), Some(&replacement));
+    let session = incremental_cache_session(&state, "user").unwrap();
+    assert!(host.store.read_manifest(&session).unwrap().is_none());
+}
+
+#[derive(Clone)]
+struct Probe(ParsedRecentTracksPage);
+impl PageSource for Probe {
+    async fn fetch(&self, _: &str, _: u32, _: u64, _: u64) -> SourcePageFetchResult {
+        Ok(self.0.clone())
+    }
+    async fn wait(&self, _: &str) -> Result<(), String> {
+        panic!("unexpected retry")
+    }
+}
+
+#[tokio::test]
+async fn only_a_confirmed_empty_probe_can_finish_without_a_page_cache() {
+    let empty = ParsedRecentTracksPage {
+        page: 1,
+        total_pages: Some(1),
+        total: Some(0),
+        ..Default::default()
+    };
+    for (page, cached) in [
+        (empty.clone(), false),
+        (
+            ParsedRecentTracksPage {
+                total: None,
+                ..empty.clone()
+            },
+            true,
+        ),
+        (
+            ParsedRecentTracksPage {
+                skipped_undated: 1,
+                ..empty.clone()
+            },
+            true,
+        ),
+        (
+            ParsedRecentTracksPage {
+                tracks: vec![ParsedScrobble {
+                    artist: "Artist".into(),
+                    album: "Album".into(),
+                    track: "Song".into(),
+                    timestamp: 11,
+                }],
+                ..empty
+            },
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = download_host(&dir);
+        let rows = page.tracks.len();
+        download(&host, &Probe(page), "user", &window())
+            .await
+            .unwrap();
+        let state = host.committed().await;
+        let session = incremental_cache_session(&state, "user").unwrap();
+        assert_eq!(session.next_page, 0);
+        assert_eq!(session.downloaded_pages, u32::from(cached));
+        assert_eq!(
+            host.store.read_manifest(&session).unwrap().is_some(),
+            cached
+        );
+        assert_eq!(
+            read_incremental_events(host.store(), &state, "user")
+                .await
+                .unwrap()
+                .len(),
+            rows
+        );
+    }
+}
+
+#[tokio::test]
+async fn switching_back_while_activation_waits_preserves_the_old_cache_and_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let id = incremental_cache_id("other", 10, 20);
+    host.mutate(|s| {
+        s.lastfm_username = Some("other".into());
+        s.active.as_mut().unwrap().cache_id = id.clone();
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let before = host.committed().await;
+    let path = host.store.cache_path(&id).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("sentinel"), b"pending").unwrap();
+    let library = LibraryState::<_, Policy>::new(Library::new(), Writes::default());
+    let source = Pages::default();
+    let gate = host.gate.lock().await;
+    let run = retune_app::lastfm::download::run(&library, &host, &host, &source, "user");
+    tokio::pin!(run);
+    // Poll once through the initial account check to the contended gate.
+    tokio::select! {biased;
+    result=&mut run=>panic!("unexpected early completion: {result:?}"),
+    _=std::future::ready(())=>{}
+    }
+    host.change_user.store(true, Ordering::SeqCst);
+    drop(gate);
+    assert!(run.await.unwrap_err().contains("account changed"));
+    assert_eq!(host.committed().await, before);
+    assert_eq!(std::fs::read(path.join("sentinel")).unwrap(), b"pending");
 }

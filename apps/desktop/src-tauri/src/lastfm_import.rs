@@ -111,21 +111,22 @@ use service::RunnerGuard;
 pub(crate) use service::Service;
 #[cfg(test)]
 use source::aggregate_scrobbles;
-use source::{
-    discard_post_cutoff, download_page_window_with_checkpoint, fetch_incremental_page_with_retry,
-    fetch_source_page, run_import, SourceWindowOutcome,
-};
+pub(crate) use source::normalize_for_match;
+use source::run_import;
+#[cfg(test)]
+use source::SourceWindowOutcome;
 #[cfg(test)]
 use source::{
     download_page_window, source_id, source_page_window, source_runner_step, SourceRunnerStep,
 };
-pub(crate) use source::{normalize_for_match, parse_recent_tracks_page};
-use store::{
-    incremental_cache_session, suspended_source_phase, ImportSessionStore, IncrementalStore,
-    MappingsStore, ReviewTransaction, ReviewTransactionStore,
-};
+#[cfg(test)]
+use store::incremental_cache_session;
 pub(crate) use store::{
     load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,
+};
+use store::{
+    suspended_source_phase, ImportSessionStore, IncrementalStore, MappingsStore, ReviewTransaction,
+    ReviewTransactionStore,
 };
 
 fn source_batch_map(session: &LastFmImportSessionV2) -> HashMap<String, u32> {

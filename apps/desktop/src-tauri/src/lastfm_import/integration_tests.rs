@@ -2112,6 +2112,35 @@ async fn aborted_dormant_mapping_activation_finishes_disk_and_memory_publication
 }
 
 #[tokio::test]
+async fn stale_incremental_runner_cannot_replace_the_connected_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), Library::new());
+    service
+        .mutate_sync(|s| {
+            s.lastfm_username = Some("user".into());
+            s.synced_through = Some(10);
+            s.backlog.push(event("Artist", "Album", "Title", 9));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = service.sync_snapshot().await;
+    let error = run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "stale-user",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("account changed"));
+    assert_eq!(service.incremental_store.load().unwrap(), before);
+    assert!(executor.requests().is_empty());
+}
+
+#[tokio::test]
 async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails() {
     let directory = tempfile::tempdir().unwrap();
     let (_lastfm, _executor, service, state) =
@@ -2145,7 +2174,7 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
         &state.spotify_membership,
         &state.lastfm,
         &service,
-        "new-user",
+        "user",
     )
     .await
     .unwrap_err();
@@ -2520,6 +2549,68 @@ async fn incremental_pro_requirement_keeps_the_checkpoint_and_scrobbling_session
     assert_eq!(sync.active.unwrap().from, 100);
     assert_eq!(executor.requests().len(), 1);
     assert!(lastfm.state().await.connected);
+}
+
+#[tokio::test]
+#[ignore = "release sync with fake Last.fm responses and durable stores"]
+async fn audit_incremental_download() {
+    for case in ["activate", "empty", "resume"] {
+        let mut times = vec![];
+        for _ in 0..12 {
+            let directory = tempfile::tempdir().unwrap();
+            let (_, executor, service, state) =
+                test_app_state_with_lastfm_executor(directory.path(), Library::new());
+            let from = crate::unix_now() - 1000;
+            if case != "activate" {
+                service
+                    .mutate_sync(|s| {
+                        s.lastfm_username = Some("user".into());
+                        s.synced_through = Some(from);
+                        if case == "resume" {
+                            s.active = Some(IncrementalRange {
+                                from,
+                                to: from + 100,
+                                query_from: from - 1,
+                                query_to: from + 101,
+                                cache_id: incremental_cache_id("user", from, from + 100),
+                                next_page: 1,
+                                total_pages: Some(1),
+                                ..Default::default()
+                            });
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                executor.queue_json(recent_tracks_response(1, 1, serde_json::json!([])));
+            }
+            let start = std::time::Instant::now();
+            run_incremental_sync(
+                &state.library,
+                &state.spotify_membership,
+                &state.lastfm,
+                &service,
+                "user",
+            )
+            .await
+            .unwrap();
+            times.push(start.elapsed().as_nanos());
+            let saved = service.incremental_store.load().unwrap();
+            assert_eq!(saved.lastfm_username.as_deref(), Some("user"));
+            assert!(
+                saved.synced_through.unwrap() > from
+                    && saved.active.is_none()
+                    && saved.journal.is_none()
+            );
+            assert_eq!(executor.requests().len(), usize::from(case != "activate"));
+            if case == "resume" {
+                assert_eq!(saved.synced_through, Some(from + 100));
+            }
+        }
+        times.remove(0);
+        times.sort_unstable();
+        eprintln!("DOWNLOAD_TX case={case} median_ns={}", times[5]);
+    }
 }
 
 #[tokio::test]
@@ -3059,12 +3150,15 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         let lastfm = Arc::clone(&lastfm);
         let service = Arc::clone(&service);
         tokio::spawn(async move {
-            wait_for_incremental_window_retry(
-                lastfm.as_ref(),
+            retune_app::lastfm::download::wait_for_retry(
                 service.as_ref(),
+                &IncrementalSource {
+                    lastfm,
+                    generation,
+                    delay: Duration::from_secs(300),
+                },
                 "user",
-                generation,
-                Duration::from_secs(300),
+                "temporary error".into(),
             )
             .await
         })
@@ -16441,8 +16535,6 @@ async fn progress_only_notification_still_suspends_a_changed_owner() {
 #[tokio::test]
 #[ignore = "release page handoff without network or disk"]
 async fn audit_page_handoff() {
-    let directory = tempfile::tempdir().unwrap();
-    let service = Service::new(directory.path());
     let tracks: Vec<_> = (0..200)
         .map(|i| scrobble("Album Artist", "Release", "Track", i + 1))
         .collect();
@@ -16454,9 +16546,7 @@ async fn audit_page_handoff() {
                 .collect(),
         );
         let start = std::time::Instant::now();
-        let outcome = download_page_window_with_checkpoint(
-            super::source::DownloadOwner::Incremental,
-            Arc::clone(&service),
+        let outcome = retune_app::lastfm::page_window::fetch_window(
             4,
             4,
             move |n| {
@@ -16473,7 +16563,7 @@ async fn audit_page_handoff() {
         .await
         .unwrap();
         timings.push(start.elapsed().as_nanos());
-        assert_eq!(outcome, SourceWindowOutcome::Complete(vec![4, 3, 2, 1]));
+        assert_eq!(outcome, vec![4, 3, 2, 1]);
     }
     timings.sort_unstable();
     println!("HANDOFF median_ns={} p95_ns={}", timings[25], timings[48]);
@@ -16495,20 +16585,55 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
         FetchFailure::Permanent("sync failed".into()),
     ] {
         let retry = matches!(failure, FetchFailure::Retryable(_));
-        let result = download_page_window_with_checkpoint(
-            super::source::DownloadOwner::Incremental,
-            service.clone(),
-            1,
-            1,
-            move |_| std::future::ready(Err(failure.clone())),
-            |_, _| async { panic!("failed page should not be saved") },
-        )
-        .await;
-        if retry {
-            assert_eq!(result.unwrap(), SourceWindowOutcome::Retryable);
-        } else {
-            assert_eq!(result.unwrap_err(), "sync failed");
+        #[derive(Clone)]
+        struct Failed(FetchFailure);
+        impl retune_app::lastfm::download::PageSource for Failed {
+            async fn fetch(
+                &self,
+                _: &str,
+                _: u32,
+                _: u64,
+                _: u64,
+            ) -> retune_app::lastfm::page_window::SourcePageFetchResult {
+                Err(self.0.clone())
+            }
+            async fn wait(&self, _: &str) -> Result<(), String> {
+                Err("retry interrupted".into())
+            }
         }
+        let range = IncrementalRange {
+            from: 10,
+            to: 20,
+            cache_id: incremental_cache_id("user", 10, 20),
+            next_page: 1,
+            total_pages: Some(1),
+            ..Default::default()
+        };
+        service
+            .mutate_sync(|state| {
+                state.lastfm_username = Some("user".into());
+                state.active = Some(range.clone());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let error = retune_app::lastfm::download::download(
+            service.as_ref(),
+            &Failed(failure),
+            "user",
+            &range,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            if retry {
+                "retry interrupted"
+            } else {
+                "sync failed"
+            }
+        );
+        assert_eq!(service.committed_sync().await.active.as_ref(), Some(&range));
         let current = service.snapshot().await.unwrap();
         assert_eq!(current.phase, session.phase);
         assert_eq!(current.retryable_error, session.retryable_error);

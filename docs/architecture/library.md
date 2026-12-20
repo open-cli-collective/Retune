@@ -340,13 +340,20 @@ the membership owner lock, without marking membership complete. Unavailable
 identity and an actual account mismatch preserve the incremental checkpoint and explain how
 to resume; neither silently rebinds existing history to another account.
 
-The first exact sync establishes `syncedThrough=now`; it does not backfill
+The first exact sync saves the account and `syncedThrough=now` together after
+any previous account cache has been removed. Activation checks ownership again
+under the import and connector locks and holds both through publication. It does not backfill
 older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental
 download reuses the historical parser, 200-row pages, four-page downloader,
-manifest/cache, retry protections, and oldest-to-newest checkpoints. The source downloader never
-calls Spotify and does not aggregate until the range is complete.
+manifest/cache, retry protections, and oldest-to-newest checkpoints.
+`retune-app` owns activation, window planning, the probe, ordered acknowledgements,
+resumption and retry decisions. The adapter supplies generation-bound fetches,
+interruptible waits and durable state publication. An explicitly empty
+single-page probe (zero reported plays, no rows and no skips) persists the existing completed zero-page cursor. Resumed pages and
+nonempty responses still write the raw cache before acknowledgement.
+The source downloader never calls Spotify and does not aggregate until the range is complete.
 
 Retune-origin scrobbles are represented by accepted local receipts and are
 matched as a multiset, so they are not imported again. Every other accepted

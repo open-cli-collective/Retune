@@ -1754,42 +1754,21 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn checkpoint_incremental_page(
         &self,
         username: &str,
         page: u32,
         parsed: ParsedRecentTracksPage,
     ) -> Result<(), String> {
-        let (range, cache_session) = self
-            .inspect_sync(|state| {
-                let range = state
-                    .active
-                    .as_ref()
-                    .ok_or_else(|| "No Last.fm incremental range is active.".to_string())?;
-                if state.lastfm_username.as_deref() != Some(username) {
-                    return Err(
-                        "The Last.fm incremental account changed during download.".to_string()
-                    );
-                }
-                range.validate_page(page, parsed.page)?;
-                Ok((range.clone(), incremental_cache_session(state, username)?))
-            })
-            .await?;
-        let mut filtered = parsed;
-        discard_post_cutoff(&mut filtered, range.to);
-        let store = self.store.clone();
-        tauri::async_runtime::spawn_blocking(move || store.write_page(&cache_session, &filtered))
-            .await
-            .map_err(|_| "Last.fm incremental cache task stopped.".to_string())??;
-        self.mutate_sync(|state| {
-            if state.lastfm_username.as_deref() != Some(username) {
-                return Err("The Last.fm incremental account changed during download.".into());
-            }
-            let Some(active) = state.active.as_mut() else {
-                return Err("Last.fm incremental range changed during page write.".into());
-            };
-            active.acknowledge(&range, page)
-        })
+        let state = self.committed_sync().await;
+        retune_app::lastfm::download::checkpoint_page(
+            self,
+            username,
+            state.active.as_ref().unwrap(),
+            page,
+            parsed,
+        )
         .await
     }
 

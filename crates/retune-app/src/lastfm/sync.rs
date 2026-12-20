@@ -1,4 +1,4 @@
-//! Incremental import policy. The host owns I/O, checkpoints and worker lifetimes.
+//! Incremental import policy. The download coordinator applies plans through host I/O.
 use super::reconciliation::settled_through;
 use serde::{Deserialize, Serialize};
 

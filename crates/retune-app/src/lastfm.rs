@@ -1,5 +1,6 @@
 //! Last.fm import transactions. The host owns account checks, I/O and publication.
 pub mod backlog;
+pub mod download;
 pub mod history;
 pub mod history_worker;
 pub mod layout;

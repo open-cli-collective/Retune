@@ -8,7 +8,7 @@ use serde_json::Value;
 #[cfg(test)]
 use super::model::{ImportPhase, LastFmImportSessionV2};
 use super::model::{ParsedRecentTracksPage, ParsedScrobble, RetryableError};
-use super::{set_sync_problem, Service};
+use super::Service;
 
 pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
     let recent = value
@@ -72,12 +72,6 @@ pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTrac
     Ok(parsed)
 }
 
-pub(super) fn discard_post_cutoff(parsed: &mut ParsedRecentTracksPage, history_to: u64) {
-    parsed
-        .tracks
-        .retain(|scrobble| scrobble.timestamp < history_to);
-}
-
 #[cfg(test)]
 use retune_app::lastfm::history::sort_scrobbles;
 
@@ -122,11 +116,6 @@ use retune_app::lastfm::page_window::{
     fetch_window, FetchFailure, SourcePageFetchResult, WindowFailure,
 };
 
-pub(super) enum DownloadOwner {
-    History,
-    Incremental,
-}
-
 pub(super) async fn download_page_window<F, Fut>(
     service: Arc<Service>,
     next_page: u32,
@@ -138,34 +127,10 @@ where
     Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
 {
     let checkpoint_service = Arc::clone(&service);
-    download_page_window_with_checkpoint(
-        DownloadOwner::History,
-        service,
-        next_page,
-        total_pages,
-        fetch,
-        move |page, parsed| {
-            let service = Arc::clone(&checkpoint_service);
-            async move { service.checkpoint_page(page, parsed).await.map(|_| ()) }
-        },
-    )
-    .await
-}
-
-pub(super) async fn download_page_window_with_checkpoint<F, Fut, C, CFut>(
-    owner: DownloadOwner,
-    service: Arc<Service>,
-    next_page: u32,
-    total_pages: u32,
-    fetch: F,
-    checkpoint: C,
-) -> Result<SourceWindowOutcome, String>
-where
-    F: Fn(u32) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = SourcePageFetchResult> + Send + 'static,
-    C: Fn(u32, ParsedRecentTracksPage) -> CFut + Clone + Send + Sync + 'static,
-    CFut: Future<Output = Result<(), String>> + Send,
-{
+    let checkpoint = move |page, parsed| {
+        let service = Arc::clone(&checkpoint_service);
+        async move { service.checkpoint_page(page, parsed).await.map(|_| ()) }
+    };
     let failure = match fetch_window(next_page, total_pages, fetch, checkpoint).await {
         Ok(pages) => return Ok(SourceWindowOutcome::Complete(pages)),
         Err(WindowFailure::Checkpoint(error)) => return Err(error),
@@ -177,38 +142,33 @@ where
             Ok(SourceWindowOutcome::Suspended)
         }
         FetchFailure::Retryable(message) => {
-            if matches!(owner, DownloadOwner::History) {
-                let attempt = service
-                    .snapshot_for_work()
-                    .await?
-                    .and_then(|s| {
-                        s.retryable_error
-                            .as_ref()
-                            .filter(|e| e.retryable)
-                            .map(|e| e.attempt.saturating_add(1))
-                    })
-                    .unwrap_or(1);
-                service
-                    .set_retryable_error(Some(RetryableError {
-                        message,
-                        attempt,
-                        retryable: true,
-                    }))
-                    .await?;
-            }
-            // Incremental retry publication belongs to wait_for_incremental_window_retry.
+            let attempt = service
+                .snapshot_for_work()
+                .await?
+                .and_then(|s| {
+                    s.retryable_error
+                        .as_ref()
+                        .filter(|e| e.retryable)
+                        .map(|e| e.attempt.saturating_add(1))
+                })
+                .unwrap_or(1);
+            service
+                .set_retryable_error(Some(RetryableError {
+                    message,
+                    attempt,
+                    retryable: true,
+                }))
+                .await?;
             Ok(SourceWindowOutcome::Retryable)
         }
         FetchFailure::Permanent(message) => {
-            if matches!(owner, DownloadOwner::History) {
-                service
-                    .set_retryable_error(Some(RetryableError {
-                        message: message.clone(),
-                        attempt: 0,
-                        retryable: false,
-                    }))
-                    .await?;
-            }
+            service
+                .set_retryable_error(Some(RetryableError {
+                    message: message.clone(),
+                    attempt: 0,
+                    retryable: false,
+                }))
+                .await?;
             Err(message)
         }
     }
@@ -409,50 +369,6 @@ async fn fetch_import_page_with_retry(
                         retryable: false,
                     }))
                     .await?;
-                return Err(error.message);
-            }
-        }
-    }
-}
-
-pub(super) async fn fetch_incremental_page_with_retry(
-    lastfm: &Arc<crate::lastfm::Service>,
-    service: &Service,
-    username: &str,
-    generation: u64,
-    page: u32,
-    from: u64,
-    to: u64,
-) -> Result<Value, String> {
-    loop {
-        match lastfm
-            .import_recent_tracks_page(username, generation, page, from, to)
-            .await
-        {
-            Ok(payload) => {
-                set_sync_problem(service, None).await?;
-                return Ok(payload);
-            }
-            Err(error) if error.account_mismatch => {
-                set_sync_problem(service, Some(error.message.clone())).await?;
-                return Err(error.message);
-            }
-            Err(error) if error.retryable => {
-                set_sync_problem(service, Some(error.message)).await?;
-                if let Err(error) = lastfm
-                    .wait_for_import_retry(
-                        username,
-                        generation,
-                        crate::lastfm::import_retry_delay(usize::MAX),
-                    )
-                    .await
-                {
-                    set_sync_problem(service, Some(error.message.clone())).await?;
-                    return Err(error.message);
-                }
-            }
-            Err(error) => {
-                set_sync_problem(service, Some(error.message.clone())).await?;
                 return Err(error.message);
             }
         }
