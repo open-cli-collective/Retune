@@ -306,6 +306,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release local artwork cache writes"]
+    fn audit_artwork_writes() {
+        for count in [0, 1000, 5000] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = source(dir.path(), "source.mp3", b"audio");
+            let root = dir.path().join("artwork-cache");
+            fs::create_dir(&root).unwrap();
+            let image = artwork(&[7; 4096]);
+            let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+            for i in 0..count {
+                fs::write(root.join(format!("{i:032x}")), &bytes).unwrap();
+            }
+            let cache = LocalArtworkCache::new(root);
+            let mut times = vec![];
+            for i in 0..22 {
+                let start = std::time::Instant::now();
+                let uri = format!("file:///track-{i}");
+                cache
+                    .get_or_load(&uri, &path, |_| Ok(Some(image.clone())))
+                    .unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert!(cache.entry_path(&uri).exists());
+            }
+            let first = times.remove(0);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "ART entries={count} first={first:.4} median={:.4} p95={:.4}",
+                times[10], times[19]
+            );
+        }
+    }
+
+    #[test]
     fn same_uri_reuses_raw_artwork_without_a_width_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path(), "track.mp3", b"audio source");
