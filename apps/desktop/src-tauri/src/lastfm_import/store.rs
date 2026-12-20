@@ -17,6 +17,26 @@ use super::{
 
 use crate::persistence::{durable_remove, read_limited, sync_parent};
 
+use retune_app::lastfm::layout::ReviewLayout;
+
+const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
+const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredLayout<'a> {
+    checkpoint: u128,
+    layout: ReviewLayout<'a>,
+}
+
+// The checkpoint tag is an extra V2 field at a fixed offset, so writers
+// can check identity without reading the entire session. Untagged V2 files
+// get a full checkpoint on their next structural save.
+fn checkpoint_id(bytes: &[u8]) -> Option<u128> {
+    let header = bytes.strip_prefix(CHECKPOINT_PREFIX)?;
+    let digits = std::str::from_utf8(header.get(..32)?).ok()?;
+    u128::from_str_radix(digits, 16).ok()
+}
+
 const MAX_INCREMENTAL_STATE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MAPPINGS_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_REVIEW_TRANSACTION_BYTES: u64 = 256 * 1024 * 1024;
@@ -91,6 +111,7 @@ pub(super) struct ReviewTransactionStore {
 
 #[derive(Clone)]
 pub(super) struct ImportSessionStore {
+    checkpoint: std::sync::Arc<std::sync::Mutex<Option<u128>>>,
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
     #[cfg(test)]
@@ -492,6 +513,7 @@ impl ImportSessionStore {
     pub(super) fn new(app_data_dir: impl AsRef<Path>) -> Self {
         let app_data_dir = app_data_dir.as_ref();
         Self {
+            checkpoint: Default::default(),
             path: app_data_dir.join("lastfm-import.json"),
             cache_root: app_data_dir.join("lastfm-import-cache"),
             #[cfg(test)]
@@ -522,7 +544,7 @@ impl ImportSessionStore {
             }
             Err(_) => return Err("Could not read the Last.fm import session.".into()),
         };
-        let session = match serde_json::from_slice::<LastFmImportSessionV2>(&bytes) {
+        let mut session = match serde_json::from_slice::<LastFmImportSessionV2>(&bytes) {
             Ok(session) => session,
             Err(_) => {
                 self.quarantine()?;
@@ -555,7 +577,72 @@ impl ImportSessionStore {
             self.quarantine_snapshot(&session.cache_id)?;
             return Ok(None);
         }
+        self.restore_layout(&bytes, &mut session)?;
         Ok(Some(session))
+    }
+
+    fn layout_path(&self) -> PathBuf {
+        self.path.with_file_name("lastfm-import-layout.json")
+    }
+
+    fn restore_layout(
+        &self,
+        bytes: &[u8],
+        session: &mut LastFmImportSessionV2,
+    ) -> Result<(), String> {
+        let generation = checkpoint_id(bytes);
+        *self.checkpoint.lock().unwrap() = generation;
+        let Some(generation) = generation else {
+            return Ok(());
+        };
+        let path = self.layout_path();
+        let data = match read_limited(&path, MAX_LAYOUT_BYTES as u64) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("Could not read the Last.fm review layout.".into()),
+        };
+        let layout: StoredLayout = serde_json::from_slice(&data)
+            .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
+        if layout.checkpoint == generation {
+            validate_session_size(bytes.len() + data.len())?;
+            layout.layout.restore(session)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_layout(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+        use std::io::Read;
+        let current = *self.checkpoint.lock().unwrap();
+        let Some(checkpoint) = current else {
+            return self.save(session);
+        };
+        let Some(layout) = ReviewLayout::capture(session) else {
+            return self.save(session);
+        };
+        let mut file = fs::File::open(&self.path)
+            .map_err(|_| "Cannot open the Last.fm review checkpoint.".to_string())?;
+        let mut header = [0; 64];
+        file.read_exact(&mut header)
+            .map_err(|_| "Cannot read the Last.fm review checkpoint.".to_string())?;
+        if checkpoint_id(&header) != Some(checkpoint) {
+            return Err("The Last.fm review checkpoint changed on disk.".into());
+        }
+        let base_size = file.metadata().map_err(|e| e.to_string())?.len();
+        drop(file);
+        let bytes =
+            serde_json::to_vec(&StoredLayout { checkpoint, layout }).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_LAYOUT_BYTES
+            || base_size + bytes.len() as u64 > MAX_SERIALIZED_SESSION_BYTES as u64
+            || bytes.len() as u64 >= base_size
+        {
+            return self.save(session);
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.lock().unwrap().take() {
+            hook.pause().map_err(|error| error.to_string())?;
+        }
+        crate::persistence::atomic_write(&self.layout_path(), &bytes, Some(0o600))
+            .map_err(|_| "Could not save the Last.fm review layout.".to_string())
     }
 
     fn encode(session: &LastFmImportSessionV2) -> Result<Json, String> {
@@ -575,8 +662,31 @@ impl ImportSessionStore {
             hook.pause().map_err(|error| error.to_string())?;
         }
 
-        crate::persistence::atomic_write(&self.path, bytes, Some(0o600))
-            .map_err(|_| "Could not save the Last.fm import session.".to_string())
+        use std::io::Write;
+        let id = rand::random::<u128>();
+        let header = format!("{{\"reviewCheckpoint\":\"{id:032x}\",");
+        // A full write commits a fresh generation before retiring the old
+        // layout. Any leftover layout is therefore inert after a crash.
+        let tagged = bytes.len() + header.len() - 1 <= MAX_SERIALIZED_SESSION_BYTES;
+        crate::persistence::atomic_write_stream(&self.path, Some(0o600), |file| {
+            if tagged {
+                file.write_all(header.as_bytes())?;
+                file.write_all(&bytes[1..])
+            } else {
+                file.write_all(bytes)
+            }
+        })
+        .map_err(|_| "Could not save the Last.fm import session.".to_string())?;
+        *self.checkpoint.lock().unwrap() = tagged.then_some(id);
+        self.retire_layout();
+        Ok(())
+    }
+
+    fn retire_layout(&self) {
+        let path = self.layout_path();
+        if path.exists() && durable_remove(&path).is_err() {
+            log::warn!("Could not remove a superseded Last.fm review layout.");
+        }
     }
 
     pub(super) fn cache_path(&self, cache_id: &str) -> Result<PathBuf, String> {
@@ -856,6 +966,8 @@ impl ImportSessionStore {
 
     pub(super) fn quarantine(&self) -> Result<(), String> {
         quarantine_file(&self.path, "the Last.fm import session")?;
+        *self.checkpoint.lock().unwrap() = None;
+        self.retire_layout();
         #[cfg(test)]
         if let Some(hook) = self.quarantine_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;

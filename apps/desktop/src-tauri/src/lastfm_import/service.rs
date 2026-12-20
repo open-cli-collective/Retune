@@ -602,18 +602,12 @@ impl Service {
                 .map(drop)?;
             review_transaction_store.sync_parent()?;
             let mut load_problems = Vec::new();
-            let mut session = match store.load() {
-                Ok(mut session) => {
-                    if let Some(session) = session.as_mut() {
-                        refresh_cached_album_matches(session);
-                    }
-                    session
-                }
-                Err(error) => {
-                    log::warn!("Last.fm importer state is unavailable: {error}");
-                    None
-                }
-            };
+            // A failed layout read must not be mistaken for an empty queue
+            // that the next poll could overwrite.
+            let mut session = store.load()?;
+            if let Some(session) = session.as_mut() {
+                refresh_cached_album_matches(session);
+            }
             let mut sync_state = match incremental_store.load() {
                 Ok(state) => state,
                 Err(error) => {
@@ -1317,8 +1311,10 @@ impl Service {
         let cluster_cache = Arc::clone(&self.cluster_cache);
         // Move the gate into the worker so a cancelled caller cannot release
         // it while a repeat update is still being published.
+        let clean = exact_owner && !self.has_queued_writer();
         let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
             let mut projection = projection;
+            let mut layout = false;
             let (mut session, rebuild) = {
                 let mut guard = slot.blocking_lock();
                 let SessionResidency::Resident(current) = &mut *guard else {
@@ -1337,6 +1333,7 @@ impl Service {
                         if !rebuild {
                             return (gate, None);
                         }
+                        layout = clean;
                         if exact_owner {
                             projection = match projection.refresh(session) {
                                 Ok(()) => return (gate, None),
@@ -1359,7 +1356,7 @@ impl Service {
                 }
             };
             // Structural work and binding changes still publish only after
-            // the full save. Readers can use the old session while clustering.
+            // the durable save. Readers can use the old session while clustering.
             session.spotify_account_id = account;
             if rebuild {
                 if let Err(projection) = projection.refresh(&mut session) {
@@ -1369,12 +1366,12 @@ impl Service {
                     );
                 }
             }
-            (gate, Some(session))
+            (gate, Some((session, layout)))
         })
         .await
         .map_err(|error| error.to_string())?;
-        if let Some(next) = next {
-            self.publish_session(gate, Some(next), ()).await?;
+        if let Some((next, layout)) = next {
+            self.publish_session(gate, Some(next), (), layout).await?;
         }
         Ok(())
     }
@@ -1661,7 +1658,8 @@ impl Service {
         if unchanged {
             return Ok(result);
         }
-        self.publish_session(persistence_gate, next, result).await
+        self.publish_session(persistence_gate, next, result, false)
+            .await
     }
 
     async fn publish_session<R: Send + 'static>(
@@ -1669,6 +1667,7 @@ impl Service {
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
         next: Option<LastFmImportSessionV2>,
         result: R,
+        layout: bool,
     ) -> Result<R, String> {
         let store = self.store.clone();
         let current = Arc::clone(&self.session);
@@ -1676,7 +1675,12 @@ impl Service {
         tauri::async_runtime::spawn(async move {
             let next = if let Some(session) = next {
                 let saved = match tauri::async_runtime::spawn_blocking(move || {
-                    store.save(&session).map(|()| session)
+                    if layout {
+                        store.save_layout(&session)?;
+                    } else {
+                        store.save(&session)?;
+                    }
+                    Ok::<_, String>(session)
                 })
                 .await
                 {
