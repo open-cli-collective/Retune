@@ -298,10 +298,27 @@ totals for the same owner and source membership. The same operation runs
 at startup and when reopening a parked review. If match values change,
 the host requires a full checkpoint before publishing another layout.
 
+Sync readers share an immutable snapshot of committed state. Reconciliation
+can aggregate its borrowed plays off the UI thread without retaining the sync
+lock. Range reconciliation chains backlog and downloaded plays in order,
+so a receipt can be consumed only once across both groups. A writer publishes
+a replacement snapshot only after durable success.
+
+The host recovers pending transactions and holds the persistence gate and
+reader lease through the blocking reconciliation task. The `retune-app`
+backlog reconciler checks both owners, updates parked counts, reloads when
+needed and chooses between a repeat refresh, layout save and full checkpoint.
+Structural changes become visible only after the save succeeds.
+Applying existing mappings to the library requires a matching Last.fm user
+and Spotify account on the backlog. The writer rechecks the binding and
+checkpoint before staging the journal and before retiring it.
+
 After transaction recovery, a closed importer with no queued applies can
 start parked. A private, disposable summary identifies the checkpoint and
 optional layout by file metadata. The portable parked review verifies the
 ordered sources and recomputes matched plays from absolute backlog totals.
+Exact repeats can be counted in first-appearance order without building rows.
+Spelling variants or membership changes fall back to normalized aggregation.
 Changed files, owners, membership or invalid summaries fall back to ordinary
 hydration. Opening a review loads and validates the authoritative files.
 

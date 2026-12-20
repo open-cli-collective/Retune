@@ -96,3 +96,77 @@ fn park_restart_and_validate_owner_before_reopening() {
     slot.install(ready).unwrap();
     assert!(slot.reload_owner().unwrap().is_none());
 }
+
+#[test]
+fn reconcile_only_publishes_durable_structural_changes_for_the_right_owner() {
+    use retune_app::lastfm::{
+        backlog::BacklogReconciler, reconciliation::ExternalScrobble, residency::SessionResidency,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let files = ImportStorage::new(&root);
+    let slot = tokio::sync::Mutex::new(SessionResidency::<()>::resident(None));
+    let coordinator = BacklogReconciler {
+        slot: &slot,
+        store: &files.sessions,
+        clusters: &Default::default(),
+    };
+    let mut sync = LastFmSyncState {
+        lastfm_username: Some("user".into()),
+        spotify_account_id: Some("spotify".into()),
+        backlog: vec![ExternalScrobble {
+            artist: "Artist".into(),
+            album: "Album".into(),
+            track: "Title".into(),
+            timestamp: 7,
+            submitted: None,
+        }],
+        ..Default::default()
+    };
+    for (user, account) in [("other", "spotify"), ("user", "other")] {
+        coordinator
+            .reconcile(&sync, user, Some(account), 42, false, || {
+                panic!("unexpected write")
+            })
+            .unwrap();
+        assert!(!root.exists());
+    }
+    fs::write(&root, b"obstruct directory").unwrap();
+    let mut failed = false;
+    assert!(coordinator
+        .reconcile(&sync, "user", Some("spotify"), 42, false, || failed = true)
+        .is_err());
+    assert!(failed);
+    assert!(matches!(
+        *slot.blocking_lock(),
+        SessionResidency::Resident(None, _)
+    ));
+    fs::remove_file(&root).unwrap();
+    let apply = |sync: &LastFmSyncState| {
+        coordinator
+            .reconcile(sync, "user", Some("spotify"), 42, false, || {
+                panic!("write failure")
+            })
+            .unwrap()
+    };
+    apply(&sync);
+    let first = files.sessions.load().unwrap().unwrap();
+    assert_eq!(first.rows[0].play_count, 1);
+    sync.backlog.push(sync.backlog[0].clone());
+    apply(&sync);
+    apply(&sync);
+    assert_eq!(files.sessions.load().unwrap().unwrap(), first);
+    {
+        let guard = slot.blocking_lock();
+        let SessionResidency::Resident(Some(s), _) = &*guard else {
+            panic!()
+        };
+        assert_eq!(s.rows[0].play_count, 2);
+    }
+    sync.backlog.push(ExternalScrobble {
+        track: "New title".into(),
+        ..sync.backlog[0].clone()
+    });
+    apply(&sync);
+    assert_eq!(files.sessions.load().unwrap().unwrap().rows.len(), 2);
+}

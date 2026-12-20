@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#148](https://github.com/open-cli-collective/Retune/pull/148) · 58 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#149](https://github.com/open-cli-collective/Retune/pull/149) · 59 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**.
 
 ## Cumulative results
 
@@ -480,6 +480,19 @@ Release `audit_storage_reads`, one warmup and 21 timed reads per size on synthet
 | Park, empty | 0.075 ms | 0.073 ms | 0.069 ms | 0.090–0.137 ms |
 
 Release `audit_residency`, synthetic files, one warmup then 31 cycles per fixture. Reopening runs through the first leased snapshot, including checkpoint read and restoring counts. Parking includes summary persistence. The initial final run overlapped compilation. On three reruns after compilation, mixed reopen p95 was 2.508–2.717 ms (baseline 8.571 ms) and parking p95 was 0.766–0.845 ms (baseline 0.837 ms). Empty-review times varied and sometimes regressed. No claim of faster scheduling, UI rendering or cold startup. The fixed cumulative workloads are unchanged.
+
+### [#149](https://github.com/open-cli-collective/Retune/pull/149) · Last.fm backlog reconciliation and parked counts
+
+| Backlog to published review | Before | Shared snapshot | Portable coordinator with parked counts | Less time |
+| --- | ---: | ---: | ---: | ---: |
+| 800 plays, unchanged | 0.453 ms | 0.388 ms | 0.399 ms | 11.9% |
+| 800 plays, open repeat | 0.415 ms | 0.370 ms | 0.375 ms | 9.6% |
+| 800 plays, parked repeat | 0.394 ms | 0.344 ms | 0.088 ms | 77.6% |
+| 20,000 plays, unchanged | 2.366 ms | 1.409 ms | 1.417 ms | 40.1% |
+| 20,000 plays, open repeat | 2.205 ms | 1.280 ms | 1.241 ms | 43.7% |
+| 20,000 plays, parked repeat | 2.157 ms | 1.178 ms | 0.464 ms | 78.5% |
+
+Release `audit_backlog_sync`, median of three run medians, one warmup and 31 samples per case. Synthetic starting backlogs span 400 and 1,000 titles respectively. Repeat cases append one play per iteration. Includes transaction recovery checks and publication, excludes sync-file writes, networking and UI. Each sample checks the absolute total and residency. At 20,000 plays the median parked p95 fell from 2.266 to 0.488 ms. This fixture is separate from the fixed cumulative workloads.
 
 ## Updating this record
 

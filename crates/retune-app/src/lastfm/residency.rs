@@ -16,7 +16,7 @@ pub enum SessionResidency<L = ()> {
     Parked {
         owner: ImportOwnerPhase,
         view: Box<ImportStateView<L>>,
-        review: Option<ParkedReview>,
+        review: Option<Arc<ParkedReview>>,
     },
 }
 
@@ -58,7 +58,7 @@ impl<L> From<StoredSession<L>> for SessionResidency<L> {
             } => Self::Parked {
                 owner,
                 view,
-                review: Some(review),
+                review: Some(Arc::new(review)),
             },
         }
     }
@@ -112,7 +112,7 @@ impl<L> SessionResidency<L> {
             Self::Parked {
                 owner,
                 view: Box::new(view),
-                review,
+                review: review.map(Arc::new),
             },
         ) else {
             unreachable!()

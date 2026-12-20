@@ -80,8 +80,8 @@ fn mapped_target(event: &ExternalScrobble, mappings: &LastFmMappings) -> Option<
         .map(Some)
 }
 
-pub fn reconcile_incremental(
-    events: &[ExternalScrobble],
+pub fn reconcile_incremental<'a>(
+    events: impl IntoIterator<Item = &'a ExternalScrobble>,
     receipts: &[AcceptedScrobbleReceipt],
     mappings: &LastFmMappings,
     available_library_uris: &BTreeSet<String>,
@@ -91,7 +91,7 @@ pub fn reconcile_incremental(
     let mut result = ReconciliationResult::default();
     let mut consumed = vec![false; receipts.len()];
     for event in events
-        .iter()
+        .into_iter()
         .filter(|event| event.timestamp >= from && event.timestamp < to)
     {
         if let Some(index) = receipts.iter().enumerate().find_map(|(index, receipt)| {
@@ -251,8 +251,16 @@ impl ReviewBacklog {
         Self { rows, keys }
     }
 
-    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(super) fn same_sources(&self, session: &LastFmImportSessionV2) -> bool {
         self.keys == session.incremental_source_keys
+    }
+
+    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+        self.same_sources(session)
             && (self.keys.is_empty()
                 || session
                     .rows
@@ -530,7 +538,8 @@ impl ParkedReview {
         {
             return None;
         }
-        self.matched_plays(&ReviewBacklog::aggregate(backlog))
+        self.exact_total(backlog)
+            .or_else(|| self.matched_plays(&ReviewBacklog::aggregate(backlog)))
     }
 
     pub fn capture(session: &LastFmImportSessionV2, matched: u64) -> Option<Self> {
@@ -579,6 +588,43 @@ impl ParkedReview {
             sources,
             historical_matches,
         })
+    }
+
+    /// Captured sources have unique normalized identities. If every spelling
+    /// is exact and first appearances match their order, count directly.
+    /// Otherwise fall back to normalized aggregation, including variants.
+    pub(super) fn exact_total(&self, events: &[ExternalScrobble]) -> Option<u64> {
+        let mut seen = HashMap::with_capacity(self.sources.len());
+        let mut total = self.historical_matches;
+        for event in events {
+            let key = (
+                event.artist.as_str(),
+                event.album.as_str(),
+                event.track.as_str(),
+            );
+            let next = seen.len();
+            let done = match seen.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let source = self.sources.get(next)?;
+                    if key
+                        != (
+                            source.artist.as_str(),
+                            source.album.as_str(),
+                            source.track.as_str(),
+                        )
+                    {
+                        return None;
+                    }
+                    entry.insert(source.done);
+                    source.done
+                }
+            };
+            if done {
+                total = total.checked_add(1)?;
+            }
+        }
+        (seen.len() == self.sources.len()).then_some(total)
     }
 
     pub fn matched_plays(&self, backlog: &ReviewBacklog) -> Option<u64> {
@@ -746,4 +792,38 @@ fn repeat_refresh_preserves_custom_labels_and_falls_back_on_changed_inputs() {
         &mut rows,
         &mut QueueChanges::default()
     ));
+}
+
+#[test]
+fn parked_exact_counts_require_the_same_order_and_spelling() {
+    let source = |track: &str, done| ParkedSource {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: track.into(),
+        done,
+    };
+    let review = ParkedReview {
+        sources: vec![source("One", true), source("Two", false)],
+        historical_matches: 7,
+    };
+    let play = |title: &str| ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: title.into(),
+        timestamp: 1,
+        submitted: None,
+    };
+    let total = |plays: &[ExternalScrobble]| review.matched_plays(&ReviewBacklog::aggregate(plays));
+    let exact = [play("One"), play("Two"), play("Two"), play("One")];
+    assert_eq!(review.exact_total(&exact), Some(9));
+    assert_eq!(review.exact_total(&exact), total(&exact));
+    let variant = [play("One"), play("Two"), play("ONE!")];
+    assert_eq!(review.exact_total(&variant), None);
+    assert_eq!(total(&variant), Some(9));
+    assert_eq!(review.exact_total(&[play("Two"), play("One")]), None);
+    assert_eq!(review.exact_total(&[play("One")]), None);
+    assert_eq!(
+        review.exact_total(&[play("One"), play("Two"), play("New")]),
+        None
+    );
 }
