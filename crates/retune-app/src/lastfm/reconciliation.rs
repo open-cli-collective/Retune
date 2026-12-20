@@ -7,7 +7,7 @@ use super::review::{
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrobbleMetadata {
     pub artist: String,
@@ -15,7 +15,7 @@ pub struct ScrobbleMetadata {
     pub track: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptedScrobbleReceipt {
     pub corrected: ScrobbleMetadata,

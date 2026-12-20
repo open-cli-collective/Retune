@@ -106,6 +106,68 @@ impl<'a> ReceiptMatcher<'a> {
     }
 }
 
+/// Retire exact occurrences in ledger order. A checkpoint discards only
+/// earlier plays. Return None when no file replacement is necessary.
+pub fn pruned_receipts(
+    ledger: &[Receipt],
+    consumed: &[Receipt],
+    through: Option<u64>,
+) -> Option<Vec<Receipt>> {
+    let cutoff = through.unwrap_or_default();
+    let mut counts = HashMap::new();
+    for receipt in consumed.iter().filter(|r| r.timestamp >= cutoff) {
+        *counts.entry(receipt).or_insert(0usize) += 1;
+    }
+    let mut next: Option<Vec<Receipt>> = None;
+    for (i, receipt) in ledger.iter().enumerate() {
+        let retire = receipt.timestamp < cutoff
+            || (!counts.is_empty()
+                && counts.get_mut(receipt).is_some_and(|left| {
+                    if *left == 0 {
+                        return false;
+                    }
+                    *left -= 1;
+                    true
+                }));
+        if retire {
+            next.get_or_insert_with(|| ledger[..i].to_vec());
+        } else if let Some(next) = &mut next {
+            next.push(receipt.clone());
+        }
+    }
+    next
+}
+
+#[test]
+fn checkpoint_retains_boundary_and_consumes_only_exact_occurrences() {
+    let receipt = |timestamp, track: &str| Receipt {
+        timestamp,
+        corrected: ScrobbleMetadata {
+            track: track.into(),
+            ..Default::default()
+        },
+        submitted: Default::default(),
+    };
+    let a = receipt(5, "A");
+    let b = receipt(5, "a!");
+    let old = receipt(4, "old");
+    let ledger = [
+        a.clone(),
+        old.clone(),
+        b.clone(),
+        a.clone(),
+        receipt(6, "x"),
+    ];
+    let consumed = [old, a.clone(), receipt(6, "X")];
+    let result = pruned_receipts(&ledger, &consumed, Some(5)).unwrap();
+    assert_eq!(result, [b, a, receipt(6, "x")]);
+    assert_eq!(pruned_receipts(&result, &[], Some(5)), None);
+    assert_eq!(
+        pruned_receipts(&result, &[receipt(7, "missing")], None),
+        None
+    );
+}
+
 #[test]
 fn aliases_choose_earliest_receipt_and_consume_both_names_once() {
     let meta = |track: &str| ScrobbleMetadata {

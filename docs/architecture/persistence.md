@@ -330,6 +330,8 @@ the scrobble queue.
 metadata, and timestamp receipts. Reconciliation consumes receipts and remote
 events as multisets; ignored or rejected submissions do not create receipts.
 Receipts are pruned only after the corresponding reconciliation commit.
+`retune-app` removes exact occurrences in ledger order and expires timestamps
+strictly before the checkpoint. An unchanged ledger needs no replacement.
 
 The connector is composed immediately in an explicit Loading state, then an
 owned startup task hydrates its credential, pending-token, and ledger stores on

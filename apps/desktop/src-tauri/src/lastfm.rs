@@ -516,19 +516,13 @@ impl Service {
         }
         let _queue_io = self.queue_io.lock().await;
         self.ensure_storage_available().await?;
-        let original = self.accepted_receipts.lock().await.clone();
-        let mut next = original.clone();
-        for receipt in consumed {
-            if let Some(index) = next.iter().position(|candidate| candidate == receipt) {
-                next.remove(index);
-            }
-        }
-        if let Some(checkpoint) = through {
-            next.retain(|receipt| receipt.timestamp >= checkpoint);
-        }
-        if next == original {
+        let Some(next) = retune_app::lastfm::receipts::pruned_receipts(
+            &*self.accepted_receipts.lock().await,
+            consumed,
+            through,
+        ) else {
             return Ok(());
-        }
+        };
         let (pending, owner) = {
             let runtime = self.runtime.lock().await;
             (runtime.queue.clone(), runtime.queue_owner.clone())
@@ -2609,6 +2603,39 @@ mod tests {
             .await
             .unwrap();
         assert!(service.accepted_receipts().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_receipt_pruning_preserves_the_last_committed_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new_for_test(dir.path(), true, true);
+        let receipt = AcceptedScrobbleReceipt {
+            timestamp: 10,
+            corrected: Default::default(),
+            submitted: Default::default(),
+        };
+        *service.accepted_receipts.lock().await = vec![receipt];
+        service.runtime.lock().await.queue_owner = Some("user".into());
+        service.persist_queue(VecDeque::new()).await.unwrap();
+        let before = service.queue_store.load_ledger_with_migration().unwrap().0;
+        crate::persistence::fail_next_atomic_write(
+            &service.queue_store.path,
+            crate::persistence::FailureStage::Rename,
+        );
+        service
+            .prune_accepted_receipts(&[], Some(10))
+            .await
+            .unwrap();
+        assert!(service
+            .prune_accepted_receipts(&[], Some(11))
+            .await
+            .is_err());
+        assert_eq!(service.accepted_receipts().await, before.accepted);
+        assert_eq!(
+            service.queue_store.load_ledger_with_migration().unwrap().0,
+            before
+        );
+        assert!(service.runtime.lock().await.storage_problem);
     }
 
     #[test]
