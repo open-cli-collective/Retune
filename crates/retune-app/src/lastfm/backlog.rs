@@ -45,28 +45,47 @@ impl<L> BacklogReconciler<'_, L> {
         }
         let exact_owner = sync.lastfm_username.as_deref() == Some(username)
             && sync.spotify_account_id.as_deref() == spotify_account_id;
-        let projection = ReviewBacklog::aggregate(&sync.backlog);
-        let parked = {
-            let mut slot = self.slot.blocking_lock();
-            if exact_owner {
-                if let SessionResidency::Parked {
+        let (parked, summary) = {
+            let slot = self.slot.blocking_lock();
+            let summary = match &*slot {
+                SessionResidency::Parked {
                     owner,
-                    view,
                     review: Some(review),
+                    ..
+                } if exact_owner
+                    && owner.lastfm_username == username
+                    && owner.spotify_account_id.as_deref() == spotify_account_id =>
+                {
+                    Some(review.clone())
+                }
+                _ => None,
+            };
+            (slot.reload_owner()?, summary)
+        };
+        // Hold neither the session nor the sync lock while scanning history.
+        let mut projection = None;
+        if let Some(review) = summary {
+            let total = review.exact_total(&sync.backlog).or_else(|| {
+                let aggregate = projection.insert(ReviewBacklog::aggregate(&sync.backlog));
+                review.matched_plays(aggregate)
+            });
+            if let Some(total) = total {
+                let mut slot = self.slot.blocking_lock();
+                if let SessionResidency::Parked {
+                    view,
+                    review: Some(current),
+                    ..
                 } = &mut *slot
                 {
-                    if owner.lastfm_username == username
-                        && owner.spotify_account_id.as_deref() == spotify_account_id
-                    {
-                        if let Some(total) = review.matched_plays(&projection) {
-                            view.matched_scrobbles = total;
-                            return Ok(());
-                        }
+                    if Arc::ptr_eq(&review, current) {
+                        view.matched_scrobbles = total;
+                        return Ok(());
                     }
                 }
+                return Err("Last.fm review changed during reconciliation.".into());
             }
-            slot.reload_owner()?
-        };
+        }
+        let projection = projection.unwrap_or_else(|| ReviewBacklog::aggregate(&sync.backlog));
         if let Some(owner) = parked {
             let session = self.store.reopen(&owner, || sync)?;
             self.slot.blocking_lock().install(session)?;

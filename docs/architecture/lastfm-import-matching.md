@@ -312,6 +312,8 @@ After transaction recovery, a closed importer with no queued applies can
 start parked. A private, disposable summary identifies the checkpoint and
 optional layout by file metadata. The portable parked review verifies the
 ordered sources and recomputes matched plays from absolute backlog totals.
+Exact repeats can be counted in first-appearance order without building rows.
+Spelling variants or membership changes fall back to normalized aggregation.
 Changed files, owners, membership or invalid summaries fall back to ordinary
 hydration. Opening a review loads and validates the authoritative files.
 
