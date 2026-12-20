@@ -10,7 +10,7 @@ use super::{
     prepare_accept_all_batches, run_incremental_sync, set_sync_problem, AcceptAllCursor,
     AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
-    PageOptions, ReviewAction, ReviewBatchKey, Service,
+    ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
 pub(super) struct UseCases<'a, Provider, Connected> {
@@ -242,8 +242,8 @@ where
     pub(super) async fn options(
         &self,
         key: ReviewBatchKey,
-        options: PageOptions,
-    ) -> Result<ImportStateView, String> {
+        options: ReviewControls,
+    ) -> Result<(), String> {
         super::update_import_options(
             self.service,
             self.lastfm,
@@ -568,7 +568,7 @@ where
         selected_ids: &[String],
         archive_batch: bool,
         archive_remainder: bool,
-        options: PageOptions,
+        options: ReviewControls,
         mut start_worker: StartWorker,
         mut changed: Changed,
     ) -> Result<super::ReviewStep, String>

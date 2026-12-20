@@ -1,15 +1,15 @@
 # Retune performance scorecard
 
-Through [#125](https://github.com/open-cli-collective/Retune/pull/125) · 35 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#126](https://github.com/open-cli-collective/Retune/pull/126) · 36 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
 ## Cumulative results
 
 | Workload | Actions | Before (ms) | After (ms) | Saved (ms) | Less time | Before / after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Music player | 11 | 3,577.94 | 815.62 | **2,762.32** | **77.2%** | 4.39× |
-| Last.fm importer | 9 | 21,896.82 | 243.17 | **21,653.65** | **98.9%** | 90.05× |
+| Last.fm importer | 9 | 21,896.82 | 243.74 | **21,653.08** | **98.9%** | 89.84× |
 
 Each total counts **one of each action** in its section's first table. These are illustrative sums of published timings across different revisions and harnesses. Actual savings depend on what you do and how often. For example, the importer total includes three separate sync scenarios that each used to rebuild the queue. A normal poll takes only one path.
 
@@ -88,7 +88,7 @@ Cached search results for 10,000 matches shrank from **4.23 MB to 48.9 KB**. A r
 | Filter importer in WebKit | 154 | 50 | 104 | 67.5% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
 | Project all 20,445 batches across 21 pages, cold | 86.7 | 30.4 | 56.3 | 64.9% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#106](https://github.com/open-cli-collective/Retune/pull/106) |
 | Construct cached release detail | 155.34 | 0.06 | 155.28 | >99.9% | [#108](https://github.com/open-cli-collective/Retune/pull/108) [#121](https://github.com/open-cli-collective/Retune/pull/121) [#122](https://github.com/open-cli-collective/Retune/pull/122) |
-| Accept a matched row through durable enqueue | 175.92 | 11.77 | 164.15 | 93.3% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#121](https://github.com/open-cli-collective/Retune/pull/121) [#122](https://github.com/open-cli-collective/Retune/pull/122) |
+| Accept a matched row through durable enqueue | 175.92 | 12.34 | 163.58 | 93.0% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#121](https://github.com/open-cli-collective/Retune/pull/121) [#122](https://github.com/open-cli-collective/Retune/pull/122) [#126](https://github.com/open-cli-collective/Retune/pull/126) |
 | Prepare offline match requests and distinct counts | 1,207.09 | 42.81 | 1,164.28 | 96.5% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
 | Skip 20 completed batches and clear durable cursor | 1,354.09 | 8.99 | 1,345.1 | 99.3% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
 | Check unchanged backlog | 6,485.68 | 1.51 | 6,484.17 | >99.9% | [#109](https://github.com/open-cli-collective/Retune/pull/109) |
@@ -259,6 +259,18 @@ As a separate check, an optimized Rust harness called the desktop atomic writer 
 | Successor calculations after acknowledged acceptance | 2 | 1 |
 
 These are operation counts from the call paths. The 500-row interaction test checks that the winning filter issues no follow-up focus request. A separate test verifies concurrent reads share one pending cursor. No end-to-end latency claim or change to the fixed totals.
+
+### [#126](https://github.com/open-cli-collective/Retune/pull/126) · Last.fm draft controls
+
+| JSON command arguments | Before | After |
+| --- | ---: | ---: |
+| Save options, 1 mapped row | 216 B | 187 B |
+| Save options, 1,000 mapped rows | 35,181 B | 187 B |
+| Accept all 1,000 mapped rows on one page | 70,242 B | 35,248 B |
+
+Node JSON serialization used synthetic 32-character source IDs, batch 1, Artist, Album, Rock, rating 4, content and counts enabled and whole album off. The new scope is 16 characters. These sizes exclude transport framing. The desktop also stops returning unused status on save.
+
+On the isolated 38,319-source review, the median through durable enqueue was 12.339 ms (nine release samples, 11.291–14.653 ms) versus the earlier 11.773 ms. The first run of this change measured 12.457 ms across nine samples. Both runs exclude IPC, painting and provider calls. The consistent benefit here is smaller requests. The fixed action total uses the final run.
 
 ## Updating this record
 

@@ -64,6 +64,7 @@ const importRows = (): ImportSourceRow[] => [
 ]
 
 const reviewState = (): ReviewState => ({
+  scope: "first",
   importContent: true,
   includeHistoricalPlayCounts: true,
   wholeAlbum: false,
@@ -1007,11 +1008,10 @@ test('review selection drops vanished rows and keeps explicit selection order', 
 test('a same-batch refresh keeps only option edits and switching batches resets them', () => {
   const current = { ...reviewState(), genre: 'Focused edit', rating: 4 }
   const incoming = reviewState()
-  const key = { batchId: 7, artist: 'Artist', album: 'Album' }
-  const merged = mergeReviewBatchDraft(current, key, incoming, { ...key })
+  const merged = mergeReviewBatchDraft(current, incoming, true, true)
   assert.equal(merged.genre, 'Focused edit')
   assert.equal(merged.rating, 4)
-  assert.equal(mergeReviewBatchDraft(current, key, incoming, { ...key, batchId: 8 }).genre, '')
+  assert.equal(mergeReviewBatchDraft(current, { ...incoming, scope: 'regrouped' }, true, true).genre, '')
 })
 
 test('entity pending state is independent and blocks duplicate submission', () => {

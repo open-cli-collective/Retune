@@ -8,10 +8,19 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Review drafts
 
+The page sends editable controls instead of persisted options. The host
+returns those controls at save and supplies selected IDs once at acceptance.
+The portable review controls identify the import, account, page and ordered
+source membership using an opaque in-process scope. This checks freshness,
+independently of account authorization. A save resolves mapped actionable
+rows from live data and retains completed history choices. Acceptance uses
+only the explicit mapped selection plus that history and rejects stale rows.
+
 The portable draft edit validates the active account, phase and requested batch
 before changing its options or name. It reports whether anything changed,
 including an initial account binding. Rejected edits leave the session intact.
 
+Draft saves acknowledge publication and emit the existing invalidation event.
 Importer progress is read through the status command. Detail pages carry
 only the requested review and keep the owner ID private to the Rust library
 metadata check. Opening or prefetching a detail never recalculates progress.
@@ -21,9 +30,9 @@ preserving source order within both groups. It builds shared candidate
 suggestions only for those missing matches.
 
 The portable review draft classifies original page rows once. Mapped and
-unmapped work, retained history, the selected album and skip or restore intent
+unmapped work, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before
-sorting. Row decisions always come from the latest page. Local controls keep
+sorting. Completed history selections remain in Rust. Row decisions always come from the latest page. Local controls keep
 uncommitted option edits without copying the page into a second decision map.
 
 After validating an apply, retune-app derives the next step from actionable
@@ -298,8 +307,8 @@ text or cancel its pending update, and keystrokes do not reconcile the visible r
 draft on every character. The genre field likewise owns its live draft and
 flushes it on blur or Enter and before any whole-options write or Apply; page
 refreshes still merge authoritative rows with the current batch draft.
-Option writes retain one in-flight save and only the newest queued options per
-batch. Acceptance supplies the complete current options, drops superseded queued
+The transport adapter retains one in-flight save and only the newest queued
+controls and address per draft scope. It never queues page rows. Acceptance supplies the complete current options, drops superseded queued
 options for that batch, and waits for an already-started write before enqueueing.
 `Accept` acknowledges the durable apply job without waiting for a full
 queue refresh. Its batch stays visible with frozen choices and an applying

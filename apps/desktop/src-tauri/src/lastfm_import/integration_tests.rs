@@ -111,7 +111,7 @@ async fn audit_apply_acceptance_cost() {
                 .collect::<Vec<_>>(),
             true,
             false,
-            page.options.clone(),
+            page.controls.clone(),
         )
         .await
         .unwrap();
@@ -14482,20 +14482,72 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     let mut options = PageOptions::default();
     options.selected_track_ids.insert("done".into());
     let mut rows = [missing, mapped, done];
-    let draft = ReviewDraft::project(&rows, &options, false);
+    let draft = ReviewDraft::project(&rows, false);
     assert_eq!(draft.mapped, [1]);
     assert_eq!(draft.missing, [0]);
-    assert_eq!(draft.retained, [2]);
     assert_eq!(draft.album_row, Some(0));
     assert_eq!(draft.toggle, Some(ReviewAction::SkipAlbum));
+    let mut session = apply_test_session();
+    session.batches[0].source_ids = rows
+        .iter()
+        .map(|row| row.source.stable_id.clone())
+        .collect();
+    session.rows = rows.iter().map(|row| row.source.clone()).collect();
+    for row in &rows {
+        session
+            .decisions
+            .insert(row.source.stable_id.clone(), row.decision.clone());
+        session.matches.insert(
+            row.source.stable_id.clone(),
+            row.match_result.clone().unwrap(),
+        );
+    }
+    session
+        .page_options
+        .insert(batch_options_key(1), options.clone());
+    let controls = ReviewControls::project(&session, &session.batches[0], &options, &draft);
+    let mapped_id = rows[1].source.stable_id.clone();
+    let resolve = |session: &LastFmImportSessionV2, selected: Option<&[String]>| {
+        controls
+            .clone()
+            .options(session, 1, "Artist", "Album", selected)
+    };
+    let expected = BTreeSet::from(["done".to_owned(), mapped_id.clone()]);
+    assert!(resolve(&session, Some(&[mapped_id.clone(), mapped_id.clone()])).is_err());
+    let mut other = session.clone();
+    other.cache_id.push('x');
+    assert!(resolve(&other, None).is_err());
+    let view = serde_json::to_value(&controls).unwrap();
+    assert!(view.get("selectedTrackIds").is_none());
+    assert_eq!(view["scope"].as_str().unwrap().len(), 16);
+    assert_eq!(
+        resolve(&session, None).unwrap().selected_track_ids,
+        expected
+    );
+    assert_eq!(
+        resolve(&session, Some(&[mapped_id]))
+            .unwrap()
+            .selected_track_ids,
+        expected
+    );
+    assert_eq!(
+        resolve(&session, Some(&[])).unwrap().selected_track_ids,
+        options.selected_track_ids
+    );
+    for invalid in ["missing", "done", "other"] {
+        assert!(resolve(&session, Some(&[invalid.into()])).is_err());
+    }
+    session.batches[0].presentation_name = Some("Renamed".into());
+    assert!(resolve(&session, None).is_ok());
+    session.batches[0].source_ids.pop();
+    assert!(resolve(&session, None).is_err());
     rows[1].decision.status = RowStatus::Skipped;
     assert_eq!(
-        ReviewDraft::project(&rows, &options, false).toggle,
+        ReviewDraft::project(&rows, false).toggle,
         Some(ReviewAction::Restore)
     );
-    let archived = ReviewDraft::project(&rows, &options, true);
+    let archived = ReviewDraft::project(&rows, true);
     assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
-    assert_eq!(archived.retained, [2]);
 }
 
 #[test]
@@ -14600,7 +14652,12 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
             1,
             "Artist",
             "Album",
-            options.clone(),
+            ReviewControls::project(
+                &before,
+                &before.batches[0],
+                &options,
+                &ReviewDraft::default(),
+            ),
         )
         .await
         .unwrap();
@@ -14619,7 +14676,12 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
                 1,
                 artist,
                 "Album",
-                options.clone(),
+                ReviewControls::project(
+                    &before,
+                    &before.batches[0],
+                    &options,
+                    &ReviewDraft::default(),
+                ),
             )
             .await;
         assert_eq!(result.is_ok(), artist == "Artist");
@@ -14656,7 +14718,12 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
             1,
             "Artist",
             "Album",
-            options.clone(),
+            ReviewControls::project(
+                &expected,
+                &expected.batches[0],
+                &options,
+                &ReviewDraft::default(),
+            ),
         )
         .await
         .unwrap();

@@ -16,13 +16,12 @@ pub struct ImportPageItem {
 pub struct ReviewDraft {
     pub mapped: Vec<usize>,
     pub missing: Vec<usize>,
-    pub retained: Vec<usize>,
     pub album_row: Option<usize>,
     pub toggle: Option<ReviewAction>,
 }
 
 impl ReviewDraft {
-    pub fn project(rows: &[ImportPageItem], options: &PageOptions, archived: bool) -> Self {
+    pub fn project(rows: &[ImportPageItem], archived: bool) -> Self {
         let mut draft = Self::default();
         for (index, row) in rows.iter().enumerate() {
             let result = row.match_result.as_ref();
@@ -35,25 +34,13 @@ impl ReviewDraft {
             }
             let id = &row.source.stable_id;
             match row.decision.status {
-                RowStatus::Done if options.selected_track_ids.contains(id) => {
-                    draft.retained.push(index)
-                }
                 RowStatus::Pending | RowStatus::Skipped if !archived => {
                     if row.decision.status == RowStatus::Pending {
                         draft.toggle = Some(ReviewAction::SkipAlbum);
                     } else {
                         draft.toggle.get_or_insert(ReviewAction::Restore);
                     }
-                    let mapped = result.is_some_and(|r| {
-                        let uri = r.track_matches.get(id).or_else(|| {
-                            r.selected_uri
-                                .as_ref()
-                                .filter(|u| u.starts_with("spotify:track:"))
-                        });
-                        uri.is_some_and(|uri| {
-                            r.candidates.iter().any(|c| c.track_uris.contains(uri))
-                        })
-                    });
+                    let mapped = draft_mapping(result, id);
                     if mapped {
                         draft.mapped.push(index);
                     } else {
@@ -291,5 +278,129 @@ fn page_item(session: &LastFmImportSessionV2, row: &SourceRow) -> ImportPageItem
         source: row.clone(),
         decision: default_decision(session, &row.stable_id),
         match_result: session.matches.get(&row.stable_id).cloned(),
+    }
+}
+
+fn draft_mapping(result: Option<&MatchResult>, id: &str) -> bool {
+    result.is_some_and(|r| {
+        let uri = r.track_matches.get(id).or_else(|| {
+            r.selected_uri
+                .as_ref()
+                .filter(|u| u.starts_with("spotify:track:"))
+        });
+        uri.is_some_and(|uri| r.candidates.iter().any(|c| c.track_uris.contains(uri)))
+    })
+}
+
+/// Only editable fields cross the host boundary. Membership and completed
+/// history are resolved from the current review inside the write transition.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewControls {
+    pub scope: String,
+    pub import_content: bool,
+    pub include_historical_play_counts: bool,
+    pub whole_album: bool,
+    pub genre: String,
+    pub rating: Option<u8>,
+}
+
+impl ReviewControls {
+    // Ephemeral equality check, never authorization or persistent identity.
+    fn scope(session: &LastFmImportSessionV2, batch: &ImportBatch) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (
+            &session.cache_id,
+            &session.lastfm_username,
+            &session.spotify_account_id,
+            batch.page,
+            &batch.source_ids,
+        )
+            .hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
+    pub fn project(
+        session: &LastFmImportSessionV2,
+        batch: &ImportBatch,
+        options: &PageOptions,
+        draft: &ReviewDraft,
+    ) -> Self {
+        Self {
+            scope: Self::scope(session, batch),
+            import_content: options.import_content,
+            include_historical_play_counts: options.include_historical_play_counts,
+            whole_album: options.whole_album && draft.album_row.is_some(),
+            genre: options.genre.clone().unwrap_or_default(),
+            rating: options.rating,
+        }
+    }
+
+    pub fn prefill_genre(&mut self, options: &PageOptions, suggestion: Option<&str>) {
+        self.genre = options
+            .genre
+            .as_deref()
+            .or(suggestion)
+            .unwrap_or_default()
+            .to_owned();
+    }
+
+    pub fn options(
+        self,
+        session: &LastFmImportSessionV2,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        selection: Option<&[String]>,
+    ) -> Result<PageOptions, String> {
+        let batches = review_batches_for_read(session);
+        let batch = batches
+            .iter()
+            .find(|b| b.page == batch_id)
+            .filter(|b| self.scope == Self::scope(session, b))
+            .ok_or("The Last.fm review batch changed. Refresh before editing.")?;
+        let previous = session
+            .page_options
+            .get(&batch_options_key(batch_id))
+            .or_else(|| session.page_options.get(&format!("{artist}\u{1f}{album}")));
+        let mut selected_track_ids = BTreeSet::new();
+        let mut selected = selection.map(|ids| ids.iter().collect::<HashSet<_>>());
+        if selected
+            .as_ref()
+            .zip(selection)
+            .is_some_and(|(set, ids)| set.len() != ids.len())
+        {
+            return Err("Duplicate Last.fm selection.".into());
+        }
+        let archived = batch
+            .source_ids
+            .iter()
+            .any(|id| session.archived_source_ids.contains(id) && is_reviewable(session, id));
+        for id in &batch.source_ids {
+            let keep = match default_decision(session, id).status {
+                RowStatus::Done => previous.is_some_and(|o| o.selected_track_ids.contains(id)),
+                RowStatus::Pending | RowStatus::Skipped => {
+                    !archived
+                        && draft_mapping(session.matches.get(id), id)
+                        && selected.as_mut().is_none_or(|ids| ids.remove(id))
+                }
+                _ => false,
+            };
+            if keep {
+                selected_track_ids.insert(id.clone());
+            }
+        }
+        if selected.is_some_and(|ids| !ids.is_empty()) {
+            return Err("The selected Last.fm tracks changed. Refresh before accepting.".into());
+        }
+        Ok(PageOptions {
+            import_content: self.import_content,
+            include_historical_play_counts: self.include_historical_play_counts,
+            whole_album: self.whole_album,
+            genre: (!self.genre.is_empty()).then_some(self.genre),
+            rating: self.rating,
+            selected_track_ids,
+        })
     }
 }

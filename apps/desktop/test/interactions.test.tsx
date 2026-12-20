@@ -12,18 +12,20 @@ const invokeMock = vi.hoisted(() => vi.fn<(command: string, args?: Record<string
 // at the mocked transport boundary, including when a test edits its rows.
 function withFixtureDraft(value: unknown) {
   if (!value || typeof value !== 'object' || !('rows' in value) || !('options' in value) || 'draft' in value) return value
-  const page = value as Omit<import('../src/lastfmGateway.ts').PageView, 'draft'>
-  const draft: import('../src/lastfmGateway.ts').ReviewDraft = { mapped: [], missing: [], retained: [], albumRow: null, toggle: null }
+  const page = value as Omit<import('../src/lastfmGateway.ts').PageView, 'draft' | 'controls'> & { options: { importContent: boolean; includeHistoricalPlayCounts: boolean; wholeAlbum: boolean; genre: string | null; rating: number | null; selectedTrackIds: string[] }; suggestedGenre?: string }
+  const draft: import('../src/lastfmGateway.ts').ReviewDraft = { mapped: [], missing: [], albumRow: null, toggle: null }
   page.rows.forEach(({ source, matchResult: match, decision }, index) => {
     if (match?.selectedUri?.startsWith('spotify:album:')) draft.albumRow ??= index
-    if (decision.status === 'done' && page.options.selectedTrackIds.includes(source.stableId)) draft.retained.push(index)
     if (page.archived || !['pending', 'skipped'].includes(decision.status)) return
     draft.toggle = decision.status === 'pending' ? 'skip-album' : draft.toggle ?? 'restore'
     const uri = match?.trackMatches[source.stableId] ?? match?.selectedUri
     if (uri && match?.candidates.some(candidate => candidate.trackUris.includes(uri))) draft.mapped.push(index)
     else draft.missing.push(index)
   })
-  return { ...page, draft }
+  const { importContent, includeHistoricalPlayCounts, wholeAlbum, genre, rating } = page.options
+  const scope = JSON.stringify([page.batchId, page.rows.map(row => row.source.stableId).sort()])
+  const controls = { scope, importContent, includeHistoricalPlayCounts, wholeAlbum: wholeAlbum && draft.albumRow !== null, genre: genre ?? page.suggestedGenre ?? '', rating }
+  return { ...page, draft, controls }
 }
 
 const closeWindowMock = vi.hoisted(() => vi.fn(async () => {}))
@@ -1222,9 +1224,11 @@ describe('mounted native interaction boundaries', () => {
       writeFileSync(process.env.RETUNE_MAPPED_PREVIEW, '<!doctype html><html data-theme="light"><meta charset="utf-8"><style>' + ['src/index.css', 'src/App.css', 'src/lastfmImporter.css'].map((path) => readFileSync(path, 'utf8')).join('\n') + '</style><body>' + view.innerHTML + '</body></html>')
     }
     await act(async () => button('Accept').click())
-    expect(invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]).toMatchObject({
+    const applied = invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]
+    expect(applied?.options).not.toHaveProperty('selectedTrackIds')
+    expect(applied).toMatchObject({
       selectedIds: ['single-a', 'single-b', 'mapped-later'], archiveBatch: true, archiveRemainder: false,
-      options: { selectedTrackIds: ['single-a', 'single-b', 'done', 'mapped-later'] },
+      options: { scope: JSON.stringify([page.batchId, page.rows.map(row => row.source.stableId).sort()]) },
     })
     expect(invokeMock.mock.calls.some(([command]) => command === 'lastfm_import_review')).toBe(false)
     expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One')
@@ -1272,7 +1276,9 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector<HTMLInputElement>('[data-import-source-id="source-1"] input[type="checkbox"]')?.checked).toBe(true)
     expect(view.querySelector<HTMLInputElement>('[data-import-source-id="other"] input[type="checkbox"]')?.checked).toBe(false)
     await act(async () => button('Accept & Archive remainder').click())
-    expect(invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]).toMatchObject({ selectedIds: ['source-1'], archiveBatch: true, archiveRemainder: true, options: { selectedTrackIds: ['source-1'] } })
+    const applied = invokeMock.mock.calls.findLast(([command]) => command === 'lastfm_import_apply')?.[1]
+    expect(applied?.options).not.toHaveProperty('selectedTrackIds')
+    expect(applied).toMatchObject({ selectedIds: ['source-1'], archiveBatch: true, archiveRemainder: true, options: { scope: JSON.stringify([page.batchId, page.rows.map(row => row.source.stableId).sort()]) } })
     await act(async () => acknowledgement.resolve())
     await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release Two'))
     expect([...view.querySelector<HTMLSelectElement>('select[aria-label="Queue view"]')!.options].find((option) => option.value === 'archives')?.textContent).toBe('Archives (1)')
@@ -2844,6 +2850,7 @@ describe('mounted native interaction boundaries', () => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(rating, '4')
     await act(async () => rating.dispatchEvent(new Event('change', { bubbles: true })))
     await waitFor(() => expect(optionCalls()).toHaveLength(1))
+    expect(optionCalls()[0][1]?.options).not.toHaveProperty('selectedTrackIds')
     expect(optionCalls()[0][1]?.options).toEqual(expect.objectContaining({ genre: 'Dream Pop', rating: 4 }))
 
     await typeInput(genre, 'Post Rock')
@@ -2936,7 +2943,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_page') return page
       if (command === 'lastfm_import_select_matches') return page
       if (command === 'lastfm_import_options') {
-        const options = args?.options as typeof page.options
+        const options = { ...page.options, ...args?.options as typeof page.options }
         page = { ...page, options, fuzzyGroups: options.selectedTrackIds.length === 4 ? { [target]: rows.map(({ source }) => source.stableId) } : {} }
         return null
       }

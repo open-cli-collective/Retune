@@ -455,6 +455,7 @@ export function reviewSelection(selectableIds: string[], mappedIds: string[], se
 }
 
 export type ReviewState = {
+  scope: string
   importContent: boolean
   includeHistoricalPlayCounts: boolean
   wholeAlbum: boolean
@@ -462,21 +463,11 @@ export type ReviewState = {
   rating: number | null
 }
 
-export type ReviewBatchKey = { batchId: number; artist: string; album: string }
-
-export const sameReviewBatch = (left: ReviewBatchKey, right: ReviewBatchKey) =>
-  left.batchId === right.batchId && left.artist === right.artist && left.album === right.album
-
-export function mergeReviewBatchDraft(current: ReviewState, currentKey: ReviewBatchKey, incoming: ReviewState, incomingKey: ReviewBatchKey): ReviewState {
-  if (!sameReviewBatch(currentKey, incomingKey)) return incoming
-  return {
-    ...incoming,
-    importContent: current.importContent,
-    includeHistoricalPlayCounts: current.includeHistoricalPlayCounts,
-    wholeAlbum: current.wholeAlbum,
-    genre: current.genre,
-    rating: current.rating,
-  }
+export function mergeReviewBatchDraft(current: ReviewState, incoming: ReviewState, editedGenre: boolean, hasAlbum: boolean): ReviewState {
+  if (current.scope !== incoming.scope) return incoming
+  const genre = editedGenre ? current.genre : incoming.genre
+  const wholeAlbum = current.wholeAlbum && hasAlbum
+  return genre === current.genre && wholeAlbum === current.wholeAlbum ? current : { ...current, genre, wholeAlbum }
 }
 
 export function validImportIntent(importContent: boolean, includeHistoricalPlayCounts: boolean): boolean {

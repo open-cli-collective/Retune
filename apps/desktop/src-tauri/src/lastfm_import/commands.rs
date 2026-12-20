@@ -7,8 +7,8 @@ use super::{
     apply::{apply_failure_event, apply_work_pending, execute_apply_job},
     current_import_view, enqueue_next_accept_all_job, lastfm_username, recover_before_apply_job,
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
-    ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, PageOptions, ReviewAction,
-    ReviewApplyJob, ReviewBatchKey, Service, LASTFM_QUEUE_PAGE_LIMIT,
+    ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob,
+    ReviewBatchKey, ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -472,10 +472,10 @@ pub(crate) async fn lastfm_import_options(
     batch_id: u32,
     artist: String,
     album: String,
-    options: PageOptions,
-) -> Result<ImportStateView, String> {
+    options: ReviewControls,
+) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
-    let view = use_cases(&state)
+    use_cases(&state)
         .options(
             ReviewBatchKey {
                 batch_id,
@@ -486,7 +486,7 @@ pub(crate) async fn lastfm_import_options(
         )
         .await?;
     emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    Ok(())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -685,7 +685,7 @@ pub(crate) async fn lastfm_import_apply(
     selected_ids: Vec<String>,
     archive_batch: bool,
     archive_remainder: bool,
-    options: PageOptions,
+    options: ReviewControls,
 ) -> Result<super::ReviewStep, String> {
     let state = app.state::<crate::AppState>();
     let worker_app = app.clone();

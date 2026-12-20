@@ -8,7 +8,7 @@ use super::{
     collection_selected_albums,
     model::{
         ApplyFailure, ApplyFailureCode, ApplyJobStage, ApplyMembership, ApplyPlan,
-        ImportApplyFinished, ImportStateView, LastFmImportSessionV2, PageOptions, ReviewApplyJob,
+        ImportApplyFinished, ImportStateView, LastFmImportSessionV2, ReviewApplyJob,
     },
     Service,
 };
@@ -200,11 +200,12 @@ pub(super) async fn apply_page(
     selected_ids: &[String],
     archive_batch: bool,
     archive_remainder: bool,
-    options: PageOptions,
+    options: super::ReviewControls,
 ) -> Result<super::ReviewStep, String> {
     let _transition = service.begin_review_transition().await?;
     let ((plan, step), _lease) = service
         .with_review_jobs(|session, jobs| {
+            let options = options.options(session, batch_id, artist, album, Some(selected_ids))?;
             let plan = prepare_apply(
                 session,
                 jobs,

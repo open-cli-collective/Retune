@@ -1,5 +1,5 @@
 import { tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
-import type { CountMode, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
+import type { ReviewState, CountMode, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
 import type { LastFmImportDefaults, LastFmImportState, LastFmState } from './types.ts'
 
 export type AlbumCandidate = { uri: string; name: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null; trackUris: string[]; trackNames: string[]; trackArtists: string[]; trackAlbums: string[]; imageUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number; trackNumbers?: (number | null)[]; trackDurations?: number[] }
@@ -8,16 +8,14 @@ export type CollectionAlbumPreviewCoverage = { uri: string; selected: boolean; m
 export type CollectionMatchView = { cachedAlbums: AlbumCandidate[]; selectedAlbumUris: string[]; fullAlbumUris: string[]; wholeAlbumReady: boolean; coverage: { matched: number; ambiguous: number; unresolved: number; selectedAlbums: CollectionAlbumCoverage[]; previews: CollectionAlbumPreviewCoverage[] } }
 export type MatchResult = { sourceId: string; searchTerm: string; confidence: 'exact' | 'likely' | 'low' | null; selectedUri: string | null; candidates: AlbumCandidate[]; trackMatches: Record<string, string> }
 export type PageItem = { source: ImportSourceRow; decision: { status: 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist' }; matchResult: MatchResult | null }
-export type ImportPageOptions = { importContent: boolean; includeHistoricalPlayCounts: boolean; wholeAlbum: boolean; genre: string | null; rating: number | null; selectedTrackIds: string[] }
 export type LibraryMatchInfo = { inLibrary: boolean; albumInLibrary: boolean; genres: string[]; playCount: number | null; rating: number | null }
 export type ReviewDraft = {
   mapped: number[]
   missing: number[]
-  retained: number[]
   albumRow: number | null
   toggle: 'skip-album' | 'restore' | null
 }
-export type PageView = { draft: ReviewDraft; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; options: ImportPageOptions; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo>; suggestedGenre?: string | null }
+export type PageView = { draft: ReviewDraft; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; controls: ReviewState; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo> }
 export type ReviewStep = 'stay' | 'advance' | 'archive-remainder'
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 
@@ -42,8 +40,8 @@ export function createLastFmGateway(invoke: Invoker) {
     combineBatches: (batchIds: number[]) => invoke<PageView | null>('lastfm_import_combine_batches', { batchIds }),
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),
-    saveOptions: ({ batchId, artist, album }: Batch, options: ImportPageOptions) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
-    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ImportPageOptions) => invoke<ReviewStep>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options }),
+    saveOptions: ({ batchId, artist, album }: Batch, options: ReviewState) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
+    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState) => invoke<ReviewStep>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options }),
     retryApply: (batchId: number) => invoke<void>('lastfm_import_retry_apply', { batchId }),
     countMode: (targetUri: string, mode: CountMode) => invoke<void>('lastfm_import_count_mode', { targetUri, mode }),
     activateCollection: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_activate_collection', { batchId, artist, album }),
@@ -70,3 +68,47 @@ export function createLastFmGateway(invoke: Invoker) {
 }
 
 export const lastfmGateway = createLastFmGateway(tauriInvoker)
+
+// One transport queue per mounted editor. Only the address and editable
+// fields survive a slow invoke, even if the user opens another large page.
+export function createDraftWrites(send: typeof lastfmGateway.saveOptions) {
+  const pending = new Map<string, { target: Batch; options: ReviewState }>()
+  let draining: Promise<void> | undefined
+  let generation = 0
+  let accepting: string | undefined
+
+  // Normalize synchronous adapter failures into rejected promises so
+  // draining is assigned before the cleanup runs.
+  const dispatch = async (target: Batch, options: ReviewState) => send(target, options)
+  async function drain() {
+    let failure: unknown
+    try {
+      for (const [scope, { target, options }] of pending) {
+        pending.delete(scope)
+        try { await dispatch(target, options) } catch (error) { failure = error }
+      }
+      if (failure !== undefined) throw failure
+    } finally { draining = undefined }
+  }
+
+  return {
+    async save({ batchId, artist, album }: Batch, options: ReviewState) {
+      if (accepting === options.scope) return false
+      const current = ++generation
+      pending.set(options.scope, { target: { batchId, artist, album }, options })
+      draining ??= drain()
+      await draining
+      return current === generation && accepting === undefined
+    },
+    async accept<T>(scope: string, submit: () => Promise<T>) {
+      if (accepting !== undefined) throw new Error('Already accepting a Last.fm batch.')
+      accepting = scope
+      // Accept supplies the latest controls, superseding unsent edits.
+      pending.delete(scope)
+      try {
+        await draining?.catch(() => {})
+        return await submit()
+      } finally { accepting = undefined }
+    },
+  }
+}
