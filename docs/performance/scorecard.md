@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#139](https://github.com/open-cli-collective/Retune/pull/139) · 49 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#140](https://github.com/open-cli-collective/Retune/pull/140) · 50 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -80,6 +80,15 @@ The three Spotify switch experiments used different starting events and cache co
 Cached search results for 10,000 matches shrank from **4.23 MB to 48.9 KB**. A rating update shrank from **7.23 MB to 163 bytes** ([#86](https://github.com/open-cli-collective/Retune/pull/86)). React stopped building **10,000 playback records** on playlist render ([#94](https://github.com/open-cli-collective/Retune/pull/94)). Peak memory, retained allocations and process footprint measure different things.
 
 **Tradeoffs.** Single-row selection took 2 → 3 ms to reach the DOM with the second frame unchanged at 33 ms ([#87](https://github.com/open-cli-collective/Retune/pull/87)). Playlist cache decoding took 7.88 → 8.37 ms ([#96](https://github.com/open-cli-collective/Retune/pull/96)). Saving a changed default setting took 8.97 → 10.01 ms ([#104](https://github.com/open-cli-collective/Retune/pull/104)). The playlist queue moved more work into Rust while reducing total preparation time.
+
+### [#140](https://github.com/open-cli-collective/Retune/pull/140) · Current-session diagnostics
+
+| Earlier log entries | Before (ms) | After (ms) | Isolated rerun after (ms) |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.543 | 0.543 | 0.256 |
+| 50,000 | 138.364 | 0.476 | 0.263 |
+
+Release medians for `audit_current_diagnostics`, 11 samples after one warmup per case. Both synthetic logs end with 100 current entries. The first after run overlapped workspace checks. The isolated rerun shows how little prior history now affects parsing. Timings exclude reading the file and rendering Preferences. This component stays outside the fixed action totals.
 
 ## Last.fm importer
 
