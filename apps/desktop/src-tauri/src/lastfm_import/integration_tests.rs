@@ -2523,6 +2523,68 @@ async fn incremental_pro_requirement_keeps_the_checkpoint_and_scrobbling_session
 }
 
 #[tokio::test]
+#[ignore = "release sync with fake Last.fm responses and durable stores"]
+async fn audit_incremental_download() {
+    for case in ["activate", "empty", "resume"] {
+        let mut times = vec![];
+        for _ in 0..12 {
+            let directory = tempfile::tempdir().unwrap();
+            let (_, executor, service, state) =
+                test_app_state_with_lastfm_executor(directory.path(), Library::new());
+            let from = crate::unix_now() - 1000;
+            if case != "activate" {
+                service
+                    .mutate_sync(|s| {
+                        s.lastfm_username = Some("user".into());
+                        s.synced_through = Some(from);
+                        if case == "resume" {
+                            s.active = Some(IncrementalRange {
+                                from,
+                                to: from + 100,
+                                query_from: from - 1,
+                                query_to: from + 101,
+                                cache_id: incremental_cache_id("user", from, from + 100),
+                                next_page: 1,
+                                total_pages: Some(1),
+                                ..Default::default()
+                            });
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                executor.queue_json(recent_tracks_response(1, 1, serde_json::json!([])));
+            }
+            let start = std::time::Instant::now();
+            run_incremental_sync(
+                &state.library,
+                &state.spotify_membership,
+                &state.lastfm,
+                &service,
+                "user",
+            )
+            .await
+            .unwrap();
+            times.push(start.elapsed().as_nanos());
+            let saved = service.incremental_store.load().unwrap();
+            assert_eq!(saved.lastfm_username.as_deref(), Some("user"));
+            assert!(
+                saved.synced_through.unwrap() > from
+                    && saved.active.is_none()
+                    && saved.journal.is_none()
+            );
+            assert_eq!(executor.requests().len(), usize::from(case != "activate"));
+            if case == "resume" {
+                assert_eq!(saved.synced_through, Some(from + 100));
+            }
+        }
+        times.remove(0);
+        times.sort_unstable();
+        eprintln!("DOWNLOAD_TX case={case} median_ns={}", times[5]);
+    }
+}
+
+#[tokio::test]
 async fn incremental_runner_activates_at_now_then_downloads_padded_range_without_spotify() {
     let directory = tempfile::tempdir().unwrap();
     let (_lastfm, executor, service, state) =
