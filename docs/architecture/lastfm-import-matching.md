@@ -99,6 +99,13 @@ totals for the same owner and source membership. The same operation runs
 at startup and when reopening a parked review. If match values change,
 the host requires a full checkpoint before publishing another layout.
 
+After transaction recovery, a closed importer with no queued applies can
+start parked. A private, disposable summary identifies the checkpoint and
+optional layout by file metadata. The portable parked review verifies the
+ordered sources and recomputes matched plays from absolute backlog totals.
+Changed files, owners, membership or invalid summaries fall back to ordinary
+hydration. Opening a review loads and validates the authoritative files.
+
 When the importer window closes and no session lease, runner, or queued writer is
 active, `Service` parks the large in-memory session while keeping its durable
 session file and raw-page cache. Status reads use a compact cached view. Any UI

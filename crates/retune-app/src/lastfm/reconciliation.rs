@@ -397,6 +397,7 @@ fn updated_labels(
     Some(labels)
 }
 
+#[derive(Serialize, Deserialize)]
 struct ParkedSource {
     artist: String,
     album: String,
@@ -406,6 +407,7 @@ struct ParkedSource {
 
 /// Enough information to refresh the closed importer's summary. The actual
 /// rows and automatic labels are reconstructed on demand from the sync file.
+#[derive(Serialize, Deserialize)]
 pub struct ParkedReview {
     sources: Vec<ParkedSource>,
     historical_matches: u64,

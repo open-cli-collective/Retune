@@ -13516,3 +13516,78 @@ fn audit_review_hydration() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+async fn audit_lazy_review() {
+    use std::time::Instant;
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let mut items = vec![];
+        loop {
+            let page = hints.page(Some(&session), &[], items.len(), 1000).unwrap();
+            items.extend(page.items);
+            if page.next_cursor.is_none() {
+                break;
+            }
+        }
+        let encoded = serde_json::to_vec(&items).unwrap();
+        eprintln!(
+            "LAZY queue={} bytes={} time={:?}",
+            items.len(),
+            encoded.len(),
+            start.elapsed()
+        );
+        if let Ok(path) = std::env::var("RETUNE_QUEUE_OUTPUT") {
+            fs::write(path, encoded).unwrap();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    session.lastfm_username = "user".into();
+    session.spotify_account_id = Some("spotify".into());
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.phase = ImportPhase::Review;
+    service.install_session_for_test(session).await;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = (0..800)
+                .map(|i| event("Artist", "Album", &format!("Song {}", i % 400), i + 1))
+                .collect();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let expected = service.state().await;
+    service.close_importer_window_and_park().await.unwrap();
+    drop(service);
+    for _ in 0..5 {
+        let service = Service::new_unhydrated_with_restore_state(
+            dir.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        let start = Instant::now();
+        service.hydrate().await.unwrap();
+        let hydrate = start.elapsed();
+        service.park_if_closed().await.unwrap();
+        let parked = start.elapsed();
+        assert!(expected == service.state().await);
+        service.set_importer_window_open(true);
+        let open = Instant::now();
+        service.read_review(|s| s.rows.len()).await.unwrap();
+        let first = open.elapsed();
+        assert!(expected == service.state().await);
+        eprintln!("LAZY hydrate={hydrate:?} parked={parked:?} first={first:?}");
+    }
+}

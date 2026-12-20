@@ -111,6 +111,7 @@ pub(super) struct ReviewTransactionStore {
 
 #[derive(Clone)]
 pub(super) struct ImportSessionStore {
+    summary_id: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
     checkpoint: std::sync::Arc<std::sync::Mutex<Option<u128>>>,
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
@@ -514,6 +515,7 @@ impl ImportSessionStore {
         let app_data_dir = app_data_dir.as_ref();
         Self {
             checkpoint: Default::default(),
+            summary_id: Default::default(),
             path: app_data_dir.join("lastfm-import.json"),
             cache_root: app_data_dir.join("lastfm-import-cache"),
             #[cfg(test)]
@@ -534,6 +536,7 @@ impl ImportSessionStore {
     }
 
     pub(super) fn load(&self) -> Result<Option<LastFmImportSessionV2>, String> {
+        let before = super::summary::identity(self);
         let bytes = match read_limited(&self.path, MAX_SERIALIZED_SESSION_BYTES as u64) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -607,6 +610,8 @@ impl ImportSessionStore {
         if let Some(layout) = layout? {
             layout.restore(&mut session)?;
         }
+        *self.summary_id.lock().unwrap() =
+            before.filter(|_| before == super::summary::identity(self));
         Ok(Some(session))
     }
 
@@ -614,7 +619,15 @@ impl ImportSessionStore {
         *self.checkpoint.lock().unwrap() = None;
     }
 
-    fn layout_path(&self) -> PathBuf {
+    pub(super) fn summary_identity(&self) -> Option<u64> {
+        *self.summary_id.lock().unwrap()
+    }
+
+    fn remember_files(&self) {
+        *self.summary_id.lock().unwrap() = super::summary::identity(self);
+    }
+
+    pub(super) fn layout_path(&self) -> PathBuf {
         self.path.with_file_name("lastfm-import-layout.json")
     }
 
@@ -671,6 +684,7 @@ impl ImportSessionStore {
         }
         crate::persistence::atomic_write(&self.layout_path(), &bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
+        self.remember_files();
         Ok(true)
     }
 
@@ -708,6 +722,7 @@ impl ImportSessionStore {
         .map_err(|_| "Could not save the Last.fm import session.".to_string())?;
         *self.checkpoint.lock().unwrap() = tagged.then_some(id);
         self.retire_layout();
+        self.remember_files();
         Ok(())
     }
 
@@ -998,6 +1013,8 @@ impl ImportSessionStore {
         *self.checkpoint.lock().unwrap() = None;
         self.retire_layout();
         super::cluster_store::discard(self);
+        *self.summary_id.lock().unwrap() = None;
+        super::summary::discard(self);
         #[cfg(test)]
         if let Some(hook) = self.quarantine_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;

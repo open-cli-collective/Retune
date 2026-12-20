@@ -51,7 +51,7 @@ pub(super) fn requires_spotify_ownership(session: &LastFmImportSessionV2) -> boo
         )
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ImportOwnerPhase {
     pub(super) cache_id: String,
     pub(super) lastfm_username: String,
@@ -432,7 +432,7 @@ impl Service {
         // Computing the view and validating batch coverage can both scan the
         // full history. Keep the gate through publication even on cancellation.
         tauri::async_runtime::spawn_blocking(move || {
-            let payload = {
+            let (payload, summary) = {
                 let mut slot = service.session.blocking_lock();
                 // Resident readers acquire their leases under this same lock. Recheck after taking
                 // it so a read that passed the earlier atomic preflight cannot race this eviction.
@@ -460,18 +460,8 @@ impl Service {
                 if matches!(session.phase, ImportPhase::Review | ImportPhase::Done) {
                     view.remaining = remaining_with_apply_queue(session, &sync.apply_queue);
                 }
-                view.syncing = service.sync_running.load(Ordering::Acquire);
-                view.last_synced_at = sync.last_synced_at;
-                view.pending_review = sync.backlog.len();
-                view.sync_problem = sync.sync_problem.clone();
-                view.sync_progress = sync
-                    .active
-                    .as_ref()
-                    .map(|range| super::model::SyncProgress {
-                        downloaded_pages: range.downloaded_pages,
-                        total_pages: range.total_pages,
-                    });
-                view.applying_all = sync.accept_all.is_some();
+                // Live sync fields are always overlaid by state().
+                let idle = sync.apply_queue.is_empty() && sync.accept_all.is_none();
                 drop(sync);
                 *service.queue_hints.lock().expect("queue hints poisoned") =
                     QueueRowHints::default();
@@ -480,6 +470,9 @@ impl Service {
                 } else {
                     None
                 };
+                let summary = review.as_ref().filter(|_| idle).and_then(|review| {
+                    super::summary::encode(&service.store, &owner, &view, review)
+                });
                 let previous = std::mem::replace(
                     &mut *slot,
                     SessionResidency::Parked {
@@ -489,10 +482,13 @@ impl Service {
                     },
                 );
                 match previous {
-                    SessionResidency::Resident(Some(session)) => session,
+                    SessionResidency::Resident(Some(session)) => (session, summary),
                     _ => unreachable!("resident Last.fm session changed while locked"),
                 }
             };
+            if let Some(bytes) = summary {
+                super::summary::save(&service.store, &bytes);
+            }
             drop(persistence_gate);
             drop(payload);
         })
@@ -596,6 +592,7 @@ impl Service {
         let incremental_store = self.incremental_store.clone();
         let mappings_store = self.mappings_store.clone();
         let review_transaction_store = self.review_transaction_store.clone();
+        let closed = !self.importer_window_open.load(Ordering::Acquire);
         let (session, sync_state, mappings) = load_importer_stores(move || {
             review_transaction_store
                 .recover(&store, &incremental_store, &mappings_store)
@@ -604,7 +601,7 @@ impl Service {
             let mut load_problems = Vec::new();
             // A failed layout read must not be mistaken for an empty queue
             // that the next poll could overwrite.
-            let mut session = store.load()?;
+
             let mut sync_state = match incremental_store.load() {
                 Ok(state) => state,
                 Err(error) => {
@@ -627,6 +624,20 @@ impl Service {
                     }
                 }
             };
+            if closed && load_problems.is_empty() {
+                if let Some((owner, view, review)) = super::summary::load(&store, &sync_state) {
+                    return Ok((
+                        SessionResidency::Parked {
+                            owner,
+                            view,
+                            review: Some(review),
+                        },
+                        sync_state,
+                        mappings,
+                    ));
+                }
+            }
+            let mut session = store.load()?;
             if let Some(session) = session.as_mut() {
                 restore_review(&store, session, &sync_state);
                 if super::apply::retire_displaced_decisions(session, &mut sync_state) {
@@ -645,10 +656,10 @@ impl Service {
                     None => problem,
                 });
             }
-            Ok::<_, String>((session, sync_state, mappings))
+            Ok::<_, String>((SessionResidency::Resident(session), sync_state, mappings))
         })
         .await??;
-        *self.session.lock().await = SessionResidency::Resident(session);
+        *self.session.lock().await = session;
         *self.sync_state.lock().await = sync_state;
         *self.mappings.lock().await = mappings;
         self.hydration.store(1, Ordering::Release);
@@ -3326,6 +3337,57 @@ mod hydration_tests {
 
         assert!(service.has_session().await);
         assert_eq!(service.state().await.username.as_deref(), Some("user"));
+    }
+
+    #[tokio::test]
+    async fn idle_restart_restores_status_without_loading_rows_and_rejects_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = Service::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = ImportPhase::Review;
+        original.save(session.clone()).await.unwrap();
+        let expected = original.state().await;
+        original.close_importer_window_and_park().await.unwrap();
+        let restart = || {
+            Service::new_unhydrated_with_restore_state(
+                dir.path(),
+                Arc::new(crate::restore_latch::RestoreMutationState::default()),
+            )
+        };
+        let next = restart();
+        next.hydrate().await.unwrap();
+        assert_eq!(next.state().await, expected);
+        assert!(matches!(
+            *next.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        next.set_importer_window_open(true);
+        assert_eq!(next.snapshot().await.unwrap(), session);
+
+        let cache = dir.path().join("lastfm-import-summary.cache");
+        let bytes = std::fs::read(&cache).unwrap();
+        let sync = LastFmSyncState::default();
+        let load = |sync: &LastFmSyncState| crate::lastfm_import::summary::load(&next.store, sync);
+        assert!(load(&sync).is_some());
+        assert!(load(&LastFmSyncState {
+            spotify_account_id: Some("other".into()),
+            ..Default::default()
+        })
+        .is_none());
+        std::fs::write(&cache, b"broken").unwrap();
+        assert!(load(&sync).is_none());
+        std::fs::write(&cache, bytes).unwrap();
+        let layout = dir.path().join("lastfm-import-layout.json");
+        std::fs::write(&layout, b"broken").unwrap();
+        assert!(restart().hydrate().await.is_err());
+        std::fs::remove_file(layout).unwrap();
+        let mut changed = session;
+        changed.search_terms = !changed.search_terms;
+        next.store.save(&changed).unwrap();
+        assert!(load(&sync).is_none());
+        let refreshed = restart();
+        refreshed.hydrate().await.unwrap();
+        assert_eq!(refreshed.state().await.search_terms, changed.search_terms);
     }
 
     #[tokio::test]
