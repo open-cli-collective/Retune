@@ -17120,7 +17120,7 @@ async fn audit_match_overlay_growth() {
         let dir = tempfile::tempdir().unwrap();
         let service = Service::new(dir.path());
         let mut session = collection_edit_fixture(5000);
-        // Seed the changed set with one batch save, outside the measured calls.
+        // Time the seed separately from the next single-source edits.
         let mut target = session.batches.pop().unwrap();
         for _ in 1..count {
             target
@@ -17140,10 +17140,12 @@ async fn audit_match_overlay_growth() {
         let mut single = results[0].clone();
         session.batches.push(target);
         service.save(session).await.unwrap();
+        let seed = std::time::Instant::now();
         service
             .set_matches("user", "spotify", page, results, None)
             .await
             .unwrap();
+        let seed_ns = seed.elapsed().as_nanos();
         let mut samples = Vec::new();
         for n in 0..12 {
             single.search_term = format!("query {n}");
@@ -17159,10 +17161,70 @@ async fn audit_match_overlay_growth() {
         }
         samples.sort_unstable();
         let bytes = fs::metadata(service.store.layout_path()).unwrap().len();
-        eprintln!("GROWTH keys={count} bytes={bytes} median_ns={}", samples[5]);
+        eprintln!(
+            "GROWTH keys={count} bytes={bytes} seed_ns={seed_ns} median_ns={}",
+            samples[5]
+        );
         assert_eq!(
             service.store.load().unwrap().unwrap(),
             service.snapshot().await.unwrap()
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "release match journal including periodic compaction"]
+async fn audit_match_overlay_growth_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = collection_edit_fixture(5000);
+    let mut batches = Vec::new();
+    for i in 0..64 {
+        let mut batch = session.batches.pop().unwrap();
+        for _ in 1..64 {
+            batch
+                .source_ids
+                .extend(session.batches.pop().unwrap().source_ids);
+        }
+        let updates = batch
+            .source_ids
+            .iter()
+            .map(|id| {
+                let mut result = session.matches[id].clone();
+                result.search_term = format!("changed {i}");
+                result
+            })
+            .collect::<Vec<_>>();
+        batches.push((batch, updates));
+    }
+    session
+        .batches
+        .extend(batches.iter().map(|(b, _)| b.clone()));
+    service.save(session).await.unwrap();
+    let mut saves = Vec::new();
+    let mut compact = Vec::new();
+    for (batch, updates) in batches {
+        let start = std::time::Instant::now();
+        service
+            .set_matches("user", "spotify", batch.page, updates, None)
+            .await
+            .unwrap();
+        let elapsed = start.elapsed().as_nanos();
+        saves.push(elapsed);
+        if !service.store.layout_path().try_exists().unwrap() {
+            compact.push(elapsed);
+        }
+    }
+    saves.sort_unstable();
+    compact.sort_unstable();
+    eprintln!(
+        "GROWTH_SEQUENCE total_ns={} p95_ns={} max_ns={} checkpoints={} compact_ns={}",
+        saves.iter().sum::<u128>(),
+        saves[60],
+        saves[63],
+        compact.len(),
+        compact.get(compact.len() / 2).copied().unwrap_or_default()
+    );
+    let disk = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert_eq!(disk, service.snapshot().await.unwrap());
 }
