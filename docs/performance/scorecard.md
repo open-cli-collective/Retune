@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#127](https://github.com/open-cli-collective/Retune/pull/127) · 37 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#128](https://github.com/open-cli-collective/Retune/pull/128) · 38 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -279,6 +279,15 @@ On the isolated 38,319-source review, the median through durable enqueue was 12.
 | 1,000 sources, 8 cached albums, 4 selected | 1,058.349 ms | 11.896 ms | 98.9% |
 
 The existing release audit uses synthetic titles with 25 tracks per album, five timed samples after a warmup. Ranges were 1,051.543–1,063.964 ms and 11.735–15.219 ms. Both runs returned 100 matched rows, 900 unresolved and zero ambiguous. A separate test compares the optimized ranking with the existing matcher for 3,276 combinations of titles, spellings and preview splits. This measures local coverage and preview calculation, excluding provider calls, IPC and rendering. It is outside the fixed totals.
+
+### [#128](https://github.com/open-cli-collective/Retune/pull/128) · Last.fm picker selection
+
+| Picker operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| One track | 0.7928 ms | 0.1898 ms | 76.1% |
+| 64 tracks in one batch | 39.5367 ms | 0.2190 ms | 99.4% |
+
+Release `audit_picker_selection` on 5,000 synthetic batches, median of five runs after one warmup. In-memory selection only, excluding fixture cloning, storage, provider calls, transport and rendering. These separate diagnostics do not change the fixed importer workload.
 
 ## Updating this record
 
