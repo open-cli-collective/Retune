@@ -13,7 +13,7 @@ import { appGateway } from './appGateway.ts'
 import { activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
-import { loadImportQueue } from './loadImportQueue.ts'
+import { cacheQueueRows, displayQueueRow, loadImportQueue, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
 
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
@@ -902,7 +902,7 @@ function importQueueItemTitle(item: ImportQueueItem): string {
   return item.name?.trim() || (item.customBatch ? 'Custom batch' : item.album || 'Singles')
 }
 
-function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, disabled, batchNameEdit, batchNameError, onOpen, onSelect, onSkip, onTab, onShortcuts, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { items: ImportQueueItem[]; selectedPage: number | null; selectedBatchPages: Set<number>; selectable: boolean; disabled: boolean; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onOpen: (item: ImportQueueItem) => void; onSelect: (page: number, selected: boolean) => void; onSkip: (item: ImportQueueItem) => void; onTab: (shiftKey: boolean) => ImportQueueTabTarget | null; onShortcuts: () => void; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
+function VirtualQueue({ items, onQueueError, selectedPage, selectedBatchPages, selectable, disabled, batchNameEdit, batchNameError, onOpen, onSelect, onSkip, onTab, onShortcuts, onBeginBatchRename, onChangeBatchName, onCommitBatchName, onCancelBatchRename }: { items: ImportQueueItem[]; onQueueError: (error: unknown) => void; selectedPage: number | null; selectedBatchPages: Set<number>; selectable: boolean; disabled: boolean; batchNameEdit: BatchNameEdit | null; batchNameError: string | null; onOpen: (item: ImportQueueItem) => void; onSelect: (page: number, selected: boolean) => void; onSkip: (item: ImportQueueItem) => void; onTab: (shiftKey: boolean) => ImportQueueTabTarget | null; onShortcuts: () => void; onBeginBatchRename: (target: BatchNameTarget, surface: BatchNameSurface) => void; onChangeBatchName: (value: string) => void; onCommitBatchName: (target: BatchNameTarget, value: string) => void; onCancelBatchRename: () => void }) {
   const list = useRef<HTMLDivElement>(null)
   const frame = useRef<number | null>(null)
   const focusPending = useRef(false)
@@ -943,6 +943,22 @@ function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, dis
     }
   }, [scheduleMeasure])
   const range = useMemo(() => importQueueVisibleRange(items.length, viewport.scrollTop, viewport.height, IMPORT_QUEUE_ROW_HEIGHT, IMPORT_QUEUE_OVERSCAN), [items.length, viewport])
+  const [windowVersion, setWindowVersion] = useState(0)
+  useEffect(() => {
+    const snapshot = items[0]?.snapshot
+    if (!snapshot) return
+    const visible = items.slice(range.start, range.end)
+    if (visible.every(item => snapshot.rows.has(item.page))) return
+    const start = Math.max(0, range.start - 24)
+    const pages = items.slice(start, Math.max(start + 96, range.end)).map(item => item.page)
+    let current = true
+    void readQueueWindow({ kind: 'rows', revision: snapshot.revision, pages }).then(response => {
+      if (!current) return
+      cacheQueueRows(snapshot, response.items)
+      setWindowVersion(version => version + 1)
+    }).catch(error => { if (current) onQueueError(error) })
+    return () => { current = false }
+  }, [items, range, onQueueError])
   useEffect(() => {
     setHighlightedIndex((current) => {
       const next = importQueueHighlightIndex(items, highlightedPageRef.current, selectedPage, current)
@@ -980,7 +996,7 @@ function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, dis
       focusPending.current = false
       target.focus()
     }
-  }, [highlightedIndex, range, scheduleMeasure])
+  }, [highlightedIndex, range, scheduleMeasure, windowVersion])
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, item: ImportQueueItem, index: number) => {
     const nav = importNavigationTarget(event.target)
     if (!nav || importNavigationKind(nav) !== 'queue') return
@@ -1012,7 +1028,9 @@ function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, dis
   return <div ref={list} className="import-queue-list" aria-label="Import queue">
     <div className="import-queue-canvas" style={{ height: range.contentHeight }}>
       <div className="import-queue-window" style={{ transform: `translateY(${range.offsetTop}px)` }}>
-        {items.slice(range.start, range.end).map((item, index) => {
+        {items.slice(range.start, range.end).map((entry, index) => {
+          const item = displayQueueRow(entry)
+          if (!item) return <div key={entry.page} className="import-queue-entry" aria-hidden="true" style={{ height: IMPORT_QUEUE_ROW_HEIGHT }} />
           const absoluteIndex = range.start + index
           const title = importQueueItemTitle(item)
           const status = item.archived ? ' · archived' : item.status && item.status !== 'pending' ? ` · ${item.status.replaceAll('-', ' ')}` : ''
@@ -1036,7 +1054,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const commit = (next: string) => {
     window.clearTimeout(timer.current)
-    if (next !== value) onValue(next)
+    onValue(next)
   }
   return <input type="search" aria-label="Filter import queue" placeholder="Filter" value={draft} onChange={(event) => {
     const next = event.currentTarget.value
@@ -1060,6 +1078,8 @@ export default function LastFmImporter() {
   const [queue, setQueue] = useState<ImportQueueItem[]>([])
   const [queueView, setQueueView] = useState<'active' | 'archives'>('active')
   const [queueFilter, setQueueFilter] = useState('')
+  const filterDraft = useRef('')
+  const filterGeneration = useRef(0)
   const [queueFilterReset, setQueueFilterReset] = useState(0)
   const pendingIgnores = useRef(new Set<number>())
   const pendingArchives = useRef(new Set<number>())
@@ -1144,7 +1164,7 @@ export default function LastFmImporter() {
     const currentSelectedPage = selectedPageRef.current
     const currentSort = sortRef.current
     try {
-      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))]), ([currentState, currentQueue]) => {
+      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration), { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current })]), ([currentState, currentQueue]) => {
         setState(currentState)
         setShowQueries(currentState.searchTerms)
         setQueue(currentQueue)
@@ -1159,9 +1179,11 @@ export default function LastFmImporter() {
       const target = current ?? ((nextState.phase === 'review' || nextState.phase === 'done') ? firstRemaining : undefined)
       if (startingPageGeneration !== pageRequestGeneration.current) return nextQueue
       if (target) {
-        setSelected(target)
+        const row = displayQueueRow(target) ?? await resolveQueueRow(target)
+        if (startingPageGeneration !== pageRequestGeneration.current || !isCurrentImportRefresh(requestGeneration, refreshGeneration)) return nextQueue
+        setSelected(row)
         const pageGeneration = ++pageRequestGeneration.current
-        await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, lastfmGateway.page({ batchId: target.page, artist: target.artist, album: target.album }), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
+        await applyCurrentImportPageResponse(pageGeneration, () => pageRequestGeneration.current, lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album }), (nextPage) => setPage(pageWithQueuePosition(nextPage, navigableNextQueue)))
       } else if (isCurrentImportRefresh(requestGeneration, refreshGeneration) && nextState.phase !== 'review' && nextState.phase !== 'done') {
         setSelected(null)
         setPage(null)
@@ -1191,7 +1213,7 @@ export default function LastFmImporter() {
   const refreshQueueOnly = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     try {
-      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))]), ([nextState, currentQueue]) => {
+      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration), { kind: 'open', sort: sortRef.current, query: queueFilterRef.current, archived: queueViewRef.current === 'archives', selected: selectedPageRef.current })]), ([nextState, currentQueue]) => {
         setState(nextState)
         setShowQueries(nextState.searchTerms)
         setQueue(currentQueue)
@@ -1208,6 +1230,30 @@ export default function LastFmImporter() {
       return []
     }
   }, [reportError])
+  const handleQueueError = useCallback((error: unknown) => {
+    if (String(error).includes('queue snapshot expired')) void refreshQueueOnly()
+    else reportError(error)
+  }, [refreshQueueOnly, reportError])
+  const snapshot = queue[0]?.snapshot
+  const applyFilter = useCallback((query: string) => {
+    filterDraft.current = query
+    const generation = ++filterGeneration.current
+    if (!snapshot || !query.trim() || snapshot.query === query) {
+      setQueueFilter(query)
+      return
+    }
+    void readQueueWindow({ kind: 'filter', revision: snapshot.revision, query, archived: queueView === 'archives' }).then(response => {
+      if (generation !== filterGeneration.current) return
+      cacheQueueRows(snapshot, response.items)
+      snapshot.matches = response.matches && new Set(response.matches)
+      snapshot.query = query
+      setQueueFilter(query)
+    }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
+  }, [snapshot, queueView, handleQueueError])
+  useEffect(() => {
+    applyFilter(filterDraft.current)
+    return () => { filterGeneration.current += 1 }
+  }, [applyFilter])
   const submitApply = async (target: PageView, ids: string[], options: ImportPageOptions, archiveRemainder: boolean) => {
     await lastfmGateway.apply(target, ids, true, archiveRemainder, options)
   }
@@ -1237,7 +1283,8 @@ export default function LastFmImporter() {
     }
     try {
       await lastfmGateway.renameBatch(target, name)
-      setQueue((current) => current.map((item) => item.page === target.batchId ? { ...item, name } : item))
+      if (snapshot) await refreshQueueOnly()
+      else setQueue((current) => current.map((item) => item.page === target.batchId ? { ...item, name } : item))
       setSelected((current) => current?.page === target.batchId ? { ...current, name } : current)
       setPage((current) => current?.batchId === target.batchId ? { ...current, name } : current)
       setBatchNameEdit(null)
@@ -1245,7 +1292,7 @@ export default function LastFmImporter() {
     } catch {
       setBatchNameError('Couldn’t rename this batch. The current name is unchanged. Try again.')
     }
-  }, [batchNameEdit])
+  }, [batchNameEdit, snapshot, refreshQueueOnly])
   const skipQueueItem = async (item: ImportQueueItem) => {
     if (pageMutationRunning) return
     if (!item.remaining) {
@@ -1306,7 +1353,7 @@ export default function LastFmImporter() {
     if (prefetchedTransition.current === transition) return
     prefetchedTransition.current = transition
     // ponytail: one-batch lookahead; widen only if measured navigation still stalls.
-    void lastfmGateway.page({ batchId: next.page, artist: next.artist, album: next.album }).catch(() => {
+    void resolveQueueRow(next).then(row => lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
       if (prefetchedTransition.current === transition) prefetchedTransition.current = ''
     })
   }, [filteredQueue, page, pageLoading, selected, sort])
@@ -1341,17 +1388,25 @@ export default function LastFmImporter() {
     const requestGeneration = pageRequestGeneration.current + 1
     setPageLoading(true)
     try {
-      await loadSelectedImportPage(pageRequestGeneration, item, (target) => lastfmGateway.page({ batchId: target.page, artist: target.artist, album: target.album }), setSelected, (nextPage) => setPage(pageWithQueuePosition(nextPage, queueSnapshot)), () => setPage(null), () => setPageLoading(false))
+      await loadSelectedImportPage(pageRequestGeneration, displayQueueRow(item) ?? item, async (entry) => {
+        const target = displayQueueRow(entry) ?? await resolveQueueRow(entry)
+        if (pageRequestGeneration.current !== requestGeneration) return null
+        setSelected(target)
+        return lastfmGateway.page({ batchId: target.page, artist: target.artist, album: target.album })
+      }, setSelected, (nextPage) => setPage(pageWithQueuePosition(nextPage, queueSnapshot)), () => setPage(null), () => setPageLoading(false))
     } catch (reason) {
-      focusQueueAfterOpen.current = false
-      if (isCurrentImportPageResponse(requestGeneration, pageRequestGeneration.current)) reportError(reason)
+      if (isCurrentImportPageResponse(requestGeneration, pageRequestGeneration.current)) {
+        focusQueueAfterOpen.current = false
+        setPageLoading(false)
+        handleQueueError(reason)
+      }
     }
   }
   const showQueueView = (nextView: 'active' | 'archives') => {
     queueViewRef.current = nextView
     queueFilterRef.current = ''
     setQueueView(nextView)
-    setQueueFilter('')
+    applyFilter('')
     setQueueFilterReset((current) => current + 1)
     setSelectedBatchPages(new Set())
     setBatchNameEdit(null)
@@ -1424,11 +1479,12 @@ export default function LastFmImporter() {
       const combined = await lastfmGateway.combineBatches(selectedBatchIds)
       const nextQueue = await refreshQueueOnly(true)
       setSelectedBatchPages(new Set())
-      setQueueFilter('')
+      applyFilter('')
       setQueueFilterReset((current) => current + 1)
       if (!combined) throw new Error('The combined Last.fm batch is no longer available.')
       const navigable = activeImportQueue(sortImportQueue(nextQueue, sort), pendingIgnores.current)
-      setSelected(navigable.find((item) => item.page === combined.batchId) ?? null)
+      const entry = navigable.find((item) => item.page === combined.batchId)
+      setSelected(entry ? await resolveQueueRow(entry) : null)
       setPage(pageWithQueuePosition(combined, navigable))
       setBatchNameError(null)
       setBatchNameEdit({ batchId: combined.batchId, surface: 'queue', draft: importPageTitle(combined), selectAll: true })
@@ -1538,9 +1594,9 @@ export default function LastFmImporter() {
     action.click()
   }
   return <main className="lastfm-importer" aria-label="Last.fm importer" onKeyDownCapture={handleImporterShortcut}>
-    <header className="import-toolbar"><div><p className="eyebrow">LAST.FM HISTORY</p><h1>Last.fm importer</h1><p className="import-status" aria-live="polite">{state.applyingAll ? 'Applying confirmed Last.fm imports' : state.syncing ? 'Syncing new Last.fm plays' : importStatusText(state.phase, state.username, state.syncProblem)}{showsImportRemaining(state.phase) && state.remaining ? ` · ${state.remaining.toLocaleString()} left` : ''}{state.pendingReview && !state.remaining ? ` · ${state.pendingReview.toLocaleString()} pending review` : ''}</p></div><div className="import-toolbar-actions"><a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(reportError) }}>Powered by Last.fm</a><button type="button" aria-keyshortcuts="?" disabled={acceptAllOpen} onClick={() => setShortcutsOpen(true)}>Keyboard shortcuts (?)</button>{reviewReady && <><span className="import-sort-label">Sort</span><div className="import-sort-control" role="group" aria-label="Queue sort">{([['plays', 'Most to import'], ['artist', 'Artist A–Z'], ['batch', 'Batch size'], ['lastPlayed', 'Last played']] as const).map(([value, label]) => <button type="button" key={value} disabled={interactionBusy} aria-pressed={sort === value} className={sort === value ? 'active' : ''} onClick={() => setSort(value)}>{label}</button>)}</div><label className="import-query-toggle"><input type="checkbox" aria-label="Show Spotify search terms" checked={showQueries} disabled={interactionBusy} onChange={(event) => void setSearchTerms(event.target.checked)} /> Show Spotify search terms</label><button type="button" disabled={interactionBusy || state.applyingAll || !state.remaining} onClick={() => void prepareAcceptAll()}>Accept All Imports…</button></>}</div></header>
+    <header className="import-toolbar"><div><p className="eyebrow">LAST.FM HISTORY</p><h1>Last.fm importer</h1><p className="import-status" aria-live="polite">{state.applyingAll ? 'Applying confirmed Last.fm imports' : state.syncing ? 'Syncing new Last.fm plays' : importStatusText(state.phase, state.username, state.syncProblem)}{showsImportRemaining(state.phase) && state.remaining ? ` · ${state.remaining.toLocaleString()} left` : ''}{state.pendingReview && !state.remaining ? ` · ${state.pendingReview.toLocaleString()} pending review` : ''}</p></div><div className="import-toolbar-actions"><a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(reportError) }}>Powered by Last.fm</a><button type="button" aria-keyshortcuts="?" disabled={acceptAllOpen} onClick={() => setShortcutsOpen(true)}>Keyboard shortcuts (?)</button>{reviewReady && <><span className="import-sort-label">Sort</span><div className="import-sort-control" role="group" aria-label="Queue sort">{([['plays', 'Most to import'], ['artist', 'Artist A–Z'], ['batch', 'Batch size'], ['lastPlayed', 'Last played']] as const).map(([value, label]) => <button type="button" key={value} disabled={interactionBusy} aria-pressed={sort === value} className={sort === value ? 'active' : ''} onClick={() => { setSort(value); sortRef.current = value; if (snapshot && value !== sort) void refreshQueueOnly() }}>{label}</button>)}</div><label className="import-query-toggle"><input type="checkbox" aria-label="Show Spotify search terms" checked={showQueries} disabled={interactionBusy} onChange={(event) => void setSearchTerms(event.target.checked)} /> Show Spotify search terms</label><button type="button" disabled={interactionBusy || state.applyingAll || !state.remaining} onClick={() => void prepareAcceptAll()}>Accept All Imports…</button></>}</div></header>
     {error ? <ErrorNotice className="import-error" onDismiss={() => setError(null)}><span>{error.message}</span><SpotifyLimitNotice code={error.code} retryAt={error.retryAt} /></ErrorNotice> : selectedError ? <div className="import-error import-durable-error" role="status"><span>This batch remains in the import queue because its last apply failed. Retry it from the batch.</span><SpotifyLimitNotice code={selectedError.code} retryAt={selectedError.retryAt} /></div> : state.spotifyLimit && <div className="import-limit" role="status"><span>{state.spotifyLimit.kind === 'quota' ? 'Spotify Development Mode quota is cooling down.' : 'Spotify is rate limited.'}</span><SpotifyLimitNotice code={state.spotifyLimit.kind === 'quota' ? 'spotify-quota-exhausted' : 'spotify-rate-limited'} retryAt={state.spotifyLimit.deadline} /></div>}
-    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong>Couldn’t load Last.fm batches</strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}>Try again</button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? 'Archived batches' : 'Import queue'}><div className="import-queue-header"><select aria-label="Queue view" value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">Import queue ({activeQueue.length.toLocaleString()})</option><option value="archives">Archives ({archiveQueue.length.toLocaleString()})</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={setQueueFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label="Select all filtered batches" checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> Select all {selectableFilteredQueue.length.toLocaleString()} results</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}>Combine selected ({selectedBatchIds.length})</button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? 'No archived batches.' : 'No matching batches.'}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label="Imported play progress" /><span>{queueSummary.importedPlays.toLocaleString()} of {(queueSummary.importedPlays + queueSummary.remainingPlays).toLocaleString()} non-archived plays imported</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong>Applying confirmed imports…</strong><span>You can close this window; Retune will resume the queue after a restart.</span></section> : page ? <ImportPage playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={(nextPage) => setPage(pageWithQueuePosition(nextPage, filteredQueue))} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={setShortcutStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? 'No archived batches' : emptyPage.title}</strong><span>{queueView === 'archives' ? 'Archive a batch to move it out of the import queue.' : emptyPage.detail}</span></section>}</div>}
+    {initialLoad === 'loading' ? <ImportLoadingPane /> : initialLoad === 'error' ? <section className="import-empty"><strong>Couldn’t load Last.fm batches</strong><button type="button" onClick={() => { setInitialLoad('loading'); setError(null); void refresh() }}>Try again</button></section> : state.phase === 'downloading' || state.phase === 'aggregating' || state.phase === null || state.phase === 'suspended' ? <DownloadPane state={state} defaults={pendingDefaults} busy={busy} onDefaults={setPendingDefaults} onStart={() => void start()} /> : <div className="import-workspace" aria-busy={pageLoading || state.applyingAll || pageMutationRunning}><aside className="import-queue" aria-label={queueView === 'archives' ? 'Archived batches' : 'Import queue'}><div className="import-queue-header"><select aria-label="Queue view" value={queueView} disabled={interactionBusy} onChange={(event) => showQueueView(event.currentTarget.value as 'active' | 'archives')}><option value="active">Import queue ({activeQueue.length.toLocaleString()})</option><option value="archives">Archives ({archiveQueue.length.toLocaleString()})</option></select></div><div className="import-queue-filter"><ImportQueueFilter key={queueFilterReset} value={queueFilter} onValue={applyFilter} />{queueView === 'active' && <div className="import-queue-bulk-actions"><label><input ref={selectAllBatches} type="checkbox" aria-label="Select all filtered batches" checked={allFilteredSelected} disabled={interactionBusy || !selectableFilteredQueue.length} onChange={(event) => setBatchSelection(selectableFilteredQueue.map((item) => item.page), event.currentTarget.checked)} /> Select all {selectableFilteredQueue.length.toLocaleString()} results</label><button type="button" disabled={interactionBusy || selectedBatchIds.length < 2} onClick={() => void combineSelectedBatches()}>Combine selected ({selectedBatchIds.length})</button></div>}</div>{filteredQueue.length || !queueFilter.trim() ? <VirtualQueue items={filteredQueue} onQueueError={handleQueueError} selectedPage={selected?.page ?? null} selectedBatchPages={selectedBatchPages} selectable={queueView === 'active'} disabled={interactionBusy || state.applyingAll} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onOpen={(item) => void openQueueItem(item, filteredQueue, true)} onSelect={(batchPage, checked) => setBatchSelection([batchPage], checked)} onSkip={(item) => void skipQueueItem(item)} onTab={focusMappingFromQueue} onShortcuts={() => setShortcutsOpen(true)} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <p className="import-queue-empty" role="status">{queueView === 'archives' ? 'No archived batches.' : 'No matching batches.'}</p>}<div className="import-queue-progress"><progress max={queueSummary.importedPlays + queueSummary.remainingPlays || 1} value={queueSummary.importedPlays} aria-label="Imported play progress" /><span>{queueSummary.importedPlays.toLocaleString()} of {(queueSummary.importedPlays + queueSummary.remainingPlays).toLocaleString()} non-archived plays imported</span></div></aside>{state.applyingAll ? <section className="import-empty"><strong>Applying confirmed imports…</strong><span>You can close this window; Retune will resume the queue after a restart.</span></section> : page ? <ImportPage playback={playback} page={page} onApply={submitApply} failed={selected?.status === 'failed'} showQueries={showQueries} onRefresh={refresh} onNext={nextQueueItem} onApplied={appliedAndAdvance} onPrevious={previousQueueItem} onArchiveBatch={() => void archiveBatch()} onIgnoreBatch={() => void ignoreBatch()} onError={reportError} onCollectionPage={(nextPage) => setPage(pageWithQueuePosition(nextPage, filteredQueue))} onTabToQueue={focusQueueTarget} onShortcuts={() => setShortcutsOpen(true)} onStatus={setShortcutStatus} onMutation={(running) => { queueMutationRunning.current = running; setPageMutationRunning(running) }} batchNameEdit={batchNameEdit} batchNameError={batchNameError} onBeginBatchRename={beginBatchRename} onChangeBatchName={updateBatchName} onCommitBatchName={commitBatchRename} onCancelBatchRename={cancelBatchRename} /> : <section className="import-empty"><strong>{queueView === 'archives' ? 'No archived batches' : emptyPage.title}</strong><span>{queueView === 'archives' ? 'Archive a batch to move it out of the import queue.' : emptyPage.detail}</span></section>}</div>}
     <LastFmSync state={state} />
     <footer className="import-footer">{initialLoad === 'ready' && reviewReady && <span className="import-footer-counts" aria-live="polite">{queueSummary.importedPlays.toLocaleString()} {queueSummary.importedPlays === 1 ? 'play' : 'plays'} imported / {queueSummary.remainingPlays.toLocaleString()} {queueSummary.remainingPlays === 1 ? 'play' : 'plays'} remaining · {queueSummary.importedBatches.toLocaleString()} {queueSummary.importedBatches === 1 ? 'batch' : 'batches'} imported / {queueSummary.remaining.toLocaleString()} {queueSummary.remaining === 1 ? 'batch remains' : 'batches remain'}</span>}<span role="status" aria-live="polite">{ignoringBatches.size ? `Saving ${ignoringBatches.size} ignored ${ignoringBatches.size === 1 ? 'batch' : 'batches'}…` : shortcutStatus || (state.username ? `Last.fm: ${state.username}` : 'Account not connected')}</span></footer>
     {acceptAllOpen && acceptAllSummary && <AcceptAllDialog albumEntities={acceptAllSummary.albumEntities} trackEntities={acceptAllSummary.trackEntities} busy={interactionBusy} onCancel={() => { setAcceptAllOpen(false); setAcceptAllSummary(null) }} onConfirm={() => void acceptAll()} />}

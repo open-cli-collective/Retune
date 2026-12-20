@@ -83,6 +83,7 @@ pub(crate) struct Service {
     pub(super) mappings_store: MappingsStore,
     pub(super) review_transaction_store: ReviewTransactionStore,
     session: Arc<Mutex<SessionResidency>>,
+    queue_views: std::sync::Mutex<QueueViews>,
     queue_hints: std::sync::Mutex<QueueRowHints>,
     cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
     pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
@@ -253,6 +254,7 @@ impl Service {
             incremental_store,
             mappings_store,
             review_transaction_store,
+            queue_views: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
@@ -286,6 +288,7 @@ impl Service {
             incremental_store: IncrementalStore::new(app_data_dir),
             mappings_store: MappingsStore::new(app_data_dir),
             review_transaction_store: ReviewTransactionStore::new(app_data_dir),
+            queue_views: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
@@ -438,6 +441,11 @@ impl Service {
                 // Live sync fields are always overlaid by state().
                 let idle = sync.apply_queue.is_empty() && sync.accept_all.is_none();
                 drop(sync);
+                service
+                    .queue_views
+                    .lock()
+                    .expect("queue views poisoned")
+                    .clear();
                 *service.queue_hints.lock().expect("queue hints poisoned") =
                     QueueRowHints::default();
                 let review = if review_phase_allowed(session.phase) {
@@ -2843,6 +2851,48 @@ impl Service {
             },
         )
         .await
+    }
+
+    pub(super) async fn queue_view(
+        &self,
+        request: QueueRequest,
+        cooldown: Option<crate::store::Cooldown>,
+    ) -> Result<Option<QueueWindow>, String> {
+        let resident = self.lock_resident_session().await?;
+        let _lease = self.session_lease();
+        let SessionResidency::Resident(Some(session)) = &*resident else {
+            return Ok(None);
+        };
+        if session.phase == ImportPhase::Suspended {
+            return Ok(None);
+        }
+        if let QueueRequest::Open {
+            sort,
+            query,
+            archived,
+            selected,
+        } = request
+        {
+            let sync = self.sync_state.lock().await;
+            let mut page = self
+                .queue_hints
+                .lock()
+                .expect("queue hints poisoned")
+                .all(session, &sync.apply_queue)?;
+            drop(sync);
+            super::application::project_authoritative_retry_at(&mut page, cooldown);
+            return Ok(Some(
+                self.queue_views
+                    .lock()
+                    .expect("queue views poisoned")
+                    .open(session, page.items, sort, &query, archived, selected),
+            ));
+        }
+        self.queue_views
+            .lock()
+            .expect("queue views poisoned")
+            .read(session, request)
+            .map(Some)
     }
 
     pub(crate) async fn queue_page(

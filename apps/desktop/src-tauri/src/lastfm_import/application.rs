@@ -93,6 +93,34 @@ where
         Ok(view)
     }
 
+    pub(super) async fn queue_view(
+        &self,
+        request: super::QueueRequest,
+    ) -> Result<Option<super::QueueWindow>, String> {
+        // A partial membership cache would require a Spotify /me call on
+        // every keystroke. Use the local paged reader for that session.
+        if !self.membership.snapshot().is_exact()
+            && self
+                .service
+                .owner_phase()
+                .await
+                .is_some_and(|owner| owner.spotify_account_id.is_some())
+        {
+            return Ok(None);
+        }
+        if !self.readable().await? {
+            return Ok(None);
+        }
+        let cooldown = if matches!(request, super::QueueRequest::Open { .. }) {
+            self.cooldown_store
+                .effective_cooldown(crate::unix_now())
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        self.service.queue_view(request, cooldown).await
+    }
+
     pub(super) async fn queue(
         &self,
         cursor: usize,
@@ -826,7 +854,7 @@ where
     }
 }
 
-fn project_authoritative_retry_at(
+pub(super) fn project_authoritative_retry_at(
     page: &mut ImportQueuePage,
     cooldown: Option<crate::store::Cooldown>,
 ) {

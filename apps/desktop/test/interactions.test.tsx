@@ -2270,6 +2270,53 @@ describe('mounted native interaction boundaries', () => {
     }
   })
 
+  it('loads offscreen queue labels by revision and keeps selection global across racing searches', async () => {
+    const { state, queue, pages } = importerFixtures()
+    const rows = Array.from({ length: 500 }, (_, i) => ({ ...queue[0], page: i + 1, album: 'Release ' + (i + 1) }))
+    const earlier = deferred<unknown>()
+    const windows: number[][] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        const request = args?.view as { kind: string; revision: number; query: string; pages: number[] }
+        if (request.kind === 'open') return { revision: 4, index: rows.map(item => [item.page, 3]), items: rows.slice(0, 64) }
+        expect(request.revision).toBe(4)
+        if (request.kind === 'filter') {
+          if (request.query === 'old') return earlier.promise
+          return { revision: 4, matches: [400, 499], items: [rows[399], rows[498]] }
+        }
+        windows.push(request.pages)
+        return { revision: 4, items: request.pages.map(id => rows[id - 1]) }
+      }
+      if (command === 'lastfm_import_page') return { ...pages.get(1)!, batchId: args?.batchId }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const all = () => view.querySelector<HTMLInputElement>('input[aria-label="Select all filtered batches"]')!
+    await waitFor(() => expect(all()?.parentElement?.textContent).toContain('500 results'))
+    await act(async () => all().click())
+    expect(view.textContent).toContain('Combine selected (500)')
+    const list = view.querySelector<HTMLElement>('.import-queue-list')!
+    await act(async () => { list.scrollTop = 57 * 300; list.dispatchEvent(new Event('scroll')) })
+    await waitFor(() => expect(list.textContent).toContain('Release 301'))
+    expect(windows[0].length).toBeLessThanOrEqual(96)
+    const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+    const search = async (text: string) => {
+      await typeInput(input, text)
+      await act(async () => key(input, 'Enter'))
+    }
+    await search('old')
+    await search('new')
+    await act(async () => earlier.resolve({ revision: 4, matches: [1], items: [rows[0]] }))
+    await waitFor(() => expect(all().parentElement?.textContent).toContain('2 results'))
+    expect(all().checked).toBe(true)
+    await act(async () => all().click())
+    expect(view.textContent).toContain('Combine selected (498)')
+    await act(async () => list.querySelector<HTMLButtonElement>('[data-import-nav="queue"]')!.click())
+    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.album === 'Release 400' && args?.batchId === 400)).toBe(true)
+  })
+
   it('retries queue pagination once when an apply changes the queue mid-load', async () => {
     const { state, queue, pages } = importerFixtures()
     const largeQueue = Array.from({ length: 1001 }, (_, index) => ({ ...queue[0], page: index + 1, album: `Release ${index + 1}` }))
@@ -3090,7 +3137,7 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
 })
 
 describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
-  it('measures settled edits through matching queue DOM', async () => {
+  it.each([false, true])('measures settled edits through matching queue DOM (windowed %s)', async (windowed) => {
     const { state, queue, pages } = importerFixtures()
     const rows = Array.from({ length: 20000 }, (_, i) => ({
       ...queue[0], page: i + 1, artist: 'Artist', album: i % 2 ? 'Evening' : 'Morning',
@@ -3099,6 +3146,12 @@ describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') {
+        if (windowed) {
+          const request = args?.view as { kind: string; query: string }
+          if (request.kind === 'open') return { revision: 1, items: rows.slice(0, 64), index: rows.map(row => [row.page, 3]) }
+          const matches = rows.filter(row => row.album === request.query)
+          return { revision: 1, items: matches.slice(0, 64), matches: matches.map(row => row.page) }
+        }
         const cursor = Number(args?.cursor ?? 0)
         return { cursor, items: rows.slice(cursor, cursor + 1000), total: rows.length, nextCursor: cursor + 1000 < rows.length ? cursor + 1000 : null }
       }
@@ -3122,7 +3175,7 @@ describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
       samples.push(performance.now() - start)
       expect(first()).toContain(query)
     }
-    console.log('QUEUE_DOM', samples.map(n => n.toFixed(2)).join(' '))
+    console.log('QUEUE_DOM', windowed, samples.map(n => n.toFixed(2)).join(' '))
   })
   it('measures queue filtering without rendering or IPC', () => {
     const fixture = importerFixtures().queue[0]

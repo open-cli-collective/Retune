@@ -99,7 +99,24 @@ export type ImportVariant = {
   latest: number
 }
 
+export type QueueRequest =
+  | { kind: 'open'; sort: ImportSort; query: string; archived: boolean; selected?: number }
+  | { kind: 'filter'; revision: number; query: string; archived: boolean }
+  | { kind: 'rows'; revision: number; pages: number[] }
+
+type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]
+export type QueueWindow = { revision: number; index?: QueueEntry[]; matches?: number[]; items: ImportQueueItem[] }
+export type QueueSnapshot = {
+  revision: number
+  sort: ImportSort
+  query: string
+  matches?: Set<number>
+  rows: Map<number, ImportQueueItem>
+}
+
 export type ImportQueueItem = {
+  snapshot?: QueueSnapshot
+  rank?: number
   sourceSearch?: string
   page: number
   name?: string
@@ -164,6 +181,11 @@ function queueTerm(value: string): string {
 }
 
 export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {
+  const snapshot = items[0]?.snapshot
+  if (snapshot) {
+    const matches = query.trim() && snapshot.matches
+    return matches ? items.filter(item => matches.has(item.page)) : items
+  }
   const terms = query.split(/\s+/u).map(queueTerm).filter(Boolean)
   if (!terms.length) return items
   const numbers = terms.some(term => /^[0-9]+$/.test(term))
@@ -494,6 +516,7 @@ export function importCountMergePresentation(rows: ImportSourceRow[], mode: Coun
 }
 
 export function sortImportQueue(items: ImportQueueItem[], sort: ImportSort): ImportQueueItem[] {
+  if (items[0]?.snapshot) return items
   return [...items].sort((left, right) => {
     if (sort === 'artist') return left.artist.localeCompare(right.artist) || left.album.localeCompare(right.album) || left.page - right.page
     if (sort === 'batch') return right.sourceCount - left.sourceCount || left.artist.localeCompare(right.artist) || left.page - right.page
@@ -503,6 +526,11 @@ export function sortImportQueue(items: ImportQueueItem[], sort: ImportSort): Imp
 }
 
 export function nextRemainingImportQueue(items: ImportQueueItem[], current: ImportQueueItem | null, sort: ImportSort): ImportQueueItem | null {
+  if (items[0]?.snapshot) {
+    const rank = current ? items.find(item => item.page === current.page)?.rank ?? current.rank ?? -1 : -1
+    return items.find(item => item.remaining && (item.rank ?? 0) > rank)
+      ?? items.find(item => item.remaining && item.page !== current?.page) ?? null
+  }
   // A completed or ignored batch may already be hidden; retain its position for advancement.
   const anchored = current && !items.some((item) => item.page === current.page) ? [...items, current] : items
   const ordered = sortImportQueue(anchored, sort)

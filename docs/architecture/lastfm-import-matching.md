@@ -25,8 +25,14 @@ Completed tracks do not contribute extra titles. Matching is case and accent
 insensitive. Both sides fold Greek final sigma `ς` to `σ`, so `ΟΣ`, `ος` and
 `οσ` match the same source. Each whitespace-separated term can match a different field in
 the same batch, but a single substring cannot cross a field boundary.
-The UI combines the key with editable batch names, counts, flags and failure
-details, preserving queue order and selection. Typing makes no provider calls.
+The view combines the key with editable batch names, counts, flags and failure
+details. The desktop adapter accepts an optional view request on
+`lastfm_import_queue`. Opening a view replaces the prior snapshot. Scrolling
+requests batch IDs around the viewport. The UI keeps up to 512 labels and
+discards late filter and scroll responses. Parking drops the backend view.
+If a bound Spotify account lacks an exact cached identity, the adapter uses
+the original paginated queue with local filtering and sorting to avoid
+provider lookups on each keystroke.
 
 ## Review decisions after regrouping
 
