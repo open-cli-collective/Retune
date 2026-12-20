@@ -15574,3 +15574,67 @@ fn selected_album_cutoff_does_not_resolve_ties_or_leak_removed_tracks() {
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(result.track_matches[&row.stable_id], remaining);
 }
+
+#[test]
+#[ignore = "release membership preparation and lookup"]
+fn audit_collection_membership_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::new();
+    library.add_all((0..50000).map(|i| retune_core::model::NewTrack {
+        uri: format!("spotify:track:{i:022}"),
+        ..Default::default()
+    }));
+    assert_eq!(library.tracks().len(), 50000);
+    let spotify = SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        saved_tracks: (25000..75000)
+            .map(|i| (format!("spotify:track:{i:022}"), None))
+            .collect(),
+        saved_albums: (0..1000)
+            .map(|i| {
+                let uri = format!("spotify:album:{i}");
+                (
+                    uri.clone(),
+                    SavedAlbumRecord {
+                        uri,
+                        name: "Release".into(),
+                        artists: vec![],
+                        release_date: None,
+                        album_type: None,
+                        added_at: None,
+                        track_uris: (0..10)
+                            .map(|j| format!("spotify:track:{:022}", 75000 + 10 * i + j))
+                            .collect(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let state = crate::test_app_state(
+        dir.path(),
+        library,
+        spotify,
+        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        Service::new(dir.path()),
+    );
+    let keys = (0..100)
+        .map(|i| format!("spotify:track:{:022}", i * 1000))
+        .collect::<Vec<_>>();
+    let mut times = vec![];
+    for _ in 0..12 {
+        let start = std::time::Instant::now();
+        let membership = collection_membership_from(&state.library, &state.spotify_membership);
+        let hits = keys.iter().filter(|key| membership.contains(key)).count();
+        assert!(membership.contains_album("spotify:album:999"));
+        drop(membership);
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(hits, 85);
+    }
+    let cold = times.remove(0);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "MEMBERSHIP cold_ms={cold:.5} median_ms={:.5} min={:.5} max={:.5}",
+        times[5], times[0], times[10]
+    );
+}
