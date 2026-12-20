@@ -32,7 +32,7 @@ pub(crate) use listening::ScrobbleMetadata;
 use listening::*;
 use store::*;
 
-pub(crate) const PRO_REQUIRED: &str = "Last.fm requires an active Pro subscription on the account that owns Retune’s API key for this request (error 33).";
+pub(crate) use retune_app::lastfm::service::PRO_REQUIRED;
 const AUTH_URL: &str = "https://www.last.fm/api/auth";
 const STORAGE_PROBLEM: &str =
     "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.";
