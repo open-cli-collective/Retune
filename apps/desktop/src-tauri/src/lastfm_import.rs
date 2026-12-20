@@ -51,6 +51,8 @@ mod cluster_store;
 mod reconciliation;
 mod review;
 #[cfg(test)]
+use model::ApplyJobStatus;
+#[cfg(test)]
 use retune_app::lastfm::sync::{incremental_cache_id, IncrementalRange};
 mod service;
 mod source;
@@ -82,9 +84,7 @@ use matching::{
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
-use model::{
-    AcceptAllCursor, ApplyJobStage, ApplyJobStatus, LastFmSyncState, ReviewAction, ReviewApplyJob,
-};
+use model::{AcceptAllCursor, ApplyJobStage, LastFmSyncState, ReviewAction, ReviewApplyJob};
 pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
     ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
@@ -460,24 +460,14 @@ async fn select_best_matches_for_batch(
 async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
     loop {
         let _transition = service.begin_review_transition().await?;
-        let sync = service.sync_snapshot().await;
-        let Some(cursor) = sync.accept_all.clone() else {
-            return Ok(false);
+        let cursor = match service
+            .inspect_sync(|s| next_bulk_step(&s.apply_queue, s.accept_all.as_ref()))
+            .await
+        {
+            BulkStep::Stop => return Ok(false),
+            BulkStep::DrainQueue => return Ok(true),
+            BulkStep::Plan(cursor) => cursor,
         };
-        if sync
-            .apply_queue
-            .iter()
-            .any(|job| job.status == ApplyJobStatus::Failed)
-        {
-            return Ok(false);
-        }
-        if sync
-            .apply_queue
-            .iter()
-            .any(|job| matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running))
-        {
-            return Ok(true);
-        }
         let (target, _lease) = service
             .with_review_jobs(|session, _| next_bulk_target(session, &cursor))
             .await?;

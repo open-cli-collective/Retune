@@ -210,6 +210,8 @@ under the sync lock and releases it before any network or filesystem work.
 The planner validates descending page order before caching. After the durable
 write, the host rechecks the username and the planner verifies that the
 entire fixed range is unchanged before advancing the checkpoint.
+The portable job planner decides whether Accept All should stop, let the
+queue drain, or plan another batch. Only the last case copies the cursor. The worker reads the job ID before claiming the frozen plan.
 
 The Last.fm connector owns recent-track pagination policy and accepted-scrobble
 receipt metadata. The importer depends on those connector models; the connector

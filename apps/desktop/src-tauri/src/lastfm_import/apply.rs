@@ -13,7 +13,7 @@ use super::{
     Service,
 };
 use retune_app::lastfm::review::{
-    finish_decision_with_page, next_job, prepare_apply, retry_plan, ReviewJobs,
+    finish_decision_with_page, prepare_apply, retry_plan, ReviewJobs,
 };
 
 impl ApplyFailure {
@@ -128,8 +128,18 @@ impl Service {
         .unwrap_or(plan.batch_id)
     }
 
+    pub(super) async fn apply_work(&self) -> Option<super::ApplyWork> {
+        self.inspect_sync(|state| {
+            let bulk = state.accept_all.is_some();
+            super::work_pending(&state.apply_queue, bulk)
+                .then(|| super::ApplyWork::read(&state.apply_queue, bulk))
+        })
+        .await
+    }
+
+    #[cfg(test)]
     pub(super) async fn next_apply_job(&self) -> Option<ReviewApplyJob> {
-        next_job(&self.sync_state.lock().await.apply_queue).cloned()
+        super::next_job(&self.sync_state.lock().await.apply_queue).cloned()
     }
 
     pub(super) async fn claim_apply_job(&self, id: &str) -> Result<Option<ReviewApplyJob>, String> {

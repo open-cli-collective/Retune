@@ -12233,8 +12233,11 @@ async fn apply_jobs_are_claimed_and_drained_in_persisted_queue_order() {
     service.enqueue_apply_plan(second, None).await.unwrap();
 
     assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 1);
+    let work = service.apply_work().await.unwrap();
+    assert!(!work.bulk);
+    assert_eq!(work.job_id, Some(format!("{}:1", session.cache_id)));
     let claimed = service
-        .claim_apply_job(&format!("{}:1", session.cache_id))
+        .claim_apply_job(work.job_id.as_deref().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -16056,47 +16059,50 @@ async fn audit_sync_control_reads() {
     let mut times = vec![];
     for _ in 0..12 {
         let start = std::time::Instant::now();
-        let worker = service
-            .inspect_sync(|s| next_job(&s.apply_queue).is_some() || s.accept_all.is_some())
-            .await;
-        let bound = service
-            .inspect_sync(|s| s.spotify_account_id.is_some())
-            .await;
-        let (owner, _) = service
-            .inspect_sync(|s| {
-                (
-                    s.lastfm_username.as_deref() == Some("user"),
-                    s.active.as_ref().map(|r| r.cache_id.clone()),
-                )
-            })
-            .await;
-        let plan = service
-            .inspect_sync(|state| {
-                retune_app::lastfm::sync::SyncPlan::prepare(
-                    "user",
-                    700,
-                    state.synced_through,
-                    state.active.is_some(),
-                    state.spotify_account_id.as_deref(),
-                    Some("spotify"),
-                )
-            })
-            .await;
-        let active = service.inspect_sync(|s| s.active.is_some()).await;
-        assert!(
-            !worker
-                && bound
-                && owner
-                && !active
-                && matches!(
-                    plan,
-                    retune_app::lastfm::sync::SyncPlan::Continue {
-                        bind_spotify: false,
-                        window: retune_app::lastfm::sync::Window::Current
-                    }
-                )
-        );
-        times.push(start.elapsed().as_secs_f64() * 1000.);
+        for _ in 0..1000 {
+            let worker = service
+                .inspect_sync(|s| next_job(&s.apply_queue).is_some() || s.accept_all.is_some())
+                .await;
+            let bound = service
+                .inspect_sync(|s| s.spotify_account_id.is_some())
+                .await;
+            let (owner, _) = service
+                .inspect_sync(|s| {
+                    (
+                        s.lastfm_username.as_deref() == Some("user"),
+                        s.active.as_ref().map(|r| r.cache_id.clone()),
+                    )
+                })
+                .await;
+            let plan = service
+                .inspect_sync(|state| {
+                    retune_app::lastfm::sync::SyncPlan::prepare(
+                        "user",
+                        700,
+                        state.synced_through,
+                        state.active.is_some(),
+                        state.spotify_account_id.as_deref(),
+                        Some("spotify"),
+                    )
+                })
+                .await;
+            let active = service.inspect_sync(|s| s.active.is_some()).await;
+            assert!(
+                !worker
+                    && bound
+                    && owner
+                    && !active
+                    && matches!(
+                        plan,
+                        retune_app::lastfm::sync::SyncPlan::Continue {
+                            bind_spotify: false,
+                            window: retune_app::lastfm::sync::Window::Current
+                        }
+                    )
+            );
+        }
+        // Milliseconds per five-read sequence over 1,000 repetitions.
+        times.push(start.elapsed().as_secs_f64());
     }
     times.remove(0);
     times.sort_by(f64::total_cmp);

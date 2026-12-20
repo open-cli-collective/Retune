@@ -165,7 +165,7 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
     tauri::async_runtime::spawn(async move {
         let mut restart_worker = true;
         loop {
-            let next = match service.next_apply_job().await {
+            let next = match service.apply_work().await.and_then(|work| work.job_id) {
                 Some(next) => next,
                 None => match enqueue_next_accept_all_job(&service).await {
                     Ok(true) => continue,
@@ -177,7 +177,7 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
                     }
                 },
             };
-            let job = match service.claim_apply_job(&next.id).await {
+            let job = match service.claim_apply_job(&next).await {
                 Ok(Some(job)) => job,
                 Ok(None) => continue,
                 Err(error) => {
@@ -208,14 +208,12 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
 
 pub(crate) async fn resume_persisted_apply(app: tauri::AppHandle) {
     let service = std::sync::Arc::clone(&app.state::<crate::AppState>().lastfm_import);
-    let next_job = service.next_apply_job().await;
-    let accept_all = service.sync_snapshot().await.accept_all;
-    if apply_work_pending(&service).await {
+    if let Some(work) = service.apply_work().await {
         log::info!(
             target: "lastfm_import",
             "apply resume queued_job={} accept_all={}",
-            next_job.as_ref().map(|job| job.id.as_str()).unwrap_or("none"),
-            accept_all.is_some()
+            work.job_id.as_deref().unwrap_or("none"),
+            work.bulk
         );
         start_apply_worker(app, service);
     }
