@@ -249,6 +249,8 @@ In-place publication alone took 1.15 ms for either edit, with writer completion 
 
 Release medians on an isolated 38,319-source review, five warm samples per edit after one warmup. The direct comparison writes the same session first in full and then as a draft in a separate temporary store. The service comparison checks for drain every 10 ms and includes publication, which stayed near 1.2 ms. Each service iteration reloaded and compared the entire session outside the timed write. Median store reloads were 53–54 ms before and about 52 ms after. Treat that small difference as noise. These timings exclude IPC and rendering and do not contribute to the fixed action totals.
 
+As a separate check, an optimized Rust harness called the desktop atomic writer with synthetic buffers on the same Mac. Alternating 128 bytes and 137,252 bytes for 31 warm replacements each gave median times of 9.87 ms and 9.92 ms. The writer syncs the file and parent directory. Reducing the payload further showed little benefit on this machine.
+
 ## Updating this record
 
 For each performance PR, link its opening measurements in the relevant table. Keep the original baseline and source links when updating a comparable endpoint. Put different fixtures, timing boundaries, regressions and additional experiments in the supporting evidence. Keep the action sets fixed for trend comparisons. If the set changes, label the new version and recalculate both sides.
