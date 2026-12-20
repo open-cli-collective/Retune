@@ -117,10 +117,29 @@ pub fn source_artists_compatible(left: &str, right: &str) -> bool {
         && (left_compact == right_compact || titles_share_contained_words(left, right))
 }
 
-pub fn source_track_match_count(
+struct ClusterRows<'a> {
+    rows: &'a [SourceRow],
+    titles: Vec<std::cell::OnceCell<PreparedTitle>>,
+}
+
+impl<'a> ClusterRows<'a> {
+    fn new(rows: &'a [SourceRow]) -> Self {
+        Self {
+            rows,
+            titles: (0..rows.len())
+                .map(|_| std::cell::OnceCell::new())
+                .collect(),
+        }
+    }
+    fn title(&self, index: usize) -> &PreparedTitle {
+        self.titles[index].get_or_init(|| PreparedTitle::new(&self.rows[index].track))
+    }
+}
+
+fn source_track_match_count(
     left: &SourceGroup,
     right: &SourceGroup,
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> usize {
     let (source, target) = match left.row_indices.len().cmp(&right.row_indices.len()) {
         std::cmp::Ordering::Less => (left, right),
@@ -136,17 +155,17 @@ pub fn source_track_match_count(
     let targets = target
         .row_indices
         .iter()
-        .map(|index| rows[*index].track.clone())
+        .map(|index| rows.title(*index))
         .collect::<Vec<_>>();
     source
         .row_indices
         .iter()
-        .filter_map(|index| release_track_match_index(&rows[*index], &targets))
+        .filter_map(|index| prepared_release_match(&rows.rows[*index], &targets))
         .collect::<BTreeSet<_>>()
         .len()
 }
 
-fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &[SourceRow]) -> bool {
+fn source_groups_support(left: &SourceGroup, right: &SourceGroup, rows: &ClusterRows<'_>) -> bool {
     let album_support = source_album_support(&left.album, &right.album);
     let artist_support = source_artists_compatible(&left.artist, &right.artist);
     if artist_support && album_support {
@@ -672,15 +691,15 @@ fn source_row_matches_cluster(
     row: &SourceRow,
     cluster: &SourceCluster,
     groups: &[SourceGroup],
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> bool {
     let targets = cluster
         .group_indices
         .iter()
         .flat_map(|index| groups[*index].row_indices.iter())
-        .map(|index| rows[*index].track.clone())
+        .map(|index| rows.title(*index))
         .collect::<Vec<_>>();
-    release_track_match_index(row, &targets).is_some()
+    prepared_release_match(row, &targets).is_some()
 }
 
 fn source_cluster_for_empty_row(
@@ -689,7 +708,7 @@ fn source_cluster_for_empty_row(
     cluster_for_group: &[usize],
     clusters: &[SourceCluster],
     groups: &[SourceGroup],
-    rows: &[SourceRow],
+    rows: &ClusterRows<'_>,
 ) -> Option<usize> {
     let mut matches = BTreeSet::new();
     for group_index in artist_candidates {
@@ -766,6 +785,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
         cluster_for_group[group_index] = cluster_index;
     }
 
+    let prepared = ClusterRows::new(rows);
     let mut comparisons = 0;
     let mut support_cache = HashMap::new();
     for left in 0..active.len() {
@@ -799,7 +819,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
                                 source_groups_support(
                                     &groups[*left_group],
                                     &groups[*right_group],
-                                    rows,
+                                    &prepared,
                                 )
                             })
                         })
@@ -860,7 +880,7 @@ pub fn source_clusters_with_stats(rows: &[SourceRow]) -> (Vec<SourceCluster>, us
                 &cluster_for_group,
                 &clusters,
                 &groups,
-                rows,
+                &prepared,
             ) else {
                 residual.push(row_index);
                 continue;
@@ -1144,7 +1164,10 @@ mod tests {
             row_indices: vec![2],
         };
 
-        assert_eq!(source_track_match_count(&larger, &smaller, &rows), 0);
+        assert_eq!(
+            source_track_match_count(&larger, &smaller, &ClusterRows::new(&rows)),
+            0
+        );
     }
 
     #[test]

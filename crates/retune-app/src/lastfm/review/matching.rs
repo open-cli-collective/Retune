@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
 };
@@ -86,22 +87,78 @@ fn classify_album_candidates_with<T>(
     }
 }
 
+// Keep one matching policy for occasional provider results and the many
+// repeated comparisons against the same titles during clustering.
+trait MatchTarget {
+    fn compact(&self) -> Cow<'_, str>;
+    fn words(&self) -> Cow<'_, [String]>;
+    fn tokens(&self) -> Cow<'_, BTreeSet<String>>;
+    fn significant(&self) -> Cow<'_, BTreeSet<String>>;
+}
+impl MatchTarget for String {
+    fn compact(&self) -> Cow<'_, str> {
+        Cow::Owned(normalize_catalog_text(self))
+    }
+    fn words(&self) -> Cow<'_, [String]> {
+        Cow::Owned(normalized_word_sequences(self))
+    }
+    fn tokens(&self) -> Cow<'_, BTreeSet<String>> {
+        Cow::Owned(normalized_word_sequences(self).into_iter().collect())
+    }
+    fn significant(&self) -> Cow<'_, BTreeSet<String>> {
+        Cow::Owned(significant_title_tokens(self))
+    }
+}
+
+pub(super) struct PreparedTitle {
+    compact: String,
+    words: Vec<String>,
+    tokens: BTreeSet<String>,
+    significant: BTreeSet<String>,
+}
+impl PreparedTitle {
+    pub(super) fn new(title: &str) -> Self {
+        let words = normalized_word_sequences(title);
+        Self {
+            compact: normalize_catalog_text(title),
+            tokens: words.iter().cloned().collect(),
+            words,
+            significant: significant_title_tokens(title),
+        }
+    }
+}
+impl MatchTarget for &PreparedTitle {
+    fn compact(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.compact)
+    }
+    fn words(&self) -> Cow<'_, [String]> {
+        Cow::Borrowed(&self.words)
+    }
+    fn tokens(&self) -> Cow<'_, BTreeSet<String>> {
+        Cow::Borrowed(&self.tokens)
+    }
+    fn significant(&self) -> Cow<'_, BTreeSet<String>> {
+        Cow::Borrowed(&self.significant)
+    }
+}
+
 pub fn album_track_match_index(source: &str, targets: &[String]) -> Option<usize> {
+    album_match(source, targets)
+}
+
+fn album_match(source: &str, targets: &[impl MatchTarget]) -> Option<usize> {
     let exact = normalize_catalog_text(source);
     if exact.is_empty() {
         return None;
     }
-    if let Some(index) = targets
-        .iter()
-        .position(|target| normalize_catalog_text(target) == exact)
-    {
+    if let Some(index) = targets.iter().position(|target| target.compact() == exact) {
         return Some(index);
     }
     let source_words = normalized_word_sequences(source);
     let mut equivalent = targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| normalized_word_sequences(target) == source_words);
+        .filter(|(_, target)| target.words().as_ref() == source_words);
     if let Some((index, _)) = equivalent.next() {
         if equivalent.next().is_none() {
             return Some(index);
@@ -110,25 +167,37 @@ pub fn album_track_match_index(source: &str, targets: &[String]) -> Option<usize
     let mut prefixed = targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| normalize_catalog_text(target).starts_with(&exact));
+        .filter(|(_, target)| target.compact().starts_with(&exact));
     if let Some((index, _)) = prefixed.next() {
         if prefixed.next().is_none() {
             return Some(index);
         }
     }
+    let tokens = source_words.into_iter().collect();
     let mut compatible = targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| titles_share_contained_words(source, target));
+        .filter(|(_, target)| share_tokens(&tokens, &target.tokens()));
     let (index, _) = compatible.next()?;
     compatible.next().is_none().then_some(index)
 }
 
 pub fn release_track_match_index(source: &SourceRow, targets: &[String]) -> Option<usize> {
-    album_track_match_index(&source.track, targets).or_else(|| {
+    release_match(source, targets)
+}
+
+pub(super) fn prepared_release_match(
+    source: &SourceRow,
+    targets: &[&PreparedTitle],
+) -> Option<usize> {
+    release_match(source, targets)
+}
+
+fn release_match(source: &SourceRow, targets: &[impl MatchTarget]) -> Option<usize> {
+    album_match(&source.track, targets).or_else(|| {
         let title = without_known_source_suffix(&source.track, &source.artist, &source.album);
         (title != source.track)
-            .then(|| album_track_match_index(&title, targets))
+            .then(|| album_match(&title, targets))
             .flatten()
             .or_else(|| unique_significant_token_match(&title, targets))
     })
@@ -158,9 +227,13 @@ pub fn significant_title_tokens(value: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn unique_significant_token_match(source: &str, targets: &[String]) -> Option<usize> {
+fn unique_significant_token_match(source: &str, targets: &[impl MatchTarget]) -> Option<usize> {
+    let source = significant_title_tokens(source);
+    if source.len() < 2 {
+        return None;
+    }
     let mut scored = targets.iter().enumerate().filter_map(|(index, target)| {
-        significant_token_match_score(source, target).map(|score| (index, score))
+        token_score(&source, &target.significant()).map(|score| (index, score))
     });
     let best = scored.next()?;
     let mut tied = false;
@@ -181,7 +254,11 @@ fn unique_significant_token_match(source: &str, targets: &[String]) -> Option<us
 fn significant_token_match_score(source: &str, target: &str) -> Option<(usize, usize)> {
     let source = significant_title_tokens(source);
     let target = significant_title_tokens(target);
-    let overlap = source.intersection(&target).count();
+    token_score(&source, &target)
+}
+
+fn token_score(source: &BTreeSet<String>, target: &BTreeSet<String>) -> Option<(usize, usize)> {
+    let overlap = source.intersection(target).count();
     let shorter = source.len().min(target.len());
     (overlap >= 2 && overlap * 2 >= shorter).then(|| (overlap * 100 / shorter, overlap))
 }
@@ -497,11 +574,15 @@ pub fn titles_share_contained_words(left: &str, right: &str) -> bool {
     let right = normalized_word_sequences(right)
         .into_iter()
         .collect::<BTreeSet<_>>();
+    share_tokens(&left, &right)
+}
+
+fn share_tokens(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
     !left.is_empty()
         && !right.is_empty()
-        && (left.is_subset(&right)
-            || right.is_subset(&left)
-            || titles_differ_by_one_token_typo(&left, &right))
+        && (left.is_subset(right)
+            || right.is_subset(left)
+            || titles_differ_by_one_token_typo(left, right))
 }
 
 fn collection_candidate_title_overlap(row: &SourceRow, candidate: &AlbumCandidate) -> usize {
@@ -1157,6 +1238,51 @@ mod tests {
                 .map(|album| album.uri.as_str()),
             Some("eleven-track")
         );
+    }
+
+    #[test]
+    fn prepared_targets_preserve_match_priority_and_ambiguity() {
+        let titles = [
+            "Café",
+            "Cafe",
+            "Live (remix)",
+            "Theme Song",
+            "Theme Two",
+            "Harry & Hermione",
+            "One Wonderful Night",
+        ]
+        .map(String::from);
+        let targets = titles
+            .iter()
+            .map(|t| PreparedTitle::new(t))
+            .collect::<Vec<_>>();
+        let prepared = targets.iter().collect::<Vec<_>>();
+        for track in [
+            "Cafe",
+            "Live",
+            "Theme",
+            "Song - Artist",
+            "Harry & Hermoine",
+            "Wonderful Night",
+            "",
+            "Missing",
+        ] {
+            let row = SourceRow {
+                stable_id: String::new(),
+                artist: "Artist".into(),
+                album: String::new(),
+                track: track.into(),
+                variants: vec![],
+                play_count: 1,
+                earliest: 1,
+                latest: 1,
+            };
+            assert_eq!(
+                prepared_release_match(&row, &prepared),
+                release_track_match_index(&row, &titles),
+                "{track}"
+            );
+        }
     }
 
     #[test]
