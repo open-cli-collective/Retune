@@ -765,6 +765,37 @@ mod tests {
     };
     use crate::store::{FsCooldownStore, FsOverlayStore, OverlayStore, SpotifyLibraryState};
 
+    #[tokio::test]
+    async fn album_index_is_lazy_and_shared_only_until_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = SpotifyLibraryState {
+            account_id: "before".into(),
+            complete: true,
+            ..Default::default()
+        };
+        let membership = SpotifyMembership::new(
+            state.clone(),
+            crate::store::FsSpotifyLibraryStore::new(directory.path()),
+        );
+        let first = membership.published();
+        assert!(first.album_tracks.get().is_none());
+        assert!(!first.album_contains("missing"));
+        let second = membership.published();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(second.album_tracks.get().is_some());
+        membership
+            .lock()
+            .await
+            .replace(SpotifyLibraryState {
+                account_id: "after".into(),
+                ..state
+            })
+            .await
+            .unwrap();
+        assert!(membership.published().album_tracks.get().is_none());
+        assert!(first.album_tracks.get().is_some());
+    }
+
     struct BlockingTransport {
         started: mpsc::Sender<()>,
         release: Mutex<mpsc::Receiver<()>>,
