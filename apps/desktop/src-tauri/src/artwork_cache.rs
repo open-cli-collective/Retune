@@ -42,11 +42,19 @@ impl SourceStamp {
     }
 }
 
+// Shared by every clone of the desktop's single cache owner. A removal
+// can only overstate usage. Recount before evicting to use current hit times.
+struct CacheBudget {
+    bytes: u64,
+    directory_modified: SystemTime,
+    writes: u8,
+}
+
 #[derive(Clone)]
 pub(crate) struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
-    io_gate: Arc<Mutex<()>>,
+    io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
 
 impl LocalArtworkCache {
@@ -58,7 +66,7 @@ impl LocalArtworkCache {
         Self {
             root: root.into(),
             max_bytes,
-            io_gate: Arc::new(Mutex::new(())),
+            io_gate: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -71,7 +79,7 @@ impl LocalArtworkCache {
     where
         F: FnOnce(&Path) -> Result<Option<Artwork>, String>,
     {
-        let _guard = self
+        let mut budget = self
             .io_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -97,7 +105,7 @@ impl LocalArtworkCache {
         let artwork = load(source_path)?;
         if let (Some(source_before), Some(artwork)) = (source_before, artwork.as_ref()) {
             if SourceStamp::read(source_path).ok() == Some(source_before) {
-                self.store_entry(&cache_path, source_before, artwork);
+                self.store_entry(&mut budget, &cache_path, source_before, artwork);
             }
         }
         Ok(artwork)
@@ -108,26 +116,52 @@ impl LocalArtworkCache {
         self.root.join(format!("{digest:x}"))
     }
 
-    fn store_entry(&self, path: &Path, source: SourceStamp, artwork: &Artwork) {
+    fn store_entry(
+        &self,
+        budget: &mut Option<CacheBudget>,
+        path: &Path,
+        source: SourceStamp,
+        artwork: &Artwork,
+    ) {
         let Some(encoded) = encode_entry(source, artwork) else {
             return;
         };
         let entry_bytes = encoded.len() as u64;
-        if entry_bytes > self.max_bytes
-            || self
-                .prune_other_entries(self.max_bytes - entry_bytes, path)
-                .is_err()
-        {
+        let Some(limit) = self.max_bytes.checked_sub(entry_bytes) else {
             return;
+        };
+        // Also bound stale estimates after out-of-band changes that don't
+        // bump directory mtime (for example an in-place file edit).
+        let cached = budget.take().filter(|b| {
+            b.bytes <= limit
+                && b.writes < 64
+                && fs::metadata(&self.root).and_then(|m| m.modified()).ok()
+                    == Some(b.directory_modified)
+        });
+        let (used, writes) = match cached {
+            Some(b) => (b.bytes, b.writes),
+            None => match self.prune_other_entries(limit, path) {
+                Ok(bytes) => (bytes, 0),
+                Err(_) => return,
+            },
+        };
+        // A failed atomic write can leave the destination replaced. Recount
+        // on the next miss in that case, even if the timestamp looks current.
+        if persistence::atomic_write(path, &encoded, Some(0o600)).is_ok() {
+            if let Ok(directory_modified) = fs::metadata(&self.root).and_then(|m| m.modified()) {
+                *budget = Some(CacheBudget {
+                    bytes: used + entry_bytes,
+                    directory_modified,
+                    writes: writes + 1,
+                });
+            }
         }
-        let _ = persistence::atomic_write(path, &encoded, Some(0o600));
     }
 
-    fn prune_other_entries(&self, max_bytes: u64, replacing: &Path) -> io::Result<()> {
-        // ponytail: scan owned entries on writes; add an index only if profiling finds this hot.
+    fn prune_other_entries(&self, max_bytes: u64, replacing: &Path) -> io::Result<u64> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error),
         };
         let mut files = Vec::new();
@@ -140,7 +174,8 @@ impl LocalArtworkCache {
             }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.file_type().is_file() => metadata,
-                _ => continue,
+                Ok(_) => continue,
+                Err(error) => return Err(error),
             };
             let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
             let length = metadata.len();
@@ -148,7 +183,7 @@ impl LocalArtworkCache {
             files.push((path, length, modified));
         }
         if total <= max_bytes {
-            return Ok(());
+            return Ok(total);
         }
         files.sort_by_key(|(_, _, modified)| *modified);
         for (path, length, _) in files {
@@ -164,7 +199,7 @@ impl LocalArtworkCache {
                 "could not trim artwork cache to its byte limit",
             ));
         }
-        Ok(())
+        Ok(total)
     }
 }
 
@@ -336,6 +371,45 @@ mod tests {
                 times[10], times[19]
             );
         }
+    }
+
+    #[test]
+    fn cloned_caches_share_usage_and_recount_after_directory_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "track.mp3", b"audio");
+        let root = dir.path().join("artwork-cache");
+        let image = artwork(b"cover");
+        let bytes = encode_entry(SourceStamp::read(&path).unwrap(), &image).unwrap();
+        let cache = LocalArtworkCache::with_max_bytes(&root, bytes.len() as u64 * 3);
+        let store = |cache: &LocalArtworkCache, uri: &str| {
+            cache
+                .get_or_load(uri, &path, |_| Ok(Some(image.clone())))
+                .unwrap();
+            assert!(cache.entry_path(uri).exists());
+        };
+        store(&cache, "one");
+        store(&cache.clone(), "two");
+        assert_eq!(
+            cache.io_gate.lock().unwrap().as_ref().unwrap().bytes,
+            bytes.len() as u64 * 2
+        );
+        fs::write(cache.entry_path("external"), &bytes).unwrap();
+        // Force a mismatch even on filesystems with coarse timestamps.
+        cache
+            .io_gate
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .directory_modified = UNIX_EPOCH;
+        store(&cache, "three");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        // The next owner also honors files already on disk.
+        store(
+            &LocalArtworkCache::with_max_bytes(&root, bytes.len() as u64 * 3),
+            "four",
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
     }
 
     #[test]
