@@ -3910,3 +3910,86 @@ mod hydration_tests {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "release draft publication and flush timing on an isolated review copy"]
+async fn audit_draft_publication() {
+    let session: LastFmImportSessionV2 = serde_json::from_slice(
+        &std::fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let item = queue_page_view(Some(&session), &[], 0, 1)
+        .unwrap()
+        .items
+        .remove(0);
+    let user = session.lastfm_username.clone();
+    let account = session.spotify_account_id.clone().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    service.set_importer_window_open(true);
+    service.install_session_for_test(session).await;
+    for n in 0..6 {
+        for kind in ["options", "rename"] {
+            let options = PageOptions {
+                rating: Some(1 + n % 5),
+                ..PageOptions::default()
+            };
+            let name = format!("Audit {n}");
+            let start = std::time::Instant::now();
+            service
+                .mutate_session_queued(QueueEdit::Display(item.page), |previous| {
+                    let session = previous.unwrap();
+                    assert_eq!(session.lastfm_username, user);
+                    assert_eq!(
+                        session.spotify_account_id.as_deref(),
+                        Some(account.as_str())
+                    );
+                    let session = if kind == "rename" {
+                        rename_batch_in_session(
+                            session,
+                            item.page,
+                            &item.artist,
+                            &item.album,
+                            &name,
+                        )?
+                    } else {
+                        update_options_in_session(
+                            session,
+                            item.page,
+                            &item.artist,
+                            &item.album,
+                            options.clone(),
+                        )?
+                    };
+                    Ok((Some(session), ()))
+                })
+                .await
+                .unwrap();
+            let elapsed = start.elapsed();
+            service.wait_for_queued_writes().await;
+            let flush = start.elapsed();
+            let disk = service.store.load().unwrap().unwrap();
+            if kind == "rename" {
+                assert_eq!(
+                    disk.batches
+                        .iter()
+                        .find(|b| b.page == item.page)
+                        .unwrap()
+                        .presentation_name
+                        .as_ref(),
+                    Some(&name)
+                );
+            } else {
+                assert_eq!(
+                    disk.page_options.get(&batch_options_key(item.page)),
+                    Some(&options)
+                );
+            }
+            eprintln!(
+                "DRAFT {kind} publish={} flush={}",
+                elapsed.as_nanos(),
+                flush.as_nanos()
+            );
+        }
+    }
+}
