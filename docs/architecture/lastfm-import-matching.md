@@ -43,7 +43,10 @@ The portable history checkpoint validates the requested page and filters
 the snapshot cutoff before caching. The host moves the page to a blocking
 writer. After the cache and manifest writes, only the checkpoint summary
 crosses back into session mutation. A changed owner, cutoff, cache identity,
-page count or cursor cannot receive the old acknowledgement.
+page count or cursor cannot receive the old acknowledgement. The portable
+aggregation step orders the cached plays, builds source rows and review
+batches, and checks snapshot identity before publication. The host can
+retain the returned clustering index for later incremental updates.
 
 ## Review drafts
 

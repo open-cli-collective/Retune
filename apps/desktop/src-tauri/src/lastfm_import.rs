@@ -113,16 +113,18 @@ use review::*;
 use service::requires_spotify_ownership;
 use service::RunnerGuard;
 pub(crate) use service::Service;
-pub(crate) use source::{aggregate_scrobbles, normalize_for_match, parse_recent_tracks_page};
+#[cfg(test)]
+use source::aggregate_scrobbles;
 use source::{
     discard_post_cutoff, download_page_window_with_checkpoint, fetch_incremental_page_with_retry,
-    fetch_source_page, read_incremental_events, run_import, sort_scrobbles, SourceWindowOutcome,
+    fetch_source_page, read_incremental_events, run_import, SourceWindowOutcome,
 };
 #[cfg(test)]
 use source::{
     download_page_window, source_id, source_page_window, source_runner_step, SourcePageFetchResult,
     SourceRunnerStep,
 };
+pub(crate) use source::{normalize_for_match, parse_recent_tracks_page};
 use store::{
     incremental_cache_session, suspended_source_phase, ImportSessionStore, IncrementalStore,
     MappingsStore, ReviewTransaction, ReviewTransactionStore,

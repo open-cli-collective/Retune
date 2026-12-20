@@ -1,5 +1,10 @@
 //! Validate a history page before cache I/O and acknowledge only the same snapshot.
 use super::review::model::{ImportPhase, LastFmImportSessionV2, ParsedScrobble};
+use super::review::{
+    aggregate_scrobbles,
+    model::{ImportBatch, SourceRow},
+    normalize_for_match, ReviewClusterCache,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -112,6 +117,73 @@ impl HistoryCheckpoint {
             session.phase = ImportPhase::Aggregating;
         }
         session.retryable_error = None;
+        Ok(())
+    }
+}
+
+pub fn sort_scrobbles(scrobbles: &mut [ParsedScrobble]) {
+    scrobbles.sort_by(|left, right| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| {
+                normalize_for_match(&left.artist).cmp(&normalize_for_match(&right.artist))
+            })
+            .then_with(|| normalize_for_match(&left.album).cmp(&normalize_for_match(&right.album)))
+            .then_with(|| normalize_for_match(&left.track).cmp(&normalize_for_match(&right.track)))
+            .then_with(|| left.artist.cmp(&right.artist))
+            .then_with(|| left.album.cmp(&right.album))
+            .then_with(|| left.track.cmp(&right.track))
+    });
+}
+
+/// Build outside the session lock and publish only to the original snapshot.
+pub struct HistoryAggregation {
+    cache_id: String,
+    owner: String,
+    cutoff: u64,
+    rows: Vec<SourceRow>,
+    batches: Vec<ImportBatch>,
+}
+
+impl HistoryAggregation {
+    pub fn build(
+        session: &LastFmImportSessionV2,
+        mut tracks: Vec<ParsedScrobble>,
+    ) -> (Self, ReviewClusterCache) {
+        sort_scrobbles(&mut tracks);
+        let mut rows = Vec::new();
+        aggregate_scrobbles(&mut rows, &tracks);
+        drop(tracks);
+        let mut graph = ReviewClusterCache::default();
+        let batches = graph.build_batches(&rows);
+        (
+            Self {
+                cache_id: session.cache_id.clone(),
+                owner: session.lastfm_username.clone(),
+                cutoff: session.history_to,
+                rows,
+                batches,
+            },
+            graph,
+        )
+    }
+    pub fn publish(self, current: &mut LastFmImportSessionV2) -> Result<(), String> {
+        if current.cache_id != self.cache_id
+            || current.lastfm_username != self.owner
+            || current.history_to != self.cutoff
+            || current.phase != ImportPhase::Aggregating
+        {
+            return Err("Last.fm import changed while aggregation was running.".into());
+        }
+        current.rows = self.rows;
+        current.batches = self.batches;
+        current.incremental_source_keys.clear();
+        current.phase = if current.rows.is_empty() {
+            ImportPhase::Done
+        } else {
+            ImportPhase::Review
+        };
+        current.retryable_error = None;
         Ok(())
     }
 }

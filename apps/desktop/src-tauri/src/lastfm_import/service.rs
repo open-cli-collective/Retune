@@ -2247,18 +2247,17 @@ impl Service {
             _lease,
         } = session;
         let aggregation = tauri::async_runtime::spawn_blocking(move || {
-            let mut scrobbles = store.read_pages(&blocking_session)?;
-            sort_scrobbles(&mut scrobbles);
-            let mut rows = Vec::new();
-            aggregate_scrobbles(&mut rows, &scrobbles);
-            let mut graph = retune_app::lastfm::review::ReviewClusterCache::default();
-            let batches = graph.build_batches(&rows);
+            let scrobbles = store.read_pages(&blocking_session)?;
+            let (result, graph) = retune_app::lastfm::history::HistoryAggregation::build(
+                &blocking_session,
+                scrobbles,
+            );
             let cache = ClusterStore::seeded(Scope::new(&blocking_session), graph);
-            Ok::<_, String>((rows, batches, cache))
+            Ok::<_, String>((result, cache))
         })
         .await
         .map_err(|_| "Last.fm import aggregation task stopped.".to_string())?;
-        let (rows, batches, mut cache) = match aggregation {
+        let (result, mut cache) = match aggregation {
             Ok(result) => result,
             Err(error) => {
                 self.invalidate_snapshot_if_identity(&cache_id, &lastfm_username, history_to)
@@ -2271,18 +2270,7 @@ impl Service {
                 let Some(mut current) = current else {
                     return Err("No Last.fm import session is active.".into());
                 };
-                if current.cache_id != cache_id || current.phase != ImportPhase::Aggregating {
-                    return Err("Last.fm import changed while aggregation was running.".into());
-                }
-                current.rows = rows;
-                current.batches = batches;
-                current.incremental_source_keys.clear();
-                current.phase = if current.rows.is_empty() {
-                    ImportPhase::Done
-                } else {
-                    ImportPhase::Review
-                };
-                current.retryable_error = None;
+                result.publish(&mut current)?;
                 let view = state_view(Some(&current));
                 Ok((Some(current), view))
             })
