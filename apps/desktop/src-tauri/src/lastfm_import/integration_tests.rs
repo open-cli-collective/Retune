@@ -13822,3 +13822,134 @@ async fn queue_view_publication_expires_previous_windows() {
         first.items[0].page
     );
 }
+
+fn projection_open() -> QueueRequest {
+    QueueRequest::Open {
+        sort: QueueSort::Plays,
+        query: String::new(),
+        archived: false,
+        selected: None,
+    }
+}
+
+#[test]
+fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut views = QueueViews::default();
+    let mut changes = QueueChanges::default();
+    let mut hints = QueueRowHints::default();
+    for step in 0..5 {
+        match step {
+            1 => {
+                session.batches[1].presentation_name = Some("new".into());
+                changes.changed(2);
+            }
+            2 => {
+                session.rows[1].play_count += 12;
+                session.rows[0].track = "replacement".into();
+                changes.changed(1);
+                changes.changed(2);
+            }
+            3 => {
+                session
+                    .archived_source_ids
+                    .insert(session.rows[1].stable_id.clone());
+                changes.changed(2);
+            }
+            4 => {
+                session.batches.swap(0, 1);
+                changes = QueueChanges::default();
+            }
+            _ => {}
+        }
+        let mut actual = views
+            .refresh(
+                &session,
+                &mut hints,
+                &[],
+                &mut changes,
+                None,
+                projection_open(),
+            )
+            .unwrap();
+        let expected = QueueViews::default().open(
+            &session,
+            QueueRowHints::default().all(&session, &[]).unwrap().items,
+            QueueSort::Plays,
+            "",
+            false,
+            None,
+        );
+        actual.revision = expected.revision;
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+}
+
+#[test]
+#[ignore = "local Last.fm queue fixture, timings only"]
+fn audit_incremental_projection() {
+    use std::time::Instant;
+    let mut s: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut full = QueueViews::default();
+    let mut incremental = QueueViews::default();
+    let i = s
+        .rows
+        .iter()
+        .position(|row| is_actionable(&s, &row.stable_id))
+        .unwrap();
+    let b = s
+        .batches
+        .iter()
+        .position(|batch| batch.source_ids.contains(&s.rows[i].stable_id))
+        .unwrap();
+    let page = s.batches[b].page;
+    for n in 0..10 {
+        for action in ["idle", "rename", "play", "archive"] {
+            match action {
+                "rename" => s.batches[b].presentation_name = Some(format!("title {n}")),
+                "play" => {
+                    s.rows[i].play_count += 1;
+                    s.rows[i].latest += 1;
+                }
+                "archive" => {
+                    if !s.archived_source_ids.remove(&s.rows[i].stable_id) {
+                        s.archived_source_ids.insert(s.rows[i].stable_id.clone());
+                    }
+                }
+                _ => {}
+            }
+            if action != "idle" {
+                changes.changed(page);
+            }
+            let start = Instant::now();
+            let rows = hints.all(&s, &[]).unwrap().items;
+            let projected = start.elapsed();
+            let before = full.open(&s, rows, QueueSort::Plays, "", false, None);
+            let bytes = serde_json::to_vec(&before).unwrap();
+            let old = start.elapsed();
+            let start = Instant::now();
+            let after = incremental
+                .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+                .unwrap();
+            let window = start.elapsed();
+            let new_bytes = serde_json::to_vec(&after).unwrap();
+            let new = start.elapsed();
+            assert!(bytes == new_bytes);
+            eprintln!(
+                "PROJECTION {action} rows={} projection={} before={} window={} after={}",
+                s.batches.len(),
+                projected.as_nanos(),
+                old.as_nanos(),
+                window.as_nanos(),
+                new.as_nanos()
+            );
+        }
+    }
+}

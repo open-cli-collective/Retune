@@ -66,7 +66,7 @@ impl QueueRowHints {
         }
     }
 
-    fn lookup<'a>(
+    pub(super) fn lookup<'a>(
         &self,
         session: &'a LastFmImportSessionV2,
         index: usize,

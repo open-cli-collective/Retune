@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use super::model::{ApplyFailure, ApplyPlan};
 #[cfg(test)]
-use super::model::ImportQueueItem;
-use super::model::{ApplyFailure, ApplyFailureCode, ApplyPlan};
+use super::model::{ApplyFailureCode, ImportQueueItem};
 use super::{
     apply::{apply_page, commit_apply_plan, run_apply_upstream_effect},
     apply_frozen_mappings, apply_history_updates, apply_metadata, current_account_binding,
@@ -854,18 +854,13 @@ where
     }
 }
 
-pub(super) fn project_authoritative_retry_at(
+fn project_authoritative_retry_at(
     page: &mut ImportQueuePage,
     cooldown: Option<crate::store::Cooldown>,
 ) {
     let retry_at = cooldown.map(|cooldown| cooldown.deadline);
     for item in &mut page.items {
-        if matches!(
-            item.error_code,
-            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
-        ) {
-            item.retry_at = retry_at;
-        }
+        item.apply_cooldown(retry_at);
     }
 }
 

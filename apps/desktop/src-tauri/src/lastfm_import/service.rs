@@ -51,7 +51,7 @@ pub(super) use retune_app::lastfm::reconciliation::ImportOwnerPhase;
 
 enum SessionResidency {
     Unhydrated,
-    Resident(Option<LastFmImportSessionV2>),
+    Resident(Option<LastFmImportSessionV2>, QueueChanges),
     Parked {
         owner: ImportOwnerPhase,
         view: ImportStateView,
@@ -59,6 +59,11 @@ enum SessionResidency {
     },
 }
 
+impl SessionResidency {
+    fn resident(session: Option<LastFmImportSessionV2>) -> Self {
+        Self::Resident(session, QueueChanges::default())
+    }
+}
 pub(super) struct SessionSnapshot {
     pub(super) session: LastFmImportSessionV2,
     _lease: SessionLease,
@@ -257,7 +262,7 @@ impl Service {
             queue_views: Default::default(),
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
-            session: Arc::new(Mutex::new(SessionResidency::Resident(session))),
+            session: Arc::new(Mutex::new(SessionResidency::resident(session))),
             sync_state: Arc::new(Mutex::new(sync_state)),
             sync_mutation_gate: Arc::new(Mutex::new(())),
             review_transition: Mutex::new(()),
@@ -425,7 +430,7 @@ impl Service {
                 {
                     return;
                 }
-                let SessionResidency::Resident(Some(session)) = &*slot else {
+                let SessionResidency::Resident(Some(session), _) = &*slot else {
                     return;
                 };
                 let owner = ImportOwnerPhase::from(session);
@@ -465,7 +470,7 @@ impl Service {
                     },
                 );
                 match previous {
-                    SessionResidency::Resident(Some(session)) => (session, summary),
+                    SessionResidency::Resident(Some(session), _) => (session, summary),
                     _ => unreachable!("resident Last.fm session changed while locked"),
                 }
             };
@@ -487,7 +492,7 @@ impl Service {
                 SessionResidency::Unhydrated => {
                     return Err("Retune is still loading Last.fm import state.".into());
                 }
-                SessionResidency::Resident(_) => return Ok(()),
+                SessionResidency::Resident(_, _) => return Ok(()),
                 SessionResidency::Parked { owner, .. } => owner.clone(),
             }
         };
@@ -521,10 +526,10 @@ impl Service {
         let mut slot = self.session.lock().await;
         match &*slot {
             SessionResidency::Parked { owner, .. } if owner == &parked_owner => {
-                *slot = SessionResidency::Resident(Some(session));
+                *slot = SessionResidency::resident(Some(session));
                 Ok(())
             }
-            SessionResidency::Resident(_) => Ok(()),
+            SessionResidency::Resident(_, _) => Ok(()),
             _ => Err("Last.fm import residency changed while reloading its session.".into()),
         }
     }
@@ -535,7 +540,7 @@ impl Service {
         self.ensure_hydrated()?;
         loop {
             let slot = Arc::clone(&self.session).lock_owned().await;
-            if matches!(&*slot, SessionResidency::Resident(_)) {
+            if matches!(&*slot, SessionResidency::Resident(_, _)) {
                 return Ok(slot);
             }
             if matches!(&*slot, SessionResidency::Unhydrated) {
@@ -548,7 +553,7 @@ impl Service {
             let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
             self.ensure_session_resident_under_gate().await?;
             let slot = Arc::clone(&self.session).lock_owned().await;
-            if matches!(&*slot, SessionResidency::Resident(_)) {
+            if matches!(&*slot, SessionResidency::Resident(_, _)) {
                 // Keep the slot locked across this handoff. Callers acquire their lease before
                 // releasing it, which prevents park_if_closed from evicting the just-reloaded
                 // payload in the gap between releasing the gate and acquiring a lease.
@@ -639,7 +644,7 @@ impl Service {
                     None => problem,
                 });
             }
-            Ok::<_, String>((SessionResidency::Resident(session), sync_state, mappings))
+            Ok::<_, String>((SessionResidency::resident(session), sync_state, mappings))
         })
         .await??;
         *self.session.lock().await = session;
@@ -680,13 +685,15 @@ impl Service {
         }
         let session = self.session.lock().await;
         let (mut view, resident_session) = match &*session {
-            SessionResidency::Resident(Some(session))
+            SessionResidency::Resident(Some(session), _)
                 if session.phase == ImportPhase::Suspended =>
             {
                 (suspended_state_view(session), Some(session))
             }
-            SessionResidency::Resident(Some(session)) => (state_view(Some(session)), Some(session)),
-            SessionResidency::Resident(None) => (state_view(None), None),
+            SessionResidency::Resident(Some(session), _) => {
+                (state_view(Some(session)), Some(session))
+            }
+            SessionResidency::Resident(None, _) => (state_view(None), None),
             SessionResidency::Parked { view, .. } => (view.clone(), None),
             SessionResidency::Unhydrated => {
                 let mut view = state_view(None);
@@ -718,14 +725,14 @@ impl Service {
     pub(super) async fn snapshot_for_work(&self) -> Result<Option<SessionSnapshot>, String> {
         let slot = self.lock_resident_session().await?;
         let snapshot = match &*slot {
-            SessionResidency::Resident(Some(session)) => {
+            SessionResidency::Resident(Some(session), _) => {
                 let lease = self.session_lease();
                 Some(SessionSnapshot {
                     session: session.clone(),
                     _lease: lease,
                 })
             }
-            SessionResidency::Resident(None) => None,
+            SessionResidency::Resident(None, _) => None,
             SessionResidency::Parked { .. } => {
                 return Err("Last.fm import session remained parked after reload.".into());
             }
@@ -747,21 +754,21 @@ impl Service {
 
     #[cfg(test)]
     pub(super) async fn install_session_for_test(&self, session: LastFmImportSessionV2) {
-        *self.session.lock().await = SessionResidency::Resident(Some(session));
+        *self.session.lock().await = SessionResidency::resident(Some(session));
     }
 
     pub(super) async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
         match &*self.session.lock().await {
-            SessionResidency::Resident(Some(session)) => Some(ImportOwnerPhase::from(session)),
+            SessionResidency::Resident(Some(session), _) => Some(ImportOwnerPhase::from(session)),
             SessionResidency::Parked { owner, .. } => Some(owner.clone()),
-            SessionResidency::Unhydrated | SessionResidency::Resident(None) => None,
+            SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => None,
         }
     }
 
     pub(super) async fn has_session(&self) -> bool {
         match &*self.session.lock().await {
-            SessionResidency::Resident(Some(_)) | SessionResidency::Parked { .. } => true,
-            SessionResidency::Unhydrated | SessionResidency::Resident(None) => false,
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Parked { .. } => true,
+            SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => false,
         }
     }
 
@@ -771,7 +778,7 @@ impl Service {
         read: impl FnOnce(&LastFmImportSessionV2) -> R,
     ) -> Result<(R, SessionLease), String> {
         let slot = self.lock_resident_session().await?;
-        let SessionResidency::Resident(Some(session)) = &*slot else {
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
             return Err("No Last.fm import session is active.".into());
         };
         let lease = self.session_lease();
@@ -784,7 +791,7 @@ impl Service {
         read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, String>,
     ) -> Result<(R, SessionLease), String> {
         let slot = self.lock_resident_session().await?;
-        let SessionResidency::Resident(Some(session)) = &*slot else {
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
             return Err("No Last.fm import session is active.".into());
         };
         let lease = self.session_lease();
@@ -801,14 +808,14 @@ impl Service {
     ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), String> {
         let slot = self.lock_resident_session().await?;
         let session = match &*slot {
-            SessionResidency::Resident(Some(session)) => {
+            SessionResidency::Resident(Some(session), _) => {
                 let lease = self.session_lease();
                 Some(SessionSnapshot {
                     session: session.clone(),
                     _lease: lease,
                 })
             }
-            SessionResidency::Resident(None) => None,
+            SessionResidency::Resident(None, _) => None,
             SessionResidency::Parked { .. } => {
                 return Err("Last.fm import session remained parked after reload.".into());
             }
@@ -986,7 +993,7 @@ impl Service {
                 let mut sync = current_sync.lock().await;
                 let mut mappings = current_mappings.lock().await;
                 if let Some(restored) = recovered.session {
-                    *session = SessionResidency::Resident(Some(restored));
+                    *session = SessionResidency::resident(Some(restored));
                 }
                 if let Some(sync_state) = recovered.sync_state {
                     *sync = sync_state;
@@ -1015,7 +1022,7 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous_session = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
+            SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let previous_mappings = self.mappings.lock().await.clone();
@@ -1023,7 +1030,7 @@ impl Service {
             mutation(previous_session, previous_mappings.clone())?;
         let session_unchanged = matches!(
             &*self.session.lock().await,
-            SessionResidency::Resident(Some(current)) if current == &next_session
+            SessionResidency::Resident(Some(current), _) if current == &next_session
         );
         if session_unchanged && previous_mappings == next_mappings {
             return Ok(result);
@@ -1058,7 +1065,7 @@ impl Service {
             };
             let mut session = current_session.lock().await;
             let mut mappings = current_mappings.lock().await;
-            *session = SessionResidency::Resident(Some(next_session));
+            *session = SessionResidency::resident(Some(next_session));
             *mappings = next_mappings;
             drop(persistence_gate);
             Ok::<_, String>(result)
@@ -1083,7 +1090,7 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous_session = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
+            SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let previous_mappings = self.mappings.lock().await.clone();
@@ -1091,14 +1098,14 @@ impl Service {
             mutation(previous_session, previous_mappings.clone())?;
         let session_unchanged = matches!(
             &*self.session.lock().await,
-            SessionResidency::Resident(Some(current)) if current == &next_session
+            SessionResidency::Resident(Some(current), _) if current == &next_session
         );
         if session_unchanged && previous_mappings == next_mappings {
             drop(persistence_gate);
             return Ok(result);
         }
         self.restore_mutations.ensure_allowed()?;
-        *self.session.lock().await = SessionResidency::Resident(Some(next_session));
+        *self.session.lock().await = SessionResidency::resident(Some(next_session));
         *self.mappings.lock().await = next_mappings;
         self.enqueue_review_save().await;
         drop(persistence_gate);
@@ -1305,7 +1312,7 @@ impl Service {
             let mut projection = projection;
             let (mut session, rebuild) = {
                 let mut guard = slot.blocking_lock();
-                let SessionResidency::Resident(current) = &mut *guard else {
+                let SessionResidency::Resident(current, changes) = &mut *guard else {
                     unreachable!("review is resident under the persistence gate");
                 };
                 if let Some(session) = current {
@@ -1324,7 +1331,10 @@ impl Service {
 
                         if exact_owner {
                             projection = match projection.refresh(session) {
-                                Ok(()) => return Ok(()),
+                                Ok(()) => {
+                                    *changes = QueueChanges::default();
+                                    return Ok(());
+                                }
                                 Err(projection) => projection,
                             };
                         }
@@ -1340,11 +1350,12 @@ impl Service {
                             .save_layout(&layout)
                             .inspect_err(|_| restore.mark_recovery_required())?;
                         let mut guard = slot.blocking_lock();
-                        let SessionResidency::Resident(Some(current)) = &mut *guard else {
+                        let SessionResidency::Resident(Some(current), changes) = &mut *guard else {
                             unreachable!("session is pinned by the persistence gate")
                         };
                         if saved {
                             layout.apply(current);
+                            *changes = QueueChanges::default();
                             drop(guard);
                             cache.save(&store);
                             return Ok(());
@@ -1355,7 +1366,7 @@ impl Service {
                         store
                             .save(&next)
                             .inspect_err(|_| restore.mark_recovery_required())?;
-                        *slot.blocking_lock() = SessionResidency::Resident(Some(next));
+                        *slot.blocking_lock() = SessionResidency::resident(Some(next));
                         cache.save(&store);
                         return Ok(());
                     }
@@ -1388,7 +1399,7 @@ impl Service {
             store
                 .save(&session)
                 .inspect_err(|_| restore.mark_recovery_required())?;
-            *slot.blocking_lock() = SessionResidency::Resident(Some(session));
+            *slot.blocking_lock() = SessionResidency::resident(Some(session));
             if let Some(mut cache) = updated {
                 cache.save(&store);
             }
@@ -1523,7 +1534,7 @@ impl Service {
                 let next = {
                     let current = current.lock().await;
                     match &*current {
-                        SessionResidency::Resident(session) => session.clone(),
+                        SessionResidency::Resident(session, _) => session.clone(),
                         SessionResidency::Parked { .. } | SessionResidency::Unhydrated => {
                             restore_mutations.mark_recovery_required();
                             queue.running.store(false, Ordering::Release);
@@ -1608,7 +1619,7 @@ impl Service {
                 let session = {
                     let current_session = current_session.lock().await;
                     match &*current_session {
-                        SessionResidency::Resident(session) => session.clone(),
+                        SessionResidency::Resident(session, _) => session.clone(),
                         SessionResidency::Parked { .. } | SessionResidency::Unhydrated => {
                             restore_mutations.mark_recovery_required();
                             queue.running.store(false, Ordering::Release);
@@ -1669,13 +1680,13 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
+            SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let (next, result) = mutation(previous)?;
         let unchanged = matches!(
             &*self.session.lock().await,
-            SessionResidency::Resident(current) if current == &next
+            SessionResidency::Resident(current, _) if current == &next
         );
         if unchanged {
             return Ok(result);
@@ -1713,7 +1724,7 @@ impl Service {
             } else {
                 None
             };
-            *current.lock().await = SessionResidency::Resident(next);
+            *current.lock().await = SessionResidency::resident(next);
             drop(persistence_gate);
             Ok::<_, String>(result)
         })
@@ -1736,18 +1747,18 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let previous = match &*self.session.lock().await {
-            SessionResidency::Resident(session) => session.clone(),
+            SessionResidency::Resident(session, _) => session.clone(),
             _ => unreachable!("Last.fm session must be resident under persistence gate"),
         };
         let (next, result) = mutation(previous)?;
         let unchanged = matches!(
             &*self.session.lock().await,
-            SessionResidency::Resident(current) if current == &next
+            SessionResidency::Resident(current, _) if current == &next
         );
         if !unchanged {
             self.restore_mutations.ensure_allowed()?;
             let has_session = next.is_some();
-            *self.session.lock().await = SessionResidency::Resident(next);
+            *self.session.lock().await = SessionResidency::resident(next);
             if has_session {
                 self.enqueue_session_save().await;
             }
@@ -1890,7 +1901,7 @@ impl Service {
         let next_session = if migrate_session {
             self.ensure_session_resident_under_gate().await?;
             let current = self.session.lock().await;
-            let SessionResidency::Resident(Some(session)) = &*current else {
+            let SessionResidency::Resident(Some(session), _) = &*current else {
                 unreachable!("session loaded under persistence gate")
             };
             let mut next = session.clone();
@@ -1947,7 +1958,7 @@ impl Service {
             let mut sync = current_sync.lock().await;
             let mut mappings = current_mappings.lock().await;
             if let Some(updated) = committed.session {
-                *session = SessionResidency::Resident(Some(updated));
+                *session = SessionResidency::resident(Some(updated));
             }
             *sync = committed.sync_state.expect("migration includes sync state");
             *mappings = committed.mappings;
@@ -2347,12 +2358,12 @@ impl Service {
         self.ensure_session_resident_under_gate().await?;
         let _session_lease = self.session_lease();
         let same_source = match &*self.session.lock().await {
-            SessionResidency::Resident(Some(current)) => {
+            SessionResidency::Resident(Some(current), _) => {
                 current.cache_id == cache_id
                     && current.lastfm_username == username
                     && current.history_to == history_to
             }
-            SessionResidency::Resident(None) => false,
+            SessionResidency::Resident(None, _) => false,
             SessionResidency::Parked { .. } => {
                 return Err("Last.fm import session remained parked after reload.".into());
             }
@@ -2377,16 +2388,16 @@ impl Service {
             .map_err(|_| "Last.fm import quarantine task stopped.".to_string())??;
             let mut session = current.lock().await;
             let same_source = match &*session {
-                SessionResidency::Resident(Some(current)) => {
+                SessionResidency::Resident(Some(current), _) => {
                     current.cache_id == cache_id
                         && current.lastfm_username == username
                         && current.history_to == history_to
                 }
                 SessionResidency::Parked { .. } => false,
-                SessionResidency::Unhydrated | SessionResidency::Resident(None) => false,
+                SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => false,
             };
             if same_source {
-                *session = SessionResidency::Resident(None);
+                *session = SessionResidency::resident(None);
             }
             drop(persistence_gate);
             Ok::<_, String>(())
@@ -2860,37 +2871,33 @@ impl Service {
     ) -> Result<Option<QueueWindow>, String> {
         // Move the guard and lease together. Neither cancellation nor a newer
         // open may replace the resident session during snapshot publication.
-        let resident = self.lock_resident_session().await?;
+        let mut resident = self.lock_resident_session().await?;
         let lease = self.session_lease();
         let service = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
             let _lease = lease;
-            let SessionResidency::Resident(Some(session)) = &*resident else {
+            let SessionResidency::Resident(Some(session), changes) = &mut *resident else {
                 return Ok(None);
             };
             if session.phase == ImportPhase::Suspended {
                 return Ok(None);
             }
-            if let QueueRequest::Open {
-                sort,
-                query,
-                archived,
-                selected,
-            } = request
-            {
+            if matches!(request, QueueRequest::Open { .. }) {
                 let jobs = service.sync_state.blocking_lock().apply_queue.clone();
-                let mut page = service
-                    .queue_hints
-                    .lock()
-                    .expect("queue hints poisoned")
-                    .all(session, &jobs)?;
-                super::application::project_authoritative_retry_at(&mut page, cooldown);
-                let window = service
+                let mut hints = service.queue_hints.lock().expect("queue hints poisoned");
+                return service
                     .queue_views
                     .lock()
                     .expect("queue views poisoned")
-                    .open(session, page.items, sort, &query, archived, selected);
-                return Ok(Some(window));
+                    .refresh(
+                        session,
+                        &mut hints,
+                        &jobs,
+                        changes,
+                        cooldown.map(|c| c.deadline),
+                        request,
+                    )
+                    .map(Some);
             }
             service
                 .queue_views
@@ -2916,7 +2923,7 @@ impl Service {
         let session = self.lock_resident_session().await?;
         let session_lease = self.session_lease();
         let result = match &*session {
-            SessionResidency::Resident(Some(session))
+            SessionResidency::Resident(Some(session), _)
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
@@ -2927,7 +2934,7 @@ impl Service {
                     limit,
                 )
             }
-            SessionResidency::Resident(Some(_)) | SessionResidency::Resident(None) => {
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Resident(None, _) => {
                 queue_page_view(None, &[], cursor, limit)
             }
             SessionResidency::Parked { .. } => {
@@ -2948,7 +2955,7 @@ impl Service {
     ) -> Result<Option<(DetailWork, SessionLease)>, String> {
         let slot = self.lock_resident_session().await?;
         let lease = self.session_lease();
-        let work = if let SessionResidency::Resident(Some(session)) = &*slot {
+        let work = if let SessionResidency::Resident(Some(session), _) = &*slot {
             let sync = self.sync_state.lock().await;
             detail_work(
                 session,
@@ -2973,13 +2980,15 @@ impl Service {
         let session = self.lock_resident_session().await?;
         let session_lease = self.session_lease();
         let result = match &*session {
-            SessionResidency::Resident(Some(session))
+            SessionResidency::Resident(Some(session), _)
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
                 Ok(page_view(Some(session), &sync, batch_id, artist, album))
             }
-            SessionResidency::Resident(Some(_)) | SessionResidency::Resident(None) => Ok(None),
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Resident(None, _) => {
+                Ok(None)
+            }
             SessionResidency::Parked { .. } => {
                 Err("Last.fm import session remained parked after reload.".into())
             }
@@ -3434,7 +3443,7 @@ mod hydration_tests {
             .unwrap();
         assert!(matches!(
             &*service.session.lock().await,
-            SessionResidency::Resident(Some(_))
+            SessionResidency::Resident(Some(_), _)
         ));
 
         drop(snapshot);
@@ -3473,7 +3482,7 @@ mod hydration_tests {
             .unwrap();
         assert!(matches!(
             &*service.session.lock().await,
-            SessionResidency::Resident(Some(_))
+            SessionResidency::Resident(Some(_), _)
         ));
 
         hook.release();
@@ -3515,7 +3524,7 @@ mod hydration_tests {
         assert!(service.close_importer_window_and_park().await.is_err());
         assert!(matches!(
             &*service.session.lock().await,
-            SessionResidency::Resident(Some(_))
+            SessionResidency::Resident(Some(_), _)
         ));
         assert!(service.has_session().await);
     }
@@ -3581,7 +3590,7 @@ mod hydration_tests {
                 .await
                 .unwrap();
             let slot = service.session.lock().await;
-            let SessionResidency::Resident(Some(session)) = &*slot else {
+            let SessionResidency::Resident(Some(session), _) = &*slot else {
                 panic!("missing summary should force a reload");
             };
             assert_eq!(session.rows.len(), 1);
@@ -3753,7 +3762,7 @@ mod hydration_tests {
             },
             ..PersistedLastFmMappings::default()
         };
-        *service.session.lock().await = super::SessionResidency::Resident(None);
+        *service.session.lock().await = super::SessionResidency::resident(None);
         *service.mappings.lock().await = mappings.clone();
 
         service.enqueue_review_save().await;
