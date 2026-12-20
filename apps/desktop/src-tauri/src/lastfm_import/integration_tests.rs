@@ -16038,3 +16038,45 @@ fn duplicate_batch_pages_cannot_mask_a_missing_combine_target() {
     assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
     assert_eq!(session, before);
 }
+
+#[tokio::test]
+#[ignore = "release sync control reads"]
+async fn audit_sync_control_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    {
+        let mut sync = service.sync_state.lock().await;
+        sync.lastfm_username = Some("user".into());
+        sync.spotify_account_id = Some("spotify".into());
+        sync.synced_through = Some(100);
+        sync.backlog = (0..25000)
+            .map(|i| event("Artist", "Album", &format!("Song {i}"), i))
+            .collect();
+    }
+    let mut times = vec![];
+    for _ in 0..12 {
+        let start = std::time::Instant::now();
+        let worker = service.next_apply_job().await.is_some()
+            || service.sync_snapshot().await.accept_all.is_some();
+        let bound = service.sync_snapshot().await.spotify_account_id.is_some();
+        let owner = service.sync_snapshot().await.lastfm_username.as_deref() == Some("user");
+        let current = service.sync_snapshot().await;
+        let active = service.sync_snapshot().await.active.is_some();
+        assert!(
+            !worker
+                && bound
+                && owner
+                && !active
+                && current.synced_through == Some(100)
+                && current.spotify_account_id.as_deref() == Some("spotify")
+        );
+        drop(current);
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    times.remove(0);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "SYNC_CONTROL median_ms={:.6} min={} max={}",
+        times[5], times[0], times[10]
+    );
+}
