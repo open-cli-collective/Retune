@@ -2,7 +2,7 @@
 
 Through [#156](https://github.com/open-cli-collective/Retune/pull/156) · 66 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.87 ms** through durable publication, down from **36.71 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**.
 
 ## Cumulative results
 
@@ -590,13 +590,22 @@ Repeated and rejected matches avoid copying the session. Real changes still copy
 
 | Last.fm match publication | Full checkpoint | Incremental save | Plus copy-on-write | Total change |
 | --- | ---: | ---: | ---: | ---: |
-| Change one match and persist | 36.715 ms | 21.015 ms | 9.874 ms | 73.1% less time |
-| Repeat identical result | 0.071 ms | 0.069 ms | 0.076 ms | 6.3% more time |
-| Reject foreign source | 0.066 ms | 0.070 ms | 0.068 ms | 3.6% more time |
+| Change one match and persist | 35.937 ms | 20.957 ms | 9.978 ms | 72.2% less time |
+| Repeat identical result | 0.070 ms | 0.075 ms | 0.075 ms | 7.4% more time |
+| Reject foreign source | 0.066 ms | 0.071 ms | 0.073 ms | 9.3% more time |
 
 Release `audit_review_mutation` from #155, six runs per binary in all six orders, one warmup and eleven timed calls per case per run. Medians of run medians, percentage changes calculated before rounding. Each call targets the last batch on a resident synthetic review with 5,000 extra batches and 50,000 cached candidates. Timing includes service validation, durable writes when needed and publication. It excludes setup, reload verification, provider requests and UI. No external reader retains the session.
 
-Each step improved changed matches in all six runs. The final save replaced 3,026 bytes of review data against a 16,951,593-byte base (99.98% fewer application bytes than rewriting the checkpoint). Each timed edit replaces the same source. The overlay grows with distinct changed sources and a retained snapshot can require a session copy. The two no-write cases rose by under five microseconds each. These measurements stay separate from the fixed interactive totals.
+Each step improved changed matches in all six runs. The final save replaced 3,026 bytes of review data against a 16,951,593-byte base (99.98% fewer application bytes than rewriting the checkpoint). Each timed edit replaces the same source. The overlay grows with distinct changed sources and a retained snapshot can require a session copy. The two no-write cases rose by about five and six microseconds. These measurements stay separate from the fixed interactive totals.
+
+| Changed sources since checkpoint | Overlay bytes | Single source save |
+| ---: | ---: | ---: |
+| 1 | 3,022 | 10.00 ms |
+| 100 | 298,933 | 10.01 ms |
+| 1,000 | 2,989,033 | 13.00 ms |
+| 4,000 | 11,956,033 | 22.03 ms |
+
+Release `audit_match_overlay_growth`, median of five run medians with one warmup and eleven timed saves per size. The fixture groups the target sources into one batch and seeds the changes before timing edits to its first source. Each case checks the complete session after reload. This separate experiment varies both batch size and overlay size.
 
 ## Updating this record
 
