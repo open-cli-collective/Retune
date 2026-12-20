@@ -180,12 +180,12 @@ fn source_group_sort_key(group: &SourceGroup) -> (&str, &str) {
 #[derive(Default)]
 struct SourceCandidateIndex {
     artist_buckets: BTreeMap<String, Vec<usize>>,
-    track_buckets: BTreeMap<String, Vec<usize>>,
+    track_buckets: HashMap<usize, Vec<usize>>,
     artist_query_keys: Vec<Vec<String>>,
-    album_keys: Vec<Vec<String>>,
-    album_query_keys: Vec<Vec<String>>,
-    track_keys: Vec<Vec<String>>,
-    track_query_keys: Vec<Vec<String>>,
+    album_keys: Vec<Vec<usize>>,
+    album_query_keys: Vec<Vec<usize>>,
+    track_keys: Vec<Vec<usize>>,
+    track_query_keys: Vec<Vec<usize>>,
     typo_availability: SourceTypoAvailability,
 }
 
@@ -198,6 +198,20 @@ struct SourceTypoAvailability {
 impl SourceCandidateIndex {
     fn new(groups: &[SourceGroup], named: &[usize], rows: &[SourceRow]) -> Self {
         let typo_availability = source_typo_availability(groups, named, rows);
+        // Intern only for this build. Key equality is exact, and the strings
+        // can be released before the pairwise scans begin.
+        let mut ids = HashMap::new();
+        let mut intern = |keys: Vec<String>| {
+            let mut keys = keys
+                .into_iter()
+                .map(|key| {
+                    let next = ids.len();
+                    *ids.entry(key).or_insert(next)
+                })
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys
+        };
         let mut index = Self {
             artist_query_keys: vec![Vec::new(); groups.len()],
             album_keys: vec![Vec::new(); groups.len()],
@@ -214,10 +228,11 @@ impl SourceCandidateIndex {
                 source_album_index_data(&group.album, &typo_availability);
             let (track_keys, track_query_keys) =
                 source_group_track_index_data(group, rows, &typo_availability);
-            for key in &artist_keys {
+            let track_keys = intern(track_keys);
+            for key in artist_keys {
                 index
                     .artist_buckets
-                    .entry(key.clone())
+                    .entry(key)
                     .or_default()
                     .push(group_index);
             }
@@ -225,16 +240,16 @@ impl SourceCandidateIndex {
                 for key in &track_keys {
                     index
                         .track_buckets
-                        .entry(key.clone())
+                        .entry(*key)
                         .or_default()
                         .push(group_index);
                 }
             }
             index.artist_query_keys[group_index] = artist_query_keys;
-            index.album_keys[group_index] = album_keys;
-            index.album_query_keys[group_index] = album_query_keys;
+            index.album_keys[group_index] = intern(album_keys);
+            index.album_query_keys[group_index] = intern(album_query_keys);
             index.track_keys[group_index] = track_keys;
-            index.track_query_keys[group_index] = track_query_keys;
+            index.track_query_keys[group_index] = intern(track_query_keys);
         }
         index.typo_availability = typo_availability;
         index
@@ -305,8 +320,13 @@ impl SourceCandidateIndex {
     }
 }
 
-fn source_index_keys_intersect(query: &[String], indexed: &[String]) -> bool {
-    query.iter().any(|key| indexed.binary_search(key).is_ok())
+fn source_index_keys_intersect(query: &[usize], indexed: &[usize]) -> bool {
+    let (small, large) = if query.len() < indexed.len() {
+        (query, indexed)
+    } else {
+        (indexed, query)
+    };
+    small.iter().any(|key| large.binary_search(key).is_ok())
 }
 
 fn source_typo_availability(
