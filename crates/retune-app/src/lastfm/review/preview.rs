@@ -238,6 +238,15 @@ pub fn detail_work(
     let batch = batches.iter().find(|batch| batch.page == batch_id)?;
     let (rows, _) = detail_rows(session, batch, artist, album)?;
     let collection = batch_is_collection_shaped(session, batch, &rows);
+    // Failed jobs are visible for retry. Opening them must not start new
+    // matching work that could change their frozen choices.
+    if check_unfrozen_batches(session, jobs, &[batch_id]).is_err() {
+        return Some(DetailWork {
+            seed: false,
+            needs_match: false,
+            collection_owner: None,
+        });
+    }
     Some(DetailWork {
         seed: collection && seed_rows(session, batch_id, artist, album, &rows).is_some(),
         needs_match: !collection

@@ -401,6 +401,16 @@ search accepts ordinary user text as well as Spotify field syntax. Search
 returns album summaries. Text queries need no local membership index. Direct
 album lookups check only the returned album against exact membership. Account
 checks read the current identity without copying saved tracks or albums.
+A pending preview or add captures the import cache ID, batch, representative
+labels and ordered source IDs. After provider I/O the host rechecks the account
+and excludes source rows owned by queued, running or failed apply jobs. Opening a failed job leaves its choices visible without
+launching discovery or reranking. Accept All publishes its cursor under the same
+review transition lock as collection edits, before starting its worker.
+`retune-app` validates that target and the returned
+URI, then updates the cache, selection and ranking in one session publication.
+Automatic discovery and explicit search also reject replies for replaced
+batches. Remove and whole-album changes return the validated album label
+with the edit, avoiding another page lookup.
 The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
 cached collection page never resolves `/me`. Its candidates and mappings remain

@@ -5,7 +5,9 @@ use std::{
 };
 mod actions;
 mod collection;
+mod collection_edit;
 pub use collection::collection_match_view;
+pub use collection_edit::*;
 mod draft;
 mod edits;
 pub use draft::*;

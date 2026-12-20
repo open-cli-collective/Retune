@@ -45,7 +45,7 @@ mod matching;
 mod model;
 use matching::is_album_search_term;
 #[cfg(test)]
-use model::SourceVariant;
+use model::{CollectionAlbumMatchState, SourceVariant};
 mod checkpoint;
 mod cluster_store;
 mod reconciliation;
@@ -85,11 +85,10 @@ use model::{
     ReviewAction, ReviewApplyJob,
 };
 pub(crate) use model::{
-    AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CollectionAlbumMatchState,
-    CountMode, ImportDefaults, ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage,
-    ImportStateView, JournalRecovery, LastFmApplicationJournal, LastFmImportSessionV2,
-    LastFmMappings, MatchResult, ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError,
-    RowStatus, SourceRow,
+    AcceptAllSummary, AlbumCandidate, CollectionAlbumCandidate, CountMode, ImportDefaults,
+    ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
+    JournalRecovery, LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult,
+    ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
 };
 #[cfg(test)]
 use model::{

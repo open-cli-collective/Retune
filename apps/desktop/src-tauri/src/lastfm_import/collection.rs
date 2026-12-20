@@ -53,7 +53,7 @@ where
 }
 
 pub(super) async fn ensure_review_mutable(service: &Service) -> Result<(), String> {
-    if service.sync_snapshot().await.accept_all.is_some() {
+    if service.sync_state.lock().await.accept_all.is_some() {
         return Err("Accept All is applying the confirmed review; wait for it to finish before changing choices.".into());
     }
     Ok(())
@@ -346,94 +346,6 @@ where
     Ok((page, view))
 }
 
-pub(super) fn valid_collection_album_uri(uri: &str) -> bool {
-    uri.strip_prefix("spotify:album:")
-        .is_some_and(|id| !id.is_empty() && !id.contains(':'))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn load_collection_album_candidate<T>(
-    service: &Service,
-    lastfm: &crate::lastfm::Service,
-    spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: &impl Fn() -> Result<bool, String>,
-    batch_id: u32,
-    artist: &str,
-    uri: &str,
-) -> Result<(AccountBinding, Option<CollectionAlbumCandidate>), String>
-where
-    T: retune_spotify::client::Transport,
-{
-    let (initial, resolved_provider) = {
-        let guard = spotify_membership.lock().await;
-        let (binding, resolved_provider) = current_account_binding(
-            service,
-            lastfm,
-            &guard,
-            provider,
-            connection_state,
-            true,
-            true,
-            false,
-        )
-        .await?;
-        let session = service
-            .snapshot_for_work()
-            .await?
-            .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-        requested_collection_batch(&session, batch_id, artist)?;
-        if session
-            .collection_album_matches
-            .get(&batch_id)
-            .is_some_and(|matches| {
-                matches
-                    .cached_candidates
-                    .iter()
-                    .any(|candidate| candidate.matching.uri == uri)
-            })
-        {
-            drop(guard);
-            return Ok((binding, None));
-        }
-        drop(guard);
-        (
-            binding,
-            resolved_provider.expect("required provider is resolved"),
-        )
-    };
-    let album = fetch_complete_collection_album(resolved_provider.as_ref(), uri).await?;
-    let guard = spotify_membership.lock().await;
-    let current = current_account_binding(
-        service,
-        lastfm,
-        &guard,
-        provider,
-        connection_state,
-        false,
-        true,
-        false,
-    )
-    .await?
-    .0;
-    if current != initial {
-        service.suspend_for_account_mismatch().await?;
-        return Err("The connected Spotify account changed while loading the album; the import is suspended for safety.".into());
-    }
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    requested_collection_batch(&session, batch_id, artist)?;
-    let candidate = collection_album_candidate(
-        &album,
-        &collection_membership_from(library, spotify_membership),
-    );
-    drop(guard);
-    Ok((initial, Some(candidate)))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search_collection_albums_with_source<T>(
     service: &Service,
@@ -458,7 +370,7 @@ where
     let Some(search) = CollectionSearch::parse(query)? else {
         return Ok((Vec::new(), retune_spotify::client::SearchSource::Cache));
     };
-    let (initial, resolved_provider) = {
+    let (initial, target, resolved_provider) = {
         let guard = spotify_membership.lock().await;
         let (binding, resolved_provider) = current_account_binding(
             service,
@@ -475,10 +387,11 @@ where
             .snapshot_for_work()
             .await?
             .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-        requested_collection_batch(&session, batch_id, artist)?;
+        let target = CollectionTarget::capture(&session, batch_id, artist)?;
         drop(guard);
         (
             binding,
+            target,
             resolved_provider.expect("required provider is resolved"),
         )
     };
@@ -521,7 +434,7 @@ where
         .snapshot_for_work()
         .await?
         .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    requested_collection_batch(&session, batch_id, artist)?;
+    target.validate(&session)?;
     let output = output.finish(|uri| {
         guard.inspect(|state| state.is_exact() && state.saved_albums.contains_key(uri))
     });
@@ -549,18 +462,33 @@ where
         return Err("Choose a valid Spotify album URI.".into());
     }
     ensure_review_mutable(service).await?;
-    let (expected, candidate) = load_collection_album_candidate(
-        service,
-        lastfm,
-        spotify_membership,
-        library,
-        provider,
-        connection_state,
-        batch_id,
-        artist,
-        uri,
-    )
-    .await?;
+    let (expected, request, resolved_provider) = {
+        let guard = spotify_membership.lock().await;
+        let (binding, resolved) = current_account_binding(
+            service,
+            lastfm,
+            &guard,
+            provider,
+            connection_state,
+            true,
+            true,
+            false,
+        )
+        .await?;
+        let (plan, _lease) = service
+            .read_review(|session| AlbumRequest::prepare(session, batch_id, artist, uri, add))
+            .await?;
+        (
+            binding,
+            plan?,
+            resolved.expect("required provider is resolved"),
+        )
+    };
+    let fetched = if let Some(uri) = request.fetch_uri() {
+        Some(fetch_complete_collection_album(resolved_provider.as_ref(), uri).await?)
+    } else {
+        None
+    };
     let guard = spotify_membership.lock().await;
     let binding = current_account_binding(
         service,
@@ -582,40 +510,12 @@ where
     let mappings = service
         .mappings_for(&binding.lastfm_username, Some(&binding.spotify_account_id))
         .await?;
-    if add {
-        service
-            .add_collection_album(
-                &binding.lastfm_username,
-                &binding.spotify_account_id,
-                batch_id,
-                artist,
-                uri,
-                candidate,
-                &membership,
-                &mappings,
-            )
-            .await?;
-    } else {
-        if let Some(candidate) = candidate {
-            service
-                .cache_collection_album(
-                    &binding.lastfm_username,
-                    &binding.spotify_account_id,
-                    batch_id,
-                    artist,
-                    candidate,
-                )
-                .await?;
-        }
-        service
-            .rerank_collection_batch(batch_id, &membership, &mappings)
-            .await?;
-    }
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let (_, actual_album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
+    let candidate = fetched
+        .as_ref()
+        .map(|album| collection_album_candidate(album, &membership));
+    let actual_album = service
+        .finish_album_request(&binding, request, candidate, &membership, &mappings)
+        .await?;
     let page = service
         .page_for_work(batch_id, artist, &actual_album)
         .await?;
@@ -660,7 +560,7 @@ where
     let mappings = service
         .mappings_for(&binding.lastfm_username, Some(&binding.spotify_account_id))
         .await?;
-    service
+    let actual_album = service
         .remove_collection_album(
             &binding.lastfm_username,
             &binding.spotify_account_id,
@@ -671,11 +571,6 @@ where
             &mappings,
         )
         .await?;
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let (_, actual_album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
     let page = service
         .page_for_work(batch_id, artist, &actual_album)
         .await?;
@@ -716,7 +611,7 @@ where
     )
     .await?
     .0;
-    service
+    let actual_album = service
         .set_collection_album_import(
             &binding.lastfm_username,
             &binding.spotify_account_id,
@@ -726,11 +621,6 @@ where
             enabled,
         )
         .await?;
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    let (_, actual_album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
     let page = service
         .page_for_work(batch_id, artist, &actual_album)
         .await?;

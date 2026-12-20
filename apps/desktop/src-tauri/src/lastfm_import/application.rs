@@ -694,6 +694,7 @@ where
         StartWorker: FnMut(),
         Changed: FnMut(),
     {
+        let transition = self.service.begin_review_transition().await?;
         let owner = self
             .service
             .owner_phase()
@@ -704,7 +705,7 @@ where
             .spotify_account_id
             .clone()
             .ok_or_else(|| "Prepare Spotify matches before accepting all imports.".to_string())?;
-        if self.service.sync_snapshot().await.accept_all.is_some() {
+        if self.service.sync_state.lock().await.accept_all.is_some() {
             return Err("Accept All is already applying this Last.fm review.".into());
         }
         self.service
@@ -718,6 +719,7 @@ where
                 Ok(())
             })
             .await?;
+        drop(transition);
         start_worker();
         let view = self.service.state().await;
         changed();
