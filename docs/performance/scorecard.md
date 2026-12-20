@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#117](https://github.com/open-cli-collective/Retune/pull/117) · 27 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#118](https://github.com/open-cli-collective/Retune/pull/118) · 28 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path.
 
 ## Cumulative results
 
@@ -140,6 +140,30 @@ The first Node filter for “night” across 19,617 active batches fell from
 23.29 to 1.79 ms. It now finds 648 batches, up from 415, because the filter
 includes pending titles and alternate scrobble labels. Subsequent filter
 computation across mixed queries rose from 1.46 to 1.63 ms.
+
+### Windowed review queue · [#118](https://github.com/open-cli-collective/Retune/pull/118)
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Queue responses on open | 21 | 1 | 95.2% fewer |
+| Full display rows on open | 20,445 | 64 | 99.7% fewer |
+| Queue response JSON | 7,265,925 B | 237,465 B | 96.7% smaller |
+| Rust projection and JSON encoding | 31.19 ms | 29.24 ms | 6.3% less |
+| First queue response through matching DOM | 27.83 ms | 22.27 ms | 20.0% less |
+| First filter through matching DOM | 8.95 ms | 6.54 ms | 26.9% less |
+| Subsequent settled filters through matching DOM | 8.21 ms | 7.87 ms | 4.1% less |
+| Artist order and JSON within the same snapshot | 3.22 ms first | 0.090 ms repeat | 97.2% less |
+
+Rust medians cover nine warm iterations on the same 38,319-row copy, including
+page envelopes. The initial window includes a full navigation index. Searching
+for “night” and encoding the result IDs and first 64 rows took 0.58 ms.
+Fetching and encoding 64 rows by ID took 0.028 ms.
+
+The DOM measurements use 20,000 synthetic batches, pre-encoded JSON and a
+mock gateway in jsdom. Twelve paired runs alternate which path goes first.
+Each path has 12 opens, 12 first searches and 108 further edits. Rust execution,
+native IPC and WebKit paint are excluded. The new JSON parsing boundary differs
+from #117. These measurements stay separate from the cumulative actions.
 
 ## Updating this record
 
