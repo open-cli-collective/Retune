@@ -8765,6 +8765,7 @@ fn cached_supported_album_is_selected_without_another_spotify_search() {
     let mut session = unselected_cached_release();
     let rows = session.rows.clone();
     assert!(refresh_cached_album_matches(&mut session));
+    assert!(!refresh_cached_album_matches(&mut session));
     for row in &rows {
         let result = &session.matches[&row.stable_id];
         assert_eq!(
@@ -13494,4 +13495,24 @@ fn audit_cluster_import() {
     let restore = start.elapsed();
     assert_eq!(replay, expected);
     eprintln!("IMPORT plain={plain:?} capture={capture:?} write={write:?} restore={restore:?}");
+}
+
+#[test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+fn audit_review_hydration() {
+    use std::time::Instant;
+    let path = std::path::PathBuf::from(std::env::var("RETUNE_APPLY_FIXTURE").unwrap());
+    for _ in 0..5 {
+        let start = Instant::now();
+        let bytes = crate::persistence::read_limited(&path, 256 * 1024 * 1024).unwrap();
+        let read = start.elapsed();
+        let mut session: LastFmImportSessionV2 = serde_json::from_slice(&bytes).unwrap();
+        let decode = start.elapsed() - read;
+        let changed = refresh_cached_album_matches(&mut session);
+        let refresh = start.elapsed() - read - decode;
+        eprintln!(
+            "HYDRATE rows={} read={read:?} decode={decode:?} refresh={refresh:?} changed={changed}",
+            session.rows.len()
+        );
+    }
 }

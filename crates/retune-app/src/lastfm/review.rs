@@ -18,6 +18,7 @@ pub mod matching;
 pub mod model;
 pub(crate) use clustering::representative_label;
 pub use clustering::{build_review_batches, source_artists_compatible, ReviewClusterCache};
+pub use matching::refresh_cached_album_matches;
 use matching::*;
 use model::*;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};

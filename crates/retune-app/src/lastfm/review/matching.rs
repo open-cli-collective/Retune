@@ -1,3 +1,5 @@
+use super::{batch_is_collection_shaped, model::LastFmImportSessionV2};
+use std::collections::HashMap;
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -280,6 +282,105 @@ pub fn automatic_album_candidate_for_rows<'a>(
     candidates: &'a [AlbumCandidate],
 ) -> Option<&'a AlbumCandidate> {
     automatic_album_candidate_with(album, rows, candidates, release_track_match_index)
+}
+
+pub fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) -> bool {
+    if session.matches.is_empty() {
+        return false;
+    }
+    let rows_by_id = session
+        .rows
+        .iter()
+        .map(|row| (row.stable_id.as_str(), row))
+        .collect::<HashMap<_, _>>();
+    let mut changed = false;
+    'batches: for batch in &session.batches {
+        let mut selected = None;
+        let mut has_tracks = false;
+        let mut rows = Vec::with_capacity(batch.source_ids.len());
+        for id in &batch.source_ids {
+            let Some(result) = session.matches.get(id) else {
+                continue 'batches;
+            };
+            if let Some(uri) = result.selected_uri.as_deref() {
+                if !uri.starts_with("spotify:album:")
+                    || selected.is_some_and(|previous| previous != uri)
+                {
+                    continue 'batches;
+                }
+                selected = Some(uri);
+            }
+            has_tracks |= !result.track_matches.is_empty();
+            if let Some(row) = rows_by_id.get(id.as_str()) {
+                rows.push(*row);
+            }
+        }
+        if selected.is_none() && has_tracks {
+            continue;
+        }
+        let Some(first) = rows.first() else {
+            continue;
+        };
+        if first.album.is_empty() || batch_is_collection_shaped(session, batch, &rows) {
+            continue;
+        }
+        let mut candidates = session.matches[&batch.source_ids[0]].candidates.clone();
+        classify_album_candidates_with(&rows, &mut candidates, |row, titles| {
+            release_track_match_index(row, titles)
+        });
+        let Some(selected_uri) = selected.map(str::to_owned).or_else(|| {
+            automatic_album_candidate_with(&first.album, &rows, &candidates, |row, titles| {
+                release_track_match_index(row, titles)
+            })
+            .map(|candidate| candidate.uri.clone())
+        }) else {
+            continue;
+        };
+        let relations = candidates
+            .iter()
+            .map(|candidate| (candidate.uri.as_str(), candidate.relation))
+            .collect::<HashMap<_, _>>();
+        for row in rows {
+            let Some(result) = session.matches.get_mut(&row.stable_id) else {
+                continue;
+            };
+
+            for candidate in &mut result.candidates {
+                if let Some(relation) = relations.get(candidate.uri.as_str()) {
+                    changed |= candidate.relation != *relation;
+                    candidate.relation = *relation;
+                }
+            }
+            let Some(candidate) = result
+                .candidates
+                .iter()
+                .find(|candidate| candidate.uri == selected_uri)
+            else {
+                continue;
+            };
+            if result.selected_uri.is_none() {
+                let candidate = candidate.clone();
+                update_selected_release_match(result, row, &candidate);
+                changed = true;
+            } else {
+                let source_track = without_known_source_suffix(&row.track, &row.artist, &row.album);
+                let confidence = Some(selected_match_confidence(&source_track, candidate));
+                changed |= result.confidence != confidence;
+                result.confidence = confidence;
+                if !result.track_matches.contains_key(&row.stable_id) {
+                    if let Some(index) = release_track_match_index(row, &candidate.track_names) {
+                        if let Some(uri) = candidate.track_uris.get(index) {
+                            changed = true;
+                            result
+                                .track_matches
+                                .insert(row.stable_id.clone(), uri.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn automatic_album_candidate_with<'a, T>(

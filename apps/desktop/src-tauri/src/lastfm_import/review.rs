@@ -15,8 +15,7 @@ use super::matching::{
     collection_album_candidate_from_release, collection_best_title_matches,
     collection_candidate_matches_title, collection_track_candidates, ratify_collection_result,
     ratify_collection_result_with_selected_albums_and_injected, release_track_match_index,
-    remove_injected_collection_candidates, selected_match_confidence, shared_track_candidates,
-    track_search_term, update_selected_release_match, without_known_source_suffix,
+    remove_injected_collection_candidates, shared_track_candidates, track_search_term,
     CollectionMembership,
 };
 use super::model::{
@@ -721,123 +720,6 @@ pub(super) fn combine_review_batches(
         .collection_album_matches
         .insert(target_page, combined_collection);
     Ok((target_page, representative_artist, String::new()))
-}
-
-pub(super) fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) -> bool {
-    let row_indices = session
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| (row.stable_id.as_str(), index))
-        .collect::<HashMap<_, _>>();
-    let mut changed = false;
-    for batch in &session.batches {
-        if !batch
-            .source_ids
-            .iter()
-            .all(|id| session.matches.contains_key(id))
-        {
-            continue;
-        }
-        let selected_albums = batch
-            .source_ids
-            .iter()
-            .filter_map(|id| session.matches[id].selected_uri.as_deref())
-            .filter(|uri| uri.starts_with("spotify:album:"))
-            .collect::<BTreeSet<_>>();
-        let has_track_selection = batch.source_ids.iter().any(|id| {
-            session.matches[id]
-                .selected_uri
-                .as_deref()
-                .is_some_and(|uri| !uri.starts_with("spotify:album:"))
-        });
-        let can_auto_select = selected_albums.is_empty()
-            && batch
-                .source_ids
-                .iter()
-                .all(|id| session.matches[id].track_matches.is_empty());
-        if has_track_selection
-            || selected_albums.len() > 1
-            || (!can_auto_select && selected_albums.is_empty())
-        {
-            continue;
-        }
-        let rows = batch
-            .source_ids
-            .iter()
-            .filter_map(|id| {
-                row_indices
-                    .get(id.as_str())
-                    .map(|index| &session.rows[*index])
-            })
-            .collect::<Vec<_>>();
-        let Some(first) = rows.first() else {
-            continue;
-        };
-        if first.album.is_empty() || batch_is_collection_shaped(session, batch, &rows) {
-            continue;
-        }
-        let Some(mut candidates) = batch
-            .source_ids
-            .iter()
-            .find_map(|id| session.matches.get(id))
-            .map(|result| result.candidates.clone())
-        else {
-            continue;
-        };
-        let source_rows = rows.iter().map(|row| (*row).clone()).collect::<Vec<_>>();
-        classify_album_candidates_for_rows(&source_rows, &mut candidates);
-        let Some(selected_uri) = selected_albums
-            .first()
-            .map(|uri| (*uri).to_owned())
-            .or_else(|| {
-                automatic_album_candidate_for_rows(&first.album, &source_rows, &candidates)
-                    .map(|candidate| candidate.uri.clone())
-            })
-        else {
-            continue;
-        };
-        let relations = candidates
-            .iter()
-            .map(|candidate| (candidate.uri.as_str(), candidate.relation))
-            .collect::<HashMap<_, _>>();
-        for row in rows {
-            let Some(result) = session.matches.get_mut(&row.stable_id) else {
-                continue;
-            };
-            let previous = result.clone();
-            for candidate in &mut result.candidates {
-                if let Some(relation) = relations.get(candidate.uri.as_str()) {
-                    candidate.relation = *relation;
-                }
-            }
-            let Some(candidate) = result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == selected_uri)
-                .cloned()
-            else {
-                continue;
-            };
-            if result.selected_uri.is_none() {
-                update_selected_release_match(result, row, &candidate);
-            } else {
-                let source_track = without_known_source_suffix(&row.track, &row.artist, &row.album);
-                result.confidence = Some(selected_match_confidence(&source_track, &candidate));
-                if !result.track_matches.contains_key(&row.stable_id) {
-                    if let Some(index) = release_track_match_index(row, &candidate.track_names) {
-                        if let Some(uri) = candidate.track_uris.get(index) {
-                            result
-                                .track_matches
-                                .insert(row.stable_id.clone(), uri.clone());
-                        }
-                    }
-                }
-            }
-            changed |= previous != *result;
-        }
-    }
-    changed
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
