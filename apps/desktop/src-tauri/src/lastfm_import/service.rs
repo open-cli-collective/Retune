@@ -3190,6 +3190,70 @@ mod hydration_tests {
 
     use super::{load_importer_stores, model::*, ImportSessionStore, Service, SessionResidency};
 
+    #[tokio::test]
+    #[ignore = "release timing of park and first leased read"]
+    async fn audit_residency() {
+        for titles in [0usize, 1, 1000] {
+            let count = if titles == 0 { 0 } else { 20_000 };
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            if count == 0 {
+                let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+                session.phase = ImportPhase::Review;
+                service.save(session).await.unwrap();
+            } else {
+                service
+                    .mutate_sync(|sync| {
+                        sync.lastfm_username = Some("user".into());
+                        sync.spotify_account_id = Some("spotify".into());
+                        sync.backlog = (0..count)
+                            .map(|i| ExternalScrobble {
+                                artist: "Artist".into(),
+                                album: "Album".into(),
+                                track: format!("Song {}", i % titles),
+                                timestamp: i as u64 + 1,
+                                submitted: None,
+                            })
+                            .collect();
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                service
+                    .sync_backlog_into_review("user", Some("spotify"))
+                    .await
+                    .unwrap();
+            }
+            service.wait_for_queued_writes().await;
+            let expected = service.state().await;
+            let mut park = Vec::new();
+            let mut reopen = Vec::new();
+            for _ in 0..32 {
+                let start = std::time::Instant::now();
+                service.close_importer_window_and_park().await.unwrap();
+                park.push(start.elapsed().as_nanos());
+                assert!(matches!(
+                    *service.session.lock().await,
+                    SessionResidency::Parked { .. }
+                ));
+                service.set_importer_window_open(true);
+                let start = std::time::Instant::now();
+                let lease = service.snapshot_for_work().await.unwrap().unwrap();
+                reopen.push(start.elapsed().as_nanos());
+                assert_eq!(service.state().await, expected);
+                drop(lease);
+            }
+            for (name, mut times) in [("park", park), ("reopen", reopen)] {
+                times.remove(0);
+                times.sort_unstable();
+                eprintln!(
+                    "RESIDENCY {name} plays={count} titles={titles} median_ns={} p95_ns={}",
+                    times[15], times[29]
+                );
+            }
+        }
+    }
+
     async fn wait_until_parked(service: &Service) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
