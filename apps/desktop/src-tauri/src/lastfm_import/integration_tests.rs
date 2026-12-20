@@ -13846,6 +13846,8 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
             }
             2 => {
                 session.rows[1].play_count += 12;
+                session.rows[0].latest += 500;
+                session.rows[1].artist = "A".into();
                 session.rows[0].track = "replacement".into();
                 changes.changed(1);
                 changes.changed(2);
@@ -13872,7 +13874,8 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
                 projection_open(),
             )
             .unwrap();
-        let expected = QueueViews::default().open(
+        let mut rebuilt = QueueViews::default();
+        let expected = rebuilt.open(
             &session,
             QueueRowHints::default().all(&session, &[]).unwrap().items,
             QueueSort::Plays,
@@ -13880,6 +13883,23 @@ fn refreshed_projection_is_equivalent_to_rebuilding_after_edits() {
             false,
             None,
         );
+        for sort in [
+            QueueSort::Artist,
+            QueueSort::Batch,
+            QueueSort::LastPlayed,
+            QueueSort::Plays,
+        ] {
+            let ordered = |view: &QueueViews, revision| {
+                view.read(&session, QueueRequest::Sort { sort, revision })
+                    .unwrap()
+                    .order
+                    .unwrap()
+            };
+            assert_eq!(
+                ordered(&views, actual.revision),
+                ordered(&rebuilt, expected.revision)
+            );
+        }
         actual.revision = expected.revision;
         assert_eq!(
             serde_json::to_value(actual).unwrap(),

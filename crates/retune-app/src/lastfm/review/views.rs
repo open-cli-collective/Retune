@@ -12,6 +12,23 @@ pub enum QueueSort {
     LastPlayed,
 }
 
+impl QueueSort {
+    fn numbers(self, item: &ImportQueueItem) -> std::cmp::Reverse<(u64, usize)> {
+        std::cmp::Reverse(match self {
+            Self::Plays => (item.remaining_play_count, item.source_count),
+            Self::LastPlayed => (item.latest, 0),
+            Self::Batch => (0, item.source_count),
+            Self::Artist => (0, 0),
+        })
+    }
+    fn labels(self, item: &ImportQueueItem) -> (String, Option<String>) {
+        (
+            item.artist.to_lowercase(),
+            (self == Self::Artist).then(|| item.album.to_lowercase()),
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueRequest {
@@ -241,15 +258,46 @@ impl QueueViews {
                 .collect::<Option<Vec<_>>>()
         });
         if let Some(updates) = updates {
+            // Reinsert a handful of moved rows. Large edits rebuild affected
+            // orders lazily instead of repeatedly shifting a long vector.
+            let small = updates.len() <= 8;
             for (index, item) in updates {
                 let old = &self.items[index];
-                if old.artist != item.artist
-                    || old.album != item.album
-                    || old.source_count != item.source_count
-                    || old.remaining_play_count != item.remaining_play_count
-                    || old.latest != item.latest
-                {
-                    self.orders = Default::default();
+                for sort in [
+                    QueueSort::Plays,
+                    QueueSort::Artist,
+                    QueueSort::Batch,
+                    QueueSort::LastPlayed,
+                ] {
+                    let cached = &mut self.orders[sort as usize];
+                    let Some(order) = cached.get_mut() else {
+                        continue;
+                    };
+                    if sort.numbers(old) == sort.numbers(&item)
+                        && old.artist == item.artist
+                        && (sort != QueueSort::Artist || old.album == item.album)
+                    {
+                        continue;
+                    }
+                    if !small {
+                        cached.take();
+                        continue;
+                    }
+                    let from = order
+                        .iter()
+                        .position(|&i| i == index)
+                        .expect("complete queue order");
+                    order.remove(from);
+                    let labels = sort.labels(&item);
+                    let to = order.partition_point(|&i| {
+                        let other = &self.items[i];
+                        sort.numbers(other)
+                            .cmp(&sort.numbers(&item))
+                            .then_with(|| sort.labels(other).cmp(&labels))
+                            .then_with(|| other.page.cmp(&item.page))
+                            .is_lt()
+                    });
+                    order.insert(to, index);
                 }
                 self.items[index] = item;
             }
@@ -331,35 +379,9 @@ impl QueueViews {
     fn order(&self, sort: QueueSort) -> &[usize] {
         self.orders[sort as usize].get_or_init(|| {
             let items = &self.items;
-            let keys: Vec<_> = items
-                .iter()
-                .map(|item| {
-                    (
-                        item.artist.to_lowercase(),
-                        (sort == QueueSort::Artist).then(|| item.album.to_lowercase()),
-                    )
-                })
-                .collect();
+            let keys: Vec<_> = items.iter().map(|item| sort.labels(item)).collect();
             let mut order: Vec<_> = (0..items.len()).collect();
-            order.sort_unstable_by_key(|&i| {
-                let item = &items[i];
-                let primary = match sort {
-                    QueueSort::Plays => item.remaining_play_count,
-                    QueueSort::LastPlayed => item.latest,
-                    _ => 0,
-                };
-                let secondary = if matches!(sort, QueueSort::Batch | QueueSort::Plays) {
-                    item.source_count
-                } else {
-                    0
-                };
-                (
-                    std::cmp::Reverse(primary),
-                    std::cmp::Reverse(secondary),
-                    &keys[i],
-                    item.page,
-                )
-            });
+            order.sort_unstable_by_key(|&i| (sort.numbers(&items[i]), &keys[i], items[i].page));
             order
         })
     }

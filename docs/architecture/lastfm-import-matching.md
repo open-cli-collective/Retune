@@ -33,7 +33,9 @@ A blocking worker holds the resident session through view publication.
 It copies apply jobs under the sync lock and releases that lock before projection.
 Opening a view advances its revision. The resident session tracks changes
 since the previous projection. Replacements and structural edits start with a
-full rebuild. Unchanged batches retain their projected search text. Queued
+full rebuild. Unchanged batches retain their projected search text.
+Up to eight changed entries can move within existing orders by binary search.
+Larger changes discard affected orders for lazy rebuilding. Queued
 jobs mask entries in the index, sort, filter and direct row lookups. Previous
 and current failures are reprojected with the live retry deadline.
 Batch-local edits accumulate at session publication. An apply records the
