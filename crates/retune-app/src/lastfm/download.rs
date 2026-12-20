@@ -232,6 +232,10 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
         transaction::recover_pending_journal(library, host, connector).await?;
     } else {
         let _activation = host.gate().lock().await;
+        let _owner = connector.lock_activation().await;
+        if connector.accounts().await != (connected, spotify_account_id.clone()) {
+            return Err("The connected account changed while waiting for activation.".into());
+        }
         let latest = host.committed().await;
         if latest.lastfm_username != before.lastfm_username
             || latest.active != before.active
@@ -297,6 +301,11 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
     );
     let (bind, window) = match plan {
         SyncPlan::Initialize => {
+            let _activation = host.gate().lock().await;
+            let _owner = connector.lock_activation().await;
+            if connector.accounts().await != (connected, spotify_account_id.clone()) {
+                return Err("The connected account changed while waiting for activation.".into());
+            }
             host.mutate(|state| {
                 validate(state)?;
                 state.synced_through = Some(now);

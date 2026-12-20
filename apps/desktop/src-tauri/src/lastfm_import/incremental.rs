@@ -69,6 +69,9 @@ impl ReceiptHost for Connector<'_> {
             cached_spotify_account(self.spotify_membership),
         )
     }
+    async fn lock_activation(&self) -> impl Send + '_ {
+        self.lastfm.activation_guard().await
+    }
     async fn settle_and_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.lastfm.settle_before_import().await;
         self.lastfm.reconciliation_guard().await

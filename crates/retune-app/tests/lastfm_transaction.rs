@@ -97,6 +97,9 @@ impl ReceiptHost for Host {
         let switched = self.change_user.load(Ordering::SeqCst) && self.ledger.try_lock().is_err();
         (Some(if switched { "other" } else { "user" }.into()), None)
     }
+    async fn lock_activation(&self) -> impl Send + '_ {
+        self.ledger.lock().await
+    }
     async fn settle_and_lock(&self) -> MutexGuard<'_, ()> {
         self.ledger.lock().await
     }
@@ -444,4 +447,37 @@ async fn only_a_confirmed_empty_probe_can_finish_without_a_page_cache() {
             rows
         );
     }
+}
+
+#[tokio::test]
+async fn switching_back_while_activation_waits_preserves_the_old_cache_and_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let id = incremental_cache_id("other", 10, 20);
+    host.mutate(|s| {
+        s.lastfm_username = Some("other".into());
+        s.active.as_mut().unwrap().cache_id = id.clone();
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let before = host.committed().await;
+    let path = host.store.cache_path(&id).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("sentinel"), b"pending").unwrap();
+    let library = LibraryState::<_, Policy>::new(Library::new(), Writes::default());
+    let source = Pages::default();
+    let gate = host.gate.lock().await;
+    let run = retune_app::lastfm::download::run(&library, &host, &host, &source, "user");
+    tokio::pin!(run);
+    // Poll once through the initial account check to the contended gate.
+    tokio::select! {biased;
+    result=&mut run=>panic!("unexpected early completion: {result:?}"),
+    _=std::future::ready(())=>{}
+    }
+    host.change_user.store(true, Ordering::SeqCst);
+    drop(gate);
+    assert!(run.await.unwrap_err().contains("account changed"));
+    assert_eq!(host.committed().await, before);
+    assert_eq!(std::fs::read(path.join("sentinel")).unwrap(), b"pending");
 }

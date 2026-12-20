@@ -39,9 +39,12 @@ pub trait SyncHost: Sync {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-/// Connector operations needed only when accounting for local scrobbles.
+/// Connector operations for account ownership and local scrobble accounting.
 pub trait ReceiptHost: Sync {
     fn accounts(&self) -> impl Future<Output = (Option<String>, Option<String>)> + Send;
+    /// Keep the connected identity and its receipt ledger stable until
+    /// the replacement account checkpoint is durable.
+    fn lock_activation(&self) -> impl Future<Output = impl Send + '_> + Send;
     fn settle_and_lock(&self) -> impl Future<Output = MutexGuard<'_, ()>> + Send;
     fn receipts(&self) -> impl Future<Output = Arc<Vec<AcceptedScrobbleReceipt>>> + Send;
     fn prune(

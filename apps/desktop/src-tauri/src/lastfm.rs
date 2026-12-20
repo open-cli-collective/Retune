@@ -502,6 +502,14 @@ impl Service {
         }
     }
 
+    pub(crate) async fn activation_guard(&self) -> impl Send + '_ {
+        // Match disconnect's lock order. Credential changes include session
+        // invalidation, which need not change the receipt ledger.
+        let credentials = self.credential_io.lock().await;
+        let reconciliation = self.reconciliation_guard().await;
+        (reconciliation, credentials)
+    }
+
     pub(crate) async fn reconciliation_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.reconciliation_io.lock().await
     }

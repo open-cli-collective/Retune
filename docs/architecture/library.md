@@ -341,7 +341,8 @@ identity and an actual account mismatch preserve the incremental checkpoint and 
 to resume; neither silently rebinds existing history to another account.
 
 The first exact sync saves the account and `syncedThrough=now` together after
-any previous account cache has been removed. It does not backfill
+any previous account cache has been removed. Activation checks ownership again
+under the import and connector locks and holds both through publication. It does not backfill
 older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental
