@@ -118,17 +118,14 @@ struct PendingHistory<'a> {
 impl<'a> PendingHistory<'a> {
     fn capture(session: &LastFmImportSessionV2, jobs: &'a [ReviewApplyJob]) -> Self {
         let mut pending = Self::default();
-        for job in jobs.iter().filter(|job| {
-            matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-                && job.plan.session_id == session.cache_id
-        }) {
+        for (plan, page) in pending_batches(session, jobs, None) {
             pending
                 .done
-                .extend(job.plan.committed_ids.iter().map(String::as_str));
-            if let Some(batch) = decision_batch(session, &job.plan) {
+                .extend(plan.committed_ids.iter().map(String::as_str));
+            if let Some(page) = page {
                 pending
                     .options
-                    .insert(batch_options_key(batch.page), &job.plan.options);
+                    .insert(batch_options_key(page), &plan.options);
             }
         }
         pending
@@ -596,9 +593,88 @@ fn locate_plan_batch(
         return None;
     }
     let batches = super::review_batches_for_read(session);
+    resolve_batch(
+        session,
+        plan,
+        allow_partial,
+        batches.iter().enumerate(),
+        None,
+    )
+    .cloned()
+}
+
+/// Every valid candidate must contain the first committed source. For a
+/// backlog, narrow the input once and keep every candidate so ambiguity
+/// checks, recycled page IDs and moved batches retain identical semantics.
+pub(super) fn pending_batches<'a>(
+    session: &LastFmImportSessionV2,
+    jobs: &'a [ReviewApplyJob],
+    hints: Option<&QueueRowHints>,
+) -> Vec<(&'a ApplyPlan, Option<u32>)> {
+    let plans = jobs
+        .iter()
+        .filter(|job| {
+            job.plan.session_id == session.cache_id
+                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
+        })
+        .map(|job| &job.plan)
+        .collect::<Vec<_>>();
+    if plans.is_empty() {
+        return Vec::new();
+    }
+    let batches = review_batches_for_read(session);
+    let candidates = (plans.len() >= 4).then(|| {
+        let mut wanted = plans
+            .iter()
+            .filter_map(|plan| plan.committed_ids.first())
+            .map(|id| (id.as_str(), Vec::new()))
+            .collect::<HashMap<_, _>>();
+        for (index, batch) in batches.iter().enumerate() {
+            for id in &batch.source_ids {
+                if let Some(found) = wanted.get_mut(id.as_str()) {
+                    if found.last().is_none_or(|(last, _)| *last != index) {
+                        found.push((index, batch));
+                    }
+                }
+            }
+        }
+        wanted
+    });
+    plans
+        .into_iter()
+        .map(|plan| {
+            let page = plan
+                .committed_ids
+                .first()
+                .and_then(|first| {
+                    if let Some(wanted) = &candidates {
+                        resolve_batch(
+                            session,
+                            plan,
+                            false,
+                            wanted.get(first.as_str())?.iter().copied(),
+                            hints,
+                        )
+                    } else {
+                        resolve_batch(session, plan, false, batches.iter().enumerate(), hints)
+                    }
+                })
+                .map(|b| b.page);
+            (plan, page)
+        })
+        .collect()
+}
+
+fn resolve_batch<'a>(
+    session: &LastFmImportSessionV2,
+    plan: &ApplyPlan,
+    allow_partial: bool,
+    batches: impl Iterator<Item = (usize, &'a ImportBatch)>,
+    hints: Option<&QueueRowHints>,
+) -> Option<&'a ImportBatch> {
     let committed = plan.committed_ids.iter().collect::<BTreeSet<_>>();
     let frozen = plan.batch_source_ids.iter().collect::<BTreeSet<_>>();
-    let mut candidates = batches.iter().filter(|batch| {
+    let mut candidates = batches.filter(|(_, batch)| {
         if batch.source_ids.len() < committed.len()
             || !batch.source_ids.contains(&plan.committed_ids[0])
         {
@@ -614,12 +690,16 @@ fn locate_plan_batch(
                 ids == frozen
             }
     });
-    let batch = candidates.next()?;
+    let (index, batch) = candidates.next()?;
     if candidates.next().is_some() {
         return None;
     }
-    detail_rows(session, batch, &plan.artist, &plan.album)?;
-    Some(batch.clone())
+    if let Some(rows) = hints.and_then(|h| h.lookup(session, index, batch)) {
+        preview::validate_detail(batch, &rows, &plan.artist, &plan.album)?;
+    } else {
+        detail_rows(session, batch, &plan.artist, &plan.album)?;
+    }
+    Some(batch)
 }
 
 pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {

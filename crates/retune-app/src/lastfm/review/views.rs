@@ -327,7 +327,7 @@ impl ReviewSession {
                 })
                 .collect::<Option<Vec<_>>>()
         });
-        let hidden = hidden_apply_batches(session, jobs);
+        let hidden = hints.hidden(session, jobs);
         let mut delta = None;
         if let Some(updates) = updates {
             if base == Some(self.revision) {

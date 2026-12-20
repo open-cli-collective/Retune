@@ -17579,3 +17579,49 @@ async fn audit_review_progression() {
         eprintln!("PROGRESSION {stage} median_ns={} last_ns={last}", values[5]);
     }
 }
+
+#[test]
+fn pending_batch_lookup_preserves_ambiguity_and_moved_source_identity() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = vec!["source".into()];
+    let mut jobs = Vec::new();
+    ReviewJobs {
+        apply_queue: &mut jobs,
+        accept_all: &mut None,
+    }
+    .enqueue(plan, None)
+    .unwrap();
+    jobs.resize(5, jobs[0].clone());
+    jobs[1].plan.committed_ids = vec!["source-two".into()];
+    jobs[1].plan.batch_source_ids.clear();
+    jobs[2].plan.committed_ids.clear();
+    jobs[3].plan.batch_source_ids.push("source-two".into());
+    let mut hints = QueueRowHints::default();
+    hints.all(&session, &[]).unwrap();
+    session.rows.reverse();
+    session.batches[0].page = 8;
+    let mut duplicate = session.batches[0].clone();
+    duplicate.page = 9;
+    for ambiguous in [false, true] {
+        if ambiguous {
+            session.batches.push(duplicate.clone());
+        }
+        let expected = jobs
+            .iter()
+            .filter_map(|job| decision_batch(&session, &job.plan).map(|batch| batch.page))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(hidden_apply_batches(&session, &jobs), expected);
+        let page = hints.page(Some(&session), &jobs, 0, 10).unwrap();
+        let remaining = session
+            .batches
+            .iter()
+            .filter(|b| !expected.contains(&b.page))
+            .map(|b| b.page)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            page.items.iter().map(|item| item.page).collect::<Vec<_>>(),
+            remaining
+        );
+    }
+}
