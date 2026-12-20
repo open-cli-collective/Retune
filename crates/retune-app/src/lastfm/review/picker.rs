@@ -334,20 +334,19 @@ pub fn spotify_share_uri(value: &str, expected_kind: &str) -> Result<Option<Stri
     Ok(Some(format!("spotify:{kind}:{id}")))
 }
 
-fn share_selected_batch_tracks(session: &mut LastFmImportSessionV2, batch_id: u32) {
-    let batches = review_batches_for_read(session);
-    let Some(batch) = batches.iter().find(|batch| batch.page == batch_id) else {
-        return;
-    };
+fn share_selected_batch_tracks(
+    session: &mut LastFmImportSessionV2,
+    batch: &ImportBatch,
+    contains: impl Fn(&str) -> bool,
+) {
     let chosen = selected_batch_track_candidates(session, batch);
     if chosen.is_empty() {
         return;
     }
-    let ids = batch.source_ids.iter().cloned().collect::<HashSet<_>>();
     let rows = session
         .rows
         .iter()
-        .filter(|row| ids.contains(&row.stable_id) && is_actionable(session, &row.stable_id))
+        .filter(|row| contains(&row.stable_id) && is_actionable(session, &row.stable_id))
         .cloned()
         .collect::<Vec<_>>();
     for row in rows {
@@ -403,7 +402,9 @@ pub fn select_matches_in_session(
     for (source_id, uri) in selections {
         picker.select(&mut session, source_id, uri)?;
     }
-    share_selected_batch_tracks(&mut session, batch_id);
+    share_selected_batch_tracks(&mut session, &picker.batch, |id| {
+        picker.positions.contains_key(id)
+    });
     Ok((session, picker.identity()))
 }
 
@@ -675,6 +676,11 @@ pub fn rerank_collection_session(
     if let Some(state) = session.collection_album_matches.get_mut(&batch_id) {
         state.injected_candidate_uris = next_injected;
     }
-    share_selected_batch_tracks(session, batch_id);
+    let ids = batch
+        .source_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    share_selected_batch_tracks(session, &batch, |id| ids.contains(id));
     Ok(())
 }
