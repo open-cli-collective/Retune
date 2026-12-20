@@ -70,14 +70,14 @@ use matching::{
     album_search_term, album_tracks_complete, automatic_album_candidate_for_rows,
     classify_album_candidates_for_rows, collection_album_candidate,
     collection_album_candidate_from_release, collection_album_search_term,
-    collection_album_summary, match_result_for, match_result_for_release, preserve_match_selection,
-    rank_collection_candidates, supported_album_summaries, track_search_term, CollectionMembership,
+    collection_album_summary, match_result_for_release, preserve_match_selection,
+    supported_album_summaries, CollectionMembership,
 };
 #[cfg(test)]
 use matching::{
     album_track_candidate, album_track_match_index, automatic_album_candidate,
-    collection_track_candidates, ratify_collection_result,
-    ratify_collection_result_with_selected_albums,
+    collection_track_candidates, match_result_for, rank_collection_candidates,
+    ratify_collection_result, ratify_collection_result_with_selected_albums, track_search_term,
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;

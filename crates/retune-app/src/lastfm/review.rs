@@ -16,6 +16,8 @@ mod jobs;
 pub use jobs::*;
 mod hints;
 pub use hints::*;
+mod picker_search;
+pub use picker_search::*;
 mod picker;
 pub use picker::*;
 mod plans;

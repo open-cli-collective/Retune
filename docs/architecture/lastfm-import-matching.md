@@ -360,6 +360,13 @@ grouping does not represent one source entity.
 
 ## Search and cache boundary
 
+For manual changes, `TrackPickerSearch` and `AlbumPickerSearch` validate the
+source and prepare the provider request from a session snapshot. The host
+fetches candidates and passes them back to the same plan to rank results
+and retain previous selections. Account checks, cooldowns and durable
+commits remain host responsibilities.
+
+
 Release matching issues one bounded Spotify album search using generated
 `album:` and `artist:` fields, then obtains complete candidate track lists for
 local comparison. Generated album and track searches elide parenthetical
