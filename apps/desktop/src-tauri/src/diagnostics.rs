@@ -269,21 +269,20 @@ fn redacted_mailto_url(email: &str, body: &str) -> Result<String, String> {
 
 pub(crate) fn current_session_entries(contents: &str) -> Vec<DiagnosticEntry> {
     let mut entries = Vec::new();
-    let mut session_start = None;
-    for line in contents.lines() {
+    // A preferences refresh only needs the newest session. Use the same
+    // parser for markers and entries so target, level and redaction agree.
+    for line in contents.lines().rev() {
         let Some(entry) = parse_line(line) else {
             continue;
         };
         if entry.target == LOG_TARGET && entry.message == SESSION_START_MARKER {
-            session_start = Some(entries.len());
-        } else {
-            entries.push(entry);
+            entries.reverse();
+            return entries;
         }
+        entries.push(entry);
     }
-    let Some(session_start) = session_start else {
-        return Vec::new();
-    };
-    entries.into_iter().skip(session_start).collect()
+    // A rotated log may lack a session marker. Never expose unscoped entries.
+    Vec::new()
 }
 
 pub(crate) fn log_file_path(log_dir: &Path, app_name: &str) -> PathBuf {
@@ -477,6 +476,49 @@ mod tests {
         let entries = current_session_entries(&contents);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message, "latest");
+    }
+
+    #[test]
+    #[ignore = "release diagnostics projection"]
+    fn audit_current_diagnostics() {
+        let marker = format!("[2026-01-01][10:00:00][INFO][{LOG_TARGET}] {SESSION_START_MARKER}\n");
+        let line =
+            "[2026-01-01][10:00:00][INFO][retune] finished refresh, added 34 library items\n";
+        for old in [0, 50_000] {
+            let contents = format!("{marker}{}{marker}{}", line.repeat(old), line.repeat(100));
+            let mut times = vec![];
+            for _ in 0..12 {
+                let start = std::time::Instant::now();
+                let entries = current_session_entries(&contents);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(entries.len(), 100);
+            }
+            times.remove(0);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "DIAG old_lines={old} median_ms={:.5} min={} max={}",
+                times[5], times[0], times[10]
+            );
+        }
+    }
+
+    #[test]
+    fn reverse_scan_requires_a_valid_marker_and_preserves_order_and_redaction() {
+        let lines = [
+            "[date][time][INFO][retune] first",
+            "[date][time][INFO][other] retune.session.start",
+            "[date][time][DEBUG][retune::diagnostics] retune.session.start",
+            "[date][time][ERROR][retune] access_token=synthetic",
+        ]
+        .join("\r\n");
+        assert!(current_session_entries(&lines).is_empty());
+        let marker = format!("[date][time][INFO][{LOG_TARGET}] {SESSION_START_MARKER}\r\n");
+        assert!(current_session_entries(&format!("{lines}\r\n{marker}")).is_empty());
+        let entries = current_session_entries(&format!("{marker}{lines}\r\n"));
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].message, "first");
+        assert_eq!(entries[1].target, "other");
+        assert_eq!(entries[2].message, "access_token=[REDACTED]");
     }
 
     #[test]
