@@ -13693,6 +13693,7 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
             .read(
                 &session,
                 QueueRequest::Filter {
+                    selected: None,
                     sort: QueueSort::Plays,
                     archived: false,
                     revision,
@@ -13772,6 +13773,7 @@ fn audit_queue_views() {
             .read(
                 &s,
                 QueueRequest::Filter {
+                    selected: None,
                     sort: QueueSort::Plays,
                     archived: false,
                     revision,
@@ -14420,6 +14422,22 @@ fn review_cursor_anchors_filtered_selection_and_wraps_only_active_batches() {
             previous: Some(2)
         }
     );
+    for query in ["filterthis", "absent", ""] {
+        let request = QueueRequest::Filter {
+            revision: opened.revision,
+            selected: Some(1),
+            sort: QueueSort::Plays,
+            archived: false,
+            query: query.into(),
+        };
+        let search = view.read(&session, request).unwrap();
+        assert_eq!(
+            search.cursor,
+            view.read(&session, focus(opened.revision, 1, query))
+                .unwrap()
+                .cursor
+        );
+    }
     let second = view.read(&session, focus(opened.revision, 2, "")).unwrap();
     assert_eq!(second.cursor.unwrap().next, Some(1));
     for row in &mut rows {

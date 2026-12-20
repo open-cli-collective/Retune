@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
-import { archiveNeighbor, loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
+import { loadReviewCursor, loadImportQueue, queueMatches, displayQueueRow } from '../src/loadImportQueue.ts'
 import { applyCurrentImportRefresh, nextRemainingImportQueue, nextArchivedImportQueue } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
@@ -88,8 +88,10 @@ test('archive navigation waits for the hidden anchor instead of wrapping to the 
     .mockResolvedValueOnce({ revision: 1, index: [[1, 1]], items: [] })
     .mockResolvedValue({ revision: 1, items: [], cursor: { selected: 1, next: null, previous: 1 } })
   const [item] = await loadImportQueue(() => true, { ...request, archived: true })
-  expect(await archiveNeighbor(item.snapshot!, 2, 'next')).toBeNull()
-  expect(await archiveNeighbor(item.snapshot!, 2, 'previous')).toBe(1)
+  const pending = loadReviewCursor(item.snapshot!, 2, true)
+  expect(loadReviewCursor(item.snapshot!, 2, true)).toBe(pending)
+  expect(await pending).toMatchObject({ next: null, previous: 1 })
+  expect(read).toHaveBeenCalledTimes(2)
   expect(read).toHaveBeenLastCalledWith({ ...request, kind: 'focus', archived: true, revision: 1, selected: 2 })
 })
 
@@ -127,4 +129,14 @@ test.skipIf(!process.env.RETUNE_SESSION_AUDIT)('measures parsing and applying co
     }
   }
   console.log('PATCH', samples.map(values => values.sort((a, b) => a - b)[15]))
+})
+
+test('unchanged queue refresh replaces the cursor without rebuilding entries', async () => {
+  const read = vi.spyOn(lastfmGateway, 'queueView')
+    .mockResolvedValueOnce({ revision: 3, index: [[1, 1], [2, 1]], items: [] })
+    .mockResolvedValueOnce({ revision: 3, items: [], patch: { base: 3, removed: [], entries: [] }, cursor: { selected: 1, previous: 1, next: 1 } })
+  const items = await loadImportQueue(() => true, request)
+  expect(await loadImportQueue(() => true, { ...request, selected: 2 }, items)).toBe(items)
+  expect((await loadReviewCursor(items[0].snapshot!, 2, false)).previous).toBe(1)
+  expect(read).toHaveBeenCalledTimes(2)
 })

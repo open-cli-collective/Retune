@@ -50,8 +50,11 @@ collection conversion suppresses implicit release matches.
 The portable `ReviewSession` owns the selected batch and its neighbors for
 the current revision, sort, query and archive view. An active cursor wraps and
 skips completed rows. Archive navigation stops at either end. When a filter
-hides the selection, its rank still anchors movement. Archive actions wait
-for the matching cursor and discard superseded replies. The UI can use the
+hides the selection, its rank still anchors movement. A filter request with a
+selected page resolves neighbors from the same search membership, so the
+host need not request focus separately. Navigation in both views waits for an outstanding cursor when needed and
+discards superseded replies. Even an unchanged queue can replace its cursor
+without recreating navigation entries. The UI can use the
 returned neighbors immediately while optimistically hiding pending edits.
 
 The portable queue view owns a read-only snapshot, ordered navigation entries
