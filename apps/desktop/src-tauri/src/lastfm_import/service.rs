@@ -262,6 +262,7 @@ impl Service {
                     .expect("Last.fm decision recovery failed");
             }
             if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
+                store.require_full_checkpoint();
                 if let Err(error) = store.save(session) {
                     log::warn!("Could not persist upgraded Last.fm review batches: {error}");
                 }
@@ -650,6 +651,7 @@ impl Service {
                     incremental_store.save(&sync_state)?;
                 }
                 if upgrade_legacy_pending_batches(session, &sync_state.apply_queue) {
+                    store.require_full_checkpoint();
                     if let Err(error) = store.save(session) {
                         log::warn!("Could not persist upgraded Last.fm review batches: {error}");
                     }
@@ -1128,6 +1130,7 @@ impl Service {
             return Ok(result);
         }
         self.restore_mutations.ensure_allowed()?;
+        self.store.require_full_checkpoint();
         self.session
             .lock()
             .await
@@ -1577,7 +1580,7 @@ impl Service {
                 };
                 let result = tauri::async_runtime::spawn_blocking({
                     let store = store.clone();
-                    move || store.save(&next)
+                    move || store.save_drafts_or_checkpoint(&next)
                 })
                 .await;
                 match result {
@@ -1806,6 +1809,7 @@ impl Service {
         );
         if !unchanged {
             self.restore_mutations.ensure_allowed()?;
+            self.store.require_full_checkpoint();
             let has_session = next.is_some();
             self.session.lock().await.publish(next, edit);
             if has_session {
@@ -3155,6 +3159,7 @@ impl Service {
             return Err("No Last.fm import session is active.".into());
         };
         self.restore_mutations.ensure_allowed()?;
+        let binding = session.spotify_account_id.is_none();
         if edit.publish(
             session,
             username,
@@ -3163,6 +3168,9 @@ impl Service {
             artist,
             album,
         )? {
+            if binding || self.review_writes.running.load(Ordering::Acquire) {
+                self.store.require_full_checkpoint();
+            }
             changes.display_changed(batch_id);
             *pending = true;
             self.start_session_writer();
@@ -3381,6 +3389,8 @@ async fn audit_draft_publication() {
     let service = Service::new(directory.path());
     service.set_importer_window_open(true);
     service.install_session_for_test(session).await;
+    let control_dir = tempfile::tempdir().unwrap();
+    let control = ImportSessionStore::new(control_dir.path());
     for n in 0..6 {
         for kind in ["options", "rename"] {
             let options = PageOptions {
@@ -3401,7 +3411,15 @@ async fn audit_draft_publication() {
             let elapsed = start.elapsed();
             service.wait_for_queued_writes().await;
             let flush = start.elapsed();
+            let read = std::time::Instant::now();
             let disk = service.store.load().unwrap().unwrap();
+            let reload = read.elapsed();
+            let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
+            assert!(snapshot.session.as_ref() == &disk);
+            let bytes = std::fs::metadata(service.store.layout_path())
+                .or_else(|_| std::fs::metadata(&service.store.path))
+                .unwrap()
+                .len();
             if kind == "rename" {
                 assert_eq!(
                     disk.batches
@@ -3418,8 +3436,21 @@ async fn audit_draft_publication() {
                     Some(&options)
                 );
             }
+            // Compare store calls directly. The queued drain helper above
+            // checks for completion only once every 10 ms.
+            let start = std::time::Instant::now();
+            control.save(&disk).unwrap();
+            let full = start.elapsed();
+            let start = std::time::Instant::now();
+            control.save_drafts_or_checkpoint(&disk).unwrap();
+            let draft = start.elapsed();
             eprintln!(
-                "DRAFT {kind} publish={} flush={}",
+                "STORE {kind} full={} draft={}",
+                full.as_nanos(),
+                draft.as_nanos()
+            );
+            eprintln!(
+                "DRAFT {kind} publish={} flush={} reload={reload:?} bytes={bytes}",
                 elapsed.as_nanos(),
                 flush.as_nanos()
             );

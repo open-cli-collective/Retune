@@ -17,7 +17,7 @@ use super::{
 
 use crate::persistence::{durable_remove, read_limited, sync_parent};
 
-use retune_app::lastfm::layout::ReviewLayout;
+use retune_app::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
 const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
@@ -25,7 +25,22 @@ const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredLayout<T> {
     checkpoint: String,
-    layout: T,
+    layout: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drafts: Option<ReviewDrafts>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Overlay {
+    Base,
+    Structure,
+    Drafts,
+}
+
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    id: u128,
+    overlay: Overlay,
 }
 
 // The checkpoint tag is an extra V2 field at a fixed offset, so writers
@@ -112,7 +127,7 @@ pub(super) struct ReviewTransactionStore {
 #[derive(Clone)]
 pub(super) struct ImportSessionStore {
     summary_id: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
-    checkpoint: std::sync::Arc<std::sync::Mutex<Option<u128>>>,
+    checkpoint: std::sync::Arc<std::sync::Mutex<Option<Checkpoint>>>,
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
     #[cfg(test)]
@@ -606,10 +621,27 @@ impl ImportSessionStore {
             self.quarantine_snapshot(&session.cache_id)?;
             return Ok(None);
         }
-        *self.checkpoint.lock().unwrap() = generation;
-        if let Some(layout) = layout? {
-            layout.restore(&mut session)?;
-        }
+        let overlay = match layout? {
+            None => Overlay::Base,
+            Some(StoredLayout {
+                layout: Some(layout),
+                drafts: None,
+                ..
+            }) => {
+                layout.restore(&mut session)?;
+                Overlay::Structure
+            }
+            Some(StoredLayout {
+                layout: None,
+                drafts: Some(drafts),
+                ..
+            }) => {
+                drafts.restore(&mut session)?;
+                Overlay::Drafts
+            }
+            _ => return Err("Invalid Last.fm review overlay.".into()),
+        };
+        *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
         *self.summary_id.lock().unwrap() =
             before.filter(|_| before == super::summary::identity(self));
         Ok(Some(session))
@@ -635,7 +667,7 @@ impl ImportSessionStore {
         &self,
         generation: u128,
         base_size: usize,
-    ) -> Result<Option<ReviewLayout>, String> {
+    ) -> Result<Option<StoredLayout<ReviewLayout>>, String> {
         let path = self.layout_path();
         let data = match read_limited(&path, MAX_LAYOUT_BYTES as u64) {
             Ok(data) => data,
@@ -646,17 +678,47 @@ impl ImportSessionStore {
             .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
         if layout.checkpoint == format!("{generation:032x}") {
             validate_session_size(base_size + data.len())?;
-            return Ok(Some(layout.layout));
+            return Ok(Some(layout));
         }
         Ok(None)
     }
 
     pub(super) fn save_layout(&self, layout: &ReviewLayout) -> Result<bool, String> {
+        self.save_overlay(Some(layout), None, Overlay::Structure)
+    }
+
+    pub(super) fn save_drafts_or_checkpoint(
+        &self,
+        session: &LastFmImportSessionV2,
+    ) -> Result<(), String> {
+        validate_snapshot_cache_id(session)?;
+        if self.save_overlay(None, Some(session), Overlay::Drafts)? {
+            Ok(())
+        } else {
+            self.save(session)
+        }
+    }
+
+    // The persistence gate serializes these writes. Crossing between overlay
+    // kinds requires compaction because neither one includes the other.
+    fn save_overlay(
+        &self,
+        layout: Option<&ReviewLayout>,
+        session: Option<&LastFmImportSessionV2>,
+        overlay: Overlay,
+    ) -> Result<bool, String> {
         use std::io::Read;
         let current = *self.checkpoint.lock().unwrap();
-        let Some(checkpoint) = current else {
+        let Some(Checkpoint {
+            id: checkpoint,
+            overlay: previous,
+        }) = current
+        else {
             return Ok(false);
         };
+        if previous != Overlay::Base && previous != overlay {
+            return Ok(false);
+        }
         let mut file = fs::File::open(&self.path)
             .map_err(|_| "Cannot open the Last.fm review checkpoint.".to_string())?;
         let mut header = [0; 64];
@@ -670,6 +732,7 @@ impl ImportSessionStore {
         let bytes = serde_json::to_vec(&StoredLayout {
             checkpoint: format!("{checkpoint:032x}"),
             layout,
+            drafts: session.map(ReviewDrafts::capture),
         })
         .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_LAYOUT_BYTES
@@ -684,6 +747,10 @@ impl ImportSessionStore {
         }
         crate::persistence::atomic_write(&self.layout_path(), &bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
+        *self.checkpoint.lock().unwrap() = Some(Checkpoint {
+            id: checkpoint,
+            overlay,
+        });
         self.remember_files();
         Ok(true)
     }
@@ -720,7 +787,10 @@ impl ImportSessionStore {
             }
         })
         .map_err(|_| "Could not save the Last.fm import session.".to_string())?;
-        *self.checkpoint.lock().unwrap() = tagged.then_some(id);
+        *self.checkpoint.lock().unwrap() = tagged.then_some(Checkpoint {
+            id,
+            overlay: Overlay::Base,
+        });
         self.retire_layout();
         self.remember_files();
         Ok(())
