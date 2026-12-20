@@ -81,13 +81,16 @@ pub(crate) struct ImportPageView {
     pub page_count: usize,
     pub rows: Vec<ImportPageItem>,
     pub draft: ReviewDraft,
+    #[serde(skip)]
     pub options: PageOptions,
+    pub controls: super::ReviewControls,
     pub fuzzy_groups: BTreeMap<String, Vec<String>>,
     pub count_modes: BTreeMap<String, CountMode>,
     pub resolved_counts: BTreeMap<String, u64>,
     pub locked_count_modes: BTreeSet<String>,
     pub collection: Option<CollectionMatchView>,
     pub library_matches: BTreeMap<String, LibraryMatchInfo>,
+    #[serde(skip)]
     pub suggested_genre: Option<String>,
 }
 

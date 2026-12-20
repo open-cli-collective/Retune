@@ -341,6 +341,15 @@ impl ReviewControls {
         }
     }
 
+    pub fn prefill_genre(&mut self, options: &PageOptions, suggestion: Option<&str>) {
+        self.genre = options
+            .genre
+            .as_deref()
+            .or(suggestion)
+            .unwrap_or_default()
+            .to_owned();
+    }
+
     pub fn options(
         self,
         session: &LastFmImportSessionV2,

@@ -229,8 +229,8 @@ pub(super) async fn update_import_options<T>(
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
     key: ReviewBatchKey,
-    options: PageOptions,
-) -> Result<ImportStateView, String>
+    options: ReviewControls,
+) -> Result<(), String>
 where
     T: retune_spotify::client::Transport,
 {
@@ -258,8 +258,7 @@ where
             &key.album,
             options,
         )
-        .await?;
-    current_import_view(service, lastfm).await
+        .await
 }
 
 pub(super) async fn update_import_count_mode<T>(

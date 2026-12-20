@@ -88,11 +88,11 @@ pub(crate) use model::{
     AcceptAllSummary, AlbumCandidate, AlbumRelation, CollectionAlbumCandidate,
     CollectionAlbumMatchState, CountMode, ImportBatch, ImportDefaults, ImportMatchSelection,
     ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, JournalRecovery,
-    LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult, PageOptions,
+    LastFmApplicationJournal, LastFmImportSessionV2, LastFmMappings, MatchResult,
     ParsedRecentTracksPage, PersistedLastFmMappings, RetryableError, RowStatus, SourceRow,
 };
 #[cfg(test)]
-use model::{ApplyFailure, ApplyMembership, ApplyPlan, RowDecision};
+use model::{ApplyFailure, ApplyMembership, ApplyPlan, PageOptions, RowDecision};
 #[allow(unused_imports)]
 pub(crate) use model::{
     ApplyFailureCode, Confidence, ExternalScrobble, HistoryUpdate, JournalRecoveryError,

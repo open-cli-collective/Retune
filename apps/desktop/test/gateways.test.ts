@@ -5,7 +5,7 @@ import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
 import { createOrderedView } from '../src/orderedView.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
-import { createLastFmGateway, type ImportPageOptions } from '../src/lastfmGateway.ts'
+import { createLastFmGateway } from '../src/lastfmGateway.ts'
 import { createPlaybackGateway } from '../src/playbackGateway.ts'
 import { createSpotifyGateway } from '../src/spotifyGateway.ts'
 import { createMainEventSubscription, dispatchMainEvent, subscribeInvalidationThenSnapshot, subscribeThenSnapshot, subscriptionsThenSnapshot, type Invoker, type MainEvent } from '../src/ipc.ts'
@@ -269,7 +269,7 @@ test('Last.fm gateway preserves every command name and camel-case argument', asy
   }
   const lastfm = createLastFmGateway(invoke)
   const batch = { batchId: 7, artist: 'Artist', album: 'Album' }
-  const options: ImportPageOptions = { importContent: true, includeHistoricalPlayCounts: false, wholeAlbum: true, genre: 'Rock', rating: 4, selectedTrackIds: ['source-a'] }
+  const options = { scope: 'batch', importContent: true, includeHistoricalPlayCounts: false, wholeAlbum: true, genre: 'Rock', rating: 4 }
 
   await lastfm.state()
   await lastfm.queue(100, 25)

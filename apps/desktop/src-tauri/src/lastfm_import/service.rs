@@ -3124,7 +3124,7 @@ impl Service {
         batch_id: u32,
         artist: &str,
         album: &str,
-        options: PageOptions,
+        options: ReviewControls,
     ) -> Result<(), String> {
         self.publish_draft_edit(
             username,
@@ -3132,7 +3132,7 @@ impl Service {
             batch_id,
             artist,
             album,
-            DraftEdit::Options(options),
+            DraftEdit::Controls(options),
         )
         .await
     }
@@ -3388,6 +3388,15 @@ async fn audit_draft_publication() {
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
     service.set_importer_window_open(true);
+    let controls = super::page_view(
+        Some(&session),
+        &LastFmSyncState::default(),
+        item.page,
+        &item.artist,
+        &item.album,
+    )
+    .unwrap()
+    .controls;
     service.install_session_for_test(session).await;
     let control_dir = tempfile::tempdir().unwrap();
     let control = ImportSessionStore::new(control_dir.path());
@@ -3402,7 +3411,10 @@ async fn audit_draft_publication() {
             let edit = if kind == "rename" {
                 DraftEdit::Rename(&name)
             } else {
-                DraftEdit::Options(options.clone())
+                DraftEdit::Controls(ReviewControls {
+                    rating: options.rating,
+                    ..controls.clone()
+                })
             };
             service
                 .publish_draft_edit(&user, &account, item.page, &item.artist, &item.album, edit)
@@ -3432,8 +3444,11 @@ async fn audit_draft_publication() {
                 );
             } else {
                 assert_eq!(
-                    disk.page_options.get(&batch_options_key(item.page)),
-                    Some(&options)
+                    disk.page_options
+                        .get(&batch_options_key(item.page))
+                        .unwrap()
+                        .rating,
+                    options.rating
                 );
             }
             // Compare store calls directly. The queued drain helper above

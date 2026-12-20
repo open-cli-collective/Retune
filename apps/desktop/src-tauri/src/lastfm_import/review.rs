@@ -61,8 +61,10 @@ pub(super) fn page_view(
         || session.collection_album_matches.contains_key(&batch_id))
     .then(|| collection_match_view(session, batch_id, &rows));
     let archived = has_archived_review_work(session, &rows);
+    let draft = super::ReviewDraft::project(&items, &options, archived);
     Some(ImportPageView {
-        draft: super::ReviewDraft::project(&items, &options, archived),
+        controls: super::ReviewControls::project(session, batch, &options, &draft),
+        draft,
         spotify_account_id: session.spotify_account_id.clone(),
         batch_id,
         name: resolved_batch_name(batch, &projection),
@@ -208,6 +210,8 @@ pub(super) fn project_library_matches(
             .all(|other| *other == Some(genre))
             .then(|| genre[0].clone())
     });
+    page.controls
+        .prefill_genre(&page.options, page.suggested_genre.as_deref());
     for uri in target_uris {
         let track = local.get(uri.as_str()).copied();
         let album_in_library = album_tracks.contains(&uri);

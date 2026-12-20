@@ -111,7 +111,7 @@ async fn audit_apply_acceptance_cost() {
                 .collect::<Vec<_>>(),
             true,
             false,
-            page.options.clone(),
+            page.controls.clone(),
         )
         .await
         .unwrap();
@@ -14647,7 +14647,12 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
             1,
             "Artist",
             "Album",
-            options.clone(),
+            ReviewControls::project(
+                &before,
+                &before.batches[0],
+                &options,
+                &ReviewDraft::default(),
+            ),
         )
         .await
         .unwrap();
@@ -14666,7 +14671,12 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
                 1,
                 artist,
                 "Album",
-                options.clone(),
+                ReviewControls::project(
+                    &before,
+                    &before.batches[0],
+                    &options,
+                    &ReviewDraft::default(),
+                ),
             )
             .await;
         assert_eq!(result.is_ok(), artist == "Artist");
@@ -14703,7 +14713,12 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
             1,
             "Artist",
             "Album",
-            options.clone(),
+            ReviewControls::project(
+                &expected,
+                &expected.batches[0],
+                &options,
+                &ReviewDraft::default(),
+            ),
         )
         .await
         .unwrap();
