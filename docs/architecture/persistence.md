@@ -1,5 +1,9 @@
 # Persistence
 
+The desktop and application stores share bounded reads, atomic writes and
+durable removal in `retune_app::durable_file`. Desktop tests enable the
+`test-support` feature to inject failures into the same implementation.
+
 The Tauri shell stores Retune state in the platform application-data directory.
 Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,

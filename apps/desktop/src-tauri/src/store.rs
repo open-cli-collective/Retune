@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(test)]
-use std::sync::{atomic::AtomicUsize, Barrier};
+use std::sync::atomic::AtomicUsize;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -166,48 +166,7 @@ pub struct FsPlaylistStore {
 }
 
 #[cfg(test)]
-pub(crate) struct SaveHook {
-    reached: Barrier,
-    release: Barrier,
-    is_reached: AtomicBool,
-    fail: AtomicBool,
-}
-
-#[cfg(test)]
-impl SaveHook {
-    pub(crate) fn new(fail: bool) -> Arc<Self> {
-        Arc::new(Self {
-            reached: Barrier::new(2),
-            release: Barrier::new(2),
-            is_reached: AtomicBool::new(false),
-            fail: AtomicBool::new(fail),
-        })
-    }
-
-    pub(crate) fn wait_until_reached(&self) {
-        self.reached.wait();
-    }
-
-    pub(crate) fn release(&self) {
-        self.release.wait();
-    }
-
-    pub(crate) fn is_reached(&self) -> bool {
-        self.is_reached.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub(crate) fn pause(&self) -> StoreResult<()> {
-        self.is_reached
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.reached.wait();
-        self.release.wait();
-        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-            Err(std::io::Error::other("injected save failure").into())
-        } else {
-            Ok(())
-        }
-    }
-}
+pub(crate) use crate::persistence::SaveHook;
 
 #[derive(Clone)]
 pub struct FsSpotifyCatalogStore {
