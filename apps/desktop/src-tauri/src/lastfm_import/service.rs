@@ -3062,7 +3062,11 @@ impl Service {
                 if session.phase != ImportPhase::Suspended =>
             {
                 let sync = self.sync_state.lock().await;
-                Ok(page_view(Some(session), &sync, batch_id, artist, album))
+                Ok(self
+                    .queue_hints
+                    .lock()
+                    .expect("queue hints poisoned")
+                    .detail_page(session, &sync.apply_queue, batch_id, artist, album))
             }
             SessionResidency::Resident(Some(_), _) | SessionResidency::Resident(None, _) => {
                 Ok(None)

@@ -15963,3 +15963,78 @@ fn legacy_drafts_inherit_choices_and_invalid_targets_fail_before_changes() {
         assert_eq!(original, session);
     }
 }
+
+#[test]
+#[ignore = "release page projection and combine"]
+fn audit_portable_page() {
+    let mut session = collection_edit_fixture(5000);
+    let mut hints = QueueRowHints::default();
+    hints.page(Some(&session), &[], 0, 1).unwrap();
+    let mut pages = vec![];
+    let mut merges = vec![];
+    for _ in 0..22 {
+        let start = std::time::Instant::now();
+        let page = hints
+            .detail_page(&session, &[], session.batches[0].page, "Artist", "Release")
+            .unwrap();
+        pages.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!((page.rows.len(), page.page_count), (3, 5001));
+        let batches = session.batches.clone();
+        let start = std::time::Instant::now();
+        let (target, _, _) = combine_review_batches(&mut session, &[100, 101]).unwrap();
+        merges.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!((target, session.batches.len()), (100, 5000));
+        session.batches = batches;
+        session.page_options.remove(&batch_options_key(target));
+        session.collection_album_matches.remove(&target);
+    }
+    for (name, mut times) in [("page", pages), ("combine", merges)] {
+        times.remove(0);
+        times.sort_by(f64::total_cmp);
+        println!(
+            "PORTABLE_PAGE {name} median={:.6} min={} max={}",
+            times[10], times[0], times[20]
+        );
+    }
+}
+
+#[test]
+fn detail_pages_validate_cached_positions_and_fall_back_after_reordering() {
+    let mut session = collection_edit_fixture(3);
+    let page = session.batches[0].page;
+    let mut hints = QueueRowHints::default();
+    hints.page(Some(&session), &[], 0, 1).unwrap();
+    let detail = |session: &LastFmImportSessionV2| {
+        hints.detail_page(session, &[], page, "Artist", "Release")
+    };
+    let before = detail(&session).unwrap();
+    session.rows.reverse();
+    assert_eq!(detail(&session).unwrap(), before);
+    session.batches.reverse();
+    let moved = detail(&session).unwrap();
+    assert_eq!((moved.page_number, moved.page_count), (4, 4));
+    assert_eq!(moved.rows, before.rows);
+    session.rows.pop();
+    assert!(detail(&session).is_none());
+}
+
+#[test]
+fn combine_rejects_duplicate_source_records_without_editing_batches() {
+    let mut session = collection_edit_fixture(3);
+    session.rows.push(session.rows[3].clone());
+    let original = session.clone();
+    assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
+    assert_eq!(session, original);
+}
+
+#[test]
+fn duplicate_batch_pages_cannot_mask_a_missing_combine_target() {
+    let mut session = collection_edit_fixture(2);
+    session.batches[2].page = 100;
+    session
+        .page_options
+        .insert(batch_options_key(101), Default::default());
+    let before = session.clone();
+    assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
+    assert_eq!(session, before);
+}

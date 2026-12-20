@@ -1,6 +1,6 @@
 pub(crate) use retune_app::lastfm::reconciliation::{ExternalScrobble, ReconciliationResult};
 pub(crate) use retune_app::lastfm::review::model::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,48 +51,7 @@ pub(super) struct ApplyFailure {
     pub(super) ambiguous_outcome: bool,
 }
 
-pub(crate) use retune_app::lastfm::review::{ImportPageItem, ReviewDraft};
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LibraryMatchInfo {
-    pub in_library: bool,
-    pub album_in_library: bool,
-    pub genres: Vec<String>,
-    pub play_count: Option<u64>,
-    pub rating: Option<u8>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ImportPageView {
-    // Used only to guard live library metadata projection.
-    #[serde(skip)]
-    pub spotify_account_id: Option<String>,
-    pub batch_id: u32,
-    pub name: String,
-    pub artist: String,
-    pub album: String,
-    pub custom_batch: bool,
-    pub archived: bool,
-    pub collection_shaped: bool,
-    pub album_label_count: usize,
-    pub page_number: usize,
-    pub page_count: usize,
-    pub rows: Vec<ImportPageItem>,
-    pub draft: ReviewDraft,
-    #[serde(skip)]
-    pub options: PageOptions,
-    pub controls: super::ReviewControls,
-    pub fuzzy_groups: BTreeMap<String, Vec<String>>,
-    pub count_modes: BTreeMap<String, CountMode>,
-    pub resolved_counts: BTreeMap<String, u64>,
-    pub locked_count_modes: BTreeSet<String>,
-    pub collection: Option<CollectionMatchView>,
-    pub library_matches: BTreeMap<String, LibraryMatchInfo>,
-    #[serde(skip)]
-    pub suggested_genre: Option<String>,
-}
+pub(crate) use retune_app::lastfm::review::ImportPageView;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
