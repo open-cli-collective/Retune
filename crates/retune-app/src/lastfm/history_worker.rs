@@ -188,7 +188,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
         &self,
         first: H::Snapshot,
         source: &impl PageSource,
-        mut aggregate: impl FnMut() -> A,
+        mut aggregate: impl FnMut(H::Snapshot) -> A,
         changed: &mut impl FnMut() -> F,
     ) -> Result<(), String> {
         let mut first = Some(first);
@@ -217,12 +217,12 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                         .await?
                     }
                     SourceRunnerStep::Aggregate => {
-                        aggregate().await?;
+                        aggregate(session).await?;
                         continue;
                     }
                 },
                 ImportPhase::Aggregating => {
-                    aggregate().await?;
+                    aggregate(session).await?;
                     continue;
                 }
                 _ => break,
@@ -240,11 +240,15 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
     }
 }
 
-pub async fn drive_history<F: Future<Output = ()>, A: Future<Output = Result<(), String>>>(
-    host: &impl HistoryHost,
+pub async fn drive_history<
+    H: HistoryHost,
+    F: Future<Output = ()>,
+    A: Future<Output = Result<(), String>>,
+>(
+    host: &H,
     source: &impl PageSource,
     username: &str,
-    aggregate: impl FnMut() -> A,
+    aggregate: impl FnMut(H::Snapshot) -> A,
     mut changed: impl FnMut() -> F,
 ) -> Result<(), String> {
     let result = async {

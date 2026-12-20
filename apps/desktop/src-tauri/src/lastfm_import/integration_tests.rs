@@ -16812,3 +16812,84 @@ async fn audit_history_publication() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_bad_final_history_page_cannot_publish_partial_counts_or_remove_a_new_review() {
+    for replacement in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (lastfm, service, _state) = test_app_state(dir.path(), Library::new(), &[]);
+        service.start_or_resume("user", 100, None).await.unwrap();
+        service.set_metadata(2, 2).await.unwrap();
+        for page in [2, 1] {
+            service
+                .checkpoint_page(
+                    page,
+                    parsed_page(page, 2, vec![scrobble("Artist", "Album", "Track", 10)]),
+                )
+                .await
+                .unwrap();
+        }
+        let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
+        let path = service.store.page_path(&snapshot.cache_id, 2).unwrap();
+        fs::write(path, b"broken").unwrap();
+        if replacement {
+            let mut newer = service.snapshot().await.unwrap();
+            newer.phase = ImportPhase::Done;
+            service.save(newer).await.unwrap();
+        }
+        let result = retune_app::lastfm::publication::publish_history(
+            service.as_ref(),
+            lastfm.as_ref(),
+            snapshot,
+        )
+        .await;
+        assert!(result.unwrap_err().contains("truncated"));
+        let saved = service.snapshot().await;
+        assert_eq!(
+            saved.as_ref().map(|s| s.phase),
+            replacement.then_some(ImportPhase::Done)
+        );
+        assert_eq!(Service::new(dir.path()).snapshot().await, saved);
+    }
+}
+
+#[tokio::test]
+async fn history_owner_rejection_suspends_only_the_original_aggregation() {
+    for switched in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (lastfm, service, _state) = test_app_state(dir.path(), Library::new(), &[]);
+        service
+            .start_or_resume("previous", 100, None)
+            .await
+            .unwrap();
+        service.set_metadata(1, 0).await.unwrap();
+        service
+            .checkpoint_page(1, parsed_page(1, 1, vec![]))
+            .await
+            .unwrap();
+        let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
+        let path = service.store.cache_path(&snapshot.cache_id).unwrap();
+        if switched {
+            let replacement = LastFmImportSessionV2::new("user".into(), "spotify".into(), 200);
+            service.save(replacement).await.unwrap();
+        }
+        retune_app::lastfm::publication::publish_history(
+            service.as_ref(),
+            lastfm.as_ref(),
+            snapshot,
+        )
+        .await
+        .unwrap();
+        let saved = service.snapshot().await.unwrap();
+        assert_eq!(
+            saved.phase,
+            if switched {
+                ImportPhase::Downloading
+            } else {
+                ImportPhase::Suspended
+            }
+        );
+        assert!(path.exists());
+        assert!(saved.rows.is_empty());
+    }
+}

@@ -161,11 +161,12 @@ pub(super) async fn run_import<F, Fut>(
         service.as_ref(),
         &source,
         &username,
-        || async {
-            service
-                .aggregate_cached(Some(lastfm.as_ref()))
-                .await
-                .map(|_| ())
+        |snapshot| {
+            retune_app::lastfm::publication::publish_history(
+                service.as_ref(),
+                lastfm.as_ref(),
+                snapshot,
+            )
         },
         progress,
     )

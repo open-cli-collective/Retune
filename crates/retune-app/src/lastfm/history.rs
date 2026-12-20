@@ -232,6 +232,7 @@ impl HistoryRows {
 
 /// Build outside the session lock and publish only to the original snapshot.
 pub struct HistoryAggregation {
+    account: Option<String>,
     cache_id: String,
     owner: String,
     cutoff: u64,
@@ -258,6 +259,9 @@ impl HistoryAggregation {
         store: &super::storage::ImportSessionStore,
     ) -> Result<(Self, ReviewClusterCache), String> {
         let mut rows = HistoryRows::default();
+        if session.next_page != 0 || session.total_pages != Some(session.downloaded_pages) {
+            return Err("Last.fm import pages are incomplete.".into());
+        }
         store.visit_validated_pages(session, |page| {
             for play in page.tracks {
                 if play.timestamp < session.history_to {
@@ -275,6 +279,7 @@ impl HistoryAggregation {
         let batches = graph.build_batches(&rows);
         (
             Self {
+                account: session.spotify_account_id.clone(),
                 cache_id: session.cache_id.clone(),
                 owner: session.lastfm_username.clone(),
                 cutoff: session.history_to,
@@ -285,7 +290,8 @@ impl HistoryAggregation {
         )
     }
     pub fn publish(self, current: &mut LastFmImportSessionV2) -> Result<(), String> {
-        if current.cache_id != self.cache_id
+        if current.spotify_account_id != self.account
+            || current.cache_id != self.cache_id
             || current.lastfm_username != self.owner
             || current.history_to != self.cutoff
             || current.phase != ImportPhase::Aggregating
