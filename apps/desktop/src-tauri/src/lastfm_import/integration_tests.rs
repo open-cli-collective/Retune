@@ -17337,6 +17337,68 @@ async fn failed_match_journal_compaction_preserves_committed_edits() {
     assert!(writer.await.unwrap().is_err());
     assert_eq!(store.load().unwrap().unwrap(), before);
     let path = dir.path().join("lastfm-import-matches.json");
+    let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for invalid in ["", "0123456789abcdef0123456789abcdeg"] {
+        journal["generation"] = invalid.into();
+        fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+        assert!(store.load().unwrap_err().contains("generation"));
+    }
     fs::write(&path, b"{").unwrap();
     assert!(store.load().is_err());
+}
+
+#[tokio::test]
+async fn match_journal_parent_sync_failure_blocks_writes_until_reload() {
+    for pending in [1, 255] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = collection_edit_fixture(512);
+        let mut batch = session.batches[1].clone();
+        batch.source_ids = session
+            .batches
+            .drain(1..)
+            .flat_map(|b| b.source_ids)
+            .collect();
+        session.batches.push(batch.clone());
+        let service = Service::new(dir.path());
+        service.save(session.clone()).await.unwrap();
+        let changes = batch
+            .source_ids
+            .iter()
+            .map(|id| {
+                let mut result = session.matches[id].clone();
+                result.search_term = "changed".into();
+                result
+            })
+            .collect::<Vec<_>>();
+        for updates in [&changes[..256], &changes[256..256 + pending]] {
+            service
+                .set_matches("user", "spotify", batch.page, updates.to_vec(), None)
+                .await
+                .unwrap();
+        }
+        // One pending source exercises journal replacement. With 255 the
+        // next change commits a new layout, leaving the old journal stale.
+        service.store.fail_next_overlay_parent_sync();
+        let next = &changes[256 + pending];
+        assert!(service
+            .set_match("user", "spotify", batch.page, next.clone())
+            .await
+            .is_err());
+        let mut later = next.clone();
+        later.search_term = "later".into();
+        let blocked = service
+            .set_match("user", "spotify", batch.page, later.clone())
+            .await
+            .unwrap_err();
+        assert!(blocked.contains("recovery"));
+        let restarted = Service::new(dir.path());
+        let loaded = restarted.snapshot().await.unwrap();
+        assert_eq!(&loaded.matches[&next.source_id], next);
+        restarted
+            .set_match("user", "spotify", batch.page, later.clone())
+            .await
+            .unwrap();
+        let disk = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+        assert_eq!(disk.matches[&next.source_id], later);
+    }
 }

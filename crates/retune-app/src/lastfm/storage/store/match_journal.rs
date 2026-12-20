@@ -30,6 +30,17 @@ pub(super) fn values<'a>(
         .collect()
 }
 
+fn validate_generation(generation: &str) -> Result<(), String> {
+    if generation.len() != 32
+        || !generation
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("Invalid Last.fm match generation.".into());
+    }
+    Ok(())
+}
+
 impl ImportSessionStore {
     pub(in crate::lastfm::storage) fn match_journal_path(&self) -> PathBuf {
         self.path.with_file_name("lastfm-import-matches.json")
@@ -42,9 +53,7 @@ impl ImportSessionStore {
         base_size: usize,
     ) -> Result<MatchJournal, String> {
         let generation = file.generation;
-        if generation.len() != 32 || !generation.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid Last.fm match generation.".into());
-        }
+        validate_generation(&generation)?;
         let mut journal = MatchJournal {
             generation,
             compacted: Arc::new(restore_matches(session, file.results)?),
@@ -57,6 +66,7 @@ impl ImportSessionStore {
         };
         let tail: MatchFile<MatchResult> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm match journal.".to_string())?;
+        validate_generation(&tail.generation)?;
         if tail.generation == journal.generation {
             let layout_size = fs::metadata(self.layout_path())
                 .map_err(|e| e.to_string())?

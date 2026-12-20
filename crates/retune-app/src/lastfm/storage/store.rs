@@ -199,6 +199,8 @@ pub struct ImportSessionStore {
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
     #[cfg(any(test, feature = "test-support"))]
+    fail_overlay_sync: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(any(test, feature = "test-support"))]
     save_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -598,6 +600,8 @@ impl ImportSessionStore {
         let app_data_dir = app_data_dir.as_ref();
         Self {
             checkpoint: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            fail_overlay_sync: Default::default(),
             summary_id: Default::default(),
             path: app_data_dir.join("lastfm-import.json"),
             cache_root: app_data_dir.join("lastfm-import-cache"),
@@ -893,6 +897,12 @@ impl ImportSessionStore {
         file.metadata().map(|m| m.len()).map_err(|e| e.to_string())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_overlay_parent_sync(&self) {
+        self.fail_overlay_sync
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn commit_overlay(
         &self,
         checkpoint: u128,
@@ -904,7 +914,26 @@ impl ImportSessionStore {
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
-        crate::durable_file::atomic_write(path, bytes, Some(0o600))
+        // Propagate even post-rename errors. The mutation owner latches
+        // recovery under the writer gate before another edit can start.
+        let write = crate::durable_file::atomic_write;
+        #[cfg(any(test, feature = "test-support"))]
+        let write = |path: &Path, bytes: &[u8], mode| {
+            if self
+                .fail_overlay_sync
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                crate::durable_file::atomic_write_with_failure(
+                    path,
+                    bytes,
+                    mode,
+                    crate::durable_file::FailureStage::ParentSync,
+                )
+            } else {
+                write(path, bytes, mode)
+            }
+        };
+        write(path, bytes, Some(0o600))
             .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
         *self.checkpoint.lock().unwrap() = Some(Checkpoint {
             id: checkpoint,

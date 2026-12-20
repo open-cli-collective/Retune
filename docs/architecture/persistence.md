@@ -446,7 +446,10 @@ layout commits. Its generation then becomes stale. It can be overwritten by
 the next edit or removed with the layout on a full save. A journal for the
 active generation replays after the compacted results. Both layers validate
 membership, uniqueness and collection restrictions. A malformed journal
-blocks hydration. Closed-window summaries include the journal identity.
+blocks hydration. If a save fails, including after rename during parent
+sync, the service blocks further mutations before releasing the writer gate.
+Restart reloads the surviving generation. Closed-window summaries include
+the journal identity.
 
 Earlier clients reject the compacted variant. Switching variants or saving
 matches with an outstanding queued draft compacts the session into a new
