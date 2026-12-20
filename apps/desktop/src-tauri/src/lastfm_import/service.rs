@@ -44,30 +44,10 @@ impl MappingsRestore {
 
 #[cfg(test)]
 pub(super) fn requires_spotify_ownership(session: &LastFmImportSessionV2) -> bool {
-    session.spotify_account_id.is_some()
-        && matches!(
-            session.phase,
-            ImportPhase::Review | ImportPhase::Done | ImportPhase::Suspended
-        )
+    ImportOwnerPhase::from(session).requires_spotify_ownership()
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct ImportOwnerPhase {
-    pub(super) cache_id: String,
-    pub(super) lastfm_username: String,
-    pub(super) spotify_account_id: Option<String>,
-    pub(super) phase: ImportPhase,
-}
-
-impl ImportOwnerPhase {
-    pub(super) fn requires_spotify_ownership(&self) -> bool {
-        self.spotify_account_id.is_some()
-            && matches!(
-                self.phase,
-                ImportPhase::Review | ImportPhase::Done | ImportPhase::Suspended
-            )
-    }
-}
+pub(super) use retune_app::lastfm::reconciliation::ImportOwnerPhase;
 
 enum SessionResidency {
     Unhydrated,
@@ -445,12 +425,7 @@ impl Service {
                 let SessionResidency::Resident(Some(session)) = &*slot else {
                     return;
                 };
-                let owner = ImportOwnerPhase {
-                    cache_id: session.cache_id.clone(),
-                    lastfm_username: session.lastfm_username.clone(),
-                    spotify_account_id: session.spotify_account_id.clone(),
-                    phase: session.phase,
-                };
+                let owner = ImportOwnerPhase::from(session);
                 let sync = service.sync_state.blocking_lock();
                 let mut view = if session.phase == ImportPhase::Suspended {
                     suspended_state_view(session)
@@ -769,12 +744,7 @@ impl Service {
 
     pub(super) async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
         match &*self.session.lock().await {
-            SessionResidency::Resident(Some(session)) => Some(ImportOwnerPhase {
-                cache_id: session.cache_id.clone(),
-                lastfm_username: session.lastfm_username.clone(),
-                spotify_account_id: session.spotify_account_id.clone(),
-                phase: session.phase,
-            }),
+            SessionResidency::Resident(Some(session)) => Some(ImportOwnerPhase::from(session)),
             SessionResidency::Parked { owner, .. } => Some(owner.clone()),
             SessionResidency::Unhydrated | SessionResidency::Resident(None) => None,
         }

@@ -2,12 +2,11 @@
 //! authoritative and are always reloaded before accessing review rows.
 use super::{
     model::{ImportStateView, LastFmSyncState},
-    service::ImportOwnerPhase,
     store::ImportSessionStore,
 };
 use retune_app::lastfm::{
-    reconciliation::{ParkedReview, ReviewBacklog},
-    review::review_phase_allowed,
+    reconciliation::{ImportOwnerPhase, ParkedReview},
+    review::snapshot_cache_id,
 };
 use std::{
     fs,
@@ -107,27 +106,18 @@ pub(super) fn load(
     }
     let (owner, mut view, review): (ImportOwnerPhase, ImportStateView, ParkedReview) =
         serde_json::from_slice(payload).ok()?;
-    if !review_phase_allowed(owner.phase)
-        || view.phase != Some(owner.phase)
+    if view.phase != Some(owner.phase)
         || view.username.as_ref() != Some(&owner.lastfm_username)
         || view.spotify_account_id != owner.spotify_account_id
-        || sync
-            .lastfm_username
-            .as_ref()
-            .is_some_and(|u| u != &owner.lastfm_username)
-        || sync
-            .spotify_account_id
-            .as_ref()
-            .is_some_and(|a| Some(a) != owner.spotify_account_id.as_ref())
+        || snapshot_cache_id(&owner.lastfm_username, view.history_to?) != owner.cache_id
     {
         return None;
     }
-    if !sync.backlog.is_empty()
-        && (sync.lastfm_username.as_ref() != Some(&owner.lastfm_username)
-            || sync.spotify_account_id != owner.spotify_account_id)
-    {
-        return None;
-    }
-    view.matched_scrobbles = review.matched_plays(&ReviewBacklog::aggregate(&sync.backlog))?;
+    view.matched_scrobbles = review.restored_total(
+        &owner,
+        sync.lastfm_username.as_deref(),
+        sync.spotify_account_id.as_deref(),
+        &sync.backlog,
+    )?;
     Some((owner, view, review))
 }
