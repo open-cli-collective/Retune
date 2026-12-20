@@ -1346,7 +1346,7 @@ export default function LastFmImporter() {
     if (prefetchedTransition.current === transition) return
     prefetchedTransition.current = transition
     // ponytail: one-batch lookahead; widen only if measured navigation still stalls.
-    void resolveQueueRow(next).then(row => lastfmGateway.page({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
+    void resolveQueueRow(next).then(row => lastfmGateway.preparePage({ batchId: row.page, artist: row.artist, album: row.album })).catch(() => {
       if (prefetchedTransition.current === transition) prefetchedTransition.current = ''
     })
   }, [filteredQueue, page, pageLoading, selected, sort])

@@ -347,15 +347,20 @@ pub(crate) async fn lastfm_import_page(
     batch_id: u32,
     artist: String,
     album: String,
+    prepare_only: Option<bool>,
 ) -> Result<Option<ImportPageView>, String> {
     let state = app.state::<crate::AppState>();
-    let (page, changed, network_search) = use_cases(&state)
-        .page(ReviewBatchKey {
-            batch_id,
-            artist,
-            album,
-        })
-        .await?;
+    let cases = use_cases(&state);
+    let key = ReviewBatchKey {
+        batch_id,
+        artist,
+        album,
+    };
+    let (page, changed, network_search) = if prepare_only.unwrap_or(false) {
+        cases.detail(key, super::DetailIntent::Prepare).await?
+    } else {
+        cases.page(key).await?
+    };
     if changed || network_search {
         let _ = emit_import_invalidated(&app);
     }

@@ -2208,7 +2208,7 @@ describe('mounted native interaction boundaries', () => {
     expect(queueRows[1].querySelector('.import-queue-copy small')?.textContent).toBe('Artist · 1 tracks · skipped')
     expect(view.querySelectorAll('.import-queue-select input[type="checkbox"]')).toHaveLength(2)
     expect(view.querySelector('.import-status-dot')).toBeNull()
-    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2)).toBe(true)
+    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.batchId === 2 && args.prepareOnly === true)).toBe(true)
 
     const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     expect(filter.placeholder).toBe('Filter')

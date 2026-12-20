@@ -226,6 +226,13 @@ pub fn collection_album_seed_rows(
     )
 }
 
+/// Preparing a review item runs matching but leaves projection to a later
+/// open, when live membership and the queue position may have changed.
+pub enum DetailIntent {
+    Open,
+    Prepare,
+}
+
 pub struct DetailWork {
     pub seed: bool,
     pub needs_match: bool,

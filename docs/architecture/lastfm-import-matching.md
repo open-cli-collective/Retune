@@ -817,7 +817,10 @@ rows. Desktop keeps a residency lease across account checks and projects the
 current page only when returning it. After acquiring the shared matching
 lock, desktop asks `retune-app` to recheck visibility, frozen jobs and
 matches against the latest revision. Only rows needed for the search
-leave the session. No session lock spans provider work.
+leave the session. No session lock spans provider work. Lookahead and Accept
+All use the prepare-only intent. They run matching and report invalidations
+without projecting or transferring a page. A subsequent open reads current
+queue position, review controls and library metadata.
 
 ### Incremental plays
 

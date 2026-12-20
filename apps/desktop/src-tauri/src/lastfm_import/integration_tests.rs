@@ -5287,6 +5287,7 @@ async fn cached_collection_page_reranks_with_unknown_spotify_membership() {
             artist: "Artist".into(),
             album: "Closer".into(),
         },
+        DetailIntent::Open,
     )
     .await
     .unwrap();
@@ -17482,7 +17483,7 @@ async fn audit_review_progression() {
     );
     let provider = || Ok(client.clone());
     let connected = || Ok(true);
-    let fetch = |key| {
+    let fetch = |key, intent| {
         lazy_match_page(
             &service,
             &lastfm,
@@ -17492,6 +17493,7 @@ async fn audit_review_progression() {
             &provider,
             &connected,
             key,
+            intent,
         )
     };
     let mut revision = app
@@ -17501,16 +17503,18 @@ async fn audit_review_progression() {
         .unwrap()
         .revision;
     let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    let mut page = fetch(keys[0].0.clone()).await.unwrap().0.unwrap();
+    let mut page = fetch(keys[0].0.clone(), DetailIntent::Open)
+        .await
+        .unwrap()
+        .0
+        .unwrap();
     for n in 0..12 {
         let (key, id) = &keys[n];
         assert_eq!(page.batch_id, key.batch_id);
         let next = keys[n + 1].0.clone();
         let start = Instant::now();
-        let (mut prefetch, changed, _) = fetch(next.clone()).await.unwrap();
-        let membership =
-            super::review::collection_membership_from(&state.library, &state.spotify_membership);
-        super::review::project_snapshot_matches(prefetch.as_mut().unwrap(), &membership);
+        let (prefetch, changed, _) = fetch(next.clone(), DetailIntent::Prepare).await.unwrap();
+        assert!(prefetch.is_none());
         assert!(changed);
         std::hint::black_box(serde_json::to_vec(&prefetch).unwrap());
         let matched = start.elapsed().as_nanos();
