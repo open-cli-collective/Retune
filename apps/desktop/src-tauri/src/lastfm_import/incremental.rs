@@ -30,7 +30,7 @@ pub(super) async fn apply_completed_incremental_range(
     username: &str,
 ) -> Result<(), String> {
     let _reconciliation_guard = service.reconciliation_lock.lock().await;
-    let sync_before = service.sync_snapshot().await;
+    let sync_before = service.committed_sync().await;
     let Some(range) = sync_before.active.as_ref() else {
         return Ok(());
     };

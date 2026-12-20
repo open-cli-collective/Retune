@@ -75,7 +75,7 @@ pub(crate) struct Service {
     review_session: std::sync::Mutex<ReviewSession>,
     queue_hints: std::sync::Mutex<QueueRowHints>,
     cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
-    pub(super) sync_state: Arc<Mutex<LastFmSyncState>>,
+    pub(super) sync_state: Arc<Mutex<Arc<LastFmSyncState>>>,
     sync_mutation_gate: Arc<Mutex<()>>,
     review_transition: Mutex<()>,
     pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
@@ -154,7 +154,7 @@ impl Service {
             unreachable!("full load cannot park")
         };
         *service.session.try_lock().unwrap() = SessionResidency::resident(session.map(|s| *s));
-        *service.sync_state.try_lock().unwrap() = loaded.sync_state;
+        *service.sync_state.try_lock().unwrap() = Arc::new(loaded.sync_state);
         *service.mappings.try_lock().unwrap() = loaded.mappings;
         service.hydration.store(1, Ordering::Release);
         service
@@ -175,11 +175,11 @@ impl Service {
             queue_hints: Default::default(),
             cluster_cache: Default::default(),
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
-            sync_state: Arc::new(Mutex::new(LastFmSyncState {
+            sync_state: Arc::new(Mutex::new(Arc::new(LastFmSyncState {
                 version: LASTFM_SYNC_VERSION,
                 sync_problem: Some("Retune is still loading Last.fm import state.".into()),
                 ..LastFmSyncState::default()
-            })),
+            }))),
             sync_mutation_gate: Arc::new(Mutex::new(())),
             review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(PersistedLastFmMappings {
@@ -309,9 +309,9 @@ impl Service {
                 if !service.can_park() {
                     return;
                 }
-                let Some(payload) =
-                    slot.park(&service.store, || service.sync_state.blocking_lock())
-                else {
+                let Some(payload) = slot.park(&service.store, || {
+                    service.sync_state.blocking_lock().clone()
+                }) else {
                     return;
                 };
                 service
@@ -344,7 +344,7 @@ impl Service {
         // A legacy checkpoint can need a write. Cancellation must not release
         // the gate while the blocking task can still publish that upgrade.
         let (session, gate) = tauri::async_runtime::spawn_blocking(move || {
-            let session = store.reopen(&owner, || sync.blocking_lock())?;
+            let session = store.reopen(&owner, || sync.blocking_lock().clone())?;
             Ok::<_, String>((session, gate))
         })
         .await
@@ -403,7 +403,7 @@ impl Service {
         } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
             .await??;
         *self.session.lock().await = session.into();
-        *self.sync_state.lock().await = sync_state;
+        *self.sync_state.lock().await = Arc::new(sync_state);
         *self.mappings.lock().await = mappings;
         self.hydration.store(1, Ordering::Release);
         self.schedule_park_if_closed();
@@ -564,7 +564,7 @@ impl Service {
         };
         // Preserve the session -> sync lock order to keep the returned pair coherent with the
         // persisted review transaction snapshot.
-        let sync = self.sync_state.lock().await.clone();
+        let sync = self.sync_state.lock().await.as_ref().clone();
         drop(slot);
         Ok((session, sync))
     }
@@ -588,8 +588,13 @@ impl Service {
         read(&state)
     }
 
-    pub(super) async fn sync_snapshot(&self) -> LastFmSyncState {
+    pub(super) async fn committed_sync(&self) -> Arc<LastFmSyncState> {
         self.sync_state.lock().await.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) async fn sync_snapshot(&self) -> LastFmSyncState {
+        self.sync_state.lock().await.as_ref().clone()
     }
 
     pub(super) async fn mutate_sync<R, F>(&self, mutation: F) -> Result<R, String>
@@ -619,7 +624,7 @@ impl Service {
                     return Ok(result);
                 }
             }
-            state.clone()
+            state.as_ref().clone()
         };
         let result = mutation(&mut next)?;
         next.version = LASTFM_SYNC_VERSION;
@@ -635,7 +640,7 @@ impl Service {
             .map_err(|error| format!("Last.fm incremental sync persistence task stopped: {error}"))
             .and_then(|saved| saved)
             .inspect_err(|_| restore_mutations.mark_recovery_required())?;
-            *current.lock().await = next;
+            *current.lock().await = Arc::new(next);
             drop(mutation_gate);
             drop(persistence_gate);
             Ok::<_, String>(result)
@@ -760,7 +765,7 @@ impl Service {
                     *session = SessionResidency::resident(Some(restored));
                 }
                 if let Some(sync_state) = recovered.sync_state {
-                    *sync = sync_state;
+                    *sync = Arc::new(sync_state);
                 }
                 *mappings = recovered.mappings;
             }
@@ -1026,8 +1031,8 @@ impl Service {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
-        let (backlog, exact_owner) = {
-            let sync = self.sync_state.lock().await;
+        let (sync, exact_owner) = {
+            let sync = self.committed_sync().await;
             if sync
                 .lastfm_username
                 .as_deref()
@@ -1040,14 +1045,14 @@ impl Service {
                 return Ok(());
             }
             (
-                sync.backlog.clone(),
+                sync.clone(),
                 sync.lastfm_username.as_deref() == Some(username)
                     && sync.spotify_account_id.as_deref() == spotify_account_id,
             )
         };
-        let empty = backlog.is_empty();
+        let empty = sync.backlog.is_empty();
         let projection =
-            tauri::async_runtime::spawn_blocking(move || ReviewBacklog::aggregate(&backlog))
+            tauri::async_runtime::spawn_blocking(move || ReviewBacklog::aggregate(&sync.backlog))
                 .await
                 .map_err(|error| error.to_string())?;
         if exact_owner {
@@ -1187,7 +1192,7 @@ impl Service {
         spotify_account_id: &str,
     ) -> Result<(), String> {
         let _reconciliation_guard = self.reconciliation_lock.lock().await;
-        let before = self.sync_snapshot().await;
+        let before = self.committed_sync().await;
         if before.backlog.is_empty() || before.active.is_some() {
             return self
                 .sync_backlog_into_review(username, Some(spotify_account_id))
@@ -1785,7 +1790,7 @@ impl Service {
         } else {
             None
         };
-        let mut next_sync = self.sync_state.lock().await.clone();
+        let mut next_sync = self.sync_state.lock().await.as_ref().clone();
         if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
             next_sync.spotify_account_id = Some(account_id.to_owned());
         }
@@ -1835,7 +1840,7 @@ impl Service {
             if let Some(updated) = committed.session {
                 *session = SessionResidency::resident(Some(updated));
             }
-            *sync = committed.sync_state.expect("migration includes sync state");
+            *sync = Arc::new(committed.sync_state.expect("migration includes sync state"));
             *mappings = committed.mappings;
             drop(sync_gate);
             drop(persistence_gate);
@@ -3213,7 +3218,9 @@ mod hydration_tests {
                 for _ in 0..32 {
                     if mode != "unchanged" {
                         // Simulate a committed event. Exclude sync-file persistence.
-                        service.sync_state.lock().await.backlog.push(play(expected));
+                        Arc::make_mut(&mut *service.sync_state.lock().await)
+                            .backlog
+                            .push(play(expected));
                         expected += 1;
                     }
                     let start = std::time::Instant::now();

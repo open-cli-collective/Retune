@@ -1906,6 +1906,7 @@ fn remove_snapshot_is_idempotent_and_surfaces_non_directory_targets() {
 async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
+    let before = service.committed_sync().await;
     let hook = crate::store::SaveHook::new(false);
     service.incremental_store.arm_save(Arc::clone(&hook));
     let mutation = {
@@ -1933,6 +1934,7 @@ async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
         7
     );
     assert!(!mutation.is_finished());
+    assert!(Arc::ptr_eq(&before, &service.committed_sync().await));
     assert_ne!(
         service.sync_snapshot().await.sync_problem.as_deref(),
         Some("after")
@@ -1951,6 +1953,8 @@ async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
     })
     .await
     .unwrap();
+    assert!(!Arc::ptr_eq(&before, &service.committed_sync().await));
+    assert_ne!(before.sync_problem.as_deref(), Some("after"));
     assert_eq!(
         service.incremental_store.load().unwrap(),
         service.sync_snapshot().await
@@ -16081,7 +16085,8 @@ async fn audit_sync_control_reads() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
     {
-        let mut sync = service.sync_state.lock().await;
+        let mut guard = service.sync_state.lock().await;
+        let sync = std::sync::Arc::make_mut(&mut *guard);
         sync.lastfm_username = Some("user".into());
         sync.spotify_account_id = Some("spotify".into());
         sync.synced_through = Some(100);
