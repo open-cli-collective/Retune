@@ -15,7 +15,7 @@ use crate::{
 
 fn save_membership_candidate(
     store: &FsSpotifyLibraryStore,
-    current: &Mutex<SpotifyLibraryState>,
+    current: &Mutex<Arc<PublishedMembership>>,
     next: SpotifyLibraryState,
     restore_mutations: &crate::restore_latch::RestoreMutationState,
 ) -> store::StoreResult<()> {
@@ -28,7 +28,8 @@ fn save_membership_candidate(
     };
     match store.save(&next) {
         Ok(()) => {
-            *current.lock().expect("Spotify library mutex poisoned") = next;
+            *current.lock().expect("Spotify library mutex poisoned") =
+                PublishedMembership::new(next);
             Ok(())
         }
         Err(error) => {
@@ -46,9 +47,10 @@ fn save_membership_candidate(
                 .clone();
             match disk {
                 Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("Spotify library mutex poisoned") = actual;
+                    *current.lock().expect("Spotify library mutex poisoned") =
+                        PublishedMembership::new(actual);
                 }
-                Ok(Some(actual)) if actual == before => {}
+                Ok(Some(actual)) if actual == before.state => {}
                 Ok(None) if !existed_before => {}
                 _ => restore_mutations.mark_recovery_required(),
             }
@@ -185,17 +187,47 @@ pub(crate) fn spotify_new_track_identity(track: &NewTrack) -> Option<SpotifyTrac
         })
 }
 
+/// Saved album tracks are indexed once per published provider snapshot.
+/// Readers can retain this revision without holding the membership gate.
+pub(crate) struct PublishedMembership {
+    pub(crate) state: SpotifyLibraryState,
+    album_tracks: std::sync::OnceLock<HashSet<String>>,
+}
+
+impl PublishedMembership {
+    pub(crate) fn new(state: SpotifyLibraryState) -> Arc<Self> {
+        Arc::new(Self {
+            state,
+            album_tracks: Default::default(),
+        })
+    }
+
+    pub(crate) fn album_contains(&self, uri: &str) -> bool {
+        self.state.is_exact()
+            && self
+                .album_tracks
+                .get_or_init(|| {
+                    self.state
+                        .saved_albums
+                        .values()
+                        .flat_map(|album| album.track_uris.iter().cloned())
+                        .collect()
+                })
+                .contains(uri)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SpotifyMembership {
     gate: Arc<tokio::sync::Mutex<()>>,
-    current: Arc<Mutex<SpotifyLibraryState>>,
+    current: Arc<Mutex<Arc<PublishedMembership>>>,
     store: FsSpotifyLibraryStore,
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
 }
 
 pub(crate) struct SpotifyMembershipGuard {
     gate: Option<tokio::sync::OwnedMutexGuard<()>>,
-    current: Arc<Mutex<SpotifyLibraryState>>,
+    current: Arc<Mutex<Arc<PublishedMembership>>>,
     store: FsSpotifyLibraryStore,
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
 }
@@ -217,7 +249,7 @@ impl SpotifyMembership {
     ) -> Self {
         Self {
             gate: Arc::new(tokio::sync::Mutex::new(())),
-            current: Arc::new(Mutex::new(current)),
+            current: Arc::new(Mutex::new(PublishedMembership::new(current))),
             store,
             restore_mutations,
         }
@@ -225,10 +257,14 @@ impl SpotifyMembership {
 
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(&state)
+        read(&state.state)
     }
 
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
+        self.inspect(Clone::clone)
+    }
+
+    pub(crate) fn published(&self) -> Arc<PublishedMembership> {
         self.current
             .lock()
             .expect("Spotify library mutex poisoned")
@@ -246,21 +282,19 @@ impl SpotifyMembership {
 
     #[cfg(test)]
     pub(crate) fn set_for_test(&self, current: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") = current;
+        *self.current.lock().expect("Spotify library mutex poisoned") =
+            PublishedMembership::new(current);
     }
 }
 
 impl SpotifyMembershipGuard {
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(&state)
+        read(&state.state)
     }
 
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
-        self.current
-            .lock()
-            .expect("Spotify library mutex poisoned")
-            .clone()
+        self.inspect(Clone::clone)
     }
 
     pub(crate) async fn replace(&mut self, next: SpotifyLibraryState) -> store::StoreResult<()> {
@@ -295,7 +329,8 @@ impl SpotifyMembershipGuard {
     }
 
     pub(crate) fn install(&self, next: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") = next;
+        *self.current.lock().expect("Spotify library mutex poisoned") =
+            PublishedMembership::new(next);
     }
 
     pub(crate) fn take_gate(&mut self) -> tokio::sync::OwnedMutexGuard<()> {

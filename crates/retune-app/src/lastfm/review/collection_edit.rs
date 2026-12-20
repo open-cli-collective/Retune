@@ -86,7 +86,7 @@ impl AlbumRequest {
         self,
         mut session: LastFmImportSessionV2,
         candidate: Option<CollectionAlbumCandidate>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(LastFmImportSessionV2, String), String> {
         self.target.validate(&session)?;
@@ -131,7 +131,7 @@ pub fn remove_collection_selection(
     batch_id: u32,
     artist: &str,
     uri: &str,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> Result<(LastFmImportSessionV2, String), String> {
     let (_, album) = requested_collection_batch_with_album(&session, batch_id, artist)?;
@@ -179,7 +179,7 @@ impl CollectionTarget {
         mut session: LastFmImportSessionV2,
         candidates: Vec<CollectionAlbumCandidate>,
         selected_uri: Option<String>,
-        membership: &CollectionMembership,
+        membership: &dyn CollectionLookup,
         mappings: &LastFmMappings,
     ) -> Result<(LastFmImportSessionV2, ()), String> {
         self.validate(&session)?;

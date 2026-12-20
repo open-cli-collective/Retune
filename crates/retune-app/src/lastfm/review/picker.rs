@@ -465,7 +465,7 @@ pub fn activate_collection_session(
     batch_id: u32,
     artist: &str,
     album: &str,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> Result<String, String> {
     let Some((batch, detail)) = requested_detail(session, batch_id, artist, album) else {
@@ -552,7 +552,7 @@ pub fn activate_collection_session(
 pub fn rerank_collection_session(
     session: &mut LastFmImportSessionV2,
     batch_id: u32,
-    membership: &CollectionMembership,
+    membership: &dyn CollectionLookup,
     mappings: &LastFmMappings,
 ) -> Result<(), String> {
     let Some(batch) = review_batches_for_read(session)

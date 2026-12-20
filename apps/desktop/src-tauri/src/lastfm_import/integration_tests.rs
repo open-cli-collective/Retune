@@ -15638,3 +15638,89 @@ fn audit_collection_membership_lookup() {
         times[5], times[0], times[10]
     );
 }
+
+#[test]
+fn membership_snapshots_pin_aliases_and_album_indexes_until_replaced() {
+    use retune_core::model::{
+        MergePlayCount, NewTrack, TrackEdit, TrackMergeOptions, TrackMergeTarget,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::new();
+    let ids = ["one", "two"].map(|uri| {
+        library.add(NewTrack {
+            uri: uri.into(),
+            name: uri.into(),
+            ..Default::default()
+        })
+    });
+    library
+        .merge_tracks(
+            &ids,
+            TrackMergeTarget::Existing(ids[0]),
+            TrackMergeOptions {
+                edit: TrackEdit::default(),
+                rating: None,
+                play_count: MergePlayCount::Highest,
+                merged_at: 100,
+            },
+        )
+        .unwrap();
+    let spotify = SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        saved_tracks: (1..2)
+            .map(|i| (format!("spotify:track:{i:022}"), None))
+            .collect(),
+        saved_albums: (0..1)
+            .map(|i| {
+                let uri = format!("spotify:album:{i}");
+                (
+                    uri.clone(),
+                    SavedAlbumRecord {
+                        uri,
+                        name: "Release".into(),
+                        artists: vec![],
+                        release_date: None,
+                        album_type: None,
+                        added_at: None,
+                        track_uris: (0..10)
+                            .map(|j| format!("spotify:track:{:022}", 75000 + 10 * i + j))
+                            .collect(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let state = crate::test_app_state(
+        dir.path(),
+        library,
+        spotify,
+        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        Service::new(dir.path()),
+    );
+
+    let snapshot = || collection_membership_from(&state.library, &state.spotify_membership);
+    let old = snapshot();
+    let key = format!("spotify:track:{:022}", 75000);
+    assert!(old.contains(&key));
+    state
+        .library
+        .owner()
+        .mutate(|library| {
+            *library = Library::new();
+            Ok(())
+        })
+        .unwrap();
+    let mut changed = state.spotify_membership.snapshot();
+    changed.complete = false;
+    state.spotify_membership.set_for_test(changed.clone());
+    assert!(!snapshot().contains(&key));
+    changed.complete = true;
+    changed.saved_albums.clear();
+    state.spotify_membership.set_for_test(changed);
+    let new = snapshot();
+    for uri in ["one", "two", &key] {
+        assert!(old.contains(uri));
+        assert!(!new.contains(uri));
+    }
+}

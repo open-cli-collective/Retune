@@ -12,7 +12,7 @@ pub(crate) use retune_app::lastfm::review::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::matching::CollectionMembership;
+use super::matching::CollectionLookup;
 use super::model::{
     CollectionAlbumMatchState, ImportBatch, ImportPageView, ImportPhase, LastFmImportSessionV2,
     LastFmSyncState, LibraryMatchInfo, PersistedLastFmMappings,
@@ -444,32 +444,33 @@ pub(super) fn combine_review_batches(
     Ok((target_page, representative_artist, String::new()))
 }
 
+pub(super) struct CollectionSnapshot {
+    catalog: retune_app::library::BrowseSnapshot,
+    spotify: std::sync::Arc<crate::spotify_membership::PublishedMembership>,
+}
+
+impl CollectionLookup for CollectionSnapshot {
+    fn contains(&self, uri: &str) -> bool {
+        let spotify = &self.spotify.state;
+        self.catalog
+            .track_at_uri(self.catalog.library().canonical_uri(uri))
+            .is_some()
+            || (spotify.is_exact()
+                && (spotify.saved_tracks.contains_key(uri) || self.spotify.album_contains(uri)))
+    }
+
+    fn contains_album(&self, uri: &str) -> bool {
+        self.spotify.state.is_exact() && self.spotify.state.saved_albums.contains_key(uri)
+    }
+}
+
 pub(super) fn collection_membership_from(
     library: &crate::library_state::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-) -> CollectionMembership {
-    let mut track_uris = library
-        .lock()
-        .expect("library mutex poisoned")
-        .tracks_by_uri()
-        .keys()
-        .map(|uri| (*uri).to_owned())
-        .collect::<BTreeSet<_>>();
-    let spotify_library = spotify_membership.snapshot();
-    let mut album_uris = BTreeSet::new();
-    if spotify_library.is_exact() {
-        album_uris.extend(spotify_library.saved_albums.keys().cloned());
-        track_uris.extend(spotify_library.saved_tracks.into_keys());
-        track_uris.extend(
-            spotify_library
-                .saved_albums
-                .into_values()
-                .flat_map(|album| album.track_uris),
-        );
-    }
-    CollectionMembership {
-        track_uris,
-        album_uris,
+) -> CollectionSnapshot {
+    CollectionSnapshot {
+        catalog: library.browse_snapshot(None),
+        spotify: spotify_membership.published(),
     }
 }
 

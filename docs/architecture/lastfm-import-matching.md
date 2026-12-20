@@ -411,6 +411,12 @@ URI, then updates the cache, selection and ranking in one session publication.
 Automatic discovery and explicit search also reject replies for replaced
 batches. Remove and whole-album changes return the validated album label
 with the edit, avoiding another page lookup.
+Collection matching reads a per-operation snapshot through `CollectionLookup`.
+Local tracks use the browse catalog's URI index after alias resolution. Exact
+Spotify snapshots supply saved tracks and a lazy index of saved album tracks.
+A replacement snapshot starts with an empty index. Existing readers retain
+their original revision without holding either lock.
+
 The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
 cached collection page never resolves `/me`. Its candidates and mappings remain
