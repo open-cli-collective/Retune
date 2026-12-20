@@ -103,7 +103,7 @@ pub(crate) struct Service {
     pending_store: PendingTokenStore,
     queue_store: QueueStore,
     runtime: Mutex<Runtime>,
-    accepted_receipts: Mutex<Vec<AcceptedScrobbleReceipt>>,
+    accepted_receipts: Mutex<Arc<Vec<AcceptedScrobbleReceipt>>>,
     reconciliation_io: Mutex<()>,
     queue_io: Mutex<()>,
     credential_io: Mutex<()>,
@@ -121,7 +121,7 @@ type LoadedLastFm = (
     Option<LastFmSession>,
     Option<String>,
     VecDeque<Scrobble>,
-    Vec<AcceptedScrobbleReceipt>,
+    Arc<Vec<AcceptedScrobbleReceipt>>,
     Option<String>,
     bool,
 );
@@ -174,7 +174,7 @@ fn load_persisted_lastfm(
             match queue_store.save_ledger(&ScrobbleLedgerV2::empty()) {
                 Ok(()) => {
                     queue.clear();
-                    accepted.clear();
+                    accepted = Arc::default();
                     owner = None;
                 }
                 Err(error) => {
@@ -253,7 +253,7 @@ impl Service {
                 flushing: false,
                 queue_revision: 0,
             }),
-            accepted_receipts: Mutex::new(Vec::new()),
+            accepted_receipts: Mutex::new(Arc::default()),
             reconciliation_io: Mutex::new(()),
             queue_io: Mutex::new(()),
             credential_io: Mutex::new(()),
@@ -373,7 +373,7 @@ impl Service {
     async fn persist_ledger(
         &self,
         pending: VecDeque<Scrobble>,
-        accepted: Vec<AcceptedScrobbleReceipt>,
+        accepted: Arc<Vec<AcceptedScrobbleReceipt>>,
         owner: Option<String>,
     ) -> Result<(), String> {
         let store = self.queue_store.clone();
@@ -490,7 +490,7 @@ impl Service {
         }
     }
 
-    pub(crate) async fn accepted_receipts(&self) -> Vec<AcceptedScrobbleReceipt> {
+    pub(crate) async fn accepted_receipts(&self) -> Arc<Vec<AcceptedScrobbleReceipt>> {
         self.accepted_receipts.lock().await.clone()
     }
 
@@ -516,17 +516,17 @@ impl Service {
         }
         let _queue_io = self.queue_io.lock().await;
         self.ensure_storage_available().await?;
-        let Some(next) = retune_app::lastfm::receipts::pruned_receipts(
-            &*self.accepted_receipts.lock().await,
-            consumed,
-            through,
-        ) else {
+        let original = self.accepted_receipts().await;
+        let Some(next) =
+            retune_app::lastfm::receipts::pruned_receipts(&original, consumed, through)
+        else {
             return Ok(());
         };
         let (pending, owner) = {
             let runtime = self.runtime.lock().await;
             (runtime.queue.clone(), runtime.queue_owner.clone())
         };
+        let next = Arc::new(next);
         self.persist_ledger(pending, next.clone(), owner).await?;
         *self.accepted_receipts.lock().await = next;
         Ok(())
@@ -801,7 +801,10 @@ impl Service {
             (previous_queue, previous_owner, runtime.queue_revision)
         };
         let previous_receipts = self.accepted_receipts.lock().await.clone();
-        if let Err(error) = self.persist_ledger(empty.clone(), Vec::new(), None).await {
+        if let Err(error) = self
+            .persist_ledger(empty.clone(), Arc::default(), None)
+            .await
+        {
             let mut runtime = self.runtime.lock().await;
             if runtime.queue_revision == revision {
                 runtime.queue = previous_queue;
@@ -814,7 +817,7 @@ impl Service {
             self.emit_state().await;
             return Err(error);
         }
-        self.accepted_receipts.lock().await.clear();
+        *self.accepted_receipts.lock().await = Arc::default();
 
         let session_error = self.clear_session().await.err();
         let pending_error = self.clear_pending().await.err();
@@ -1231,7 +1234,9 @@ impl Service {
                 };
                 let original_receipts = self.accepted_receipts.lock().await.clone();
                 let mut receipts = original_receipts.clone();
-                receipts.extend(new_receipts);
+                if !new_receipts.is_empty() {
+                    Arc::make_mut(&mut receipts).extend(new_receipts);
+                }
                 *self.accepted_receipts.lock().await = receipts.clone();
                 if let Err(error) = self.persist_ledger(queue.clone(), receipts, owner).await {
                     let mut runtime = self.runtime.lock().await;
@@ -1431,7 +1436,7 @@ impl Service {
         let has_receipts = !self.accepted_receipts.lock().await.is_empty();
         let has_queue = !self.runtime.lock().await.queue.is_empty();
         if !queue_owned && (has_queue || has_receipts) {
-            self.persist_ledger(VecDeque::new(), Vec::new(), None)
+            self.persist_ledger(VecDeque::new(), Arc::default(), None)
                 .await?;
             let mut runtime = self.runtime.lock().await;
             if runtime.queue_revision == revision {
@@ -1439,7 +1444,7 @@ impl Service {
                 runtime.queue_owner = None;
                 runtime.queue_revision = runtime.queue_revision.wrapping_add(1);
             }
-            self.accepted_receipts.lock().await.clear();
+            *self.accepted_receipts.lock().await = Arc::default();
         }
         self.runtime.lock().await.queue_owner = Some(username.to_owned());
         Ok(())
@@ -2526,7 +2531,7 @@ mod tests {
             let mut pruning = Vec::new();
             let mut unchanged = Vec::new();
             for _ in 0..12 {
-                *service.accepted_receipts.lock().await = ledger.clone();
+                *service.accepted_receipts.lock().await = Arc::new(ledger.clone());
                 let start = Instant::now();
                 service.prune_accepted_receipts(&[], Some(1)).await.unwrap();
                 unchanged.push(start.elapsed().as_nanos());
@@ -2557,7 +2562,8 @@ mod tests {
                         .load_ledger_with_migration()
                         .unwrap()
                         .0
-                        .accepted,
+                        .accepted
+                        .as_slice(),
                     &ledger[n as usize..]
                 );
             }
@@ -2589,7 +2595,7 @@ mod tests {
         };
         let retained = receipt(20);
         {
-            *service.accepted_receipts.lock().await = vec![receipt(10), retained.clone()];
+            *service.accepted_receipts.lock().await = Arc::new(vec![receipt(10), retained.clone()]);
             service.runtime.lock().await.queue_owner = Some("user".into());
         }
 
@@ -2597,7 +2603,10 @@ mod tests {
             .prune_accepted_receipts(&[], Some(20))
             .await
             .unwrap();
-        assert_eq!(service.accepted_receipts().await, vec![retained.clone()]);
+        assert_eq!(
+            service.accepted_receipts().await.as_slice(),
+            vec![retained.clone()]
+        );
         service
             .prune_accepted_receipts(&[retained], Some(21))
             .await
@@ -2614,7 +2623,7 @@ mod tests {
             corrected: Default::default(),
             submitted: Default::default(),
         };
-        *service.accepted_receipts.lock().await = vec![receipt];
+        *service.accepted_receipts.lock().await = Arc::new(vec![receipt]);
         service.runtime.lock().await.queue_owner = Some("user".into());
         service.persist_queue(VecDeque::new()).await.unwrap();
         let before = service.queue_store.load_ledger_with_migration().unwrap().0;
@@ -3169,12 +3178,12 @@ mod tests {
                 runtime.queue = queued.clone();
                 runtime.queue_owner = Some("old-user".into());
             }
-            *service.accepted_receipts.lock().await = vec![receipt.clone()];
+            *service.accepted_receipts.lock().await = Arc::new(vec![receipt.clone()]);
 
             assert!(service.disconnect().await.is_err());
             let (ledger, _) = service.queue_store.load_ledger_with_migration().unwrap();
             assert_eq!(ledger.pending, queued);
-            assert_eq!(ledger.accepted, vec![receipt.clone()]);
+            assert_eq!(ledger.accepted.as_slice(), vec![receipt.clone()]);
             assert_eq!(ledger.owner.as_deref(), Some("old-user"));
             let runtime = service.runtime.lock().await;
             assert!(runtime
@@ -3184,7 +3193,7 @@ mod tests {
             assert_eq!(runtime.queue, queued);
             assert_eq!(runtime.queue_owner.as_deref(), Some("old-user"));
             drop(runtime);
-            assert_eq!(service.accepted_receipts().await, vec![receipt]);
+            assert_eq!(service.accepted_receipts().await.as_slice(), vec![receipt]);
         });
     }
 
