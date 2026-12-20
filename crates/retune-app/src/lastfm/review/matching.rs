@@ -554,17 +554,21 @@ pub(super) fn differs_by_one_adjacent_transposition(left: &str, right: &str) -> 
 }
 
 fn titles_differ_by_one_token_typo(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
-    let left_only = left.difference(right).collect::<Vec<_>>();
-    let right_only = right.difference(left).collect::<Vec<_>>();
-    left_only.len() == 1
-        && right_only.len() == 1
-        && left_only[0]
-            .chars()
-            .count()
-            .min(right_only[0].chars().count())
-            >= 5
-        && (differs_by_one_inserted_character(left_only[0], right_only[0])
-            || differs_by_one_adjacent_transposition(left_only[0], right_only[0]))
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut unmatched = left.difference(right);
+    let Some(a) = unmatched.next() else {
+        return false;
+    };
+    if unmatched.next().is_some() || a.chars().nth(4).is_none() {
+        return false;
+    }
+    // Equal set sizes and exactly one left-only token imply a single
+    // right-only token. Avoid allocating the two full differences.
+    let b = right.difference(left).next().expect("one right-only token");
+    b.chars().nth(4).is_some()
+        && (differs_by_one_inserted_character(a, b) || differs_by_one_adjacent_transposition(a, b))
 }
 
 pub fn titles_share_contained_words(left: &str, right: &str) -> bool {

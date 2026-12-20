@@ -659,27 +659,6 @@ fn source_row_matches_cluster(
     prepared_release_match(row, &targets).is_some()
 }
 
-fn source_cluster_for_empty_row(
-    row: &SourceRow,
-    artist_candidates: &BTreeSet<usize>,
-    cluster_for_group: &[usize],
-    clusters: &[SourceCluster],
-    groups: &[SourceGroup],
-    rows: &ClusterRows<'_>,
-) -> Option<usize> {
-    let mut matches = BTreeSet::new();
-    for group_index in artist_candidates {
-        if !source_artists_compatible(&row.artist, &groups[*group_index].artist) {
-            continue;
-        }
-        let cluster_index = cluster_for_group[*group_index];
-        if source_row_matches_cluster(row, &clusters[cluster_index], groups, rows) {
-            matches.insert(cluster_index);
-        }
-    }
-    (matches.len() == 1).then(|| *matches.first().expect("one match was inserted"))
-}
-
 /// A single review's candidate graph, not its final clustering. Edges depend
 /// only on the two groups' labels and tracks. Re-run the ordered merge and
 /// ambiguous Singles attachment passes even when every edge is reused.
@@ -996,16 +975,19 @@ fn source_clusters_with_stats(
     for empty_group_index in empty_group_indices {
         let group = groups[empty_group_index].clone();
 
+        // Artist compatibility and named membership are constant across
+        // this artist's Singles. Track targets still evolve after each join.
+        let candidates = candidate_neighbors[empty_group_index]
+            .iter()
+            .filter(|&&i| source_artists_compatible(&group.artist, &groups[i].artist))
+            .map(|&i| cluster_for_group[i])
+            .collect::<BTreeSet<_>>();
         let mut residual = Vec::new();
         for row_index in group.row_indices {
-            let Some(cluster_index) = source_cluster_for_empty_row(
-                &rows[row_index],
-                &candidate_neighbors[empty_group_index],
-                &cluster_for_group,
-                &clusters,
-                &groups,
-                &prepared,
-            ) else {
+            let mut matches = candidates.iter().copied().filter(|&i| {
+                source_row_matches_cluster(&rows[row_index], &clusters[i], &groups, &prepared)
+            });
+            let (Some(cluster_index), None) = (matches.next(), matches.next()) else {
                 residual.push(row_index);
                 continue;
             };
