@@ -27,8 +27,8 @@ use super::model::{
 };
 use super::{
     batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,
-    derived_batch_projection, exact_album_match_for_rows, historical_counts_for_targets,
-    is_converted_collection_batch, matched_track_uri, normalize_catalog_text, requested_batch,
+    derived_batch_projection, exact_album_match_for_rows, is_converted_collection_batch,
+    locked_count_modes, matched_track_uri, normalize_catalog_text, requested_batch,
     resolved_batch_name, review_batches, review_batches_for_read, select_match_in_session,
     source_row_map, LASTFM_MAPPINGS_VERSION,
 };
@@ -89,60 +89,12 @@ pub(super) fn page_view(
             },
         })
         .collect();
-    let mut count_rows = BTreeMap::<String, Vec<&SourceRow>>::new();
-    for row in &rows {
-        let decision = default_decision(session, &row.stable_id);
-        let participates = match decision.status {
-            RowStatus::Done => true,
-            RowStatus::Pending | RowStatus::Skipped => {
-                options.selected_track_ids.contains(&row.stable_id)
-            }
-            RowStatus::IgnoredAlbum | RowStatus::IgnoredArtist => false,
-        };
-        if !participates {
-            continue;
-        }
-        let Some(target_uri) = session
-            .matches
-            .get(&row.stable_id)
-            .and_then(|result| matched_track_uri(result, &row.stable_id))
-        else {
-            continue;
-        };
-        count_rows.entry(target_uri.clone()).or_default().push(*row);
-    }
-    let fuzzy_groups = count_rows
-        .iter()
-        .filter(|(_, rows)| rows.len() > 1 || rows.iter().any(|row| row.variants.len() > 1))
-        .map(|(target, rows)| {
-            (
-                target.clone(),
-                rows.iter().map(|row| row.stable_id.clone()).collect(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let visible_targets = fuzzy_groups.keys().cloned().collect::<BTreeSet<_>>();
-    let count_modes = visible_targets
-        .iter()
-        .map(|target| {
-            (
-                target.clone(),
-                session
-                    .count_modes
-                    .get(target)
-                    .copied()
-                    .unwrap_or(session.default_count_mode),
-            )
-        })
-        .collect();
-    let locked_count_modes = locked_count_modes(session)
-        .into_iter()
-        .filter(|target| visible_targets.contains(target))
-        .collect();
-    let resolved_counts = historical_counts_for_targets(session, &count_rows)
-        .into_iter()
-        .filter(|(target, _)| visible_targets.contains(target))
-        .collect();
+    let super::ReviewCounts {
+        fuzzy_groups,
+        count_modes,
+        locked_count_modes,
+        resolved_counts,
+    } = super::review_counts(session, &rows, &options);
     let collection = (collection_shaped
         || session.collection_album_matches.contains_key(&batch_id))
     .then(|| collection_match_view(session, batch_id, &rows));
@@ -547,10 +499,10 @@ pub(super) fn set_count_mode_in_review(
         .get(target_uri)
         .copied()
         .unwrap_or(session.default_count_mode);
-    if current != mode && locked_count_modes(&session).contains(target_uri) {
+    let locked = locked_count_modes(&session);
+    if current != mode && locked.contains(target_uri) {
         return Err("This Spotify target's play-count strategy is locked after import.".into());
     }
-    let locked = locked_count_modes(&session);
     session.default_count_mode = mode;
     session
         .count_modes
@@ -1290,29 +1242,6 @@ pub(super) fn collection_membership_from(
         track_uris,
         album_uris,
     }
-}
-
-pub(super) fn locked_count_modes(session: &LastFmImportSessionV2) -> BTreeSet<String> {
-    let selected_ids = session
-        .page_options
-        .values()
-        .filter(|options| options.include_historical_play_counts)
-        .flat_map(|options| options.selected_track_ids.iter())
-        .collect::<BTreeSet<_>>();
-    session
-        .rows
-        .iter()
-        .filter(|row| {
-            default_decision(session, &row.stable_id).status == RowStatus::Done
-                && selected_ids.contains(&row.stable_id)
-        })
-        .filter_map(|row| {
-            session
-                .matches
-                .get(&row.stable_id)
-                .and_then(|result| matched_track_uri(result, &row.stable_id))
-        })
-        .collect()
 }
 
 pub(super) fn required_import_match_ids(

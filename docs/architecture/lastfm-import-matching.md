@@ -24,6 +24,10 @@ the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
 
+The portable count projection resolves history and locked modes only for
+groups displayed in review. A single row with multiple spellings still
+needs those controls. A standalone row with one spelling skips both scans.
+
 History aggregation limits batch lookups to current rows and saved history
 selections that could match a requested track. It still checks the owning
 batch's options, completed status and legacy album fallback. An explicit
