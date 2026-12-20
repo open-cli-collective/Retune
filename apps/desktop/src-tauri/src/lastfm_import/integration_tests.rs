@@ -17112,3 +17112,57 @@ async fn match_overlay_rejects_corrupt_changes_and_failed_writes_preserve_the_pr
         assert!(store.load().is_err());
     }
 }
+
+#[tokio::test]
+#[ignore = "release match overlay growth with 50k cached candidates"]
+async fn audit_match_overlay_growth() {
+    for count in [1usize, 100, 1000, 4000] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        let mut session = collection_edit_fixture(5000);
+        // Seed the changed set with one batch save, outside the measured calls.
+        let mut target = session.batches.pop().unwrap();
+        for _ in 1..count {
+            target
+                .source_ids
+                .extend(session.batches.pop().unwrap().source_ids);
+        }
+        let page = target.page;
+        let results = target
+            .source_ids
+            .iter()
+            .map(|id| {
+                let mut result = session.matches[id].clone();
+                result.search_term.push_str(" updated");
+                result
+            })
+            .collect::<Vec<_>>();
+        let mut single = results[0].clone();
+        session.batches.push(target);
+        service.save(session).await.unwrap();
+        service
+            .set_matches("user", "spotify", page, results, None)
+            .await
+            .unwrap();
+        let mut samples = Vec::new();
+        for n in 0..12 {
+            single.search_term = format!("query {n}");
+            let input = single.clone();
+            let start = std::time::Instant::now();
+            service
+                .set_match("user", "spotify", page, input)
+                .await
+                .unwrap();
+            if n > 0 {
+                samples.push(start.elapsed().as_nanos());
+            }
+        }
+        samples.sort_unstable();
+        let bytes = fs::metadata(service.store.layout_path()).unwrap().len();
+        eprintln!("GROWTH keys={count} bytes={bytes} median_ns={}", samples[5]);
+        assert_eq!(
+            service.store.load().unwrap().unwrap(),
+            service.snapshot().await.unwrap()
+        );
+    }
+}
