@@ -375,49 +375,6 @@ pub(super) fn valid_collection_album_uri(uri: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains(':'))
 }
 
-pub(super) fn spotify_share_uri(
-    value: &str,
-    expected_kind: &str,
-) -> Result<Option<String>, String> {
-    let value = value.trim();
-    let parsed = if let Some(rest) = value.strip_prefix("spotify://") {
-        let parts = rest.trim_end_matches('/').split('/').collect::<Vec<_>>();
-        (parts.len() == 2).then(|| (parts[0], parts[1]))
-    } else if let Some(rest) = value.strip_prefix("spotify:") {
-        let parts = rest.split(':').collect::<Vec<_>>();
-        (parts.len() == 2).then(|| (parts[0], parts[1]))
-    } else if let Some(rest) = value.strip_prefix("https://open.spotify.com/") {
-        let path = rest.split(['?', '#']).next().unwrap_or_default();
-        let mut parts = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
-        if parts.first().is_some_and(|part| part.starts_with("intl-")) {
-            parts.remove(0);
-        }
-        (parts.len() == 2).then(|| (parts[0], parts[1]))
-    } else {
-        return Ok(None);
-    };
-    let Some((kind, id)) = parsed else {
-        return Err(format!(
-            "Paste a valid Spotify {expected_kind} link or URI."
-        ));
-    };
-    if kind != expected_kind {
-        return Err(format!(
-            "That Spotify link points to a Spotify {kind}, not a Spotify {expected_kind}."
-        ));
-    }
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric())
-    {
-        return Err(format!(
-            "Paste a valid Spotify {expected_kind} link or URI."
-        ));
-    }
-    Ok(Some(format!("spotify:{kind}:{id}")))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn load_collection_album_candidate<T>(
     service: &Service,

@@ -8,6 +8,10 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Collection review
 
+The portable picker resolves provider links, verifies source membership,
+applies one or many choices, shares exact matches and handles release
+conversion and reranking. The host owns provider requests and persistence.
+
 The portable review layer computes coverage, ambiguity, unique contributions
 and per-track preview statuses from cached albums and the review session.
 The desktop adapter loads provider and library data and attaches the results

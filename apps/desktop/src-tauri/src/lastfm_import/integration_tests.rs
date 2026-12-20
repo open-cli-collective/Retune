@@ -6274,7 +6274,7 @@ fn cached_release_track_choice_is_shared_without_changing_the_selected_album() {
     for result in session.matches.values_mut() {
         result.track_matches.clear();
     }
-    let (session, _) = review::select_matches_in_session(
+    let (session, _) = select_matches_in_session(
         session,
         1,
         &[(rows[0].stable_id.clone(), "spotify:track:one".into())],
@@ -6350,7 +6350,7 @@ fn shared_track_choices_preserve_ties_existing_mappings_ignored_decisions_and_ba
         .iter()
         .map(|row| session.matches[&row.stable_id].clone())
         .collect::<Vec<_>>();
-    let (session, _) = review::select_matches_in_session(
+    let (session, _) = select_matches_in_session(
         session,
         1,
         &[
@@ -14843,7 +14843,7 @@ fn audit_picker_selection() {
         for i in 0..6 {
             let copy = session.clone();
             let start = Instant::now();
-            let (next, _) = review::select_matches_in_session(copy, 1, &picks).unwrap();
+            let (next, _) = select_matches_in_session(copy, 1, &picks).unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             for (id, uri) in &picks {
                 assert_eq!(matched_track_uri(&next.matches[id], id).as_ref(), Some(uri));
