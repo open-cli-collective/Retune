@@ -15836,3 +15836,37 @@ fn collection_patch_matches_whole_session_removal() {
     patch.unwrap().apply(&mut session);
     assert_eq!(session, expected);
 }
+
+#[test]
+#[ignore = "release single album save"]
+fn audit_collection_choice_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let mut session = collection_edit_fixture(5000);
+    let page = session.batches[0].page;
+    store.save(&session).unwrap();
+    let mut times = vec![];
+    for i in 0..12 {
+        session
+            .collection_album_matches
+            .get_mut(&page)
+            .unwrap()
+            .full_album_choices
+            .insert("spotify:album:one".into(), i % 2 == 0);
+        let start = std::time::Instant::now();
+        store.require_full_checkpoint();
+        store.save_drafts_or_checkpoint(&session).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    times.remove(0);
+    times.sort_by(f64::total_cmp);
+    let base = fs::metadata(&store.path).unwrap().len();
+    let bytes = fs::metadata(store.layout_path())
+        .map(|m| m.len())
+        .unwrap_or(base);
+    println!(
+        "CHOICE_SAVE median_ms={:.4} min={:.3} max={:.3} base={} bytes={}",
+        times[5], times[0], times[10], base, bytes
+    );
+    assert!(ImportSessionStore::new(dir.path()).load().unwrap().unwrap() == session);
+}
