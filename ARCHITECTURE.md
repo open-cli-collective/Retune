@@ -90,6 +90,8 @@ updates state, advances the queue, and records threshold-based play counts.
 The shell exposes historical import and incremental reconciliation behind one
 `lastfm_import` facade. The `retune-app` history worker and incremental downloader share the
 recent-tracks parser, account-bound page source and ordered request window.
+The history publisher consumes the worker’s leased snapshot, checks ownership
+at commit, installs the cluster cache and retires completed pages.
 The incremental downloader coordinates fixed windows,
 page checkpoints, retries and resumption. Its transaction module coordinates completed
 windows, mapping sweeps, library writes, recovery and receipt retirement.

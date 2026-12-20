@@ -1,6 +1,9 @@
-use super::cluster_store::{ClusterStore, Scope};
+use super::cluster_store::ClusterStore;
 use super::*;
 use retune_app::lastfm::backlog::BacklogReconciler;
+#[cfg(test)]
+use retune_app::lastfm::publication;
+use retune_app::lastfm::publication::{HistoryOwner, PublicationHost};
 
 use super::store::{ImportStorage, LoadedImport};
 async fn load_importer_stores<T: Send + 'static>(
@@ -121,15 +124,38 @@ impl DirtyWriteQueue {
     }
 }
 
-impl Service {
-    pub(super) async fn remove_snapshot(&self, cache_id: &str) -> std::io::Result<()> {
-        let store = self.store.clone();
-        let cache_id = cache_id.to_owned();
-        tauri::async_runtime::spawn_blocking(move || store.remove_snapshot(&cache_id))
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))?
+impl HistoryOwner for crate::lastfm::Service {
+    async fn commit(
+        &self,
+        user: &str,
+        write: impl std::future::Future<Output = Result<(), String>> + Send,
+    ) -> Result<bool, String> {
+        Ok(self.with_import_owner(user, || write).await?.is_some())
     }
+}
 
+impl PublicationHost for Service {
+    fn history_store(&self) -> &ImportSessionStore {
+        &self.store
+    }
+    async fn quarantine(&self, owner: &ImportOwnerPhase, cutoff: u64) -> Result<(), String> {
+        self.invalidate_snapshot_if_identity(owner, cutoff).await
+    }
+    async fn persistence_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.persistence_gate.clone().lock_owned().await
+    }
+    async fn current_owner(&self) -> Option<ImportOwnerPhase> {
+        self.owner_phase().await
+    }
+    fn clusters(&self) -> Arc<std::sync::Mutex<ClusterStore>> {
+        self.cluster_cache.clone()
+    }
+    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), String> {
+        self.sync_backlog_into_review(user, account).await
+    }
+}
+
+impl Service {
     #[cfg(test)]
     pub(crate) fn new(app_data_dir: impl AsRef<Path>) -> Arc<Self> {
         let service = Self::new_with_restore_state(
@@ -1663,8 +1689,7 @@ impl Service {
         if let Some(session) = self.snapshot_for_work().await? {
             if suspended_source_phase(&session) {
                 let store = self.store.clone();
-                let cache_id = session.cache_id.clone();
-                let lastfm_username = session.lastfm_username.clone();
+                let owner = ImportOwnerPhase::from(&*session);
                 let history_to = session.history_to;
                 let SessionSnapshot {
                     session: validation_session,
@@ -1676,7 +1701,7 @@ impl Service {
                 .await
                 .map_err(|_| "Last.fm import cache validation task stopped.".to_string())?;
                 if !cache_valid {
-                    self.invalidate_snapshot_if_identity(&cache_id, &lastfm_username, history_to)
+                    self.invalidate_snapshot_if_identity(&owner, history_to)
                         .await?;
                 }
             }
@@ -1754,90 +1779,30 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn aggregate_cached(
         &self,
         lastfm: Option<&crate::lastfm::Service>,
-    ) -> Result<ImportStateView, String> {
-        let Some(session) = self.snapshot_for_work().await? else {
-            return Err("No Last.fm import session is active.".into());
-        };
-        if session.phase != ImportPhase::Aggregating {
-            return Ok(state_view(Some(&session)));
-        }
-        let store = self.store.clone();
-        let cache_id = session.cache_id.clone();
-        let lastfm_username = session.lastfm_username.clone();
-        let spotify_account_id = session.spotify_account_id.clone();
-        let history_to = session.history_to;
-        let SessionSnapshot {
-            session: blocking_session,
-            _lease,
-        } = session;
-        let aggregation = tauri::async_runtime::spawn_blocking(move || {
-            let scrobbles = store.read_pages(&blocking_session)?;
-            let (result, graph) = retune_app::lastfm::history::HistoryAggregation::build(
-                &blocking_session,
-                scrobbles,
-            );
-            let cache = ClusterStore::seeded(Scope::new(&blocking_session), graph);
-            Ok::<_, String>((result, cache))
-        })
-        .await
-        .map_err(|_| "Last.fm import aggregation task stopped.".to_string())?;
-        let (result, mut cache) = match aggregation {
-            Ok(result) => result,
-            Err(error) => {
-                self.invalidate_snapshot_if_identity(&cache_id, &lastfm_username, history_to)
-                    .await?;
-                return Err(error);
-            }
-        };
-        let commit = || async {
-            self.mutate_session(|current| {
-                let Some(mut current) = current else {
-                    return Err("No Last.fm import session is active.".into());
-                };
-                result.publish(&mut current)?;
-                let view = state_view(Some(&current));
-                Ok((Some(current), view))
-            })
-            .await
-        };
-        let result = match lastfm {
-            Some(lastfm) => match lastfm.with_import_owner(&lastfm_username, commit).await? {
-                Some(result) => result,
-                None => {
-                    self.suspend_for_account_mismatch().await?;
-                    return Ok(self.state().await);
-                }
-            },
-            None => commit().await?,
-        };
-        // Only publish a graph for a committed import that is still active.
-        {
-            let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-            if self.owner_phase().await.is_some_and(|owner| {
-                owner.cache_id == cache_id
-                    && owner.lastfm_username == lastfm_username
-                    && owner.spotify_account_id == spotify_account_id
-                    && review_phase_allowed(owner.phase)
-            }) {
-                let slot = Arc::clone(&self.cluster_cache);
-                let store = self.store.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    let _gate = gate;
-                    cache.save(&store);
-                    *slot.lock().expect("review cluster cache poisoned") = cache;
-                })
-                .await;
+    ) -> Result<(), String> {
+        struct TestOwner;
+        impl HistoryOwner for TestOwner {
+            async fn commit(
+                &self,
+                _: &str,
+                write: impl std::future::Future<Output = Result<(), String>> + Send,
+            ) -> Result<bool, String> {
+                write.await?;
+                Ok(true)
             }
         }
-        if let Err(error) = self.remove_snapshot(&cache_id).await {
-            log::warn!("Could not remove completed Last.fm import cache: {error}");
+        let session = self
+            .snapshot_for_work()
+            .await?
+            .ok_or("No Last.fm import session is active.")?;
+        match lastfm {
+            Some(connector) => publication::publish_history(self, connector, session).await,
+            None => publication::publish_history(self, &TestOwner, session).await,
         }
-        self.sync_backlog_into_review(&lastfm_username, spotify_account_id.as_deref())
-            .await?;
-        Ok(result)
     }
 
     #[cfg(test)]
@@ -1845,18 +1810,13 @@ impl Service {
         let Some(session) = self.snapshot_for_work().await? else {
             return Ok(());
         };
-        self.invalidate_snapshot_if_identity(
-            &session.cache_id,
-            &session.lastfm_username,
-            session.history_to,
-        )
-        .await
+        self.invalidate_snapshot_if_identity(&ImportOwnerPhase::from(&*session), session.history_to)
+            .await
     }
 
     async fn invalidate_snapshot_if_identity(
         &self,
-        cache_id: &str,
-        username: &str,
+        owner: &ImportOwnerPhase,
         history_to: u64,
     ) -> Result<(), String> {
         self.ensure_hydrated()?;
@@ -1870,9 +1830,8 @@ impl Service {
         let _session_lease = self.session_lease();
         let same_source = match &*self.session.lock().await {
             SessionResidency::Resident(Some(current), _) => {
-                current.cache_id == cache_id
-                    && current.lastfm_username == username
-                    && current.history_to == history_to
+                current.history_to == history_to
+                    && &ImportOwnerPhase::from(current.as_ref()) == owner
             }
             SessionResidency::Resident(None, _) => false,
             SessionResidency::Parked { .. } => {
@@ -1886,11 +1845,10 @@ impl Service {
             return Ok(());
         }
         let store = self.store.clone();
-        let cache_id = cache_id.to_owned();
-        let username = username.to_owned();
+        let owner = owner.clone();
         let current = Arc::clone(&self.session);
         tauri::async_runtime::spawn(async move {
-            let quarantine_cache_id = cache_id.clone();
+            let quarantine_cache_id = owner.cache_id.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 store.quarantine_snapshot(&quarantine_cache_id)?;
                 store.quarantine()
@@ -1900,9 +1858,8 @@ impl Service {
             let mut session = current.lock().await;
             let same_source = match &*session {
                 SessionResidency::Resident(Some(current), _) => {
-                    current.cache_id == cache_id
-                        && current.lastfm_username == username
-                        && current.history_to == history_to
+                    current.history_to == history_to
+                        && ImportOwnerPhase::from(current.as_ref()) == owner
                 }
                 SessionResidency::Parked { .. } => false,
                 SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => false,
