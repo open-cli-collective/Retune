@@ -1312,9 +1312,11 @@ impl Service {
         // Move the gate into the worker so a cancelled caller cannot release
         // it while a repeat update is still being published.
         let clean = exact_owner && !self.has_queued_writer();
-        let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
+        let store = self.store.clone();
+        let restore = Arc::clone(&self.restore_mutations);
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let _gate = gate;
             let mut projection = projection;
-            let mut layout = false;
             let (mut session, rebuild) = {
                 let mut guard = slot.blocking_lock();
                 let SessionResidency::Resident(current) = &mut *guard else {
@@ -1326,24 +1328,50 @@ impl Service {
                         || (session.spotify_account_id.is_some()
                             && session.spotify_account_id != account)
                     {
-                        return (gate, None);
+                        return Ok(());
                     }
                     let rebuild = !projection.matches(session);
                     if session.spotify_account_id == account {
                         if !rebuild {
-                            return (gate, None);
+                            return Ok(());
                         }
-                        layout = clean;
+
                         if exact_owner {
                             projection = match projection.refresh(session) {
-                                Ok(()) => return (gate, None),
+                                Ok(()) => return Ok(()),
                                 Err(projection) => projection,
                             };
                         }
                     }
+                    if clean && session.spotify_account_id == account {
+                        let plan = projection.plan(session);
+                        drop(guard);
+                        let layout = plan.build(Some(
+                            &mut cluster_cache.lock().expect("review cluster cache poisoned"),
+                        ));
+                        let saved = store
+                            .save_layout(&layout)
+                            .inspect_err(|_| restore.mark_recovery_required())?;
+                        let mut guard = slot.blocking_lock();
+                        let SessionResidency::Resident(Some(current)) = &mut *guard else {
+                            unreachable!("session is pinned by the persistence gate")
+                        };
+                        if saved {
+                            layout.apply(current);
+                            return Ok(());
+                        }
+                        let mut next = current.clone();
+                        drop(guard);
+                        layout.apply(&mut next);
+                        store
+                            .save(&next)
+                            .inspect_err(|_| restore.mark_recovery_required())?;
+                        *slot.blocking_lock() = SessionResidency::Resident(Some(next));
+                        return Ok(());
+                    }
                     (session.clone(), rebuild)
                 } else if empty {
-                    return (gate, None);
+                    return Ok(());
                 } else {
                     (
                         LastFmImportSessionV2::new_with_defaults(
@@ -1366,14 +1394,14 @@ impl Service {
                     );
                 }
             }
-            (gate, Some((session, layout)))
+            store
+                .save(&session)
+                .inspect_err(|_| restore.mark_recovery_required())?;
+            *slot.blocking_lock() = SessionResidency::Resident(Some(session));
+            Ok(())
         })
         .await
-        .map_err(|error| error.to_string())?;
-        if let Some((next, layout)) = next {
-            self.publish_session(gate, Some(next), (), layout).await?;
-        }
-        Ok(())
+        .map_err(|error| error.to_string())?
     }
 
     pub(super) async fn sweep_backlog_with_mappings(
@@ -1658,8 +1686,7 @@ impl Service {
         if unchanged {
             return Ok(result);
         }
-        self.publish_session(persistence_gate, next, result, false)
-            .await
+        self.publish_session(persistence_gate, next, result).await
     }
 
     async fn publish_session<R: Send + 'static>(
@@ -1667,7 +1694,6 @@ impl Service {
         persistence_gate: tokio::sync::OwnedMutexGuard<()>,
         next: Option<LastFmImportSessionV2>,
         result: R,
-        layout: bool,
     ) -> Result<R, String> {
         let store = self.store.clone();
         let current = Arc::clone(&self.session);
@@ -1675,12 +1701,7 @@ impl Service {
         tauri::async_runtime::spawn(async move {
             let next = if let Some(session) = next {
                 let saved = match tauri::async_runtime::spawn_blocking(move || {
-                    if layout {
-                        store.save_layout(&session)?;
-                    } else {
-                        store.save(&session)?;
-                    }
-                    Ok::<_, String>(session)
+                    store.save(&session).map(|()| session)
                 })
                 .await
                 {

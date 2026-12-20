@@ -1,73 +1,178 @@
 //! Absolute structural changes produced by replacing the unresolved backlog.
 //! No provider matches, decisions or historical rows are duplicated here.
 use super::review::{
+    batches_preserving_names,
     model::{ImportBatch, ImportPhase, LastFmImportSessionV2, SourceRow},
-    review_phase_allowed,
+    review_phase_allowed, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReviewLayout<'a> {
-    cache_id: Cow<'a, str>,
-    username: Cow<'a, str>,
-    account: Option<Cow<'a, str>>,
+pub struct ReviewLayout {
+    cache_id: String,
+    username: String,
+    account: Option<String>,
     phase: ImportPhase,
-    rows: Cow<'a, [SourceRow]>,
-    keys: Cow<'a, BTreeMap<String, String>>,
-    batches: Cow<'a, [ImportBatch]>,
-    archived: Cow<'a, BTreeSet<String>>,
-    decisions: Vec<Cow<'a, str>>,
-    matches: Vec<Cow<'a, str>>,
-    options: Vec<Cow<'a, str>>,
+    rows: Vec<SourceRow>,
+    keys: BTreeMap<String, String>,
+    batches: Vec<ImportBatch>,
+    archived: BTreeSet<String>,
+    decisions: Vec<String>,
+    matches: Vec<String>,
+    options: Vec<String>,
     collections: Vec<u32>,
 }
 
-impl<'a> ReviewLayout<'a> {
-    /// Called only on the output of ReviewBacklog::replace_cached. The
-    /// historical prefix is unchanged and the four maps can only lose keys.
-    pub fn capture(s: &'a LastFmImportSessionV2) -> Option<Self> {
-        let start = s.rows.len().checked_sub(s.incremental_source_keys.len())?;
-        let rows = &s.rows[start..];
-        if !review_phase_allowed(s.phase)
-            || rows
-                .iter()
-                .any(|r| !s.incremental_source_keys.contains_key(&r.stable_id))
-        {
-            return None;
-        }
-        Some(Self {
-            cache_id: Cow::Borrowed(&s.cache_id),
-            username: Cow::Borrowed(&s.lastfm_username),
-            account: s.spotify_account_id.as_deref().map(Cow::Borrowed),
-            phase: s.phase,
-            rows: Cow::Borrowed(rows),
-            keys: Cow::Borrowed(&s.incremental_source_keys),
-            batches: Cow::Borrowed(&s.batches),
-            archived: Cow::Borrowed(&s.archived_source_ids),
-            decisions: s
-                .decisions
-                .keys()
-                .map(|k| Cow::Borrowed(k.as_str()))
-                .collect(),
-            matches: s
-                .matches
-                .keys()
-                .map(|k| Cow::Borrowed(k.as_str()))
-                .collect(),
-            options: s
-                .page_options
-                .keys()
-                .map(|k| Cow::Borrowed(k.as_str()))
-                .collect(),
+/// Owned inputs for the blocking cluster pass. Provider results and historical
+/// spelling variants stay in the live session, available to concurrent readers.
+pub struct LayoutPlan {
+    layout: ReviewLayout,
+    historical: Vec<SourceRow>,
+    previous: Vec<ImportBatch>,
+}
+
+impl LayoutPlan {
+    pub(crate) fn new(
+        s: &LastFmImportSessionV2,
+        rows: Vec<SourceRow>,
+        keys: BTreeMap<String, String>,
+    ) -> Self {
+        let historical = s
+            .rows
+            .iter()
+            .filter(|row| !s.incremental_source_keys.contains_key(&row.stable_id))
+            .map(|row| SourceRow {
+                stable_id: row.stable_id.clone(),
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                track: row.track.clone(),
+                play_count: row.play_count,
+                variants: Vec::new(),
+                earliest: row.earliest,
+                latest: row.latest,
+            })
+            .collect::<Vec<_>>();
+        let pages = s
+            .page_options
+            .keys()
+            .filter_map(|key| option_page(key))
+            .chain(s.collection_album_matches.keys().copied())
+            .collect::<BTreeSet<_>>();
+        let previous = s
+            .batches
+            .iter()
+            .filter(|b| b.custom || b.presentation_name.is_some() || pages.contains(&b.page))
+            .cloned()
+            .collect();
+        let layout = ReviewLayout {
+            cache_id: s.cache_id.clone(),
+            username: s.lastfm_username.clone(),
+            account: s.spotify_account_id.clone(),
+            phase: if historical.is_empty() && rows.is_empty() {
+                ImportPhase::Done
+            } else {
+                ImportPhase::Review
+            },
+            rows,
+            keys,
+            batches: Vec::new(),
+            archived: s.archived_source_ids.clone(),
+            decisions: s.decisions.keys().cloned().collect(),
+            matches: s.matches.keys().cloned().collect(),
+            options: s.page_options.keys().cloned().collect(),
             collections: s.collection_album_matches.keys().copied().collect(),
-        })
+        };
+        Self {
+            layout,
+            historical,
+            previous,
+        }
     }
 
+    pub fn build(self, cache: Option<&mut ReviewClusterCache>) -> ReviewLayout {
+        let Self {
+            mut layout,
+            mut historical,
+            previous,
+        } = self;
+        historical.extend(layout.rows.iter().cloned());
+        let row_ids = historical
+            .iter()
+            .map(|r| r.stable_id.as_str())
+            .collect::<HashSet<_>>();
+        layout.decisions.retain(|id| row_ids.contains(id.as_str()));
+        layout.matches.retain(|id| row_ids.contains(id.as_str()));
+        layout.archived.retain(|id| row_ids.contains(id.as_str()));
+        let mut custom = previous
+            .iter()
+            .filter(|batch| batch.custom)
+            .cloned()
+            .collect::<Vec<_>>();
+        for batch in &mut custom {
+            batch.source_ids.retain(|id| row_ids.contains(id.as_str()));
+        }
+        custom.retain(|batch| !batch.source_ids.is_empty());
+        drop(row_ids);
+        let custom_ids = custom
+            .iter()
+            .flat_map(|b| b.source_ids.iter())
+            .collect::<HashSet<_>>();
+        historical.retain(|r| !custom_ids.contains(&r.stable_id));
+        let reserved = custom.iter().map(|b| b.page).collect::<BTreeSet<_>>();
+        let mut next = batches_preserving_names(&historical, &previous, cache);
+        let mut page = 1;
+        for batch in &mut next {
+            while reserved.contains(&page) {
+                page += 1;
+            }
+            batch.page = page;
+            page += 1;
+        }
+        next.extend(custom);
+        next.sort_by_key(|b| b.page);
+        for batch in &next {
+            if batch
+                .source_ids
+                .iter()
+                .any(|id| !layout.archived.contains(id))
+            {
+                for id in &batch.source_ids {
+                    layout.archived.remove(id);
+                }
+            }
+        }
+        let unchanged = |page: u32| {
+            let old = previous.iter().find(|b| b.page == page);
+            let new = next
+                .binary_search_by_key(&page, |b| b.page)
+                .ok()
+                .map(|i| &next[i]);
+            old.zip(new)
+                .is_some_and(|(a, b)| a.source_ids == b.source_ids)
+        };
+        layout
+            .options
+            .retain(|k| option_page(k).is_none_or(unchanged));
+        layout.collections.retain(|&page| unchanged(page));
+        layout.batches = next;
+        layout
+    }
+}
+
+fn option_page(key: &str) -> Option<u32> {
+    key.strip_prefix("batch:")?.parse().ok()
+}
+
+// Both key sequences follow BTreeMap order. Deletions stay deleted even
+// when a later poll adds a previously removed source back into the queue.
+fn keep<V>(map: &mut BTreeMap<String, V>, keys: &[String]) {
+    let mut iter = keys.iter().peekable();
+    map.retain(|key, _| iter.next_if(|next| *next == key).is_some());
+}
+
+impl ReviewLayout {
     pub fn restore(self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
         if self.cache_id != s.cache_id
             || self.username != s.lastfm_username
@@ -82,37 +187,38 @@ impl<'a> ReviewLayout<'a> {
         {
             return Err("The Last.fm review layout does not match its checkpoint.".into());
         }
-        s.rows
-            .retain(|r| !s.incremental_source_keys.contains_key(&r.stable_id));
-        s.rows.extend(self.rows.into_owned());
-        s.incremental_source_keys = self.keys.into_owned();
-        s.phase = self.phase;
-        s.batches = self.batches.into_owned();
-        s.archived_source_ids = self.archived.into_owned();
-        s.matches.retain(|id, _| {
-            self.matches
-                .binary_search_by(|k| k.as_ref().cmp(id))
-                .is_ok()
-        });
-        s.decisions.retain(|id, _| {
-            self.decisions
-                .binary_search_by(|k| k.as_ref().cmp(id))
-                .is_ok()
-        });
-        s.page_options.retain(|id, _| {
-            self.options
-                .binary_search_by(|k| k.as_ref().cmp(id))
-                .is_ok()
-        });
-        s.collection_album_matches
-            .retain(|page, _| self.collections.binary_search(page).is_ok());
-        if s.matches.len() != self.matches.len()
-            || s.decisions.len() != self.decisions.len()
-            || s.page_options.len() != self.options.len()
-            || s.collection_album_matches.len() != self.collections.len()
+        let expected = (
+            self.matches.len(),
+            self.decisions.len(),
+            self.options.len(),
+            self.collections.len(),
+        );
+        self.apply(s);
+        if (
+            s.matches.len(),
+            s.decisions.len(),
+            s.page_options.len(),
+            s.collection_album_matches.len(),
+        ) != expected
         {
             return Err("The Last.fm review layout refers to unavailable choices.".into());
         }
         Ok(())
+    }
+
+    /// Publish only to the session from which this plan was built.
+    pub fn apply(self, s: &mut LastFmImportSessionV2) {
+        s.rows
+            .retain(|r| !s.incremental_source_keys.contains_key(&r.stable_id));
+        s.rows.extend(self.rows);
+        s.incremental_source_keys = self.keys;
+        s.phase = self.phase;
+        s.batches = self.batches;
+        s.archived_source_ids = self.archived;
+        keep(&mut s.matches, &self.matches);
+        keep(&mut s.decisions, &self.decisions);
+        keep(&mut s.page_options, &self.options);
+        s.collection_album_matches
+            .retain(|page, _| self.collections.binary_search(page).is_ok());
     }
 }

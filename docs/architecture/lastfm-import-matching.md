@@ -541,7 +541,10 @@ When the ordered incremental source identities and original artist, album and
 track labels stay identical, repeat plays update totals, dates and variants
 in place. Automatic collections use the same representative selection as full
 clustering. Custom labels stay intact. Changed titles, additions, removals and
-incomplete batch membership still rebuild the review. The desktop service keeps
+incomplete batch membership still rebuild the review. A portable layout plan
+copies only clustering inputs, retained keys and batches needed for custom
+pages, names or choices. The host builds and saves it off the async runtime
+before updating the resident session under the persistence gate. The desktop service keeps
 one in-memory candidate graph in `retune-app` with an 8 MiB payload budget.
 Matching artist, album and ordered track labels allow reuse of candidate
 edges and pairwise merge decisions. Albumless artist queries are streamed

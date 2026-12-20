@@ -23,9 +23,9 @@ const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct StoredLayout<'a> {
+struct StoredLayout<T> {
     checkpoint: u128,
-    layout: ReviewLayout<'a>,
+    layout: T,
 }
 
 // The checkpoint tag is an extra V2 field at a fixed offset, so writers
@@ -601,7 +601,7 @@ impl ImportSessionStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(_) => return Err("Could not read the Last.fm review layout.".into()),
         };
-        let layout: StoredLayout = serde_json::from_slice(&data)
+        let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
         if layout.checkpoint == generation {
             validate_session_size(bytes.len() + data.len())?;
@@ -610,14 +610,11 @@ impl ImportSessionStore {
         Ok(())
     }
 
-    pub(super) fn save_layout(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
+    pub(super) fn save_layout(&self, layout: &ReviewLayout) -> Result<bool, String> {
         use std::io::Read;
         let current = *self.checkpoint.lock().unwrap();
         let Some(checkpoint) = current else {
-            return self.save(session);
-        };
-        let Some(layout) = ReviewLayout::capture(session) else {
-            return self.save(session);
+            return Ok(false);
         };
         let mut file = fs::File::open(&self.path)
             .map_err(|_| "Cannot open the Last.fm review checkpoint.".to_string())?;
@@ -635,14 +632,15 @@ impl ImportSessionStore {
             || base_size + bytes.len() as u64 > MAX_SERIALIZED_SESSION_BYTES as u64
             || bytes.len() as u64 >= base_size
         {
-            return self.save(session);
+            return Ok(false);
         }
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
         crate::persistence::atomic_write(&self.layout_path(), &bytes, Some(0o600))
-            .map_err(|_| "Could not save the Last.fm review layout.".to_string())
+            .map_err(|_| "Could not save the Last.fm review layout.".to_string())?;
+        Ok(true)
     }
 
     fn encode(session: &LastFmImportSessionV2) -> Result<Json, String> {
