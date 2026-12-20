@@ -13626,3 +13626,199 @@ async fn audit_lazy_review() {
         eprintln!("LAZY hydrate={hydrate:?} parked={parked:?} first={first:?}");
     }
 }
+
+#[test]
+fn queue_windows_preserve_order_search_and_isolate_snapshots() {
+    let mut session = unselected_cached_release();
+    let template = queue_page_view(Some(&session), &[], 0, 1)
+        .unwrap()
+        .items
+        .remove(0);
+    let mut views = QueueViews::default();
+    let make = || {
+        (1..=120)
+            .map(|page| {
+                let mut item = template.clone();
+                item.page = page;
+                item.remaining_play_count = page.into();
+                item.artist = format!("Artist {page:03}");
+                item.name = format!("Björk {page}");
+                item.source_search = "ος".replace('ς', "σ");
+                item.latest = (121 - page).into();
+                item.source_count = if page == 5 { 20 } else { 1 };
+                item
+            })
+            .collect::<Vec<_>>()
+    };
+    let open = views.open(&session, make(), QueueSort::Plays, "", false, Some(1));
+    let revision = open.revision;
+    assert_eq!(open.index.unwrap()[0].0, 120);
+    assert_eq!(open.items.len(), 65);
+    assert!(open.items.iter().all(|row| row.source_search.is_empty()));
+    let rows = || QueueRequest::Rows {
+        revision,
+        pages: vec![2, 1],
+    };
+    assert_eq!(views.read(&session, rows()).unwrap().items[0].page, 2);
+    assert_eq!(
+        views
+            .read(
+                &session,
+                QueueRequest::Filter {
+                    sort: QueueSort::Plays,
+                    archived: false,
+                    revision,
+                    query: "ΟΣ bjork119".into()
+                }
+            )
+            .unwrap()
+            .matches
+            .unwrap(),
+        vec![119]
+    );
+    assert_eq!(
+        views
+            .read(
+                &session,
+                QueueRequest::Sort {
+                    revision,
+                    sort: QueueSort::Batch
+                }
+            )
+            .unwrap()
+            .order
+            .unwrap()[0],
+        5
+    );
+    session.spotify_account_id = Some("another".into());
+    assert!(views.read(&session, rows()).is_err());
+    for (sort, first) in [
+        (QueueSort::Artist, 1),
+        (QueueSort::LastPlayed, 1),
+        (QueueSort::Batch, 5),
+    ] {
+        assert_eq!(
+            views
+                .open(&session, make(), sort, "", false, None)
+                .index
+                .unwrap()[0]
+                .0,
+            first
+        );
+    }
+    assert!(views.read(&session, rows()).is_err());
+}
+
+#[test]
+#[ignore = "local Last.fm queue fixture, timings only"]
+fn audit_queue_views() {
+    use std::time::Instant;
+    let s: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    let mut views = QueueViews::default();
+    for _ in 0..10 {
+        let start = Instant::now();
+        let mut cursor = 0;
+        let mut bytes = 0;
+        loop {
+            let page = hints.page(Some(&s), &[], cursor, 1000).unwrap();
+            bytes += serde_json::to_vec(&page).unwrap().len();
+            if let Some(next) = page.next_cursor {
+                cursor = next;
+            } else {
+                break;
+            }
+        }
+        let old = start.elapsed();
+        let start = Instant::now();
+        let items = hints.all(&s, &[]).unwrap().items;
+        let projected = start.elapsed();
+        let window = views.open(&s, items, QueueSort::Plays, "", false, None);
+        let size = serde_json::to_vec(&window).unwrap().len();
+        let new = start.elapsed();
+        let start = Instant::now();
+        let revision = window.revision;
+        let filtered = views
+            .read(
+                &s,
+                QueueRequest::Filter {
+                    sort: QueueSort::Plays,
+                    archived: false,
+                    revision,
+                    query: "night".into(),
+                },
+            )
+            .unwrap();
+        let len = serde_json::to_vec(&filtered).unwrap().len();
+        let filter = start.elapsed();
+        let ids = filtered.matches.unwrap();
+        let start = Instant::now();
+        let rows = views
+            .read(
+                &s,
+                QueueRequest::Rows {
+                    revision,
+                    pages: ids.iter().copied().take(64).collect(),
+                },
+            )
+            .unwrap();
+        let rowbytes = serde_json::to_vec(&rows).unwrap().len();
+        let rows_elapsed = start.elapsed();
+        let sort = || {
+            let start = Instant::now();
+            let order = views
+                .read(
+                    &s,
+                    QueueRequest::Sort {
+                        revision,
+                        sort: QueueSort::Artist,
+                    },
+                )
+                .unwrap();
+            std::hint::black_box(serde_json::to_vec(&order).unwrap());
+            start.elapsed()
+        };
+        let first = sort();
+        let cached = sort();
+        eprintln!("LAZY first={first:?} cached={cached:?} old={old:?} bytes={bytes} project={projected:?} new={new:?} size={size} filter={filter:?} count={} len={len} rows={:?} rowbytes={rowbytes}",ids.len(),rows_elapsed);
+    }
+}
+
+#[tokio::test]
+async fn queue_view_publication_expires_previous_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    service
+        .install_session_for_test(unselected_cached_release())
+        .await;
+    let open = || QueueRequest::Open {
+        sort: QueueSort::Plays,
+        query: String::new(),
+        archived: false,
+        selected: None,
+    };
+    let first = service.queue_view(open(), None).await.unwrap().unwrap();
+    let second = service.queue_view(open(), None).await.unwrap().unwrap();
+    assert!(second.revision > first.revision);
+    let request = |revision| QueueRequest::Rows {
+        revision,
+        pages: vec![first.items[0].page],
+    };
+    assert!(service
+        .queue_view(request(first.revision), None)
+        .await
+        .is_err());
+    assert_eq!(
+        service
+            .queue_view(request(second.revision), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .items[0]
+            .page,
+        first.items[0].page
+    );
+}

@@ -1,5 +1,5 @@
 import { tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
-import type { CountMode, ImportQueuePage, ImportSourceRow } from './lastfmImportState.ts'
+import type { CountMode, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
 import type { LastFmImportDefaults, LastFmImportState, LastFmState } from './types.ts'
 
 export type AlbumCandidate = { uri: string; name: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null; trackUris: string[]; trackNames: string[]; trackArtists: string[]; trackAlbums: string[]; imageUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number; trackNumbers?: (number | null)[]; trackDurations?: number[] }
@@ -28,6 +28,7 @@ export function createLastFmGateway(invoke: Invoker) {
     playback: () => invoke<ImporterPlayback>('lastfm_import_playback'),
     playTrack: (track: SpotifyPlayRequest) => invoke<void>('lastfm_import_play_track', { track }),
     state: () => invoke<LastFmImportState>('lastfm_import_state'),
+    queueView: (view: QueueRequest) => invoke<QueueWindow | ImportQueuePage>('lastfm_import_queue', { cursor: 0, view }),
     queue: (cursor: number, limit: number) => invoke<ImportQueuePage>('lastfm_import_queue', { cursor, limit }),
     page: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_page', { batchId, artist, album }),
     combineBatches: (batchIds: number[]) => invoke<PageView | null>('lastfm_import_combine_batches', { batchIds }),

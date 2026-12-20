@@ -97,6 +97,22 @@ impl QueueRowHints {
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
             ));
         }
+        self.project(session, jobs, cursor, limit)
+    }
+    pub fn all(
+        &mut self,
+        session: &LastFmImportSessionV2,
+        jobs: &[ReviewApplyJob],
+    ) -> Result<ImportQueuePage, String> {
+        self.project(Some(session), jobs, 0, usize::MAX)
+    }
+    fn project(
+        &mut self,
+        session: Option<&LastFmImportSessionV2>,
+        jobs: &[ReviewApplyJob],
+        cursor: usize,
+        limit: usize,
+    ) -> Result<ImportQueuePage, String> {
         let Some(session) = session.filter(|session| session.phase != ImportPhase::Suspended)
         else {
             return Ok(ImportQueuePage {
@@ -163,7 +179,7 @@ impl QueueRowHints {
 }
 
 // Retain boundaries so a substring cannot span two unrelated labels.
-fn append_label(text: &mut String, label: &str) {
+pub(super) fn append_label(text: &mut String, label: &str) {
     if label.is_empty() {
         return;
     }

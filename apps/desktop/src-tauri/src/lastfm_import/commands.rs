@@ -339,16 +339,48 @@ pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportS
     result
 }
 
+fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
+    match view {
+        super::QueueRequest::Open { query, .. } | super::QueueRequest::Filter { query, .. }
+            if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
+        {
+            Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
+        }
+        super::QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
+            Err("Invalid Last.fm queue window.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum QueueResponse {
+    Window(super::QueueWindow),
+    Page(ImportQueuePage),
+}
+
 #[tauri::command]
 pub(crate) async fn lastfm_import_queue(
     app: tauri::AppHandle,
     cursor: Option<usize>,
     limit: Option<usize>,
-) -> Result<ImportQueuePage, String> {
+    view: Option<super::QueueRequest>,
+) -> Result<QueueResponse, String> {
     let (cursor, limit) = queue_page_request(cursor, limit)?;
     let state = app.state::<crate::AppState>();
-    let result = use_cases(&state).queue(cursor, limit).await;
-    result
+    let cases = use_cases(&state);
+    if let Some(request) = view {
+        validate_queue_view(&request)?;
+        let opening = matches!(request, super::QueueRequest::Open { .. });
+        if let Some(window) = cases.queue_view(request).await? {
+            return Ok(QueueResponse::Window(window));
+        }
+        if !opening {
+            return Err("Last.fm queue snapshot expired.".into());
+        }
+    }
+    cases.queue(cursor, limit).await.map(QueueResponse::Page)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -784,6 +816,34 @@ pub(crate) async fn start_lastfm_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
+        use super::super::{QueueRequest, QueueSort};
+        for (query, valid) in [
+            ("é".repeat(512), true),
+            ("é".repeat(513), false),
+            ("a ".repeat(32), true),
+            ("a ".repeat(33), false),
+        ] {
+            for request in [
+                QueueRequest::Open {
+                    query: query.clone(),
+                    sort: QueueSort::Artist,
+                    archived: false,
+                    selected: None,
+                },
+                QueueRequest::Filter {
+                    query,
+                    sort: QueueSort::Plays,
+                    archived: true,
+                    revision: 1,
+                },
+            ] {
+                assert_eq!(validate_queue_view(&request).is_ok(), valid);
+            }
+        }
+    }
 
     #[test]
     fn queue_page_request_maps_defaults_and_rejects_invalid_limits() {

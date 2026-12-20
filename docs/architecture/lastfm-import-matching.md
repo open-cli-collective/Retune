@@ -8,6 +8,17 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Local review search
 
+The portable queue view owns a read-only snapshot, ordered navigation entries
+and bounded row lookups by batch ID. Pending batches with every play still
+outstanding need only an ID and play count. A filter response includes the
+first 64 matching display rows. Entries include counts and eligibility so
+selection and progress cover offscreen results. A revision and the session and
+account identities scope each lookup. Mutations still check the live session.
+The snapshot caches each requested order and sends a sequence of batch IDs
+when the user changes sort. The four orders use lowercase Unicode artist keys, album for artist ties,
+and finally batch ID. This makes ordering deterministic across hosts and can
+differ from WebKit locale collation.
+
 `retune-app` projects a space-delimited `sourceSearch` string for each queue
 entry. It includes representative labels and the titles, alternate artists,
 albums and scrobble variants of pending or skipped tracks in active batches.
@@ -15,8 +26,17 @@ Completed tracks do not contribute extra titles. Matching is case and accent
 insensitive. Both sides fold Greek final sigma `ς` to `σ`, so `ΟΣ`, `ος` and
 `οσ` match the same source. Each whitespace-separated term can match a different field in
 the same batch, but a single substring cannot cross a field boundary.
-The UI combines the key with editable batch names, counts, flags and failure
-details, preserving queue order and selection. Typing makes no provider calls.
+The view combines the key with editable batch names, counts, flags and failure
+details. The desktop adapter accepts an optional view request on
+`lastfm_import_queue`. Open and filter queries are limited to 1,024 UTF-8 bytes and 32 whitespace-separated terms.
+A blocking worker holds the resident session through view publication.
+It copies apply jobs under the sync lock and releases that lock before projection.
+Opening a view replaces the prior snapshot. Scrolling
+requests batch IDs around the viewport. The UI keeps up to 512 labels and
+discards late filter and scroll responses. Parking drops the backend view.
+If a bound Spotify account lacks an exact cached identity, the adapter uses
+the original paginated queue with local filtering and sorting to avoid
+provider lookups on each keystroke.
 
 ## Review decisions after regrouping
 
