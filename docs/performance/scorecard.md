@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#131](https://github.com/open-cli-collective/Retune/pull/131) · 41 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#132](https://github.com/open-cli-collective/Retune/pull/132) · 42 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -317,6 +317,16 @@ Release `audit_picker_search_setup`, medians of 31 samples after warmup. A three
 | Read exact Spotify account ID with 50,000 saved tracks | 1,120.708 µs | 0.041 µs |
 
 Release diagnostics `audit_discovery_classification` and `audit_collection_identity` compare both paths in process, with 11 and 21 timed samples respectively after warmup. Classification asserts identical candidate lists. Identity measures only the uncontended guarded ID read including disposal of the original snapshot copy. Text searches also skip one unused full collection membership build. No network, storage, IPC or paint is timed. These diagnostics are outside the fixed importer workload.
+
+### [#132](https://github.com/open-cli-collective/Retune/pull/132) · Atomic collection previews
+
+| Uncached album preview | Before | After |
+| --- | ---: | ---: |
+| Session mutation passes | 2 | 1 |
+| Test-store median | 12.414 ms | 11.155 ms |
+| Observed range | 10.209–12.656 ms | 9.682–12.216 ms |
+
+Release `audit_collection_preview_commit`, 1,000 synthetic rows, 25 album tracks, 11 timed samples after warmup with fresh temporary stores. The test harness waits for durable writes. Production previously queued the first mutation, so the overlapping ranges do not establish an end-to-end speedup. The combined preview still awaits persistence. Excludes Spotify, IPC and paint. Outside the fixed importer workload.
 
 ## Updating this record
 
