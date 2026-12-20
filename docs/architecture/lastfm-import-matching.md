@@ -40,7 +40,9 @@ jobs mask entries in the index, sort, filter and direct row lookups. Previous
 and current failures are reprojected with the live retry deadline.
 Batch-local edits accumulate at session publication. An apply records the
 page resolved from frozen membership, which can differ from the original page.
-Album and artist actions that span multiple batches request a full rebuild. Scrolling
+Repeat reconciliation reports changed pages during its existing membership
+check, including timestamp and spelling-only changes. Album and artist actions
+that span multiple batches request a full rebuild. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
 If a bound Spotify account lacks an exact cached identity, the adapter uses

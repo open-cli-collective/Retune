@@ -1352,11 +1352,8 @@ impl Service {
                         }
 
                         if exact_owner {
-                            projection = match projection.refresh(session) {
-                                Ok(()) => {
-                                    *changes = QueueChanges::default();
-                                    return Ok(());
-                                }
+                            projection = match projection.refresh_tracking(session, changes) {
+                                Ok(()) => return Ok(()),
                                 Err(projection) => projection,
                             };
                         }

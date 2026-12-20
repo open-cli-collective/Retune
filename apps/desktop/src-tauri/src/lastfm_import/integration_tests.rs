@@ -3246,6 +3246,8 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
         .unwrap();
     let store = ImportSessionStore::new(dir.path());
     let original = fs::read(&store.path).unwrap();
+    let open = || service.queue_view(projection_open(), None);
+    assert_eq!(open().await.unwrap().unwrap().items[0].play_count, 2);
     let first = service.snapshot().await.unwrap();
     assert_eq!(
         first.batches[0].representative_album.as_deref(),
@@ -3280,6 +3282,10 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
         .sync_backlog_into_review("user", account)
         .await
         .unwrap();
+    let refreshed = open().await.unwrap().unwrap();
+    assert_eq!(refreshed.items[0].play_count, 3);
+    assert_eq!(refreshed.items[0].latest, 30);
+    assert_eq!(refreshed.items[0].album, "Greatest Hits");
     assert_eq!(service.snapshot().await.unwrap(), recovered);
     service.close_importer_window_and_park().await.unwrap();
     service.set_importer_window_open(true);
@@ -13938,10 +13944,8 @@ fn audit_incremental_projection() {
                     s.rows[i].play_count += 1;
                     s.rows[i].latest += 1;
                 }
-                "archive" => {
-                    if !s.archived_source_ids.remove(&s.rows[i].stable_id) {
-                        s.archived_source_ids.insert(s.rows[i].stable_id.clone());
-                    }
+                "archive" if !s.archived_source_ids.remove(&s.rows[i].stable_id) => {
+                    s.archived_source_ids.insert(s.rows[i].stable_id.clone());
                 }
                 _ => {}
             }
