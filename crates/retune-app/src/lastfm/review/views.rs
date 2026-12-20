@@ -51,6 +51,7 @@ pub enum QueueRequest {
         sort: QueueSort,
     },
     Filter {
+        selected: Option<u32>,
         sort: QueueSort,
         archived: bool,
         revision: u64,
@@ -576,6 +577,7 @@ impl ReviewSession {
                 Ok(window)
             }
             QueueRequest::Filter {
+                selected,
                 query,
                 archived,
                 sort,
@@ -584,6 +586,11 @@ impl ReviewSession {
                 let mut window = self.filter(&query);
                 if let Some(ids) = &window.matches {
                     let matching = ids.iter().copied().collect::<HashSet<_>>();
+                    window.cursor = selected.map(|id| {
+                        self.resolve_cursor(sort, archived, Some(id), |row| {
+                            matching.contains(&row.page)
+                        })
+                    });
                     window.items = self
                         .order(sort)
                         .iter()
@@ -598,6 +605,8 @@ impl ReviewSession {
                         .take(64)
                         .map(display)
                         .collect();
+                } else if selected.is_some() {
+                    window.cursor = Some(self.focus(sort, &query, archived, selected));
                 }
                 Ok(window)
             }

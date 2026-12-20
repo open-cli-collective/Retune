@@ -36,7 +36,10 @@ impl ReviewSession {
                 return focus.cursor;
             }
         }
-        let cursor = self.resolve_cursor(sort, query, archived, anchor);
+        let terms = terms(query);
+        let cursor = self.resolve_cursor(sort, archived, anchor, |row| {
+            terms.iter().all(|term| matches(row, term))
+        });
         self.focus = Some(ReviewFocus {
             revision: self.revision,
             sort,
@@ -48,21 +51,20 @@ impl ReviewSession {
         cursor
     }
 
-    fn resolve_cursor(
+    pub(super) fn resolve_cursor(
         &self,
         sort: QueueSort,
-        query: &str,
         archived: bool,
         anchor: Option<u32>,
+        matches_query: impl Fn(&ImportQueueItem) -> bool,
     ) -> ReviewCursor {
-        let terms = terms(query);
         let order = self.order(sort);
         let visible = |i: usize| {
             let row = &self.items[i];
             row.archived == archived
                 && (archived || row.remaining || row.status == Some(QueueStatus::Failed))
                 && !self.hidden.contains(&row.page)
-                && terms.iter().all(|term| matches(row, term))
+                && matches_query(row)
         };
         let anchor = anchor
             .and_then(|id| self.positions.get(&id))

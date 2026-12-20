@@ -837,6 +837,7 @@ mod tests {
                     selected: None,
                 },
                 QueueRequest::Filter {
+                    selected: None,
                     query,
                     sort: QueueSort::Plays,
                     archived: true,

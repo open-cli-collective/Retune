@@ -1278,11 +1278,14 @@ export default function LastFmImporter() {
       setQueueFilter(query)
       return
     }
-    void readQueueWindow({ kind: 'filter', sort: snapshot.sort, revision: snapshot.revision, query, archived: queueView === 'archives' }).then(response => {
+    const selected = selectedPageRef.current
+    const archived = queueView === 'archives'
+    void readQueueWindow({ kind: 'filter', selected, sort: snapshot.sort, revision: snapshot.revision, query, archived }).then(response => {
       if (generation !== filterGeneration.current) return
       cacheQueueRows(snapshot, response.items)
       snapshot.matches = queueMatches(response.matches)
       snapshot.query = query
+      if (response.cursor && selected !== undefined) snapshot.focus = { anchor: selected, archived, sort: snapshot.sort, query, cursor: response.cursor }
       setQueueFilter(query)
     }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })
   }, [snapshot, queueView, handleQueueError])

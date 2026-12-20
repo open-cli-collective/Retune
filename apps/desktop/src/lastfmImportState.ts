@@ -103,7 +103,7 @@ export type QueueRequest =
   | { kind: 'open'; base?: number; sort: ImportSort; query: string; archived: boolean; selected?: number }
   | { kind: 'focus'; selected: number; sort: ImportSort; query: string; archived: boolean; revision: number }
   | { kind: 'sort'; sort: ImportSort; revision: number }
-  | { kind: 'filter'; sort: ImportSort; revision: number; query: string; archived: boolean }
+  | { kind: 'filter'; selected?: number; sort: ImportSort; revision: number; query: string; archived: boolean }
   | { kind: 'rows'; revision: number; pages: number[] }
 
 export type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]

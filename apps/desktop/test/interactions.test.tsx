@@ -2307,7 +2307,8 @@ describe('mounted native interaction boundaries', () => {
         if (request.kind === 'sort') return { revision: 4, order: rows.map(row => row.page).reverse(), items: [] }
         if (request.kind === 'filter') {
           if (request.query === 'old') return earlier.promise
-          return { revision: 4, matches: [400, 499], items: [rows[399], rows[498]] }
+          expect(request).toMatchObject({ selected: 1 })
+          return { revision: 4, cursor: { selected: 499, previous: 400, next: 499 }, matches: [400, 499], items: [rows[399], rows[498]] }
         }
         windows.push(request.pages)
         return { revision: 4, items: request.pages.map(id => rows[id - 1]) }
@@ -2335,6 +2336,7 @@ describe('mounted native interaction boundaries', () => {
     }
     await search('old')
     await search('new')
+    expect(invokeMock.mock.calls.some(([cmd, args]) => cmd === 'lastfm_import_queue' && args?.view?.kind === 'focus' && args.view.query === 'new')).toBe(false)
     await act(async () => earlier.resolve({ revision: 4, matches: [1], items: [rows[0]] }))
     await waitFor(() => expect(all().parentElement?.textContent).toContain('2 results'))
     expect(all().checked).toBe(true)
