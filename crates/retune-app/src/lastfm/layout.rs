@@ -1,12 +1,78 @@
-//! Absolute structural changes produced by replacing the unresolved backlog.
+//! Absolute review changes relative to one full session checkpoint.
 //! No provider matches, decisions or historical rows are duplicated here.
 use super::review::{
-    batches_preserving_names,
-    model::{ImportBatch, ImportPhase, LastFmImportSessionV2, SourceRow},
-    review_phase_allowed, ReviewClusterCache,
+    batch_options_key, batches_preserving_names,
+    model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
+    review_phase_allowed, validated_batch_name, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// A draft never changes membership. Page numbers are stable within the
+/// exact checkpoint generation selected by the host.
+#[derive(Serialize, Deserialize)]
+pub struct ReviewDrafts {
+    options: BTreeMap<String, PageOptions>,
+    names: BTreeMap<u32, String>,
+}
+
+impl ReviewDrafts {
+    pub fn capture(s: &LastFmImportSessionV2) -> Self {
+        Self {
+            options: s.page_options.clone(),
+            names: s
+                .batches
+                .iter()
+                .filter_map(|b| Some((b.page, b.presentation_name.clone()?)))
+                .collect(),
+        }
+    }
+
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+        if !review_phase_allowed(s.phase)
+            || s.spotify_account_id.is_none()
+            || self.options.values().any(|o| o.validate().is_err())
+            || !s.page_options.keys().all(|k| self.options.contains_key(k))
+        {
+            return Err("Invalid Last.fm review draft options.".into());
+        }
+        // Earlier sessions can contain legacy keys and presentation names.
+        // New values must be reachable through the same edits as live drafts.
+        let mut added = HashSet::new();
+        for key in self
+            .options
+            .keys()
+            .filter(|key| !s.page_options.contains_key(*key))
+        {
+            let page = option_page(key)
+                .filter(|&page| batch_options_key(page) == *key)
+                .ok_or("Invalid Last.fm review draft key.")?;
+            added.insert(page);
+        }
+        let mut matched = 0;
+        for batch in &s.batches {
+            added.remove(&batch.page);
+            if let Some(name) = self.names.get(&batch.page) {
+                if batch.presentation_name.as_ref() != Some(name)
+                    && validated_batch_name(name)? != name
+                {
+                    return Err("Invalid Last.fm review draft name.".into());
+                }
+                matched += 1;
+            } else if batch.presentation_name.is_some() {
+                return Err("Missing Last.fm review draft name.".into());
+            }
+        }
+        if !added.is_empty() || matched != self.names.len() {
+            return Err("Unknown Last.fm review draft batch.".into());
+        }
+        for batch in &mut s.batches {
+            batch.presentation_name = self.names.remove(&batch.page);
+        }
+        s.page_options = self.options;
+        Ok(())
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

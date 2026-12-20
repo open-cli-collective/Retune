@@ -14613,3 +14613,112 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
         Some(after.session.as_ref())
     );
 }
+
+#[tokio::test]
+async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let mut expected = apply_test_session();
+    expected.batches[0].collection_shaped = Some(false);
+    expected
+        .page_options
+        .insert("legacy".into(), PageOptions::default());
+    service.save(expected.clone()).await.unwrap();
+    let base = fs::read(&service.store.path).unwrap();
+    let path = service.store.layout_path();
+    let options = PageOptions {
+        rating: Some(4),
+        ..Default::default()
+    };
+    service
+        .update_options_queued(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "Artist",
+            "Album",
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    service.wait_for_queued_writes().await;
+    let restart = Service::new(dir.path());
+    restart.set_importer_window_open(true);
+    restart
+        .rename_batch(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "Artist",
+            "Album",
+            "Edited",
+        )
+        .await
+        .unwrap();
+    restart.wait_for_queued_writes().await;
+    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    let load = || ImportSessionStore::new(dir.path()).load();
+    expected.page_options.insert(batch_options_key(1), options);
+    expected.batches[0].presentation_name = Some("Edited".into());
+    assert_eq!(load().unwrap().unwrap(), expected);
+    let stale = fs::read(&path).unwrap();
+    for bad in [
+        "options",
+        "names",
+        "missing",
+        "invalid name",
+        "batch:999",
+        "batch:01",
+        "old key",
+    ] {
+        let mut record: serde_json::Value = serde_json::from_slice(&stale).unwrap();
+        match bad {
+            "options" => record["drafts"]["options"]["batch:1"]["rating"] = serde_json::json!(9),
+            "invalid name" => record["drafts"]["names"]["1"] = serde_json::json!("Bad\nName"),
+            "batch:999" | "batch:01" | "old key" => {
+                record["drafts"]["options"][bad] = record["drafts"]["options"]["batch:1"].clone()
+            }
+            "names" => record["drafts"]["names"]["999"] = serde_json::json!("Unknown"),
+            _ => record["drafts"] = serde_json::Value::Null,
+        }
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(load().is_err(), "{bad}");
+    }
+    fs::write(&path, &stale).unwrap();
+    expected.page_options.clear();
+    restart.save(expected.clone()).await.unwrap();
+    assert!(!path.exists());
+    fs::write(&path, stale).unwrap();
+    assert_eq!(load().unwrap().unwrap(), expected);
+}
+
+#[test]
+fn changing_review_overlay_kind_requires_compaction_in_both_directions() {
+    use retune_app::lastfm::reconciliation::ReviewBacklog;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let mut review = apply_test_session();
+    for i in 0..200 {
+        review
+            .count_modes
+            .insert(format!("spotify:track:{i}"), CountMode::Sum);
+    }
+    store.save(&review).unwrap();
+    let layout = ReviewBacklog::aggregate(&[event("Other", "Release", "New", 10)])
+        .plan(&review)
+        .build(None);
+    assert!(store.save_layout(&layout).unwrap());
+    let mut current = store.load().unwrap().unwrap();
+    assert_eq!(current.rows.len(), 2);
+    current.batches[0].presentation_name = Some("One".into());
+    store.save_drafts_or_checkpoint(&current).unwrap();
+    assert!(!store.layout_path().exists());
+    assert_eq!(store.load().unwrap().unwrap(), current);
+    current.batches[0].presentation_name = Some("Two".into());
+    store.save_drafts_or_checkpoint(&current).unwrap();
+    assert!(store.layout_path().exists());
+    assert_eq!(store.load().unwrap().unwrap(), current);
+    assert!(!store.save_layout(&layout).unwrap());
+    assert_eq!(store.load().unwrap().unwrap(), current);
+}
