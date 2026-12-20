@@ -14457,3 +14457,30 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     assert!(archived.mapped.is_empty() && archived.missing.is_empty() && archived.toggle.is_none());
     assert_eq!(archived.retained, [2]);
 }
+
+#[test]
+fn review_step_follows_frozen_work_and_excludes_completed_history() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut plan = apply_test_plan(&session);
+    plan.batch_source_ids = vec!["source".into(), "source-two".into()];
+    plan.archive_batch = true;
+    assert_eq!(
+        PreparedApply::Enqueue(plan.clone()).next_step(&session),
+        ReviewStep::Stay
+    );
+    plan.archive_remainder = true;
+    assert_eq!(
+        PreparedApply::Retry(plan.clone()).next_step(&session),
+        ReviewStep::ArchiveRemainder
+    );
+    session.decisions.insert(
+        "source-two".into(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    assert_eq!(
+        PreparedApply::Enqueue(plan).next_step(&session),
+        ReviewStep::Advance
+    );
+}

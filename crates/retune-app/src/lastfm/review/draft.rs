@@ -66,3 +66,32 @@ impl ReviewDraft {
         draft
     }
 }
+
+/// Returned only once the host durably queues the frozen decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewStep {
+    Stay,
+    Advance,
+    ArchiveRemainder,
+}
+
+impl PreparedApply {
+    pub fn next_step(&self, session: &LastFmImportSessionV2) -> ReviewStep {
+        let plan = match self {
+            Self::Enqueue(plan) | Self::Retry(plan) => plan,
+        };
+        // An old retry can only act on its frozen membership.
+        let has_remainder = plan
+            .batch_source_ids
+            .iter()
+            .filter(|id| is_actionable(session, id))
+            .nth(plan.committed_ids.len())
+            .is_some();
+        match (has_remainder, plan.archive_remainder) {
+            (false, _) => ReviewStep::Advance,
+            (true, false) => ReviewStep::Stay,
+            (true, true) => ReviewStep::ArchiveRemainder,
+        }
+    }
+}

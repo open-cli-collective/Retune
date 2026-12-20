@@ -31,6 +31,7 @@ const nativeEventHandlers = vi.hoisted(() => new Map<string, Set<(payload: unkno
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: Record<string, unknown>) => {
     const response = invokeMock(command, args)
+    if (command === 'lastfm_import_apply') return response.then(value => typeof value === 'string' ? value : 'advance')
     return command.startsWith('lastfm_import_') ? response.then(withFixtureDraft) : response
   },
   Channel: class { onmessage: (event: unknown) => void; constructor(onmessage: (event: unknown) => void) { this.onmessage = onmessage } },
@@ -1191,7 +1192,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: accepted ? [fixtures.queue[1], { ...fixtures.queue[0], importedPlayCount: 902, remainingPlayCount: 1 }] : fixtures.queue, total: 2, nextCursor: null }
       if (command === 'lastfm_import_page') return args?.batchId === 1 ? page : fixtures.pages.get(2)
-      if (command === 'lastfm_import_apply') accepted = true
+      if (command === 'lastfm_import_apply') { accepted = true; return 'stay' }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
       return null
@@ -1254,7 +1255,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue.map((item) => item.page === 1 ? { ...item, archived, remaining: !archived } : item), total: 2, nextCursor: null }
       if (command === 'lastfm_import_page') return args?.batchId === 1 ? page : fixtures.pages.get(2)
-      if (command === 'lastfm_import_apply') { await acknowledgement.promise; archived = true }
+      if (command === 'lastfm_import_apply') { await acknowledgement.promise; archived = true; return 'archive-remainder' }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
       return null

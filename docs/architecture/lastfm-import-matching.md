@@ -14,6 +14,12 @@ travel as page-relative indices and an action. A host resolves indices before
 sorting. Row decisions always come from the latest page. Local controls keep
 uncommitted option edits without copying the page into a second decision map.
 
+After validating an apply, retune-app derives the next step from actionable
+membership in the frozen plan. Partial acceptance stays on the batch unless
+the user archives the remainder. Full acceptance advances. The desktop
+returns that step only after durable enqueue or retry. Completion and
+failure continue to arrive independently through importer events.
+
 ## Local review search
 
 The portable `ReviewSession` owns the selected batch and its neighbors for
