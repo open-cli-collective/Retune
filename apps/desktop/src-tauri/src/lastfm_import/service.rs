@@ -59,6 +59,11 @@ enum SessionResidency {
     },
 }
 
+enum SessionWrite {
+    Checkpoint,
+    Draft,
+}
+
 pub(super) enum QueueEdit {
     Rebuild,
     Batch(u32),
@@ -1795,7 +1800,10 @@ impl Service {
             let (next, result) = mutation(previous.cloned())?;
             let changed = next.as_ref() != previous;
             Ok((
-                changed.then_some(move |slot: &mut SessionResidency| slot.publish(next, edit)),
+                changed.then_some(move |slot: &mut SessionResidency| {
+                    slot.publish(next, edit);
+                    SessionWrite::Checkpoint
+                }),
                 result,
             ))
         })
@@ -1809,7 +1817,7 @@ impl Service {
         prepare: impl FnOnce(Option<&LastFmImportSessionV2>) -> Result<(Option<Commit>, R), String>,
     ) -> Result<R, String>
     where
-        Commit: FnOnce(&mut SessionResidency),
+        Commit: FnOnce(&mut SessionResidency) -> SessionWrite,
     {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
@@ -1828,10 +1836,14 @@ impl Service {
             self.restore_mutations.ensure_allowed()?;
             // No cancellation point between publication and scheduling persistence.
             let mut pending = self.session_writes.pending.lock().await;
-            self.store.require_full_checkpoint();
             let has_session = {
                 let mut slot = self.session.lock().await;
-                commit(&mut slot);
+                let write = commit(&mut slot);
+                if matches!(write, SessionWrite::Checkpoint)
+                    || self.review_writes.running.load(Ordering::Acquire)
+                {
+                    self.store.require_full_checkpoint();
+                }
                 matches!(&*slot, SessionResidency::Resident(Some(_), _))
             };
             if has_session {
@@ -1861,12 +1873,18 @@ impl Service {
                 CollectionPatch::stage(current, username, account, batch_id, activation, edit)?;
             Ok((
                 patch.map(|patch| {
+                    let draft_only = patch.is_choice_only(current);
                     move |slot: &mut SessionResidency| {
                         let SessionResidency::Resident(Some(session), changes) = slot else {
                             unreachable!("collection pinned under persistence gate")
                         };
                         patch.apply(Arc::make_mut(session));
                         changes.changed(batch_id);
+                        if draft_only {
+                            SessionWrite::Draft
+                        } else {
+                            SessionWrite::Checkpoint
+                        }
                     }
                 }),
                 result,

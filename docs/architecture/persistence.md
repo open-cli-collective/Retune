@@ -402,7 +402,9 @@ Recovery rejects incomplete or duplicate membership. If hydration or a parked
 reload changes cached album selections, the next structural change writes
 a full checkpoint so those values survive an unmatched addition.
 For draft-only changes the same file holds a complete set of page options
-and batch names against that exact generation. The application validates the
+and batch names plus explicit full-album choices against that exact generation.
+Only toggles on selected albums qualify. Older overlays inherit checkpoint
+choices, and older clients ignore pending album toggles. The application validates the
 draft before applying it. A switch between structural and draft changes
 writes a full checkpoint, so neither can discard the other. Older builds
 that expect structural layouts cannot read a pending draft overlay.
