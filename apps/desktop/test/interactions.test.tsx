@@ -2281,6 +2281,7 @@ describe('mounted native interaction boundaries', () => {
         const request = args?.view as { kind: string; revision: number; query: string; pages: number[] }
         if (request.kind === 'open') return { revision: 4, index: rows.map(item => [item.page, 3]), items: rows.slice(0, 64) }
         expect(request.revision).toBe(4)
+        if (request.kind === 'sort') return { revision: 4, order: rows.map(row => row.page).reverse(), items: [] }
         if (request.kind === 'filter') {
           if (request.query === 'old') return earlier.promise
           return { revision: 4, matches: [400, 499], items: [rows[399], rows[498]] }
@@ -2301,6 +2302,9 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => { list.scrollTop = 57 * 300; list.dispatchEvent(new Event('scroll')) })
     await waitFor(() => expect(list.textContent).toContain('Release 301'))
     expect(windows[0].length).toBeLessThanOrEqual(96)
+    const sort = [...view.querySelectorAll<HTMLButtonElement>('[aria-label="Queue sort"] button')]
+    await act(async () => sort[1].click())
+    await waitFor(() => expect(list.querySelector('[aria-current="true"]')?.getAttribute('aria-label')).toContain('Batch 500 of 500'))
     const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     const search = async (text: string) => {
       await typeInput(input, text)
@@ -2314,7 +2318,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => all().click())
     expect(view.textContent).toContain('Combine selected (498)')
     await act(async () => list.querySelector<HTMLButtonElement>('[data-import-nav="queue"]')!.click())
-    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.album === 'Release 400' && args?.batchId === 400)).toBe(true)
+    expect(invokeMock.mock.calls.some(([command, args]) => command === 'lastfm_import_page' && args?.album === 'Release 499' && args?.batchId === 499)).toBe(true)
   })
 
   it('retries queue pagination once when an apply changes the queue mid-load', async () => {

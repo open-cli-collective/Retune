@@ -13665,6 +13665,7 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
             .read(
                 &session,
                 QueueRequest::Filter {
+                    sort: QueueSort::Plays,
                     archived: false,
                     revision,
                     query: "ΟΣ bjork119".into()
@@ -13674,6 +13675,20 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
             .matches
             .unwrap(),
         vec![119]
+    );
+    assert_eq!(
+        views
+            .read(
+                &session,
+                QueueRequest::Sort {
+                    revision,
+                    sort: QueueSort::Batch
+                }
+            )
+            .unwrap()
+            .order
+            .unwrap()[0],
+        5
     );
     session.spotify_account_id = Some("another".into());
     assert!(views.read(&session, rows()).is_err());
@@ -13729,6 +13744,7 @@ fn audit_queue_views() {
             .read(
                 &s,
                 QueueRequest::Filter {
+                    sort: QueueSort::Plays,
                     archived: false,
                     revision,
                     query: "night".into(),
@@ -13749,6 +13765,23 @@ fn audit_queue_views() {
             )
             .unwrap();
         let rowbytes = serde_json::to_vec(&rows).unwrap().len();
-        eprintln!("LAZY old={old:?} bytes={bytes} project={projected:?} new={new:?} size={size} filter={filter:?} count={} len={len} rows={:?} rowbytes={rowbytes}",ids.len(),start.elapsed());
+        let rows_elapsed = start.elapsed();
+        let sort = || {
+            let start = Instant::now();
+            let order = views
+                .read(
+                    &s,
+                    QueueRequest::Sort {
+                        revision,
+                        sort: QueueSort::Artist,
+                    },
+                )
+                .unwrap();
+            std::hint::black_box(serde_json::to_vec(&order).unwrap());
+            start.elapsed()
+        };
+        let first = sort();
+        let cached = sort();
+        eprintln!("LAZY first={first:?} cached={cached:?} old={old:?} bytes={bytes} project={projected:?} new={new:?} size={size} filter={filter:?} count={} len={len} rows={:?} rowbytes={rowbytes}",ids.len(),rows_elapsed);
     }
 }

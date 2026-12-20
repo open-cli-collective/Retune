@@ -14,7 +14,8 @@ outstanding need only an ID and play count. A filter response includes the
 first 64 matching display rows. Entries include counts and eligibility so
 selection and progress cover offscreen results. A revision and the session and
 account identities scope each lookup. Mutations still check the live session.
-The four orders use lowercase Unicode artist keys, album for artist ties,
+The snapshot caches each requested order and sends a sequence of batch IDs
+when the user changes sort. The four orders use lowercase Unicode artist keys, album for artist ties,
 and finally batch ID. This makes ordering deterministic across hosts and can
 differ from WebKit locale collation.
 

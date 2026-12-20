@@ -21,7 +21,12 @@ pub enum QueueRequest {
         archived: bool,
         selected: Option<u32>,
     },
+    Sort {
+        revision: u64,
+        sort: QueueSort,
+    },
     Filter {
+        sort: QueueSort,
         archived: bool,
         revision: u64,
         query: String,
@@ -41,6 +46,8 @@ pub struct QueueWindow {
     pub index: Option<Vec<QueueEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matches: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<u32>>,
 }
 
 // Page, total plays, imported plays, remaining plays, status, archived, remaining.
@@ -124,7 +131,7 @@ pub struct QueueViews {
     revision: u64,
     owner: Option<(String, String, Option<String>)>,
     items: Vec<ImportQueueItem>,
-    order: Vec<usize>,
+    orders: [std::sync::OnceLock<Vec<usize>>; 4],
     positions: HashMap<u32, usize>,
 }
 impl QueueViews {
@@ -152,48 +159,21 @@ impl QueueViews {
         for item in &mut items {
             prepare(item);
         }
-        let keys: Vec<_> = items
-            .iter()
-            .map(|item| {
-                (
-                    item.artist.to_lowercase(),
-                    (sort == QueueSort::Artist).then(|| item.album.to_lowercase()),
-                )
-            })
-            .collect();
-        let mut order: Vec<_> = (0..items.len()).collect();
-        order.sort_unstable_by_key(|&i| {
-            let item = &items[i];
-            let primary = match sort {
-                QueueSort::Plays => item.remaining_play_count,
-                QueueSort::LastPlayed => item.latest,
-                _ => 0,
-            };
-            let secondary = if matches!(sort, QueueSort::Batch | QueueSort::Plays) {
-                item.source_count
-            } else {
-                0
-            };
-            (
-                std::cmp::Reverse(primary),
-                std::cmp::Reverse(secondary),
-                &keys[i],
-                item.page,
-            )
-        });
         self.positions = items
             .iter()
             .enumerate()
             .map(|(i, row)| (row.page, i))
             .collect();
         self.items = items;
+        self.orders = Default::default();
+        let order = self.order(sort);
         let mut result = self.filter(query);
         let mut index = Vec::with_capacity(order.len());
         let matching = result
             .matches
             .as_ref()
             .map(|ids| ids.iter().copied().collect::<HashSet<_>>());
-        for &i in &order {
+        for &i in order {
             let row = &self.items[i];
             index.push(QueueEntry(
                 row.page,
@@ -213,9 +193,44 @@ impl QueueViews {
                 result.items.push(display(row));
             }
         }
-        self.order = order;
+
         result.index = Some(index);
         result
+    }
+    fn order(&self, sort: QueueSort) -> &[usize] {
+        self.orders[sort as usize].get_or_init(|| {
+            let items = &self.items;
+            let keys: Vec<_> = items
+                .iter()
+                .map(|item| {
+                    (
+                        item.artist.to_lowercase(),
+                        (sort == QueueSort::Artist).then(|| item.album.to_lowercase()),
+                    )
+                })
+                .collect();
+            let mut order: Vec<_> = (0..items.len()).collect();
+            order.sort_unstable_by_key(|&i| {
+                let item = &items[i];
+                let primary = match sort {
+                    QueueSort::Plays => item.remaining_play_count,
+                    QueueSort::LastPlayed => item.latest,
+                    _ => 0,
+                };
+                let secondary = if matches!(sort, QueueSort::Batch | QueueSort::Plays) {
+                    item.source_count
+                } else {
+                    0
+                };
+                (
+                    std::cmp::Reverse(primary),
+                    std::cmp::Reverse(secondary),
+                    &keys[i],
+                    item.page,
+                )
+            });
+            order
+        })
     }
     fn filter(&self, query: &str) -> QueueWindow {
         let terms = query
@@ -235,6 +250,7 @@ impl QueueViews {
             items: vec![],
             matches,
             index: None,
+            order: None,
         }
     }
     pub fn read(
@@ -245,9 +261,9 @@ impl QueueViews {
         let stale = "Last.fm queue snapshot expired.";
         let revision = match &request {
             QueueRequest::Open { .. } => return Err(stale.into()),
-            QueueRequest::Filter { revision, .. } | QueueRequest::Rows { revision, .. } => {
-                *revision
-            }
+            QueueRequest::Sort { revision, .. }
+            | QueueRequest::Filter { revision, .. }
+            | QueueRequest::Rows { revision, .. } => *revision,
         };
         if revision != self.revision
             || session.phase == ImportPhase::Suspended
@@ -260,14 +276,27 @@ impl QueueViews {
             return Err(stale.into());
         }
         match request {
+            QueueRequest::Sort { sort, .. } => {
+                let mut window = self.filter("");
+                window.order = Some(
+                    self.order(sort)
+                        .iter()
+                        .map(|&i| self.items[i].page)
+                        .collect(),
+                );
+                Ok(window)
+            }
             QueueRequest::Filter {
-                query, archived, ..
+                query,
+                archived,
+                sort,
+                ..
             } => {
                 let mut window = self.filter(&query);
                 if let Some(ids) = &window.matches {
                     let matching = ids.iter().copied().collect::<HashSet<_>>();
                     window.items = self
-                        .order
+                        .order(sort)
                         .iter()
                         .map(|&i| &self.items[i])
                         .filter(|row| {

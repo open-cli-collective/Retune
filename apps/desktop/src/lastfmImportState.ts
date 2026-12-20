@@ -101,11 +101,12 @@ export type ImportVariant = {
 
 export type QueueRequest =
   | { kind: 'open'; sort: ImportSort; query: string; archived: boolean; selected?: number }
-  | { kind: 'filter'; revision: number; query: string; archived: boolean }
+  | { kind: 'sort'; sort: ImportSort; revision: number }
+  | { kind: 'filter'; sort: ImportSort; revision: number; query: string; archived: boolean }
   | { kind: 'rows'; revision: number; pages: number[] }
 
 type QueueEntry = [page: number, plays: number, imported?: number, remainingPlays?: number, status?: QueueStatus | null, archived?: boolean, remaining?: boolean]
-export type QueueWindow = { revision: number; index?: QueueEntry[]; matches?: number[]; items: ImportQueueItem[] }
+export type QueueWindow = { revision: number; index?: QueueEntry[]; order?: number[]; matches?: number[]; items: ImportQueueItem[] }
 export type QueueSnapshot = {
   revision: number
   sort: ImportSort
