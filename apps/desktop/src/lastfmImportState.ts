@@ -562,10 +562,8 @@ export function nextArchivedImportQueue(items: ImportQueueItem[], current: Impor
   return items[currentIndex + 1] ?? (currentIndex < 0 ? items[0] : null) ?? null
 }
 
-export function projectAcknowledgedImportApply(items: ImportQueueItem[], appliedPage: number, sort: ImportSort, archived = false): { queue: ImportQueueItem[]; next: ImportQueueItem | null } {
-  const current = items.find((item) => item.page === appliedPage) ?? null
-  const queue = items.map((item) => item.page === appliedPage ? { ...item, remaining: false, archived, status: 'done' as const, error: null } : item)
-  return { queue, next: nextRemainingImportQueue(queue, current, sort) }
+export function projectAcknowledgedImportApply(items: ImportQueueItem[], appliedPage: number, archived = false): ImportQueueItem[] {
+  return items.map((item) => item.page === appliedPage ? { ...item, remaining: false, archived, status: 'done', error: null } : item)
 }
 
 export type ImportQueueVisibleRange = { start: number; end: number; offsetTop: number; contentHeight: number }

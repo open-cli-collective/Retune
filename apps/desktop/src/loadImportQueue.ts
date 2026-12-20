@@ -1,6 +1,6 @@
 import { lastfmGateway } from './lastfmGateway.ts'
 import { reviewCursor } from './lastfmImportState.ts'
-import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow } from './lastfmImportState.ts'
+import type { ImportQueueItem, QueueEntry, QueueRequest, QueueSnapshot, QueueWindow, ReviewCursor } from './lastfmImportState.ts'
 
 const importQueuePageLimit = 1000
 
@@ -42,7 +42,11 @@ function navigationEntry(entry: QueueEntry, rank: number, snapshot: QueueSnapsho
 function applyPatch(previous: ImportQueueItem[], base: QueueSnapshot, window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   const patch = window.patch
   if (!patch || patch.base !== base.revision) throw new Error('Last.fm queue snapshot expired.')
-  if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) return previous
+  if (!patch.removed.length && !patch.entries.length && window.revision === base.revision) {
+    const live = previous[0]?.snapshot
+    if (live && window.cursor && live.query === request.query && live.sort === request.sort) live.focus = focusFor(window, request)
+    return previous
+  }
 
   const touched = new Set(patch.removed)
   const hits = new Set<number>()
@@ -80,15 +84,23 @@ export async function readQueueWindow(request: Exclude<QueueRequest, OpenQueue>)
   return response
 }
 
-// A filtered archive can hide the anchor. Only the session knows whether
-// a matching row exists on the requested side of that hidden batch.
-export async function archiveNeighbor(snapshot: QueueSnapshot, selected: number, direction: 'next' | 'previous') {
-  const cached = reviewCursor(snapshot, selected, true)
-  if (cached) return cached[direction]
+// A keypress can arrive while the effect for the same anchor is loading.
+const pendingFocus = new WeakMap<QueueSnapshot, { selected: number; archived: boolean; query: string; result: Promise<ReviewCursor> }>()
+
+export function loadReviewCursor(snapshot: QueueSnapshot, selected: number, archived: boolean): Promise<ReviewCursor> {
+  const cached = reviewCursor(snapshot, selected, archived)
+  if (cached) return Promise.resolve(cached)
   const { revision, sort, query } = snapshot
-  const { cursor } = await readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived: true })
-  if (!cursor) throw new Error('Missing Last.fm archive cursor.')
-  return cursor[direction]
+  const pending = pendingFocus.get(snapshot)
+  if (pending && pending.selected === selected && pending.archived === archived && pending.query === query) return pending.result
+  const result = readQueueWindow({ kind: 'focus', revision, sort, query, selected, archived }).then(({ cursor }) => {
+    if (!cursor) throw new Error('Missing Last.fm review cursor.')
+    return cursor
+  }).finally(() => {
+    if (pendingFocus.get(snapshot)?.result === result) pendingFocus.delete(snapshot)
+  })
+  pendingFocus.set(snapshot, { selected, archived, query, result })
+  return result
 }
 
 export function displayQueueRow(item: ImportQueueItem): ImportQueueItem | undefined {

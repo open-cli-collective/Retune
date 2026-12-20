@@ -219,14 +219,14 @@ test('Last.fm queue Tab wiring cancels native focus before moving to the mapping
 })
 
 test('Last.fm acknowledged apply projects the next queue choice before authoritative refresh', () => {
-  const projection = projectAcknowledgedImportApply(importQueue(), 1, 'batch')
-  assert.equal(projection.queue[0].remaining, false)
-  assert.equal(projection.queue[0].status, 'done')
-  assert.deepEqual(projection.next, projection.queue[1])
-  assert.deepEqual(activeImportQueue(projection.queue).map((item) => item.page), [2])
+  const projection = projectAcknowledgedImportApply(importQueue(), 1)
+  assert.equal(projection[0].remaining, false)
+  assert.equal(projection[0].status, 'done')
+  assert.deepEqual(nextRemainingImportQueue(activeImportQueue(projection), projection[0], 'batch'), projection[1])
+  assert.deepEqual(activeImportQueue(projection).map((item) => item.page), [2])
 
-  const archived = projectAcknowledgedImportApply(importQueue(), 1, 'batch', true)
-  assert.equal(archived.queue[0].archived, true)
+  const archived = projectAcknowledgedImportApply(importQueue(), 1, true)
+  assert.equal(archived[0].archived, true)
 })
 
 test('Last.fm next batch retains a removed current batch as its sorted position', () => {

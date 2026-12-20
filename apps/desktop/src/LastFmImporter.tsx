@@ -13,7 +13,7 @@ import { appGateway } from './appGateway.ts'
 import { reviewSelection, reviewCursor, activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
-import { archiveNeighbor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
+import { loadReviewCursor, cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
 
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
@@ -1262,7 +1262,7 @@ export default function LastFmImporter() {
     if (!snapshot?.focus || selectedPage === undefined || reviewCursor(snapshot, selectedPage, archived)) return
     let active = true
     const request = { kind: 'focus', revision: snapshot.revision, selected: selectedPage, sort: snapshot.sort, query: queueFilter, archived } as const
-    void readQueueWindow(request).then(({ cursor }) => {
+    void loadReviewCursor(snapshot, selectedPage, archived).then(cursor => {
       if (active && cursor && snapshot.query === request.query) snapshot.focus = { ...request, anchor: selectedPage, cursor }
     }).catch(error => { if (active) handleQueueError(error) })
     return () => { active = false }
@@ -1543,14 +1543,20 @@ export default function LastFmImporter() {
     target.focus()
     target.scrollIntoView({ block: 'nearest' })
   }, [pageLoading, selected])
-  const navigateArchive = (items: ImportQueueItem[], direction: 'next' | 'previous', focusQueue = false) => {
+  const navigateReview = (items: ImportQueueItem[], direction: 'next' | 'previous', focusQueue = false) => {
     const current = items[0]?.snapshot
     if (!current || selectedPage === undefined) return false
+    const archived = queueView === 'archives'
+    // Optimistic removals may not yet exist in the session. Prefer the
+    // immediately available cursor or visible local fallback for these.
+    if (!archived && (!current.focus || reviewCursor(current, selectedPage, false) ||
+      pendingIgnores.current.size || pendingArchives.current.size)) return false
     const generation = pageRequestGeneration.current
     const valid = () => generation === pageRequestGeneration.current && selectedPageRef.current === selectedPage &&
-      queueViewRef.current === 'archives' && queueFilterRef.current === queueFilter && sortRef.current === sort &&
+      queueViewRef.current === queueView && queueFilterRef.current === queueFilter && sortRef.current === sort &&
       confirmedQueue.current[0]?.snapshot?.revision === current.revision
-    void archiveNeighbor(current, selectedPage, direction).then(page => {
+    void loadReviewCursor(current, selectedPage, archived).then(cursor => {
+      const page = cursor[direction]
       if (!valid() || page === null) return
       const target = items.find(item => item.page === page)
       if (target) void openQueueItem(target, items, focusQueue)
@@ -1561,10 +1567,8 @@ export default function LastFmImporter() {
     const ordered = sortImportQueue(queueSnapshot, sort)
     const view = queueView === 'archives' ? archivedImportQueue(ordered) : activeImportQueue(ordered, pendingIgnores.current)
     const navigableSnapshot = filterImportQueue(view, queueFilter)
-    if (queueView === 'archives' && queueSnapshot[0]?.snapshot && selectedPage !== undefined) {
-      if (navigableSnapshot.length) navigateArchive(navigableSnapshot, 'next', focusQueue)
-      return
-    }
+    if (navigateReview(navigableSnapshot, 'next', focusQueue)) return
+    if (!navigableSnapshot.length && queueView === 'archives' && queueSnapshot[0]?.snapshot) return
     const next = queueView === 'archives' ? nextArchivedImportQueue(navigableSnapshot, selected) : nextRemainingImportQueue(navigableSnapshot, selected, sort)
     if (next) {
       void openQueueItem(next, navigableSnapshot, focusQueue)
@@ -1576,10 +1580,10 @@ export default function LastFmImporter() {
     if (appliedPage === undefined || step === 'stay') return
     focusQueueAfterOpen.current = true
     advancingApply.current = true
-    const projection = projectAcknowledgedImportApply(queue, appliedPage, sort, step === 'archive-remainder')
-    const navigableProjection = filterImportQueue(activeImportQueue(sortImportQueue(projection.queue, sort), pendingIgnores.current), queueFilter)
+    const projection = projectAcknowledgedImportApply(queue, appliedPage, step === 'archive-remainder')
+    const navigableProjection = filterImportQueue(activeImportQueue(sortImportQueue(projection, sort), pendingIgnores.current), queueFilter)
     const next = nextRemainingImportQueue(navigableProjection, selected, sort)
-    setQueue(projection.queue)
+    setQueue(projection)
     setSelectedBatchPages((current) => { const next = new Set(current); next.delete(appliedPage); return next })
     setSelected(null)
     setPage(null)
@@ -1595,8 +1599,8 @@ export default function LastFmImporter() {
     void refreshQueueOnly(true).catch(() => {})
   }
   const previousQueueItem = () => {
-    if (queueView === 'archives' && navigateArchive(filteredQueue, 'previous')) return
     const cursor = reviewCursor(snapshot, selectedPage, false)
+    if (navigateReview(filteredQueue, 'previous')) return
     if (cursor) {
       const neighbor = filteredQueue.find(item => item.page === cursor.previous)
       if (neighbor) { void openQueueItem(neighbor, filteredQueue); return }
