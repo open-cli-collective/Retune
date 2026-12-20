@@ -13,7 +13,7 @@ fn affected_sources(plan: &ApplyPlan) -> impl Iterator<Item = &str> {
 }
 
 /// Even a split, currently unresolvable job still owns each of its frozen rows.
-pub fn check_combine(
+pub fn check_unfrozen_batches(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
     pages: &[u32],

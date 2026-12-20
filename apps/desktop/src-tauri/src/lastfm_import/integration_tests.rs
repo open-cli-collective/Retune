@@ -12882,9 +12882,9 @@ fn split_jobs_protect_each_member_and_release_the_recycled_page() {
         ApplyJobStatus::Failed,
     ] {
         jobs[0].status = status;
-        assert!(check_combine(&session, &jobs, &[1]).is_ok());
+        assert!(check_unfrozen_batches(&session, &jobs, &[1]).is_ok());
         for page in [2, 3] {
-            assert!(check_combine(&session, &jobs, &[page]).is_err());
+            assert!(check_unfrozen_batches(&session, &jobs, &[page]).is_err());
         }
     }
 }
@@ -15340,20 +15340,41 @@ async fn collection_preview_cannot_commit_after_accept_all_freezes_review() {
     let session = collection_session(&[collection_test_row("One")]);
     let uri = "spotify:album:one";
     let request = AlbumRequest::prepare(&session, 1, "Artist", uri, false).unwrap();
-    let session_id = session.cache_id.clone();
     service.save(session).await.unwrap();
-    service
-        .mutate_sync(|sync| {
-            sync.accept_all = Some(AcceptAllCursor {
-                session_id,
-                lastfm_username: "user".into(),
-                spotify_account_id: "spotify".into(),
-                next_batch_index: 0,
-            });
-            Ok(())
-        })
-        .await
-        .unwrap();
+    let state = crate::test_app_state(
+        dir.path(),
+        Library::new(),
+        SpotifyLibraryState::default(),
+        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        Arc::clone(&service),
+    );
+    let cases = application::UseCases::new(
+        application::Owners {
+            service: &state.lastfm_import,
+            lastfm: &state.lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        || Err("unexpected provider".into()),
+        || Ok(true),
+    );
+    let transition = service.begin_review_transition().await.unwrap();
+    let started = std::cell::Cell::new(false);
+    let accept = cases.accept_all(|| started.set(true), || {});
+    tokio::pin!(accept);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut accept)
+            .await
+            .is_err()
+    );
+    assert!(!started.get());
+    assert!(service.sync_snapshot().await.accept_all.is_none());
+    drop(transition);
+    accept.await.unwrap();
+    assert!(started.get());
+    assert!(service.sync_snapshot().await.accept_all.is_some());
     let error = service
         .finish_album_request(
             &AccountBinding {
@@ -15378,4 +15399,58 @@ async fn collection_preview_cannot_commit_after_accept_all_freezes_review() {
         .unwrap()
         .collection_album_matches
         .is_empty());
+}
+
+#[tokio::test]
+async fn delayed_add_respects_failed_retry_even_when_page_number_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = collection_session(&[collection_test_row("One")]);
+    let uri = "spotify:album:one";
+    let request = AlbumRequest::prepare(&session, 1, "Artist", uri, true).unwrap();
+    let mut plan =
+        apply_test_plan_for(&session, 7, &session.rows[0].stable_id, "spotify:track:one");
+    plan.spotify_account_id = "spotify".into();
+    service.save(session).await.unwrap();
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let id = service.next_apply_job().await.unwrap().id;
+    service.claim_apply_job(&id).await.unwrap();
+    service.fail_apply_job(&id, "retry".into()).await.unwrap();
+    let work = detail_work(
+        &service.snapshot().await.unwrap(),
+        &service.sync_snapshot().await.apply_queue,
+        1,
+        "Artist",
+        "",
+    )
+    .unwrap();
+    assert!(!work.seed && !work.needs_match && work.collection_owner.is_none());
+    let err = service
+        .finish_album_request(
+            &AccountBinding {
+                lastfm_username: "user".into(),
+                spotify_account_id: "spotify".into(),
+            },
+            request,
+            Some(collection_album(
+                uri,
+                "Artist",
+                &[("One", "spotify:track:one")],
+            )),
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("pending or failed"));
+    assert!(service
+        .snapshot()
+        .await
+        .unwrap()
+        .collection_album_matches
+        .is_empty());
+    assert_eq!(
+        service.sync_snapshot().await.apply_queue[0].status,
+        ApplyJobStatus::Failed
+    );
 }

@@ -2566,6 +2566,7 @@ impl Service {
         membership: &CollectionMembership,
         mappings: &LastFmMappings,
     ) -> Result<(), String> {
+        let _transition = self.begin_collection_edit(owner.batch_id).await?;
         self.mutate_session_edit(QueueEdit::Batch(owner.batch_id), |session| {
             let mut session = session
                 .filter(|s| owner.is_current(s))
@@ -2632,12 +2633,7 @@ impl Service {
         let transition = self.begin_review_transition().await?;
         ensure_review_mutable(self).await?;
         let (_, _lease) = self
-            .with_review_jobs(|session, jobs| {
-                if hidden_apply_batches(session, jobs).contains(&batch_id) {
-                    return Err("This Last.fm batch is already being applied.".into());
-                }
-                Ok(())
-            })
+            .with_review_jobs(|session, jobs| check_unfrozen_batches(session, jobs, &[batch_id]))
             .await?;
         Ok(transition)
     }
@@ -3150,7 +3146,7 @@ impl Service {
     ) -> Result<(u32, String, String), String> {
         let _transition = self.begin_review_transition().await?;
         let (_, _lease) = self
-            .with_review_jobs(|session, jobs| check_combine(session, jobs, batch_ids))
+            .with_review_jobs(|session, jobs| check_unfrozen_batches(session, jobs, batch_ids))
             .await?;
         self.mutate_owned_session(
             username,
