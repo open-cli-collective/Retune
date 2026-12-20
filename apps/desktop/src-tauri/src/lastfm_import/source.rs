@@ -122,6 +122,11 @@ use retune_app::lastfm::page_window::{
     fetch_window, FetchFailure, SourcePageFetchResult, WindowFailure,
 };
 
+pub(super) enum DownloadOwner {
+    History,
+    Incremental,
+}
+
 pub(super) async fn download_page_window<F, Fut>(
     service: Arc<Service>,
     next_page: u32,
@@ -134,6 +139,7 @@ where
 {
     let checkpoint_service = Arc::clone(&service);
     download_page_window_with_checkpoint(
+        DownloadOwner::History,
         service,
         next_page,
         total_pages,
@@ -147,6 +153,7 @@ where
 }
 
 pub(super) async fn download_page_window_with_checkpoint<F, Fut, C, CFut>(
+    owner: DownloadOwner,
     service: Arc<Service>,
     next_page: u32,
     total_pages: u32,
@@ -170,33 +177,38 @@ where
             Ok(SourceWindowOutcome::Suspended)
         }
         FetchFailure::Retryable(message) => {
-            let attempt = service
-                .snapshot_for_work()
-                .await?
-                .and_then(|s| {
-                    s.retryable_error
-                        .as_ref()
-                        .filter(|e| e.retryable)
-                        .map(|e| e.attempt.saturating_add(1))
-                })
-                .unwrap_or(1);
-            service
-                .set_retryable_error(Some(RetryableError {
-                    message,
-                    attempt,
-                    retryable: true,
-                }))
-                .await?;
+            if matches!(owner, DownloadOwner::History) {
+                let attempt = service
+                    .snapshot_for_work()
+                    .await?
+                    .and_then(|s| {
+                        s.retryable_error
+                            .as_ref()
+                            .filter(|e| e.retryable)
+                            .map(|e| e.attempt.saturating_add(1))
+                    })
+                    .unwrap_or(1);
+                service
+                    .set_retryable_error(Some(RetryableError {
+                        message,
+                        attempt,
+                        retryable: true,
+                    }))
+                    .await?;
+            }
+            // Incremental retry publication belongs to wait_for_incremental_window_retry.
             Ok(SourceWindowOutcome::Retryable)
         }
         FetchFailure::Permanent(message) => {
-            service
-                .set_retryable_error(Some(RetryableError {
-                    message: message.clone(),
-                    attempt: 0,
-                    retryable: false,
-                }))
-                .await?;
+            if matches!(owner, DownloadOwner::History) {
+                service
+                    .set_retryable_error(Some(RetryableError {
+                        message: message.clone(),
+                        attempt: 0,
+                        retryable: false,
+                    }))
+                    .await?;
+            }
             Err(message)
         }
     }

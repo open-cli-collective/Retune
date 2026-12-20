@@ -16295,6 +16295,7 @@ async fn audit_page_handoff() {
         );
         let start = std::time::Instant::now();
         let outcome = download_page_window_with_checkpoint(
+            super::source::DownloadOwner::Incremental,
             Arc::clone(&service),
             4,
             4,
@@ -16316,4 +16317,40 @@ async fn audit_page_handoff() {
     }
     timings.sort_unstable();
     println!("HANDOFF median_ns={} p95_ns={}", timings[25], timings[48]);
+}
+
+#[tokio::test]
+async fn incremental_window_errors_leave_history_retry_state_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let mut session = apply_test_session();
+    session.retryable_error = Some(RetryableError {
+        message: "unrelated history".into(),
+        attempt: 3,
+        retryable: true,
+    });
+    service.save(session.clone()).await.unwrap();
+    for failure in [
+        FetchFailure::Retryable("sync retry".into()),
+        FetchFailure::Permanent("sync failed".into()),
+    ] {
+        let retry = matches!(failure, FetchFailure::Retryable(_));
+        let result = download_page_window_with_checkpoint(
+            super::source::DownloadOwner::Incremental,
+            service.clone(),
+            1,
+            1,
+            move |_| std::future::ready(Err(failure.clone())),
+            |_, _| async { panic!("failed page should not be saved") },
+        )
+        .await;
+        if retry {
+            assert_eq!(result.unwrap(), SourceWindowOutcome::Retryable);
+        } else {
+            assert_eq!(result.unwrap_err(), "sync failed");
+        }
+        let current = service.snapshot().await.unwrap();
+        assert_eq!(current.phase, session.phase);
+        assert_eq!(current.retryable_error, session.retryable_error);
+    }
 }

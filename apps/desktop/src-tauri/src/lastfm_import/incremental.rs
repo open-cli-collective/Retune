@@ -374,6 +374,7 @@ pub(super) async fn run_incremental_sync(
             let checkpoint_service = Arc::clone(service);
             let checkpoint_username = username.to_owned();
             let outcome = download_page_window_with_checkpoint(
+                super::source::DownloadOwner::Incremental,
                 Arc::clone(service),
                 range.next_page,
                 total_pages,
