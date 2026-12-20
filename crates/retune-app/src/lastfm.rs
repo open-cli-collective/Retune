@@ -4,6 +4,7 @@ pub mod download;
 pub mod history;
 pub mod history_worker;
 pub mod layout;
+pub mod mutation;
 pub mod page_window;
 pub mod publication;
 pub mod receipts;
