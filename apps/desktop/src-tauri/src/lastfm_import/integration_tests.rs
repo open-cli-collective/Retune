@@ -14174,6 +14174,67 @@ fn resume_review(base: u64, query: &str) -> QueueRequest {
 }
 
 #[test]
+fn review_patch_final_ranks_and_snapshot_cutoff() {
+    for count in [2, 64, 65] {
+        let mut s = apply_test_session_with_two_batches();
+        for page in 3..=68 {
+            let mut source = s.rows[1].clone();
+            source.stable_id = format!("id-{page}");
+            source.play_count = page.into();
+            let mut batch = s.batches[1].clone();
+            batch.page = page;
+            batch.source_ids = vec![source.stable_id.clone()];
+            s.rows.push(source);
+            s.batches.push(batch);
+        }
+        let mut hints = QueueRowHints::default();
+        let mut changes = QueueChanges::default();
+        let mut view = ReviewSession::default();
+        let first = view
+            .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+            .unwrap();
+        let mut index = first.index.unwrap();
+        for i in 0..count {
+            s.rows[i].play_count = 200 - i as u64;
+            changes.changed(s.batches[i].page);
+        }
+        let changed = view
+            .refresh(
+                &s,
+                &mut hints,
+                &[],
+                &mut changes,
+                None,
+                resume_review(first.revision, ""),
+            )
+            .unwrap();
+        let expected = ReviewSession::default()
+            .refresh(
+                &s,
+                &mut QueueRowHints::default(),
+                &[],
+                &mut QueueChanges::default(),
+                None,
+                projection_open(),
+            )
+            .unwrap();
+        if count > 64 {
+            assert!(changed.patch.is_none());
+            assert_eq!(changed.index, expected.index);
+            continue;
+        }
+        assert!(changed.index.is_none());
+        let patch = changed.patch.unwrap();
+        assert_eq!(patch.entries.len(), count);
+        index.retain(|row| !patch.entries.iter().any(|(_, entry, _)| entry.0 == row.0));
+        for (rank, entry, _) in patch.entries {
+            index.insert(rank, entry);
+        }
+        assert_eq!(Some(index), expected.index);
+    }
+}
+
+#[test]
 fn review_patches_track_filter_membership_and_stale_clients() {
     let mut s = apply_test_session_with_two_batches();
     let mut hints = QueueRowHints::default();
