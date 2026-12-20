@@ -16893,3 +16893,42 @@ async fn history_owner_rejection_suspends_only_the_original_aggregation() {
         assert!(saved.rows.is_empty());
     }
 }
+
+#[tokio::test]
+#[ignore = "release review match publication with 50k cached candidates"]
+async fn audit_review_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = collection_edit_fixture(5000);
+    let batch = session.batches.last().unwrap();
+    let page = batch.page;
+    let mut result = session.matches[&batch.source_ids[0]].clone();
+    service.save(session).await.unwrap();
+    for case in ["repeat", "invalid", "changed"] {
+        let mut samples = Vec::new();
+        for n in 0..12 {
+            if case == "changed" {
+                result.search_term = format!("new query {n}");
+            }
+            let mut input = vec![result.clone()];
+            if case == "invalid" {
+                input[0].source_id = "foreign".into();
+            }
+            let start = std::time::Instant::now();
+            let saved = service
+                .set_matches("user", "spotify", page, input, None)
+                .await;
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(saved.is_err(), case == "invalid");
+            if n > 0 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("MUTATION_TX case={case} median_ns={}", samples[5]);
+    }
+    assert_eq!(
+        service.snapshot().await.unwrap().matches[&result.source_id],
+        result
+    );
+}
