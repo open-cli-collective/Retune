@@ -221,11 +221,24 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
     username: &str,
 ) -> Result<(), String> {
     let now = host.now();
-    let (_, spotify_account_id) = connector.accounts().await;
+    // Account resolution and settling may have awaited a provider since
+    // the runner captured the user. Check before removing a prior cache.
+    let (connected, spotify_account_id) = connector.accounts().await;
+    if connected.as_deref() != Some(username) {
+        return Err("The Last.fm account changed before incremental sync.".into());
+    }
     let before = host.committed().await;
     if before.lastfm_username.as_deref() == Some(username) {
         transaction::recover_pending_journal(library, host, connector).await?;
     } else {
+        let _activation = host.gate().lock().await;
+        let latest = host.committed().await;
+        if latest.lastfm_username != before.lastfm_username
+            || latest.active != before.active
+            || latest.journal != before.journal
+        {
+            return Err("Last.fm account changed before activation.".into());
+        }
         if let Some(range) = &before.active {
             let store = host.store().clone();
             let id = range.cache_id.clone();
@@ -238,7 +251,10 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
                 })?;
         }
         host.mutate(|state| {
-            if state.lastfm_username != before.lastfm_username || state.active != before.active {
+            if state.lastfm_username != before.lastfm_username
+                || state.active != before.active
+                || state.journal != before.journal
+            {
                 return Err("Last.fm account changed during activation.".into());
             }
             state.lastfm_username = Some(username.to_owned());

@@ -2112,6 +2112,35 @@ async fn aborted_dormant_mapping_activation_finishes_disk_and_memory_publication
 }
 
 #[tokio::test]
+async fn stale_incremental_runner_cannot_replace_the_connected_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, executor, service, state) =
+        test_app_state_with_lastfm_executor(directory.path(), Library::new());
+    service
+        .mutate_sync(|s| {
+            s.lastfm_username = Some("user".into());
+            s.synced_through = Some(10);
+            s.backlog.push(event("Artist", "Album", "Title", 9));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = service.sync_snapshot().await;
+    let error = run_incremental_sync(
+        &state.library,
+        &state.spotify_membership,
+        &state.lastfm,
+        &service,
+        "stale-user",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("account changed"));
+    assert_eq!(service.incremental_store.load().unwrap(), before);
+    assert!(executor.requests().is_empty());
+}
+
+#[tokio::test]
 async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails() {
     let directory = tempfile::tempdir().unwrap();
     let (_lastfm, _executor, service, state) =
@@ -2145,7 +2174,7 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
         &state.spotify_membership,
         &state.lastfm,
         &service,
-        "new-user",
+        "user",
     )
     .await
     .unwrap_err();
