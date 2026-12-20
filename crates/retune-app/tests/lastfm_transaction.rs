@@ -117,6 +117,15 @@ impl ReceiptHost for Host {
 
 #[tokio::test]
 async fn account_switch_then_interrupted_checkpoint_recovers_once_without_desktop() {
+    interrupted_recovery(10).await;
+}
+
+#[tokio::test]
+async fn recovery_preserves_cache_for_another_window_with_the_same_end() {
+    interrupted_recovery(9).await;
+}
+
+async fn interrupted_recovery(journal_start: u64) {
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
     let mut state = LastFmSyncState {
@@ -189,6 +198,16 @@ async fn account_switch_then_interrupted_checkpoint_recovers_once_without_deskto
     assert!(host.store.read_manifest(&session).unwrap().is_some());
     assert!(apply().await.unwrap_err().contains("pending"));
 
+    // Simulate a saved journal for [9,20) alongside a valid [10,20) cache.
+    if journal_start != 10 {
+        host.mutate(|sync| {
+            sync.synced_through = Some(journal_start);
+            sync.journal.as_mut().unwrap().checkpoint_before = Some(journal_start);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
     for _ in 0..2 {
         recover_pending_journal(&library, &host, &host)
             .await
@@ -196,5 +215,8 @@ async fn account_switch_then_interrupted_checkpoint_recovers_once_without_deskto
     }
     assert_eq!(*writes.0.lock().unwrap(), vec![3]);
     assert_eq!(*host.pruned.lock().unwrap(), vec![Some(20)]);
-    assert!(host.store.read_manifest(&session).unwrap().is_none());
+    assert_eq!(
+        host.store.read_manifest(&session).unwrap().is_none(),
+        journal_start == 10
+    );
 }

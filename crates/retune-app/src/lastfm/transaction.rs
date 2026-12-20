@@ -292,7 +292,8 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     // A mapping sweep has no window. Only remove a snapshot whose ID
     // matches the recovered owner and boundaries.
     if let (Some(user), Some(range)) = (username.as_deref(), state.active.as_ref()) {
-        if journal.checkpoint_after == Some(range.to)
+        if journal.checkpoint_before == Some(range.from)
+            && journal.checkpoint_after == Some(range.to)
             && range.next_page == 0
             && range.cache_id == super::sync::incremental_cache_id(user, range.from, range.to)
         {
