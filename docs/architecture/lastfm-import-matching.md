@@ -31,7 +31,12 @@ details. The desktop adapter accepts an optional view request on
 `lastfm_import_queue`. Open and filter queries are limited to 1,024 UTF-8 bytes and 32 whitespace-separated terms.
 A blocking worker holds the resident session through view publication.
 It copies apply jobs under the sync lock and releases that lock before projection.
-Opening a view advances its revision. The resident session tracks changes
+A client may supply the revision of its last confirmed navigation index
+when its query and order still agree. An unchanged response keeps that
+revision. For at most 64 touched batches, remove hidden and replaced IDs,
+then insert replacements in ascending final rank. Each replacement carries
+its filter membership and display row. Unversioned requests, missed
+revisions, owner changes and structural rebuilds receive a fresh index. The resident session tracks changes
 since the previous projection. Replacements and structural edits start with a
 full rebuild. Unchanged batches retain their projected search text.
 Resident progress counts are computed in one pass and reused across reads

@@ -13801,6 +13801,7 @@ async fn queue_view_publication_expires_previous_windows() {
         .install_session_for_test(unselected_cached_release())
         .await;
     let open = || QueueRequest::Open {
+        base: None,
         sort: QueueSort::Plays,
         query: String::new(),
         archived: false,
@@ -13831,6 +13832,7 @@ async fn queue_view_publication_expires_previous_windows() {
 
 fn projection_open() -> QueueRequest {
     QueueRequest::Open {
+        base: None,
         sort: QueueSort::Plays,
         query: String::new(),
         archived: false,
@@ -14031,8 +14033,12 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
         .await
         .unwrap();
     assert_eq!(service.state().await.remaining, 1);
-    let hidden = open().await.unwrap().unwrap();
-    assert_eq!(hidden.index.unwrap().len(), 1);
+    let hidden = service
+        .queue_view(resume_review(window.revision, ""), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hidden.patch.unwrap().removed, vec![1]);
     assert!(service
         .queue_view(
             QueueRequest::Rows {
@@ -14154,5 +14160,146 @@ async fn audit_incremental_projection_service() {
             bytes.len(),
             start.elapsed().as_nanos()
         );
+    }
+}
+
+fn resume_review(base: u64, query: &str) -> QueueRequest {
+    QueueRequest::Open {
+        base: Some(base),
+        sort: QueueSort::Plays,
+        query: query.into(),
+        archived: false,
+        selected: None,
+    }
+}
+
+#[test]
+fn review_patches_track_filter_membership_and_stale_clients() {
+    let mut s = apply_test_session_with_two_batches();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut view = QueueViews::default();
+    let open = |view: &mut QueueViews,
+                s: &LastFmImportSessionV2,
+                hints: &mut QueueRowHints,
+                changes: &mut QueueChanges,
+                revision| {
+        view.refresh(
+            s,
+            hints,
+            &[],
+            changes,
+            None,
+            resume_review(revision, "custom"),
+        )
+        .unwrap()
+    };
+    let first = open(&mut view, &s, &mut hints, &mut changes, 0);
+    assert!(first.index.is_some());
+    let idle = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    assert_eq!(idle.revision, first.revision);
+    assert!(idle.index.is_none() && idle.patch.unwrap().entries.is_empty());
+    s.batches[1].presentation_name = Some("Custom".into());
+    s.rows[1].play_count = 9;
+    changes.changed(2);
+    let changed = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    let patch = changed.patch.unwrap();
+    assert_eq!(patch.base, first.revision);
+    let (rank, item, matched) = &patch.entries[0];
+    assert_eq!((*rank, item.0, *matched), (0, 2, true));
+    let missed = open(&mut view, &s, &mut hints, &mut changes, first.revision);
+    assert!(missed.index.is_some() && missed.patch.is_none());
+    let reset = open(
+        &mut view,
+        &s,
+        &mut hints,
+        &mut QueueChanges::default(),
+        missed.revision,
+    );
+    assert!(reset.index.is_some());
+}
+
+#[test]
+#[ignore = "private queue fixture, aggregate timing only"]
+fn audit_review_session() {
+    use std::time::Instant;
+    let mut s: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    let mut changes = QueueChanges::default();
+    let mut patches = QueueChanges::default();
+    let mut full = QueueViews::default();
+    let mut delta = QueueViews::default();
+    let mut revision = 0;
+    let mut index = vec![];
+    let i = s
+        .rows
+        .iter()
+        .position(|row| is_actionable(&s, &row.stable_id))
+        .unwrap();
+    let b = s
+        .batches
+        .iter()
+        .position(|batch| batch.source_ids.contains(&s.rows[i].stable_id))
+        .unwrap();
+    let page = s.batches[b].page;
+    for n in 0..10 {
+        for action in ["idle", "rename", "play", "archive"] {
+            match action {
+                "rename" => s.batches[b].presentation_name = Some(format!("title {n}")),
+                "play" => {
+                    s.rows[i].play_count += 1;
+                    s.rows[i].latest += 1;
+                }
+                "archive" if !s.archived_source_ids.remove(&s.rows[i].stable_id) => {
+                    s.archived_source_ids.insert(s.rows[i].stable_id.clone());
+                }
+                _ => {}
+            }
+            if action != "idle" {
+                changes.changed(page);
+                patches.changed(page);
+            }
+            let start = Instant::now();
+            let before = full
+                .refresh(&s, &mut hints, &[], &mut changes, None, projection_open())
+                .unwrap();
+            let bytes = serde_json::to_vec(&before).unwrap();
+            let old = start.elapsed();
+            let start = Instant::now();
+            let after = delta
+                .refresh(
+                    &s,
+                    &mut hints,
+                    &[],
+                    &mut patches,
+                    None,
+                    resume_review(revision, ""),
+                )
+                .unwrap();
+            let new_bytes = serde_json::to_vec(&after).unwrap();
+            let new = start.elapsed();
+            revision = after.revision;
+            if let Some(patch) = after.patch {
+                index.retain(|row: &QueueEntry| {
+                    !patch.removed.contains(&row.0)
+                        && !patch.entries.iter().any(|(_, entry, _)| entry.0 == row.0)
+                });
+                for (rank, item, _) in patch.entries {
+                    index.insert(rank, item);
+                }
+            } else {
+                index = after.index.unwrap();
+            }
+            assert!(before.index.unwrap() == index);
+            eprintln!(
+                "SESSION {action} old={} new={} bytes={} delta={}",
+                old.as_nanos(),
+                new.as_nanos(),
+                bytes.len(),
+                new_bytes.len()
+            );
+        }
     }
 }

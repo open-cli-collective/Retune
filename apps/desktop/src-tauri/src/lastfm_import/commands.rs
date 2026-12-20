@@ -828,6 +828,7 @@ mod tests {
         ] {
             for request in [
                 QueueRequest::Open {
+                    base: None,
                     query: query.clone(),
                     sort: QueueSort::Artist,
                     archived: false,
