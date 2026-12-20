@@ -422,68 +422,74 @@ impl Service {
             drop(persistence_gate);
             return Ok(());
         }
-        let payload = {
-            let mut slot = self.session.lock().await;
-            // Resident readers acquire their leases under this same lock. Recheck after taking
-            // it so a read that passed the earlier atomic preflight cannot race this eviction.
-            if self.importer_window_open.load(Ordering::Acquire)
-                || self.has_active_work()
-                || self.has_queued_writer()
-            {
-                return Ok(());
-            }
-            let SessionResidency::Resident(Some(session)) = &*slot else {
-                return Ok(());
-            };
-            let owner = ImportOwnerPhase {
-                cache_id: session.cache_id.clone(),
-                lastfm_username: session.lastfm_username.clone(),
-                spotify_account_id: session.spotify_account_id.clone(),
-                phase: session.phase,
-            };
-            let sync = self.sync_state.lock().await;
-            let mut view = if session.phase == ImportPhase::Suspended {
-                suspended_state_view(session)
-            } else {
-                state_view(Some(session))
-            };
-            if matches!(session.phase, ImportPhase::Review | ImportPhase::Done) {
-                view.remaining = remaining_with_apply_queue(session, &sync.apply_queue);
-            }
-            view.syncing = self.sync_running.load(Ordering::Acquire);
-            view.last_synced_at = sync.last_synced_at;
-            view.pending_review = sync.backlog.len();
-            view.sync_problem = sync.sync_problem.clone();
-            view.sync_progress = sync
-                .active
-                .as_ref()
-                .map(|range| super::model::SyncProgress {
-                    downloaded_pages: range.downloaded_pages,
-                    total_pages: range.total_pages,
-                });
-            view.applying_all = sync.accept_all.is_some();
-            drop(sync);
-            *self.queue_hints.lock().expect("queue hints poisoned") = QueueRowHints::default();
-            let review = if review_phase_allowed(session.phase) {
-                ParkedReview::capture(session, view.matched_scrobbles)
-            } else {
-                None
-            };
-            let previous = std::mem::replace(
-                &mut *slot,
-                SessionResidency::Parked {
-                    owner,
-                    view,
-                    review,
-                },
-            );
-            match previous {
-                SessionResidency::Resident(Some(session)) => session,
-                _ => unreachable!("resident Last.fm session changed while locked"),
-            }
+        let Some(service) = self.self_weak.upgrade() else {
+            return Ok(());
         };
-        drop(persistence_gate);
+        // Computing the view and validating batch coverage can both scan the
+        // full history. Keep the gate through publication even on cancellation.
         tauri::async_runtime::spawn_blocking(move || {
+            let payload = {
+                let mut slot = service.session.blocking_lock();
+                // Resident readers acquire their leases under this same lock. Recheck after taking
+                // it so a read that passed the earlier atomic preflight cannot race this eviction.
+                if service.importer_window_open.load(Ordering::Acquire)
+                    || service.has_active_work()
+                    || service.has_queued_writer()
+                {
+                    return;
+                }
+                let SessionResidency::Resident(Some(session)) = &*slot else {
+                    return;
+                };
+                let owner = ImportOwnerPhase {
+                    cache_id: session.cache_id.clone(),
+                    lastfm_username: session.lastfm_username.clone(),
+                    spotify_account_id: session.spotify_account_id.clone(),
+                    phase: session.phase,
+                };
+                let sync = service.sync_state.blocking_lock();
+                let mut view = if session.phase == ImportPhase::Suspended {
+                    suspended_state_view(session)
+                } else {
+                    state_view(Some(session))
+                };
+                if matches!(session.phase, ImportPhase::Review | ImportPhase::Done) {
+                    view.remaining = remaining_with_apply_queue(session, &sync.apply_queue);
+                }
+                view.syncing = service.sync_running.load(Ordering::Acquire);
+                view.last_synced_at = sync.last_synced_at;
+                view.pending_review = sync.backlog.len();
+                view.sync_problem = sync.sync_problem.clone();
+                view.sync_progress = sync
+                    .active
+                    .as_ref()
+                    .map(|range| super::model::SyncProgress {
+                        downloaded_pages: range.downloaded_pages,
+                        total_pages: range.total_pages,
+                    });
+                view.applying_all = sync.accept_all.is_some();
+                drop(sync);
+                *service.queue_hints.lock().expect("queue hints poisoned") =
+                    QueueRowHints::default();
+                let review = if review_phase_allowed(session.phase) {
+                    ParkedReview::capture(session, view.matched_scrobbles)
+                } else {
+                    None
+                };
+                let previous = std::mem::replace(
+                    &mut *slot,
+                    SessionResidency::Parked {
+                        owner,
+                        view,
+                        review,
+                    },
+                );
+                match previous {
+                    SessionResidency::Resident(Some(session)) => session,
+                    _ => unreachable!("resident Last.fm session changed while locked"),
+                }
+            };
+            drop(persistence_gate);
             drop(payload);
         })
         .await
@@ -3364,6 +3370,76 @@ mod hydration_tests {
             SessionResidency::Resident(Some(_))
         ));
         assert!(service.has_session().await);
+    }
+
+    #[tokio::test]
+    async fn parked_repeats_reload_when_the_summary_is_oversized_or_incomplete() {
+        for oversized in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            service.set_importer_window_open(true);
+            let play = ExternalScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: if oversized {
+                    // Exceed the byte cap with a short normalized search term.
+                    format!("Song{}", " ".repeat(1024 * 1024))
+                } else {
+                    "Song".into()
+                },
+                timestamp: 1,
+                submitted: None,
+            };
+            service
+                .mutate_sync(|sync| {
+                    sync.lastfm_username = Some("user".into());
+                    sync.spotify_account_id = Some("spotify".into());
+                    sync.backlog.push(play.clone());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+
+            if !oversized {
+                service
+                    .mutate_session(|session| {
+                        let mut session = session.unwrap();
+                        session.batches.clear();
+                        Ok((Some(session), ()))
+                    })
+                    .await
+                    .unwrap();
+            }
+            service.close_importer_window_and_park().await.unwrap();
+            assert!(matches!(
+                &*service.session.lock().await,
+                SessionResidency::Parked { review: None, .. }
+            ));
+            service
+                .mutate_sync(|sync| {
+                    sync.backlog.push(play);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            // Suppress automatic eviction so we can observe the fallback reload.
+            service.set_importer_window_open(true);
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            let slot = service.session.lock().await;
+            let SessionResidency::Resident(Some(session)) = &*slot else {
+                panic!("missing summary should force a reload");
+            };
+            assert_eq!(session.rows.len(), 1);
+            assert_eq!(session.rows[0].play_count, 2);
+            assert_eq!(session.batches.len(), 1);
+        }
     }
 
     #[tokio::test]
