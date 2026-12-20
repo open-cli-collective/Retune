@@ -1309,3 +1309,51 @@ mod tests {
         assert!(validate_session_size(MAX_SERIALIZED_SESSION_BYTES + 1).is_err());
     }
 }
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    #[test]
+    #[ignore = "release warm on-disk page reads with full validation"]
+    fn audit_storage_reads() {
+        for count in [4u32, 100] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ImportSessionStore::new(dir.path());
+            let mut session = LastFmImportSessionV2::new("user".into(), "account".into(), 1000);
+            session.total_pages = Some(count);
+            session.next_page = 0;
+            session.downloaded_pages = count;
+            for page in 1..=count {
+                let parsed = ParsedRecentTracksPage {
+                    page,
+                    total_pages: Some(count),
+                    tracks: (0..200)
+                        .map(|i| ParsedScrobble {
+                            artist: "Album Artist".into(),
+                            album: "Release".into(),
+                            track: format!("Track {page}/{i}"),
+                            timestamp: 900 + i,
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                store.write_page(&session, &parsed).unwrap();
+            }
+            let mut times = Vec::new();
+            for _ in 0..22 {
+                let start = std::time::Instant::now();
+                let rows = store.read_pages(&session).unwrap();
+                times.push(start.elapsed().as_nanos());
+                assert_eq!(rows.len(), count as usize * 100);
+                assert_eq!(rows[0].track, "Track 1/0");
+                assert_eq!(rows.last().unwrap().track, format!("Track {count}/99"));
+            }
+            times.remove(0);
+            times.sort_unstable();
+            println!(
+                "STORAGE pages={count} median_ns={} p95_ns={}",
+                times[10], times[19]
+            );
+        }
+    }
+}
