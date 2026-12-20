@@ -847,6 +847,7 @@ mod tests {
 
     fn queue_item(code: ApplyFailureCode, retry_at: Option<u64>) -> ImportQueueItem {
         ImportQueueItem {
+            source_search: "artist album".into(),
             page: 1,
             name: "Album".into(),
             artist: "Artist".into(),

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lastfm::AcceptedScrobbleReceipt;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportStateView {
     pub phase: Option<ImportPhase>,
@@ -34,7 +34,7 @@ pub(crate) struct ImportStateView {
     pub spotify_limit: Option<crate::store::Cooldown>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncProgress {
     pub downloaded_pages: u32,

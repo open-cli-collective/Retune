@@ -6,6 +6,18 @@ reconciliation. It describes decision policy and ownership; UI layout belongs
 in the React importer and Spotify transport policy belongs in the
 [Spotify domain](spotify.md).
 
+## Local review search
+
+`retune-app` projects a space-delimited `sourceSearch` string for each queue
+entry. It includes representative labels and the titles, alternate artists,
+albums and scrobble variants of pending or skipped tracks in active batches.
+Completed tracks do not contribute extra titles. Matching is case and accent
+insensitive. Both sides fold Greek final sigma `ς` to `σ`, so `ΟΣ`, `ος` and
+`οσ` match the same source. Each whitespace-separated term can match a different field in
+the same batch, but a single substring cannot cross a field boundary.
+The UI combines the key with editable batch names, counts, flags and failure
+details, preserving queue order and selection. Typing makes no provider calls.
+
 ## Review decisions after regrouping
 
 Queued plans freeze batch membership alongside the selected stable source IDs.
@@ -99,6 +111,13 @@ totals for the same owner and source membership. The same operation runs
 at startup and when reopening a parked review. If match values change,
 the host requires a full checkpoint before publishing another layout.
 
+After transaction recovery, a closed importer with no queued applies can
+start parked. A private, disposable summary identifies the checkpoint and
+optional layout by file metadata. The portable parked review verifies the
+ordered sources and recomputes matched plays from absolute backlog totals.
+Changed files, owners, membership or invalid summaries fall back to ordinary
+hydration. Opening a review loads and validates the authoritative files.
+
 When the importer window closes and no session lease, runner, or queued writer is
 active, `Service` parks the large in-memory session while keeping its durable
 session file and raw-page cache. Status reads use a compact cached view. Any UI
@@ -184,8 +203,9 @@ plays accounted for as imported; ignored, skipped, and merely queued batches do
 not count as imported.
 Queue projections report imported and remaining play totals separately so a
 cluster containing completed rows does not present its full history as new
-work. Queue-filter keystrokes remain local to the queue control and coalesce
-before updating its projection. Applied-filter echoes never overwrite newer
+work. Settled filter edits project in the next task. Edits less than 16 ms apart
+coalesce for 12 ms. Empty optional error fields and false queue flags are
+omitted from the IPC response. Applied-filter echoes never overwrite newer
 text or cancel its pending update, and keystrokes do not reconcile the visible review
 draft on every character. The genre field likewise owns its live draft and
 flushes it on blur or Enter and before any whole-options write or Apply; page

@@ -421,11 +421,15 @@ pub enum ImportApplyFinished {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportQueueItem {
+    /// Space-delimited normalized source fields, never provider selections.
+    pub source_search: String,
     pub page: u32,
     pub name: String,
     pub artist: String,
     pub album: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub custom_batch: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collection_shaped: bool,
     pub album_label_count: usize,
     pub play_count: u64,
@@ -434,12 +438,17 @@ pub struct ImportQueueItem {
     pub latest: u64,
     pub source_count: usize,
     pub remaining: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     pub album_entities: u32,
     pub track_entities: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<QueueStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<ApplyFailureCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<u64>,
 }
 

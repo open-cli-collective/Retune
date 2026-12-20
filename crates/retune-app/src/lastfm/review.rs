@@ -185,18 +185,24 @@ impl LastFmImportSessionV2 {
 }
 
 pub fn normalize_catalog_text(value: &str) -> String {
+    let mut text = String::with_capacity(value.len());
+    append_catalog_text(&mut text, value);
+    text
+}
+
+fn append_catalog_text(text: &mut String, value: &str) {
     if value.is_ascii() {
-        let mut text = String::with_capacity(value.len());
         for byte in value.bytes().filter(u8::is_ascii_alphanumeric) {
             text.push(byte.to_ascii_lowercase() as char);
         }
-        return text;
+    } else {
+        text.extend(
+            value
+                .nfd()
+                .filter(|character| !is_combining_mark(*character) && character.is_alphanumeric())
+                .flat_map(char::to_lowercase),
+        );
     }
-    value
-        .nfd()
-        .filter(|character| !is_combining_mark(*character) && character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 pub fn batch_options_key(batch_id: u32) -> String {

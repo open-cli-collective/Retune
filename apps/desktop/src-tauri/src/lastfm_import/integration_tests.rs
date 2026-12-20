@@ -12918,6 +12918,44 @@ async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_a
 }
 
 #[test]
+fn queue_search_includes_pending_source_variants_and_drops_completed_tracks() {
+    let mut session = unselected_cached_release();
+    session.rows[0].track = "Björk (Live)".into();
+    session.rows[0].variants.push(SourceVariant {
+        artist: "Alternate Artist".into(),
+        album: "Another Release".into(),
+        track: "Spélling!".into(),
+        play_count: 1,
+        earliest: 1,
+        latest: 1,
+    });
+    let search = |s: &LastFmImportSessionV2| {
+        queue_page_view(Some(s), &[], 0, 1000).unwrap().items[0]
+            .source_search
+            .clone()
+    };
+    let text = search(&session);
+    for key in [
+        "bjorklive",
+        "alternateartist",
+        "anotherrelease",
+        "spelling",
+        "call",
+    ] {
+        assert!(text.split_whitespace().any(|field| field == key));
+    }
+    session.decisions.insert(
+        session.rows[0].stable_id.clone(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    let text = search(&session);
+    assert!(text.contains("call"));
+    assert!(!text.contains("bjorklive") && !text.contains("spelling"));
+}
+
+#[test]
 fn queue_hints_check_live_membership_and_decisions_before_each_read() {
     let mut session = apply_test_session_with_two_batches();
     let mut hints = QueueRowHints::default();
@@ -13514,5 +13552,77 @@ fn audit_review_hydration() {
             "HYDRATE rows={} read={read:?} decode={decode:?} refresh={refresh:?} changed={changed}",
             session.rows.len()
         );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires RETUNE_APPLY_FIXTURE"]
+async fn audit_lazy_review() {
+    use std::time::Instant;
+    let mut session: LastFmImportSessionV2 =
+        serde_json::from_slice(&fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap())
+            .unwrap();
+    let mut hints = QueueRowHints::default();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let mut items = vec![];
+        loop {
+            let page = hints.page(Some(&session), &[], items.len(), 1000).unwrap();
+            items.extend(page.items);
+            if page.next_cursor.is_none() {
+                break;
+            }
+        }
+        let encoded = serde_json::to_vec(&items).unwrap();
+        eprintln!(
+            "LAZY queue={} bytes={} time={:?}",
+            items.len(),
+            encoded.len(),
+            start.elapsed()
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    session.lastfm_username = "user".into();
+    session.spotify_account_id = Some("spotify".into());
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.phase = ImportPhase::Review;
+    service.install_session_for_test(session).await;
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = (0..800)
+                .map(|i| event("Artist", "Album", &format!("Song {}", i % 400), i + 1))
+                .collect();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let expected = service.state().await;
+    service.close_importer_window_and_park().await.unwrap();
+    drop(service);
+    for _ in 0..5 {
+        let service = Service::new_unhydrated_with_restore_state(
+            dir.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        let start = Instant::now();
+        service.hydrate().await.unwrap();
+        let hydrate = start.elapsed();
+        service.park_if_closed().await.unwrap();
+        let parked = start.elapsed();
+        assert!(expected == service.state().await);
+        service.set_importer_window_open(true);
+        let open = Instant::now();
+        service.read_review(|s| s.rows.len()).await.unwrap();
+        let first = open.elapsed();
+        assert!(expected == service.state().await);
+        eprintln!("LAZY hydrate={hydrate:?} parked={parked:?} first={first:?}");
     }
 }

@@ -1,7 +1,7 @@
 //! Incremental Last.fm play attribution and unresolved review rows.
 use super::review::{
     add_variant,
-    model::{LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
+    model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
     normalize_for_match, source_album_key, source_id, ReviewClusterCache,
 };
 use retune_core::model::Library;
@@ -397,6 +397,7 @@ fn updated_labels(
     Some(labels)
 }
 
+#[derive(Serialize, Deserialize)]
 struct ParkedSource {
     artist: String,
     album: String,
@@ -406,12 +407,63 @@ struct ParkedSource {
 
 /// Enough information to refresh the closed importer's summary. The actual
 /// rows and automatic labels are reconstructed on demand from the sync file.
+#[derive(Serialize, Deserialize)]
 pub struct ParkedReview {
     sources: Vec<ParkedSource>,
     historical_matches: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImportOwnerPhase {
+    pub cache_id: String,
+    pub lastfm_username: String,
+    pub spotify_account_id: Option<String>,
+    pub phase: ImportPhase,
+}
+
+impl ImportOwnerPhase {
+    pub fn requires_spotify_ownership(&self) -> bool {
+        self.spotify_account_id.is_some()
+            && matches!(
+                self.phase,
+                ImportPhase::Review | ImportPhase::Done | ImportPhase::Suspended
+            )
+    }
+}
+
+impl From<&LastFmImportSessionV2> for ImportOwnerPhase {
+    fn from(session: &LastFmImportSessionV2) -> Self {
+        Self {
+            cache_id: session.cache_id.clone(),
+            lastfm_username: session.lastfm_username.clone(),
+            spotify_account_id: session.spotify_account_id.clone(),
+            phase: session.phase,
+        }
+    }
+}
+
 impl ParkedReview {
+    /// A different binding or changed membership needs full reconciliation.
+    /// An empty backlog may predate the first sync account binding.
+    pub fn restored_total(
+        &self,
+        owner: &ImportOwnerPhase,
+        username: Option<&str>,
+        account: Option<&str>,
+        backlog: &[ExternalScrobble],
+    ) -> Option<u64> {
+        if !super::review::review_phase_allowed(owner.phase)
+            || username.is_some_and(|user| user != owner.lastfm_username)
+            || account.is_some_and(|id| Some(id) != owner.spotify_account_id.as_deref())
+            || (!backlog.is_empty()
+                && (username != Some(owner.lastfm_username.as_str())
+                    || account != owner.spotify_account_id.as_deref()))
+        {
+            return None;
+        }
+        self.matched_plays(&ReviewBacklog::aggregate(backlog))
+    }
+
     pub fn capture(session: &LastFmImportSessionV2, matched: u64) -> Option<Self> {
         use super::review::model::RowStatus;
         let count = session.incremental_source_keys.len();

@@ -51,6 +51,7 @@ mod review;
 mod service;
 mod source;
 mod store;
+mod summary;
 
 #[cfg(test)]
 use apply::{

@@ -2185,10 +2185,16 @@ describe('mounted native interaction boundaries', () => {
     const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
     expect(filter.placeholder).toBe('Filter')
     const reviewRow = view.querySelector('[data-import-nav="source"][data-import-row="1"]')
-    await typeInput(filter, 'Release Two')
-    expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(2)
-    expect(view.querySelector('[data-import-nav="source"][data-import-row="1"]')).toBe(reviewRow)
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 110)) })
+    // Hold the next task until we have inspected the input-only render.
+    vi.useFakeTimers()
+    try {
+      await typeInput(filter, 'Release Two')
+      expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(2)
+      expect(view.querySelector('[data-import-nav="source"][data-import-row="1"]')).toBe(reviewRow)
+      await act(async () => { vi.advanceTimersByTime(0) })
+    } finally {
+      vi.useRealTimers()
+    }
     await waitFor(() => expect(view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')).toHaveLength(1))
     expect(view.querySelector<HTMLButtonElement>('[data-import-nav="queue"]')?.textContent).toContain('Release Two')
     await typeInput(filter, '')
@@ -3084,6 +3090,40 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
 })
 
 describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
+  it('measures settled edits through matching queue DOM', async () => {
+    const { state, queue, pages } = importerFixtures()
+    const rows = Array.from({ length: 20000 }, (_, i) => ({
+      ...queue[0], page: i + 1, artist: 'Artist', album: i % 2 ? 'Evening' : 'Morning',
+      sourceSearch: i % 2 ? 'artist evening night' : 'artist morning dawn',
+    }))
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return state
+      if (command === 'lastfm_import_queue') {
+        const cursor = Number(args?.cursor ?? 0)
+        return { cursor, items: rows.slice(cursor, cursor + 1000), total: rows.length, nextCursor: cursor + 1000 < rows.length ? cursor + 1000 : null }
+      }
+      if (command === 'lastfm_import_page') return { ...pages.get(1)!, batchId: args?.batchId }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    const first = () => view.querySelector('[data-import-nav="queue"]')?.getAttribute('aria-label')
+    await waitFor(() => expect(first()).toContain('Morning'))
+    const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter import queue"]')!
+    const samples: number[] = []
+    for (let i = 0; i < 10; i++) {
+      await new Promise(resolve => setTimeout(resolve, 24))
+      const query = i % 2 ? 'Morning' : 'Evening'
+      const start = performance.now()
+      await typeInput(input, query)
+      while (!first()?.includes(query) && performance.now() - start < 500) {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1)) })
+      }
+      samples.push(performance.now() - start)
+      expect(first()).toContain(query)
+    }
+    console.log('QUEUE_DOM', samples.map(n => n.toFixed(2)).join(' '))
+  })
   it('measures queue filtering without rendering or IPC', () => {
     const fixture = importerFixtures().queue[0]
     for (const size of [1000, 10000, 50000]) {
@@ -3174,12 +3214,8 @@ describe('type-ahead behavior', () => {
     const view = await render(<StrictMode><SearchHarness /></StrictMode>)
     const input = view.querySelector<HTMLInputElement>('input[type="search"]')!
     await typeInput(input, prefix)
-    if (surface === 'main') await act(async () => { vi.advanceTimersByTime(0) })
-    if (surface === 'importer') {
-      await act(async () => { vi.advanceTimersByTime(10) })
-      expect(commits).toEqual([])
-      await act(async () => { vi.advanceTimersByTime(10) })
-    }
+    expect(commits).toEqual([])
+    await act(async () => { vi.advanceTimersByTime(0) })
     expect(commits).toEqual([prefix])
     const newer = `${prefix}x`
     await typeInput(input, newer)
@@ -3187,7 +3223,9 @@ describe('type-ahead behavior', () => {
     await act(async () => acknowledge(prefix))
     expect(input.value).toBe(newer)
     expect(input.selectionStart).toBe(2)
-    await act(async () => { vi.advanceTimersByTime(surface === 'main' ? 12 : 20) })
+    await act(async () => { vi.advanceTimersByTime(11) })
+    expect(commits).toEqual([prefix])
+    await act(async () => { vi.advanceTimersByTime(1) })
     expect(commits).toEqual([prefix, newer])
   })
 
