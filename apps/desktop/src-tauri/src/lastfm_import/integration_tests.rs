@@ -6142,6 +6142,30 @@ fn collection_match_set_maps_unique_union_and_deduplicates_track_uris() {
 }
 
 #[test]
+fn picker_rejects_a_later_selection_from_another_batch() {
+    let rows = [collection_test_row("One"), collection_test_row("Two")];
+    let mut session = collection_session(&rows);
+    let mut second = session.batches[0].clone();
+    second.page = 2;
+    second.source_ids = session.batches[0].source_ids.split_off(1);
+    session.batches.push(second);
+    let uri = "spotify:track:one";
+    session
+        .matches
+        .get_mut(&rows[0].stable_id)
+        .unwrap()
+        .candidates
+        .push(collection_candidate(uri, "One", "Artist", false));
+    let picks = rows
+        .each_ref()
+        .map(|row| (row.stable_id.clone(), uri.to_owned()));
+    assert_eq!(
+        select_matches_in_session(session, 1, &picks).err().unwrap(),
+        "The source row does not belong to this review batch."
+    );
+}
+
+#[test]
 fn manual_track_candidate_can_map_multiple_rows_in_one_batch() {
     let rows = vec![
         collection_test_row("One"),

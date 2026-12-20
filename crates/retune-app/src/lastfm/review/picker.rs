@@ -23,9 +23,10 @@ pub fn requested_batch_containing_source(
     batch_id: u32,
     source_id: &str,
 ) -> Option<ImportBatch> {
-    review_batches(session)
-        .into_iter()
+    review_batches_for_read(session)
+        .iter()
         .find(|batch| batch.page == batch_id && batch.source_ids.iter().any(|id| id == source_id))
+        .cloned()
 }
 
 pub fn requested_collection_batch_with_album(
@@ -68,175 +69,229 @@ pub fn select_match_in_session(
     source_id: &str,
     uri: &str,
 ) -> Result<(String, String), String> {
-    let Some((row_artist, row_album, row_track)) = session
-        .rows
-        .iter()
-        .find(|row| row.stable_id == source_id)
-        .map(|row| (row.artist.clone(), row.album.clone(), row.track.clone()))
-    else {
-        return Err("Unknown Last.fm import source row.".into());
-    };
-    let Some(batch) = requested_batch_containing_source(session, batch_id, source_id) else {
-        return Err("The source row does not belong to this review batch.".into());
-    };
-    let projection = batch_projection_for_session(session, batch_id)
-        .ok_or_else(|| "The source row does not belong to this review batch.".to_string())?;
-    let batch_identity = (
-        projection.representative_artist,
-        projection.representative_album,
-    );
-    let batch_ids = batch.source_ids.iter().cloned().collect::<BTreeSet<_>>();
-    let explicit_album = session.matches.get(source_id).is_some_and(|result| {
-        spotify_share_uri(&result.search_term, "album")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(uri)
-    });
-    let candidate = session
-        .matches
-        .get(source_id)
-        .and_then(|result| {
-            result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == uri)
-                .cloned()
+    let picker = PickerBatch::new(session, batch_id)?;
+    picker.select(session, source_id, uri)?;
+    Ok(picker.identity())
+}
+
+// Selections only change matches. Resolve immutable membership and labels
+// once, but consult the evolving matches for each choice in request order.
+struct PickerBatch {
+    batch: ImportBatch,
+    projection: BatchProjection,
+    positions: HashMap<String, usize>,
+}
+
+impl PickerBatch {
+    fn new(session: &LastFmImportSessionV2, batch_id: u32) -> Result<Self, String> {
+        let batch = review_batches_for_read(session)
+            .iter()
+            .find(|batch| batch.page == batch_id)
+            .ok_or("The source row does not belong to this review batch.")?
+            .clone();
+        let wanted = batch
+            .source_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let mut positions = HashMap::with_capacity(wanted.len());
+        let mut rows = HashMap::with_capacity(wanted.len());
+        for (i, row) in session.rows.iter().enumerate() {
+            if wanted.contains(row.stable_id.as_str()) {
+                // Legacy duplicate IDs use the first source for editing and
+                // the last source for display, as in source_row_map.
+                positions.entry(row.stable_id.clone()).or_insert(i);
+                rows.insert(row.stable_id.as_str(), row);
+            }
+        }
+        let projection = batch_projection(&batch, &batch_rows(&batch, &rows));
+        Ok(Self {
+            batch,
+            projection,
+            positions,
         })
-        .or_else(|| selected_album_track_candidate(session, batch_id, source_id, &row_album, uri))
-        .or_else(|| {
-            uri.starts_with("spotify:track:")
-                .then(|| {
-                    batch.source_ids.iter().find_map(|id| {
-                        session
-                            .matches
-                            .get(id)?
-                            .candidates
-                            .iter()
-                            .find(|candidate| candidate.uri == uri)
-                            .cloned()
-                    })
-                })
-                .flatten()
-        });
-    let Some(candidate) = candidate else {
-        return Err("This source row has no Spotify candidates.".into());
-    };
-    if candidate.relation.is_none()
-        && !candidate.uri.starts_with("spotify:track:")
-        && !explicit_album
-    {
-        return Err("That Spotify match is not supported by the source track set.".into());
     }
-    if candidate.uri.starts_with("spotify:album:") {
-        let related = session
-            .rows
-            .iter()
-            .filter(|row| batch_ids.contains(&row.stable_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut group_track_matches = BTreeMap::new();
-        for row in related {
-            let Some(result) = session.matches.get_mut(&row.stable_id) else {
-                continue;
-            };
-            let Some(candidate) = result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == uri)
-                .cloned()
-            else {
-                continue;
-            };
-            update_selected_release_match(result, &row, &candidate);
-            if let Some(uri) = result.track_matches.get(&row.stable_id) {
-                group_track_matches.insert(row.stable_id, uri.clone());
+
+    fn identity(self) -> (String, String) {
+        (
+            self.projection.representative_artist,
+            self.projection.representative_album,
+        )
+    }
+
+    fn select(
+        &self,
+        session: &mut LastFmImportSessionV2,
+        source_id: &str,
+        uri: &str,
+    ) -> Result<(), String> {
+        let batch = &self.batch;
+        let Some(&pos) = self.positions.get(source_id) else {
+            return Err(if session.rows.iter().any(|r| r.stable_id == source_id) {
+                "The source row does not belong to this review batch."
+            } else {
+                "Unknown Last.fm import source row."
             }
-        }
-        for row in session
-            .rows
-            .iter()
-            .filter(|row| batch_ids.contains(&row.stable_id))
-        {
-            if let Some(result) = session.matches.get_mut(&row.stable_id) {
-                result.track_matches = group_track_matches.clone();
-            }
-        }
-    } else {
-        let result = session
-            .matches
-            .entry(source_id.to_owned())
-            .or_insert_with(|| MatchResult {
-                source_id: source_id.to_owned(),
-                search_term: track_search_term(&row_artist, &row_track),
-                confidence: None,
-                selected_uri: None,
-                candidates: Vec::new(),
-                track_matches: BTreeMap::new(),
-            });
-        if !result
-            .candidates
-            .iter()
-            .any(|existing| existing.uri == candidate.uri)
-        {
-            result.candidates.push(candidate.clone());
-        }
-        let album_uri = session
+            .into());
+        };
+        let row = &session.rows[pos];
+        let (row_artist, row_album, row_track) = (&row.artist, &row.album, &row.track);
+        let explicit_album = session.matches.get(source_id).is_some_and(|result| {
+            spotify_share_uri(&result.search_term, "album")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(uri)
+        });
+        let candidate = session
             .matches
             .get(source_id)
-            .and_then(|result| result.selected_uri.as_deref())
-            .filter(|uri| uri.starts_with("spotify:album:"))
-            .map(str::to_owned);
-        if let Some(album_uri) = album_uri {
-            let related_ids = session
+            .and_then(|result| {
+                result
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.uri == uri)
+                    .cloned()
+            })
+            .or_else(|| self.selected_album_track_candidate(session, source_id, row_album, uri))
+            .or_else(|| {
+                uri.starts_with("spotify:track:")
+                    .then(|| {
+                        batch.source_ids.iter().find_map(|id| {
+                            session
+                                .matches
+                                .get(id)?
+                                .candidates
+                                .iter()
+                                .find(|candidate| candidate.uri == uri)
+                                .cloned()
+                        })
+                    })
+                    .flatten()
+            });
+        let Some(candidate) = candidate else {
+            return Err("This source row has no Spotify candidates.".into());
+        };
+        if candidate.relation.is_none()
+            && !candidate.uri.starts_with("spotify:track:")
+            && !explicit_album
+        {
+            return Err("That Spotify match is not supported by the source track set.".into());
+        }
+        if candidate.uri.starts_with("spotify:album:") {
+            let related = session
                 .rows
                 .iter()
-                .filter(|row| batch_ids.contains(&row.stable_id))
-                .map(|row| row.stable_id.clone())
-                .collect::<BTreeSet<_>>();
+                .filter(|row| self.positions.contains_key(&row.stable_id))
+                .cloned()
+                .collect::<Vec<_>>();
             let mut group_track_matches = BTreeMap::new();
-            for id in &related_ids {
-                if let Some(result) = session.matches.get(id) {
-                    for (mapped_id, mapped_uri) in &result.track_matches {
-                        if related_ids.contains(mapped_id) {
-                            group_track_matches.insert(mapped_id.clone(), mapped_uri.clone());
+            for row in related {
+                let Some(result) = session.matches.get_mut(&row.stable_id) else {
+                    continue;
+                };
+                let Some(candidate) = result
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.uri == uri)
+                    .cloned()
+                else {
+                    continue;
+                };
+                update_selected_release_match(result, &row, &candidate);
+                if let Some(uri) = result.track_matches.get(&row.stable_id) {
+                    group_track_matches.insert(row.stable_id, uri.clone());
+                }
+            }
+            for row in session
+                .rows
+                .iter()
+                .filter(|row| self.positions.contains_key(&row.stable_id))
+            {
+                if let Some(result) = session.matches.get_mut(&row.stable_id) {
+                    result.track_matches = group_track_matches.clone();
+                }
+            }
+        } else {
+            let result = session
+                .matches
+                .entry(source_id.to_owned())
+                .or_insert_with(|| MatchResult {
+                    source_id: source_id.to_owned(),
+                    search_term: track_search_term(row_artist, row_track),
+                    confidence: None,
+                    selected_uri: None,
+                    candidates: Vec::new(),
+                    track_matches: BTreeMap::new(),
+                });
+            if !result
+                .candidates
+                .iter()
+                .any(|existing| existing.uri == candidate.uri)
+            {
+                result.candidates.push(candidate.clone());
+            }
+            let album_uri = session
+                .matches
+                .get(source_id)
+                .and_then(|result| result.selected_uri.as_deref())
+                .filter(|uri| uri.starts_with("spotify:album:"))
+                .map(str::to_owned);
+            if let Some(album_uri) = album_uri {
+                let related_ids = session
+                    .rows
+                    .iter()
+                    .filter(|row| self.positions.contains_key(&row.stable_id))
+                    .map(|row| row.stable_id.clone())
+                    .collect::<BTreeSet<_>>();
+                let mut group_track_matches = BTreeMap::new();
+                for id in &related_ids {
+                    if let Some(result) = session.matches.get(id) {
+                        for (mapped_id, mapped_uri) in &result.track_matches {
+                            if related_ids.contains(mapped_id) {
+                                group_track_matches.insert(mapped_id.clone(), mapped_uri.clone());
+                            }
                         }
                     }
                 }
-            }
-            group_track_matches.insert(source_id.to_owned(), candidate.uri.clone());
-            for id in related_ids {
-                if let Some(result) = session.matches.get_mut(&id) {
-                    if result.selected_uri.as_deref() == Some(album_uri.as_str()) {
-                        result.track_matches = group_track_matches.clone();
+                group_track_matches.insert(source_id.to_owned(), candidate.uri.clone());
+                for id in related_ids {
+                    if let Some(result) = session.matches.get_mut(&id) {
+                        if result.selected_uri.as_deref() == Some(album_uri.as_str()) {
+                            result.track_matches = group_track_matches.clone();
+                        }
                     }
                 }
+            } else if let Some(result) = session.matches.get_mut(source_id) {
+                update_selected_match(result, source_id, row_track, &candidate);
             }
-        } else if let Some(result) = session.matches.get_mut(source_id) {
-            update_selected_match(result, source_id, &row_track, &candidate);
         }
+        Ok(())
     }
-    Ok(batch_identity)
-}
 
-fn selected_album_track_candidate(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    source_id: &str,
-    row_album: &str,
-    uri: &str,
-) -> Option<AlbumCandidate> {
-    if row_album.is_empty() || batch_is_collection_shaped_for_id(session, batch_id) {
-        return collection_selected_albums(session, batch_id)
-            .into_iter()
-            .find_map(|album| album_track_candidate(&album.matching, uri, false));
+    fn selected_album_track_candidate(
+        &self,
+        session: &LastFmImportSessionV2,
+        source_id: &str,
+        row_album: &str,
+        uri: &str,
+    ) -> Option<AlbumCandidate> {
+        let batch_id = self.batch.page;
+        if row_album.is_empty()
+            || self.projection.collection_shaped
+            || session.collection_album_matches.contains_key(&batch_id)
+        {
+            return collection_selected_albums(session, batch_id)
+                .into_iter()
+                .find_map(|album| album_track_candidate(&album.matching, uri, false));
+        }
+        let result = session.matches.get(source_id)?;
+        let selected_uri = result.selected_uri.as_deref()?;
+        let album = result.candidates.iter().find(|candidate| {
+            candidate.uri == selected_uri && selected_uri.starts_with("spotify:album:")
+        })?;
+        album_track_candidate(album, uri, false)
     }
-    let result = session.matches.get(source_id)?;
-    let selected_uri = result.selected_uri.as_deref()?;
-    let album = result.candidates.iter().find(|candidate| {
-        candidate.uri == selected_uri && selected_uri.starts_with("spotify:album:")
-    })?;
-    album_track_candidate(album, uri, false)
 }
 
 pub fn spotify_share_uri(value: &str, expected_kind: &str) -> Result<Option<String>, String> {
@@ -344,19 +399,12 @@ pub fn select_matches_in_session(
     if selections.is_empty() {
         return Err("No Spotify matches were selected.".into());
     }
-    let mut batch_identity = None;
+    let picker = PickerBatch::new(&session, batch_id)?;
     for (source_id, uri) in selections {
-        let identity = select_match_in_session(&mut session, batch_id, source_id, uri)?;
-        if batch_identity
-            .as_ref()
-            .is_some_and(|current| current != &identity)
-        {
-            return Err("Spotify matches must belong to one review batch.".into());
-        }
-        batch_identity = Some(identity);
+        picker.select(&mut session, source_id, uri)?;
     }
     share_selected_batch_tracks(&mut session, batch_id);
-    Ok((session, batch_identity.expect("selections are non-empty")))
+    Ok((session, picker.identity()))
 }
 
 fn selected_release_candidate_for_activation(
