@@ -253,3 +253,51 @@ impl<L> BacklogReconciler<'_, L> {
         Ok(())
     }
 }
+
+#[test]
+fn owner_changes_block_both_mapping_journal_transitions_without_mutation() {
+    use super::reconciliation::ExternalScrobble;
+    use retune_core::model::Library;
+    let before = LastFmSyncState {
+        lastfm_username: Some("user".into()),
+        spotify_account_id: Some("spotify".into()),
+        synced_through: Some(42),
+        backlog: vec![ExternalScrobble {
+            artist: "Artist".into(),
+            album: "Album".into(),
+            track: "Song".into(),
+            timestamp: 12,
+            submitted: None,
+        }],
+        ..Default::default()
+    };
+    let journal = LastFmApplicationJournal {
+        before_library: Library::new(),
+        after_library: Library::new(),
+        checkpoint_before: before.synced_through,
+        checkpoint_after: before.synced_through,
+        backlog_before: before.backlog.clone(),
+        backlog_after: vec![],
+        consumed_receipts: vec![],
+    };
+    for change in [
+        (|s: &mut LastFmSyncState| s.lastfm_username = Some("other".into()))
+            as fn(&mut LastFmSyncState),
+        |s| s.spotify_account_id = Some("other".into()),
+    ] {
+        let mut stale = before.clone();
+        change(&mut stale);
+        let expected = stale.clone();
+        assert!(stale.stage_mapping_sweep(&before, journal.clone()).is_err());
+        assert_eq!(stale, expected);
+
+        let mut pending = before.clone();
+        pending
+            .stage_mapping_sweep(&before, journal.clone())
+            .unwrap();
+        change(&mut pending);
+        let expected = pending.clone();
+        assert!(pending.finish_mapping_sweep(&before, vec![]).is_err());
+        assert_eq!(pending, expected);
+    }
+}
