@@ -16026,3 +16026,15 @@ fn combine_rejects_duplicate_source_records_without_editing_batches() {
     assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
     assert_eq!(session, original);
 }
+
+#[test]
+fn duplicate_batch_pages_cannot_mask_a_missing_combine_target() {
+    let mut session = collection_edit_fixture(2);
+    session.batches[2].page = 100;
+    session
+        .page_options
+        .insert(batch_options_key(101), Default::default());
+    let before = session.clone();
+    assert!(combine_review_batches(&mut session, &[100, 101]).is_err());
+    assert_eq!(session, before);
+}

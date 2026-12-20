@@ -74,7 +74,13 @@ pub fn combine_review_batches(
         .iter()
         .filter(|batch| requested.contains(&batch.page))
         .collect::<Vec<_>>();
-    if selected.len() != requested.len() {
+    if selected.len() != requested.len()
+        || selected
+            .iter()
+            .map(|batch| batch.page)
+            .collect::<BTreeSet<_>>()
+            != requested
+    {
         return Err("A selected Last.fm batch is no longer available.".into());
     }
     // Index just the requested sources. Keep session order for the new
