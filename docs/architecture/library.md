@@ -340,7 +340,8 @@ the membership owner lock, without marking membership complete. Unavailable
 identity and an actual account mismatch preserve the incremental checkpoint and explain how
 to resume; neither silently rebinds existing history to another account.
 
-The first exact sync establishes `syncedThrough=now`; it does not backfill
+The first exact sync saves the account and `syncedThrough=now` together after
+any previous account cache has been removed. It does not backfill
 older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental

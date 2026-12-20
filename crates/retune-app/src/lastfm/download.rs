@@ -232,8 +232,10 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
             }
             state.lastfm_username = Some(username.to_owned());
             state.spotify_account_id = spotify_account_id.clone();
-            state.synced_through = None;
-            state.last_synced_at = None;
+            // Activation is itself a complete checkpoint. Never publish an
+            // intermediate owner with an unset cursor.
+            state.synced_through = Some(now);
+            state.last_synced_at = Some(now);
             state.active = None;
             state.backlog.clear();
             state.journal = None;
@@ -241,6 +243,7 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
             Ok(())
         })
         .await?;
+        return Ok(());
     }
     drop(before);
     let current = host.committed().await;
