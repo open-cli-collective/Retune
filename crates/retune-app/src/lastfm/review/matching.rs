@@ -800,21 +800,11 @@ fn collection_title_confidence(row: &SourceRow, candidate: &AlbumCandidate) -> C
     }
 }
 
-fn collection_candidate_rank(row: &SourceRow, candidate: &AlbumCandidate) -> u8 {
-    if collection_candidate_is_exact(row, candidate) {
-        if candidate.in_library {
-            0
-        } else {
-            1
-        }
-    } else if collection_candidate_is_same_songs(row, candidate) {
-        if candidate.in_library {
-            2
-        } else {
-            3
-        }
-    } else {
-        4
+pub(super) fn relation_rank(relation: Option<AlbumRelation>, owned: bool) -> u8 {
+    match relation {
+        Some(AlbumRelation::BestMatch) => u8::from(!owned),
+        Some(AlbumRelation::SameSongs) => 2 + u8::from(!owned),
+        _ => 4,
     }
 }
 
@@ -882,7 +872,7 @@ pub fn rank_collection_candidates(
         .collect::<Vec<_>>();
     ranked.sort_by_cached_key(|(_, candidate)| {
         (
-            collection_candidate_rank(row, candidate),
+            relation_rank(candidate.relation, candidate.in_library),
             !collection_candidate_matches_artist(row, candidate),
             Reverse(collection_candidate_title_overlap(row, candidate)),
             normalize_for_match(&candidate.name),
@@ -993,8 +983,28 @@ pub fn ratify_collection_result_with_selected_albums(
 
 pub fn ratify_collection_result_with_selected_albums_and_injected(
     row: &SourceRow,
-    mut result: MatchResult,
+    result: MatchResult,
     albums: &[&CollectionAlbumCandidate],
+    injected_candidate_uris: &BTreeSet<String>,
+    membership: &CollectionMembership,
+    mappings: &LastFmMappings,
+) -> MatchResult {
+    let tracks = collection_track_candidates(albums, membership);
+    let selected = super::collection::SelectedTracks::new(&tracks);
+    ratify_with_selection(
+        row,
+        result,
+        (!albums.is_empty()).then_some(&selected),
+        injected_candidate_uris,
+        membership,
+        mappings,
+    )
+}
+
+pub(super) fn ratify_with_selection(
+    row: &SourceRow,
+    mut result: MatchResult,
+    selected: Option<&super::collection::SelectedTracks<'_>>,
     injected_candidate_uris: &BTreeSet<String>,
     membership: &CollectionMembership,
     mappings: &LastFmMappings,
@@ -1009,28 +1019,17 @@ pub fn ratify_collection_result_with_selected_albums_and_injected(
     {
         result.selected_uri = None;
     }
-    if albums.is_empty() {
+    let Some(selected) = selected else {
         return ratify_collection_result(
             row,
             remove_injected_collection_candidates(result, injected_candidate_uris),
             membership,
             mappings,
         );
-    }
+    };
     let previous = remove_injected_collection_candidates(result.clone(), injected_candidate_uris);
-    let selected_tracks = collection_track_candidates(albums, membership);
-    let mut candidates = previous.candidates.clone();
-    for selected in selected_tracks.iter().cloned() {
-        if !candidates
-            .iter()
-            .any(|candidate| candidate.uri == selected.uri)
-        {
-            candidates.push(selected);
-        }
-    }
-    rank_collection_candidates(row, &mut candidates, membership);
+    let (candidates, supported_selected) = selected.rank(row, &previous.candidates, membership);
     result.candidates = candidates;
-
     if let Some(uri) =
         collection_mapping_uri(row, mappings).filter(|uri| uri.starts_with("spotify:track:"))
     {
@@ -1048,7 +1047,6 @@ pub fn ratify_collection_result_with_selected_albums_and_injected(
         result.track_matches = BTreeMap::from([(row.stable_id.clone(), uri)]);
         return result;
     }
-    let supported_selected = collection_best_title_matches(row, &selected_tracks);
     let selected_candidate = (supported_selected.len() == 1)
         .then(|| supported_selected[0])
         .filter(|candidate| candidate.uri.starts_with("spotify:track:"));

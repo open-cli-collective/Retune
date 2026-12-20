@@ -545,6 +545,12 @@ resolved variants.
 
 ## Collection matching
 
+During an edit, `retune-app` expands the selected album union once. Every
+source row uses the same prepared titles and artists. All selected tracks
+contribute to ambiguity before the ten-candidate display limit. Baseline
+metadata wins URI collisions and retained choices keep provider order.
+
+
 After assembling the detail rows and collection coverage, the host calls
 `retune-app` to project picker hints once. A suggestion indexes the row's
 candidate array. Ambiguous choices reference the cached album and track

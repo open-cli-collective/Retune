@@ -617,6 +617,7 @@ pub fn rerank_collection_session(
         .collect::<Vec<_>>();
     let selected_refs = selected.iter().collect::<Vec<_>>();
     let selected_tracks = collection_track_candidates(&selected_refs, membership);
+    let prepared = super::collection::SelectedTracks::new(&selected_tracks);
     let selected_track_uris = selected_tracks
         .iter()
         .map(|candidate| candidate.uri.clone())
@@ -647,10 +648,10 @@ pub fn rerank_collection_session(
         let next = if selected.is_empty() {
             ratify_collection_result(&row, baseline, membership, mappings)
         } else {
-            ratify_collection_result_with_selected_albums_and_injected(
+            ratify_with_selection(
                 &row,
                 previous.clone(),
-                &selected_refs,
+                Some(&prepared),
                 &prior_injected,
                 membership,
                 mappings,
