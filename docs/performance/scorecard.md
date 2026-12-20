@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#128](https://github.com/open-cli-collective/Retune/pull/128) · 38 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#129](https://github.com/open-cli-collective/Retune/pull/129) · 39 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -288,6 +288,17 @@ The existing release audit uses synthetic titles with 25 tracks per album, five 
 | 64 tracks in one batch | 39.5367 ms | 0.2190 ms | 99.4% |
 
 Release `audit_picker_selection` on 5,000 synthetic batches, median of five runs after one warmup. In-memory selection only, excluding fixture cloning, storage, provider calls, transport and rendering. These separate diagnostics do not change the fixed importer workload.
+
+### [#129](https://github.com/open-cli-collective/Retune/pull/129) · Last.fm picker hints and candidate pooling
+
+| 1,000-row operation | Before | After |
+| --- | ---: | ---: |
+| JS suggestion and ambiguity checks per render | 3.293 ms | 0.078 ms |
+| Rust picker hints per page projection | — | 0.170 ms |
+| Serialized rows when all have suggestions | 570,361 B | 585,361 B |
+| JS candidate pool for 1,000 selected rows | 0.977 ms | 0.078 ms |
+
+Synthetic diagnostic timings, excluding IPC, React rendering and paint. Node 26 medians for three suggestion passes and one ambiguity pass over 100 selected tracks across four albums (10 samples), and reverse-order candidate pooling with 100 distinct URIs (51 samples). Release `audit_picker_hints` measures Rust projection separately (10 samples). Each suggestion adds 15 JSON bytes here. Rows without hints omit the fields. Ambiguities carry additional album and track positions plus ranking data. The fixed importer workload is unchanged.
 
 ## Updating this record
 
