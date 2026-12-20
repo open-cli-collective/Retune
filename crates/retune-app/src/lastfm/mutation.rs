@@ -48,34 +48,43 @@ impl Change {
             }
             Self::Matches(page, updates) => {
                 let session = previous.expect("validated resident match session");
-                let incremental = store.save_matches(&session, &updates)?;
-                // Only the resident slot and this worker normally own the session.
-                // If a reader is retaining it, do the copy off the reader lock.
-                if incremental && Arc::strong_count(&session) == 2 {
+                if store.save_matches(&session, &updates)? {
                     return Ok(Self::Matches(page, updates));
                 }
                 let mut next = Box::new((*session).clone());
                 next.matches.extend(updates);
-                if !incremental {
-                    store.save(&next)?;
-                }
+                store.save(&next)?;
                 Ok(Self::Replace(Some(next), QueueEdit::Display(page)))
             }
         }
     }
 
-    fn publish<L>(self, slot: &mut SessionResidency<L>) {
+    // Decide ownership only while holding the slot. A reader can arrive
+    // at any time during persistence. Defer shared copies to the blocking pool.
+    fn publish_or_defer<L>(
+        self,
+        slot: &mut SessionResidency<L>,
+    ) -> Option<impl FnOnce() -> (Session, QueueEdit) + Send + 'static> {
         match self {
             Self::Replace(next, edit) => slot.publish(next.map(|s| *s), edit),
             Self::Matches(page, updates) => {
                 let SessionResidency::Resident(Some(session), changes) = slot else {
                     unreachable!("review pinned by persistence gate")
                 };
-                // A new reader can arrive after the worker checks ownership.
-                Arc::make_mut(session).matches.extend(updates);
-                changes.display_changed(page);
+                if let Some(unique) = Arc::get_mut(session) {
+                    unique.matches.extend(updates);
+                    changes.display_changed(page);
+                } else {
+                    let source = Arc::clone(session);
+                    return Some(move || {
+                        let mut next = Arc::unwrap_or_clone(source);
+                        next.matches.extend(updates);
+                        (next, QueueEdit::Display(page))
+                    });
+                }
             }
         }
+        None
     }
 }
 
@@ -172,15 +181,84 @@ pub async fn commit<L: Send + Sync + 'static, R: Send + 'static>(
     let current = Arc::clone(current);
     let store = store.clone();
     tokio::spawn(async move {
-        let saved = tokio::task::spawn_blocking(move || change.persist(previous, &store))
-            .await
-            .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))
-            .and_then(|saved| saved)
-            .inspect_err(|_| recovery_required())?;
-        saved.publish(&mut *current.lock().await);
+        async {
+            let saved = tokio::task::spawn_blocking(move || change.persist(previous, &store))
+                .await
+                .map_err(|error| format!("Last.fm import persistence task stopped: {error}"))??;
+            let deferred = {
+                let mut slot = current.lock().await;
+                saved.publish_or_defer(&mut *slot)
+            };
+            if let Some(copy) = deferred {
+                let (next, edit) = tokio::task::spawn_blocking(copy)
+                    .await
+                    .map_err(|error| format!("Last.fm import publication task stopped: {error}"))?;
+                current.lock().await.publish(Some(next), edit);
+            }
+            Ok::<_, String>(())
+        }
+        .await
+        .inspect_err(|_| recovery_required())?;
         drop(gate);
         Ok::<_, String>(result)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[test]
+fn reader_arriving_after_match_save_defers_the_copy_until_after_unlock() {
+    use super::review::{
+        build_review_batches,
+        model::{ImportPhase, SourceRow},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let mut session = Session::new("user".into(), "spotify".into(), 42);
+    session.phase = ImportPhase::Review;
+    session.rows.push(SourceRow {
+        stable_id: "id".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: "Track".into(),
+        variants: vec![],
+        play_count: 1,
+        earliest: 1,
+        latest: 1,
+    });
+    session.batches = build_review_batches(&session.rows);
+    store.save(&session).unwrap();
+    let result = MatchResult {
+        source_id: "id".into(),
+        search_term: "query".into(),
+        selected_uri: None,
+        confidence: None,
+        candidates: vec![],
+        track_matches: BTreeMap::new(),
+    };
+    let change = SessionMutation::matches(
+        Some(&session),
+        "user",
+        "spotify",
+        session.batches[0].page,
+        vec![result],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let source = Arc::new(session);
+    let mut slot: SessionResidency =
+        SessionResidency::Resident(Some(source.clone()), Default::default());
+    let saved = change.0.persist(Some(source), &store).unwrap();
+    let SessionResidency::Resident(Some(current), _) = &slot else {
+        panic!()
+    };
+    let reader = Arc::clone(current);
+    let copy = saved
+        .publish_or_defer(&mut slot)
+        .expect("late reader must defer the copy");
+    let (next, _) = copy();
+    assert!(reader.matches.is_empty());
+    assert_eq!(next.matches["id"].search_term, "query");
+    assert_eq!(store.load().unwrap().unwrap(), next);
 }
