@@ -370,6 +370,38 @@ pub fn retire_displaced_decisions(
     jobs.len() != before
 }
 
+/// Execute a claimed job from its durable stage. The host must commit each
+/// checkpoint before returning success. None retires the completed decision.
+pub async fn run_claimed_job<'a, E, Effect, Commit>(
+    job: &'a ReviewApplyJob,
+    mut effect: impl FnMut(ApplyJobStage, &'a ApplyPlan) -> Effect,
+    mut commit: impl FnMut(&'a str, Option<ApplyJobStage>) -> Commit,
+) -> Result<(), E>
+where
+    Effect: std::future::Future<Output = Result<(), E>>,
+    Commit: std::future::Future<Output = Result<(), E>>,
+    E: From<String>,
+{
+    if job.status != ApplyJobStatus::Running || job.plan.session_id.is_empty() {
+        return Err(
+            String::from("Last.fm apply requires a claimed job with a session identity.").into(),
+        );
+    }
+    use ApplyJobStage::*;
+    for (stage, next) in [
+        (Upstream, Some(Local)),
+        (Local, Some(Mappings)),
+        (Mappings, Some(Decision)),
+        (Decision, None),
+    ] {
+        if stage >= job.stage {
+            effect(stage, &job.plan).await?;
+            commit(&job.id, next).await?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

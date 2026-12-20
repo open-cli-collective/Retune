@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    pin::Pin,
 };
 
 use super::{
@@ -335,8 +334,6 @@ fn cached_collection_tracks_for_apply(
     tracks.into_values().collect()
 }
 
-pub(super) type ApplyEffectFuture = Pin<Box<dyn Future<Output = Result<(), ApplyFailure>> + Send>>;
-
 pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transport>(
     service: &Service,
     membership: &mut crate::spotify_membership::SpotifyMembershipGuard,
@@ -429,31 +426,24 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
     Ok(())
 }
 
-pub(super) async fn execute_apply_job<F>(
+pub(super) async fn execute_apply_job<'a, F>(
     service: &Service,
-    job: &ReviewApplyJob,
-    mut effect: F,
+    job: &'a ReviewApplyJob,
+    effect: impl FnMut(ApplyJobStage, &'a ApplyPlan) -> F,
 ) -> Result<(), ApplyFailure>
 where
-    F: FnMut(ApplyJobStage, ApplyPlan) -> ApplyEffectFuture,
+    F: Future<Output = Result<(), ApplyFailure>>,
 {
-    for (stage, next_stage) in [
-        (ApplyJobStage::Upstream, ApplyJobStage::Local),
-        (ApplyJobStage::Local, ApplyJobStage::Mappings),
-        (ApplyJobStage::Mappings, ApplyJobStage::Decision),
-        (ApplyJobStage::Decision, ApplyJobStage::Decision),
-    ] {
-        if job.stage > stage {
-            continue;
+    retune_app::lastfm::review::run_claimed_job(job, effect, |id, next| async move {
+        match next {
+            Some(stage) => service.mark_apply_stage(id, stage).await?,
+            None => {
+                service.remove_apply_job(id).await?;
+            }
         }
-        effect(stage, job.plan.clone()).await?;
-        if stage == ApplyJobStage::Decision {
-            service.remove_apply_job(&job.id).await?;
-        } else {
-            service.mark_apply_stage(&job.id, next_stage).await?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 pub(super) fn apply_failure_event(batch_id: u32, failure: &ApplyFailure) -> ImportApplyFinished {
