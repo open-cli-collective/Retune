@@ -16135,3 +16135,34 @@ async fn audit_sync_control_reads() {
         times[5], times[0], times[10]
     );
 }
+
+#[test]
+#[ignore = "release import status before review decisions"]
+fn audit_fresh_status() {
+    let row = collection_test_row("Track");
+    let mut session = collection_session(&[row]);
+    let template = session.rows[0].clone();
+    session.rows = (0..25000)
+        .map(|i| SourceRow {
+            stable_id: i.to_string(),
+            ..template.clone()
+        })
+        .collect();
+    session.matches.clear();
+    session.batches.clear();
+    let mut times = vec![];
+    for _ in 0..22 {
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let view = state_view(Some(std::hint::black_box(&session)));
+            assert_eq!(std::hint::black_box(view).remaining, 25000);
+        }
+        times.push(start.elapsed().as_secs_f64() * 1e6 / 100.);
+    }
+    times.remove(0);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "FRESH_STATUS median_us={:.5} min={} max={}",
+        times[10], times[0], times[20]
+    );
+}
