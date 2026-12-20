@@ -869,6 +869,24 @@ impl ReviewClusterCache {
     }
 }
 
+struct ArtistQuery {
+    compact: String,
+    words: BTreeSet<String>,
+}
+impl ArtistQuery {
+    fn new(label: &str) -> Self {
+        Self {
+            compact: normalize_catalog_text(label),
+            words: normalized_word_sequences(label).into_iter().collect(),
+        }
+    }
+    fn matches(&self, other: &Self) -> bool {
+        !self.compact.is_empty()
+            && !other.compact.is_empty()
+            && (self.compact == other.compact || share_tokens(&self.words, &other.words))
+    }
+}
+
 fn candidate_graph(
     groups: &[SourceGroup],
     named: &[usize],
@@ -883,18 +901,35 @@ fn candidate_graph(
     // or (for different artists) album support and three tracks on each side.
     let subset;
     let selected = if let Some(changed) = &changed {
+        if changed.is_empty() {
+            return (neighbors, None);
+        }
+        // Each changed artist is compared with the whole catalog. Normalize
+        // that side once, and reuse the other side for adjacent releases.
+        let queries = changed
+            .iter()
+            .map(|&j| ArtistQuery::new(&groups[j].artist))
+            .collect::<Vec<_>>();
+        let mut last_artist = None;
+        let mut compatible = false;
         subset = named
             .iter()
             .copied()
             .filter(|&i| {
-                changed.iter().any(|&j| {
-                    let (a, b) = (&groups[i], &groups[j]);
-                    i == j
-                        || source_artists_compatible(&a.artist, &b.artist)
-                        || (!b.album.is_empty()
-                            && a.row_indices.len().min(b.row_indices.len()) >= 3
-                            && source_album_support(&a.album, &b.album))
-                })
+                let a = &groups[i];
+                if last_artist != Some(a.artist.as_str()) {
+                    let artist = ArtistQuery::new(&a.artist);
+                    compatible = queries.iter().any(|q| q.matches(&artist));
+                    last_artist = Some(a.artist.as_str());
+                }
+                compatible
+                    || changed.iter().any(|&j| {
+                        let b = &groups[j];
+                        i == j
+                            || (!b.album.is_empty()
+                                && a.row_indices.len().min(b.row_indices.len()) >= 3
+                                && source_album_support(&a.album, &b.album))
+                    })
             })
             .collect::<Vec<_>>();
         &subset[..]
@@ -1443,6 +1478,30 @@ mod tests {
         while !rows.is_empty() {
             rows.pop();
             check(&rows, &mut cache);
+        }
+    }
+
+    #[test]
+    fn prepared_artist_queries_preserve_compatibility() {
+        let cases = [
+            "",
+            "!!!",
+            "Artist",
+            "Ártist",
+            "Artist (live)",
+            "Artits",
+            "Other Artist",
+            "ArtistOther",
+            "Δοκιμή",
+        ];
+        for a in cases {
+            for b in cases {
+                assert_eq!(
+                    ArtistQuery::new(a).matches(&ArtistQuery::new(b)),
+                    source_artists_compatible(a, b),
+                    "{a} / {b}"
+                );
+            }
         }
     }
 
