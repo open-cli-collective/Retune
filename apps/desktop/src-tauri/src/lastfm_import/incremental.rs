@@ -87,6 +87,7 @@ impl ReceiptHost for Connector<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn apply_completed_incremental_range(
     library: &crate::library_state::LibraryState,
     lastfm: &Arc<crate::lastfm::Service>,
@@ -123,6 +124,36 @@ pub(super) async fn recover_pending_incremental_journal(
     .await
 }
 
+use retune_app::lastfm::{
+    download::{self, DownloadHost, PageSource},
+    page_window::SourcePageFetchResult,
+};
+impl DownloadHost for Service {
+    async fn problem(&self, message: Option<String>) -> Result<(), String> {
+        set_sync_problem(self, message).await
+    }
+    async fn suspend(&self) -> Result<(), String> {
+        self.suspend_for_account_mismatch().await
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct IncrementalSource {
+    pub(super) lastfm: Arc<crate::lastfm::Service>,
+    pub(super) generation: u64,
+    pub(super) delay: Duration,
+}
+impl PageSource for IncrementalSource {
+    async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
+        super::source::fetch_source_page(&self.lastfm, user, self.generation, page, from, to).await
+    }
+    async fn wait(&self, user: &str) -> Result<(), String> {
+        self.lastfm
+            .wait_for_import_retry(user, self.generation, self.delay)
+            .await
+            .map_err(|e| e.message)
+    }
+}
 pub(super) async fn run_incremental_sync(
     library: &crate::library_state::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
@@ -130,241 +161,22 @@ pub(super) async fn run_incremental_sync(
     service: &Arc<Service>,
     username: &str,
 ) -> Result<(), String> {
-    let generation = lastfm.import_generation();
-    let now = crate::unix_now();
-    let spotify_account_id = cached_spotify_account(spotify_membership);
-    use retune_app::lastfm::sync::{SyncPlan, Window};
-    let (same, previous_cache_id) = service
-        .inspect_sync(|s| {
-            (
-                s.lastfm_username.as_deref() == Some(username),
-                s.active.as_ref().map(|r| r.cache_id.clone()),
-            )
-        })
-        .await;
-    if same {
-        recover_pending_incremental_journal(library, lastfm, spotify_membership, service).await?;
-    } else {
-        if let Some(cache_id) = previous_cache_id {
-            service.remove_snapshot(&cache_id).await.map_err(|error| {
-                format!("Could not remove the previous Last.fm account cache: {error}")
-            })?;
-        }
-        service
-            .mutate_sync(|state| {
-                state.lastfm_username = Some(username.to_owned());
-                state.spotify_account_id = spotify_account_id.clone();
-                state.synced_through = None;
-                state.last_synced_at = None;
-                state.active = None;
-                state.backlog.clear();
-                state.journal = None;
-                state.sync_problem = None;
-                Ok(())
-            })
-            .await?;
-    }
-    let plan = service
-        .inspect_sync(|state| {
-            SyncPlan::prepare(
-                username,
-                now,
-                state.synced_through,
-                state.active.is_some(),
-                state.spotify_account_id.as_deref(),
-                spotify_account_id.as_deref(),
-            )
-        })
-        .await;
-    let (bind, window) = match plan {
-        SyncPlan::Initialize => {
-            service
-                .mutate_sync(|state| {
-                    state.synced_through = Some(now);
-                    state.last_synced_at = Some(now);
-                    state.spotify_account_id = spotify_account_id.clone();
-                    Ok(())
-                })
-                .await?;
-            return Ok(());
-        }
-
-        SyncPlan::Pause(message) => {
-            set_sync_problem(service, Some(message.into())).await?;
-            return Err(message.into());
-        }
-        SyncPlan::Continue {
-            bind_spotify,
-            window,
-        } => (bind_spotify, window),
+    let source = IncrementalSource {
+        lastfm: lastfm.clone(),
+        generation: lastfm.import_generation(),
+        delay: crate::lastfm::import_retry_delay(usize::MAX),
     };
-    if bind {
-        service
-            .mutate_sync(|state| {
-                state.spotify_account_id = spotify_account_id.clone();
-                Ok(())
-            })
-            .await?;
-    }
-    if let Some(spotify_account_id) = spotify_account_id.as_deref() {
-        if service.inspect_sync(|state| state.active.is_some()).await {
-            service
-                .sync_backlog_into_review(username, Some(spotify_account_id))
-                .await?;
-        } else {
-            service
-                .sweep_backlog_with_mappings(library, username, spotify_account_id)
-                .await?;
-        }
-    } else {
-        service.sync_backlog_into_review(username, None).await?;
-    }
-    match window {
-        Window::Current => {
-            service
-                .mutate_sync(|state| {
-                    state.last_synced_at = Some(now);
-                    Ok(())
-                })
-                .await?;
-            return Ok(());
-        }
-        Window::Start(range) => {
-            service
-                .mutate_sync(|state| {
-                    state.active = Some(range);
-                    Ok(())
-                })
-                .await?
-        }
-        Window::Resume => {}
-    }
-    loop {
-        let range = service
-            .inspect_sync(|state| state.active.clone())
-            .await
-            .ok_or_else(|| "Last.fm incremental range disappeared.".to_string())?;
-        if range.total_pages.is_none() {
-            let lastfm = Arc::clone(lastfm);
-            let payload = fetch_incremental_page_with_retry(
-                &lastfm,
-                service,
-                username,
-                generation,
-                1,
-                range.query_from,
-                range.query_to,
-            )
-            .await?;
-            let parsed = parse_recent_tracks_page(&payload)?;
-            let total_pages = parsed.total_pages.ok_or_else(|| {
-                "Last.fm incremental metadata did not include total pages.".to_string()
-            })?;
-            service
-                .mutate_sync(|state| {
-                    let active = state
-                        .active
-                        .as_mut()
-                        .ok_or_else(|| "Last.fm incremental range disappeared.".to_string())?;
-                    active.total_pages = Some(total_pages);
-                    active.total_scrobbles = parsed.total.unwrap_or_default();
-                    active.next_page = total_pages;
-                    Ok(())
-                })
-                .await?;
-            // For a single page the probe is already the entire fixed window.
-            if total_pages == 1 {
-                service
-                    .checkpoint_incremental_page(username, 1, parsed)
-                    .await?;
-            }
-            continue;
-        }
-        if range.next_page != 0 {
-            let total_pages = range.total_pages.expect("checked above");
-            let lastfm = Arc::clone(lastfm);
-            let fetch_username = username.to_owned();
-            let query_from = range.query_from;
-            let query_to = range.query_to;
-            let fetch_generation = generation;
-            let retry_lastfm = Arc::clone(&lastfm);
-            let checkpoint_service = Arc::clone(service);
-            let checkpoint_username = username.to_owned();
-            let outcome = download_page_window_with_checkpoint(
-                super::source::DownloadOwner::Incremental,
-                Arc::clone(service),
-                range.next_page,
-                total_pages,
-                move |page| {
-                    let lastfm = Arc::clone(&lastfm);
-                    let username = fetch_username.clone();
-                    async move {
-                        fetch_source_page(
-                            &lastfm,
-                            &username,
-                            fetch_generation,
-                            page,
-                            query_from,
-                            query_to,
-                        )
-                        .await
-                    }
-                },
-                move |page, parsed| {
-                    let service = Arc::clone(&checkpoint_service);
-                    let username = checkpoint_username.clone();
-                    async move {
-                        service
-                            .checkpoint_incremental_page(&username, page, parsed)
-                            .await
-                    }
-                },
-            )
-            .await?;
-            match outcome {
-                SourceWindowOutcome::Complete(_) => continue,
-                SourceWindowOutcome::Retryable => {
-                    wait_for_incremental_window_retry(
-                        retry_lastfm.as_ref(),
-                        service,
-                        username,
-                        generation,
-                        crate::lastfm::import_retry_delay(usize::MAX),
-                    )
-                    .await?;
-                    continue;
-                }
-                SourceWindowOutcome::Suspended => {
-                    return Err("Last.fm incremental sync was suspended.".into());
-                }
-            }
-        }
-        apply_completed_incremental_range(library, lastfm, spotify_membership, service, username)
-            .await?;
-        return Ok(());
-    }
-}
-
-pub(super) async fn wait_for_incremental_window_retry(
-    lastfm: &crate::lastfm::Service,
-    service: &Service,
-    username: &str,
-    generation: u64,
-    delay: Duration,
-) -> Result<(), String> {
-    set_sync_problem(
-        service,
-        Some("Last.fm incremental download will resume after a temporary error.".into()),
+    download::run(
+        library,
+        service.as_ref(),
+        &Connector {
+            lastfm,
+            spotify_membership,
+        },
+        &source,
+        username,
     )
-    .await?;
-    if let Err(error) = lastfm
-        .wait_for_import_retry(username, generation, delay)
-        .await
-    {
-        set_sync_problem(service, Some(error.message.clone())).await?;
-        return Err(error.message);
-    }
-    Ok(())
+    .await
 }
 
 /// Resolve identity without requiring a complete saved-library download.

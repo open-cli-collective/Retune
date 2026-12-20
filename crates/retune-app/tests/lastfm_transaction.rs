@@ -1,6 +1,8 @@
 use retune_app::{
     lastfm::{
+        download::{download, DownloadHost, PageSource},
         history::ParsedRecentTracksPage,
+        page_window::{FetchFailure, SourcePageFetchResult},
         reconciliation::AcceptedScrobbleReceipt,
         review::{
             model::{LastFmMappings, ParsedScrobble},
@@ -219,4 +221,155 @@ async fn interrupted_recovery(journal_start: u64) {
         host.store.read_manifest(&session).unwrap().is_none(),
         journal_start == 10
     );
+}
+
+impl DownloadHost for Host {
+    async fn problem(&self, message: Option<String>) -> Result<(), String> {
+        self.mutate(|s| {
+            s.sync_problem = message;
+            Ok(())
+        })
+        .await
+    }
+    async fn suspend(&self) -> Result<(), String> {
+        panic!("unexpected suspension")
+    }
+}
+
+fn window() -> IncrementalRange {
+    IncrementalRange {
+        from: 10,
+        to: 20,
+        query_from: 9,
+        query_to: 21,
+        next_page: 1,
+        cache_id: incremental_cache_id("user", 10, 20),
+        ..Default::default()
+    }
+}
+
+fn download_host(dir: &tempfile::TempDir) -> Host {
+    Host {
+        gate: Gate::new(()),
+        ledger: Gate::new(()),
+        store: ImportSessionStore::new(dir.path()),
+        state: Mutex::new(Arc::new(LastFmSyncState {
+            lastfm_username: Some("user".into()),
+            synced_through: Some(10),
+            active: Some(window()),
+            ..Default::default()
+        })),
+        fail_checkpoint: false.into(),
+        change_user: false.into(),
+        pruned: Mutex::default(),
+    }
+}
+
+#[derive(Clone, Default)]
+struct Pages {
+    calls: Arc<Mutex<Vec<u32>>>,
+    waits: Arc<Mutex<usize>>,
+}
+impl PageSource for Pages {
+    async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
+        assert_eq!((user, from, to), ("user", 9, 21));
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(page);
+        if (page == 1 && calls.len() == 1)
+            || (page == 2 && calls.iter().filter(|n| **n == 2).count() == 1)
+        {
+            return Err(FetchFailure::Retryable("retry".into()));
+        }
+        Ok(ParsedRecentTracksPage {
+            page,
+            total_pages: Some(3),
+            tracks: vec![ParsedScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: page.to_string(),
+                timestamp: 14 - u64::from(page),
+            }],
+            ..Default::default()
+        })
+    }
+    async fn wait(&self, _: &str) -> Result<(), String> {
+        let mut waits = self.waits.lock().unwrap();
+        *waits += 1;
+        if *waits == 2 {
+            return Err("disconnected".into());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn interrupted_window_resumes_the_unacknowledged_suffix_after_a_probe_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let source = Pages::default();
+    assert_eq!(
+        download(&host, &source, "user", &window())
+            .await
+            .unwrap_err(),
+        "disconnected"
+    );
+    let saved = host.committed().await;
+    let cursor = saved.active.as_ref().unwrap();
+    assert_eq!((cursor.downloaded_pages, cursor.next_page), (1, 2));
+    assert_eq!(saved.sync_problem.as_deref(), Some("disconnected"));
+    download(&host, &source, "user", cursor).await.unwrap();
+    let state = host.committed().await;
+    let events = read_incremental_events(host.store(), &state, "user")
+        .await
+        .unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.timestamp).collect::<Vec<_>>(),
+        [11, 12, 13]
+    );
+    assert_eq!(
+        source
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| **n == 3)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_stale_page_cannot_advance_a_replacement_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = download_host(&dir);
+    let old = IncrementalRange {
+        total_pages: Some(1),
+        ..window()
+    };
+    let replacement = IncrementalRange {
+        to: 21,
+        query_to: 22,
+        cache_id: incremental_cache_id("user", 10, 21),
+        ..old.clone()
+    };
+    host.mutate(|s| {
+        s.active = Some(replacement.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let parsed = ParsedRecentTracksPage {
+        page: 1,
+        total_pages: Some(1),
+        ..Default::default()
+    };
+    assert!(
+        retune_app::lastfm::download::checkpoint_page(&host, "user", &old, 1, parsed)
+            .await
+            .is_err()
+    );
+    let state = host.committed().await;
+    assert_eq!(state.active.as_ref(), Some(&replacement));
+    let session = incremental_cache_session(&state, "user").unwrap();
+    assert!(host.store.read_manifest(&session).unwrap().is_none());
 }

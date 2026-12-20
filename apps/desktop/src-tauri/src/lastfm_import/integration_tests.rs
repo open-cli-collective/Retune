@@ -3121,12 +3121,15 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         let lastfm = Arc::clone(&lastfm);
         let service = Arc::clone(&service);
         tokio::spawn(async move {
-            wait_for_incremental_window_retry(
-                lastfm.as_ref(),
+            retune_app::lastfm::download::wait_for_retry(
                 service.as_ref(),
+                &IncrementalSource {
+                    lastfm,
+                    generation,
+                    delay: Duration::from_secs(300),
+                },
                 "user",
-                generation,
-                Duration::from_secs(300),
+                "temporary error".into(),
             )
             .await
         })
@@ -16503,8 +16506,6 @@ async fn progress_only_notification_still_suspends_a_changed_owner() {
 #[tokio::test]
 #[ignore = "release page handoff without network or disk"]
 async fn audit_page_handoff() {
-    let directory = tempfile::tempdir().unwrap();
-    let service = Service::new(directory.path());
     let tracks: Vec<_> = (0..200)
         .map(|i| scrobble("Album Artist", "Release", "Track", i + 1))
         .collect();
@@ -16516,9 +16517,7 @@ async fn audit_page_handoff() {
                 .collect(),
         );
         let start = std::time::Instant::now();
-        let outcome = download_page_window_with_checkpoint(
-            super::source::DownloadOwner::Incremental,
-            Arc::clone(&service),
+        let outcome = retune_app::lastfm::page_window::fetch_window(
             4,
             4,
             move |n| {
@@ -16535,7 +16534,7 @@ async fn audit_page_handoff() {
         .await
         .unwrap();
         timings.push(start.elapsed().as_nanos());
-        assert_eq!(outcome, SourceWindowOutcome::Complete(vec![4, 3, 2, 1]));
+        assert_eq!(outcome, vec![4, 3, 2, 1]);
     }
     timings.sort_unstable();
     println!("HANDOFF median_ns={} p95_ns={}", timings[25], timings[48]);
@@ -16557,20 +16556,55 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
         FetchFailure::Permanent("sync failed".into()),
     ] {
         let retry = matches!(failure, FetchFailure::Retryable(_));
-        let result = download_page_window_with_checkpoint(
-            super::source::DownloadOwner::Incremental,
-            service.clone(),
-            1,
-            1,
-            move |_| std::future::ready(Err(failure.clone())),
-            |_, _| async { panic!("failed page should not be saved") },
-        )
-        .await;
-        if retry {
-            assert_eq!(result.unwrap(), SourceWindowOutcome::Retryable);
-        } else {
-            assert_eq!(result.unwrap_err(), "sync failed");
+        #[derive(Clone)]
+        struct Failed(FetchFailure);
+        impl retune_app::lastfm::download::PageSource for Failed {
+            async fn fetch(
+                &self,
+                _: &str,
+                _: u32,
+                _: u64,
+                _: u64,
+            ) -> retune_app::lastfm::page_window::SourcePageFetchResult {
+                Err(self.0.clone())
+            }
+            async fn wait(&self, _: &str) -> Result<(), String> {
+                Err("retry interrupted".into())
+            }
         }
+        let range = IncrementalRange {
+            from: 10,
+            to: 20,
+            cache_id: incremental_cache_id("user", 10, 20),
+            next_page: 1,
+            total_pages: Some(1),
+            ..Default::default()
+        };
+        service
+            .mutate_sync(|state| {
+                state.lastfm_username = Some("user".into());
+                state.active = Some(range.clone());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let error = retune_app::lastfm::download::download(
+            service.as_ref(),
+            &Failed(failure),
+            "user",
+            &range,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            if retry {
+                "retry interrupted"
+            } else {
+                "sync failed"
+            }
+        );
+        assert_eq!(service.committed_sync().await.active.as_ref(), Some(&range));
         let current = service.snapshot().await.unwrap();
         assert_eq!(current.phase, session.phase);
         assert_eq!(current.retryable_error, session.retryable_error);

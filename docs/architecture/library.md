@@ -345,7 +345,10 @@ older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental
 download reuses the historical parser, 200-row pages, four-page downloader,
-manifest/cache, retry protections, and oldest-to-newest checkpoints. The source downloader never
+manifest/cache, retry protections, and oldest-to-newest checkpoints.
+`retune-app` owns activation, window planning, the probe, ordered acknowledgements,
+resumption and retry decisions. The adapter supplies generation-bound fetches,
+interruptible waits and durable state publication. The source downloader never
 calls Spotify and does not aggregate until the range is complete.
 
 Retune-origin scrobbles are represented by accepted local receipts and are

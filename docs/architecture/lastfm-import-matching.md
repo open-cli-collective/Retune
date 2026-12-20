@@ -818,7 +818,8 @@ snapshot, filters the padded interval and sorts on a blocking worker.
 Downloaded ranges also check archived identities on an index miss. A mapping
 sweep is limited to the visible catalog. The application transaction module
 coordinates both paths and journal recovery under one reconciliation lock.
-Desktop supplies account identities, page checkpoints, storage and notifications.
+The portable downloader owns incremental page checkpoints. Desktop supplies
+account identities, transport, storage and notifications.
 
 Desktop polls connected Last.fm accounts every five minutes. A new checkpoint
 starts at activation, then new windows end ten minutes behind wall time to allow
