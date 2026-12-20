@@ -541,12 +541,18 @@ When the ordered incremental source identities and original artist, album and
 track labels stay identical, repeat plays update totals, dates and variants
 in place. Automatic collections use the same representative selection as full
 clustering. Custom labels stay intact. Changed titles, additions, removals and
-incomplete batch membership still rebuild the review. The desktop service keeps
+incomplete batch membership still rebuild the review. A portable layout plan
+copies only clustering inputs, retained keys and batches needed for custom
+pages, names or choices. The host builds and saves it off the async runtime
+before updating the resident session under the persistence gate. The desktop service keeps
 one in-memory candidate graph in `retune-app` with an 8 MiB payload budget.
 Matching artist, album and ordered track labels allow reuse of candidate
 edges and pairwise merge decisions. Albumless artist queries are streamed
 one at a time. Only compatible links fit for reuse count toward the budget.
 Overflow drops the whole cache and leaves the current clustering intact. Up to four changed groups
 can be reindexed with their possible partners. Larger changes or a cold cache
-build the complete index. Both paths run the same deterministic merge and
-Singles attachment passes and preserve custom pages and presentation names.
+build the complete index. Both paths run the same deterministic named merge. Singles attachments
+are reusable only with identical group labels, named membership and ordered
+Singles titles. Changed named tracks invalidate their cluster and all other
+candidates of any affected Singles artist, in processing order. Both paths
+preserve custom pages and presentation names.

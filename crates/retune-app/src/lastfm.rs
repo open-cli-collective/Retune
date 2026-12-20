@@ -1,4 +1,5 @@
 //! Last.fm import transactions. The host owns account checks, I/O and publication.
+pub mod layout;
 pub mod reconciliation;
 pub mod review;
 use retune_core::model::Library;

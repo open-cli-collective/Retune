@@ -581,7 +581,7 @@ pub fn titles_share_contained_words(left: &str, right: &str) -> bool {
     share_tokens(&left, &right)
 }
 
-fn share_tokens(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+pub(super) fn share_tokens(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
     !left.is_empty()
         && !right.is_empty()
         && (left.is_subset(right)

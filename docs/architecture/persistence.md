@@ -50,6 +50,7 @@ Removed recordings still use the checkpoint path.
 | `lastfm-pending-token.json` | Short-lived Last.fm authorization token; mode 0600 on Unix |
 | `lastfm-scrobbles.json` | V2 ordered pending queue plus accepted local-scrobble receipts; excluded from backup |
 | `lastfm-import.json` | Versioned, account-bound Last.fm snapshot/review session; excluded from backup |
+| `lastfm-import-layout.json` | Optional structural review projection tied to one import checkpoint, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
 | `lastfm-mappings.json` | Account-bound reusable track/album mappings and permanent ignore rules; optional in backup |
 | `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, and the account/session-bound review-apply queue; excluded from backup |
@@ -373,11 +374,23 @@ source of current review totals. The session file can lag those totals.
 Startup and parked reload project absolute counts, dates, variants and
 automatic representatives from the backlog for the exact Last.fm and Spotify
 identities and unchanged source membership. Replaying twice is idempotent.
-Changed membership, account binding and review edits still write a full
-session checkpoint. A parked importer keeps up to 1 MiB of incremental
+For membership changes, `lastfm-import-layout.json` atomically replaces the
+incremental rows, source keys, batch layout and archive membership. It lists
+surviving keys for decisions, matches, options and collection previews. Each
+layout stands alone against the full checkpoint, so removing and re-adding a
+source cannot resurrect an old choice. Load applies the layout before replaying
+absolute totals. A fresh random `reviewCheckpoint` field in the V2 file binds
+each layout to one exact base. Full writes and journal replay replace the base
+before removing the previous layout, which is ignored on a generation mismatch.
+Recovery rejects incomplete or duplicate membership. If hydration or a parked
+reload changes cached album selections, the next structural change writes
+a full checkpoint so those values survive an unmatched addition.
+Legacy untagged sessions, account binding, queued edits and layouts larger than
+16 MiB or the base fall back to a full checkpoint. The combined files stay
+within the session size limit. A parked importer keeps up to 1 MiB of incremental
 source labels and completion flags so repeat plays can refresh the matched
 count without loading the session. Larger or invalid summaries fall back to
-normal reload. No extra log or file format is required.
+normal reload.
 
 The portable `retune-app::lastfm` journal checks checkpoint and backlog
 identity and decides whether to replay a library update. Recovery checks the

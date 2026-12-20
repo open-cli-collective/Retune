@@ -3083,6 +3083,146 @@ async fn backlog_rehydration_rebuilds_incremental_rows_without_double_counting()
 }
 
 #[tokio::test]
+async fn structural_backlog_layout_survives_removal_readdition_and_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    service.set_importer_window_open(true);
+    let track = event("Artist", "Release", "First", 10);
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = vec![track.clone()];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let mut base = service.snapshot().await.unwrap();
+    let id = base.rows[0].stable_id.clone();
+    base.archived_source_ids.insert(id.clone());
+    base.decisions.insert(
+        id.clone(),
+        RowDecision {
+            status: RowStatus::Skipped,
+        },
+    );
+    base.page_options
+        .insert("batch:1".into(), PageOptions::default());
+    base.collection_album_matches.insert(1, Default::default());
+    // Make the immutable portion large enough to take the layout path.
+    for i in 0..200 {
+        base.count_modes
+            .insert(format!("spotify:track:{i}"), CountMode::Sum);
+    }
+    service.save(base.clone()).await.unwrap();
+    let file = dir.path().join("lastfm-import.json");
+    let original = fs::read(&file).unwrap();
+    let layout = dir.path().join("lastfm-import-layout.json");
+    let other = event("Artist", "Release", "Second", 11);
+    for backlog in [
+        vec![track.clone(), other.clone()],
+        vec![other.clone()],
+        vec![track, other],
+    ] {
+        service
+            .mutate_sync(|sync| {
+                sync.backlog = backlog;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(layout.is_file());
+        let expected = service.snapshot().await.unwrap();
+        assert_eq!(
+            ImportSessionStore::new(dir.path()).load().unwrap().unwrap(),
+            expected
+        );
+        assert!(expected.archived_source_ids.is_empty());
+        assert!(expected.page_options.is_empty());
+        assert!(expected.collection_album_matches.is_empty());
+    }
+    let expected = service.snapshot().await.unwrap();
+    assert!(expected.decisions.is_empty());
+    let startup = Service::new_unhydrated_with_restore_state(
+        dir.path(),
+        Arc::new(crate::restore_latch::RestoreMutationState::default()),
+    );
+    startup.set_importer_window_open(true);
+    startup.hydrate().await.unwrap();
+    assert_eq!(startup.snapshot().await.unwrap(), expected);
+    startup.close_importer_window_and_park().await.unwrap();
+    startup.set_importer_window_open(true);
+    assert_eq!(startup.snapshot().await.unwrap(), expected);
+    let stale = fs::read(&layout).unwrap();
+    for corrupt in ["missing", "duplicate", "unknown", "duplicate row"] {
+        let mut record: serde_json::Value = serde_json::from_slice(&stale).unwrap();
+        let body = &mut record["layout"];
+        match corrupt {
+            "missing" => body["batches"] = serde_json::json!([]),
+            "duplicate" => {
+                body["batches"][0]["sourceIds"][1] = body["batches"][0]["sourceIds"][0].clone()
+            }
+            "unknown" => body["batches"][0]["sourceIds"][0] = serde_json::json!("missing"),
+            _ => body["rows"][1] = body["rows"][0].clone(),
+        }
+        fs::write(&layout, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(
+            ImportSessionStore::new(dir.path())
+                .load()
+                .unwrap_err()
+                .contains("membership"),
+            "{corrupt}"
+        );
+    }
+    fs::write(&layout, &stale).unwrap();
+    // A failed replacement must preserve the prior durable and live layouts.
+    service
+        .mutate_sync(|sync| {
+            sync.backlog.push(event("Artist", "Release", "Third", 12));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let hook = crate::store::SaveHook::new(true);
+    service.store.arm_save(Arc::clone(&hook));
+    let writer = Arc::clone(&service);
+    let task = tokio::spawn(async move {
+        writer
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !hook.is_reached() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    hook.wait_until_reached();
+    hook.release();
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(service.snapshot().await.unwrap(), expected);
+    assert_eq!(fs::read(&layout).unwrap(), stale);
+    startup.save(base.clone()).await.unwrap();
+    assert!(!layout.exists());
+    // Simulate a crash between checkpoint replacement and removing the old layout.
+    fs::write(layout, stale).unwrap();
+    assert_eq!(
+        ImportSessionStore::new(dir.path()).load().unwrap().unwrap(),
+        base
+    );
+}
+
+#[tokio::test]
 async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_review() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());
@@ -8525,8 +8665,7 @@ fn album_title_and_track_coverage_outweigh_compilation_artist_credit() {
     );
 }
 
-#[test]
-fn cached_supported_album_is_selected_without_another_spotify_search() {
+fn unselected_cached_release() -> LastFmImportSessionV2 {
     let rows = ["Offering", "Call"]
         .into_iter()
         .map(|track| SourceRow {
@@ -8570,6 +8709,54 @@ fn cached_supported_album_is_selected_without_another_spotify_search() {
         );
     }
 
+    session
+}
+
+#[tokio::test]
+async fn structural_backlog_checkpoints_cached_selections_before_extending_an_album() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut initial = unselected_cached_release();
+    for i in 0..200 {
+        initial
+            .count_modes
+            .insert(format!("spotify:track:{i}"), CountMode::Sum);
+    }
+    let store = ImportSessionStore::new(dir.path());
+    store.save(&initial).unwrap();
+    let service = Service::new_unhydrated_with_restore_state(
+        dir.path(),
+        Arc::new(crate::restore_latch::RestoreMutationState::default()),
+    );
+    service.set_importer_window_open(true);
+    service.hydrate().await.unwrap();
+    let selected = service.snapshot().await.unwrap().matches;
+    assert!(selected
+        .values()
+        .all(|m| m.selected_uri.is_some() && !m.track_matches.is_empty()));
+    service
+        .mutate_sync(|sync| {
+            sync.lastfm_username = Some("user".into());
+            sync.spotify_account_id = Some("spotify".into());
+            sync.backlog = vec![event("Michael W. Smith", "Freedom", "Unmatched", 20)];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    service
+        .sync_backlog_into_review("user", Some("spotify"))
+        .await
+        .unwrap();
+    let next = service.snapshot().await.unwrap();
+    assert_eq!(next.batches[0].source_ids.len(), 3);
+    assert_eq!(next.matches, selected);
+    assert_eq!(store.load().unwrap().unwrap(), next);
+    assert_eq!(Service::new(dir.path()).snapshot().await.unwrap(), next);
+}
+
+#[test]
+fn cached_supported_album_is_selected_without_another_spotify_search() {
+    let mut session = unselected_cached_release();
+    let rows = session.rows.clone();
     assert!(refresh_cached_album_matches(&mut session));
     for row in &rows {
         let result = &session.matches[&row.stable_id];
@@ -12968,6 +13155,21 @@ async fn audit_unchanged_backlog() {
             commit.elapsed()
         );
     }
+    let layout = directory.path().join("lastfm-import-layout.json");
+    eprintln!(
+        "BACKLOG layout_bytes={}",
+        fs::metadata(layout).map(|m| m.len()).unwrap_or_default()
+    );
+    let expected = service.snapshot().await.unwrap();
+    let reopened = ImportSessionStore::new(directory.path())
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(
+        reopened == expected,
+        "structural update differed after reopening"
+    );
+    drop((expected, reopened));
     service.close_importer_window_and_park().await.unwrap();
     service
         .mutate_sync(|sync| {

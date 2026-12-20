@@ -1,6 +1,16 @@
 use super::*;
 use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
+fn load_review(store: &ImportSessionStore) -> Result<Option<LastFmImportSessionV2>, String> {
+    let mut session = store.load()?;
+    // Layouts retain match keys, not their values. Auto-selection during
+    // load changes values that a later, larger batch may no longer derive.
+    if session.as_mut().is_some_and(refresh_cached_album_matches) {
+        store.require_full_checkpoint();
+    }
+    Ok(session)
+}
+
 /// Reproject absolute totals only. A different owner or changed membership
 /// must go through normal reconciliation, never a speculative startup write.
 fn restore_review_totals(session: &mut LastFmImportSessionV2, sync: &LastFmSyncState) {
@@ -212,13 +222,8 @@ impl Service {
             .sync_parent()
             .expect("Last.fm review transaction directory sync failed");
         let mut load_problems = Vec::new();
-        let mut session = match store.load() {
-            Ok(mut session) => {
-                if let Some(session) = session.as_mut() {
-                    refresh_cached_album_matches(session);
-                }
-                session
-            }
+        let mut session = match load_review(&store) {
+            Ok(session) => session,
             Err(error) => {
                 log::warn!("Last.fm importer state is unavailable: {error}");
                 None
@@ -514,10 +519,9 @@ impl Service {
         let store = self.store.clone();
         let sync = self.sync_state.lock().await.clone();
         let (mut session, sync) = tauri::async_runtime::spawn_blocking(move || {
-            let mut session = store.load()?.ok_or_else(|| {
+            let mut session = load_review(&store)?.ok_or_else(|| {
                 "The parked Last.fm import session is missing from disk.".to_string()
             })?;
-            refresh_cached_album_matches(&mut session);
             restore_review_totals(&mut session, &sync);
             Ok::<_, String>((session, sync))
         })
@@ -602,18 +606,9 @@ impl Service {
                 .map(drop)?;
             review_transaction_store.sync_parent()?;
             let mut load_problems = Vec::new();
-            let mut session = match store.load() {
-                Ok(mut session) => {
-                    if let Some(session) = session.as_mut() {
-                        refresh_cached_album_matches(session);
-                    }
-                    session
-                }
-                Err(error) => {
-                    log::warn!("Last.fm importer state is unavailable: {error}");
-                    None
-                }
-            };
+            // A failed layout read must not be mistaken for an empty queue
+            // that the next poll could overwrite.
+            let mut session = load_review(&store)?;
             let mut sync_state = match incremental_store.load() {
                 Ok(state) => state,
                 Err(error) => {
@@ -1317,7 +1312,11 @@ impl Service {
         let cluster_cache = Arc::clone(&self.cluster_cache);
         // Move the gate into the worker so a cancelled caller cannot release
         // it while a repeat update is still being published.
-        let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
+        let clean = exact_owner && !self.has_queued_writer();
+        let store = self.store.clone();
+        let restore = Arc::clone(&self.restore_mutations);
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let _gate = gate;
             let mut projection = projection;
             let (mut session, rebuild) = {
                 let mut guard = slot.blocking_lock();
@@ -1330,23 +1329,50 @@ impl Service {
                         || (session.spotify_account_id.is_some()
                             && session.spotify_account_id != account)
                     {
-                        return (gate, None);
+                        return Ok(());
                     }
                     let rebuild = !projection.matches(session);
                     if session.spotify_account_id == account {
                         if !rebuild {
-                            return (gate, None);
+                            return Ok(());
                         }
+
                         if exact_owner {
                             projection = match projection.refresh(session) {
-                                Ok(()) => return (gate, None),
+                                Ok(()) => return Ok(()),
                                 Err(projection) => projection,
                             };
                         }
                     }
+                    if clean && session.spotify_account_id == account {
+                        let plan = projection.plan(session);
+                        drop(guard);
+                        let layout = plan.build(Some(
+                            &mut cluster_cache.lock().expect("review cluster cache poisoned"),
+                        ));
+                        let saved = store
+                            .save_layout(&layout)
+                            .inspect_err(|_| restore.mark_recovery_required())?;
+                        let mut guard = slot.blocking_lock();
+                        let SessionResidency::Resident(Some(current)) = &mut *guard else {
+                            unreachable!("session is pinned by the persistence gate")
+                        };
+                        if saved {
+                            layout.apply(current);
+                            return Ok(());
+                        }
+                        let mut next = current.clone();
+                        drop(guard);
+                        layout.apply(&mut next);
+                        store
+                            .save(&next)
+                            .inspect_err(|_| restore.mark_recovery_required())?;
+                        *slot.blocking_lock() = SessionResidency::Resident(Some(next));
+                        return Ok(());
+                    }
                     (session.clone(), rebuild)
                 } else if empty {
-                    return (gate, None);
+                    return Ok(());
                 } else {
                     (
                         LastFmImportSessionV2::new_with_defaults(
@@ -1359,7 +1385,7 @@ impl Service {
                 }
             };
             // Structural work and binding changes still publish only after
-            // the full save. Readers can use the old session while clustering.
+            // the durable save. Readers can use the old session while clustering.
             session.spotify_account_id = account;
             if rebuild {
                 if let Err(projection) = projection.refresh(&mut session) {
@@ -1369,14 +1395,14 @@ impl Service {
                     );
                 }
             }
-            (gate, Some(session))
+            store
+                .save(&session)
+                .inspect_err(|_| restore.mark_recovery_required())?;
+            *slot.blocking_lock() = SessionResidency::Resident(Some(session));
+            Ok(())
         })
         .await
-        .map_err(|error| error.to_string())?;
-        if let Some(next) = next {
-            self.publish_session(gate, Some(next), ()).await?;
-        }
-        Ok(())
+        .map_err(|error| error.to_string())?
     }
 
     pub(super) async fn sweep_backlog_with_mappings(
