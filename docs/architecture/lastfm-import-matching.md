@@ -302,6 +302,12 @@ Sync readers share an immutable snapshot of committed state. Reconciliation
 can aggregate its borrowed plays off the UI thread without retaining the sync
 lock. A writer publishes a replacement snapshot only after durable success.
 
+The host recovers pending transactions and holds the persistence gate and
+reader lease through the blocking reconciliation task. The `retune-app`
+backlog reconciler checks both owners, updates parked counts, reloads when
+needed and chooses between a repeat refresh, layout save and full checkpoint.
+Structural changes become visible only after the save succeeds.
+
 After transaction recovery, a closed importer with no queued applies can
 start parked. A private, disposable summary identifies the checkpoint and
 optional layout by file metadata. The portable parked review verifies the

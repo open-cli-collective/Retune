@@ -1,0 +1,185 @@
+//! Reconcile committed Last.fm plays with the active review.
+use super::{
+    layout::LayoutPlan,
+    reconciliation::ReviewBacklog,
+    residency::SessionResidency,
+    review::{
+        model::{ImportDefaults, LastFmImportSessionV2},
+        review_phase_allowed, QueueChanges,
+    },
+    storage::{
+        cluster_store::{ClusterStore, Scope},
+        model::LastFmSyncState,
+        ImportSessionStore,
+    },
+};
+use std::sync::{Arc, Mutex};
+
+/// Run on a blocking worker under the host's persistence gate. The slot
+/// stays available to readers while aggregating, clustering and saving.
+pub struct BacklogReconciler<'a, L> {
+    pub slot: &'a tokio::sync::Mutex<SessionResidency<L>>,
+    pub clusters: &'a Mutex<ClusterStore>,
+    pub store: &'a ImportSessionStore,
+}
+impl<L> BacklogReconciler<'_, L> {
+    pub fn reconcile(
+        &self,
+        sync: &LastFmSyncState,
+        username: &str,
+        spotify_account_id: Option<&str>,
+        now: u64,
+        writer_pending: bool,
+        on_write_failure: impl FnOnce(),
+    ) -> Result<(), String> {
+        if sync
+            .lastfm_username
+            .as_deref()
+            .is_some_and(|owner| owner != username)
+            || sync
+                .spotify_account_id
+                .as_deref()
+                .is_some_and(|id| Some(id) != spotify_account_id)
+        {
+            return Ok(());
+        }
+        let exact_owner = sync.lastfm_username.as_deref() == Some(username)
+            && sync.spotify_account_id.as_deref() == spotify_account_id;
+        let projection = ReviewBacklog::aggregate(&sync.backlog);
+        let parked = {
+            let mut slot = self.slot.blocking_lock();
+            if exact_owner {
+                if let SessionResidency::Parked {
+                    owner,
+                    view,
+                    review: Some(review),
+                } = &mut *slot
+                {
+                    if owner.lastfm_username == username
+                        && owner.spotify_account_id.as_deref() == spotify_account_id
+                    {
+                        if let Some(total) = review.matched_plays(&projection) {
+                            view.matched_scrobbles = total;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            slot.reload_owner()?
+        };
+        if let Some(owner) = parked {
+            let session = self.store.reopen(&owner, || sync)?;
+            self.slot.blocking_lock().install(session)?;
+        }
+        self.apply(
+            projection,
+            username,
+            spotify_account_id.map(str::to_owned),
+            now,
+            exact_owner,
+            writer_pending,
+        )
+        .inspect_err(|_| on_write_failure())
+    }
+
+    fn apply(
+        &self,
+        projection: ReviewBacklog,
+        username: &str,
+        account: Option<String>,
+        now: u64,
+        exact_owner: bool,
+        writer_pending: bool,
+    ) -> Result<(), String> {
+        let clean = exact_owner && !writer_pending;
+        let mut projection = projection;
+        let (mut session, rebuild) = {
+            let mut guard = self.slot.blocking_lock();
+            let SessionResidency::Resident(current, changes) = &mut *guard else {
+                unreachable!("review is resident under the persistence gate");
+            };
+            if let Some(session) = current {
+                if session.lastfm_username != username
+                    || !review_phase_allowed(session.phase)
+                    || (session.spotify_account_id.is_some()
+                        && session.spotify_account_id != account)
+                {
+                    return Ok(());
+                }
+                let rebuild = !projection.matches(session);
+                if session.spotify_account_id == account {
+                    if !rebuild {
+                        return Ok(());
+                    }
+
+                    if exact_owner && projection.same_sources(session) {
+                        projection =
+                            match projection.refresh_tracking(Arc::make_mut(session), changes) {
+                                Ok(()) => return Ok(()),
+                                Err(projection) => projection,
+                            };
+                    }
+                }
+                if clean && session.spotify_account_id == account {
+                    let scope = Scope::new(session);
+                    let plan = projection.plan(session);
+                    drop(guard);
+                    return self.publish_layout(plan, scope);
+                }
+                (session.as_ref().clone(), rebuild)
+            } else if projection.is_empty() {
+                return Ok(());
+            } else {
+                (
+                    LastFmImportSessionV2::new_with_defaults(
+                        username.to_owned(),
+                        now,
+                        ImportDefaults::default(),
+                    ),
+                    true,
+                )
+            }
+        };
+        // Structural work and binding changes still publish only after
+        // the durable save. Readers can use the old session while clustering.
+        session.spotify_account_id = account;
+        let mut updated = None;
+        if rebuild {
+            if let Err(projection) = projection.refresh(&mut session) {
+                let scope = Scope::new(&session);
+                let mut cache = self.clusters.lock().expect("review cluster cache poisoned");
+                projection.replace_cached(&mut session, cache.for_session(self.store, scope));
+                updated = Some(cache);
+            }
+        }
+        self.store.save(&session)?;
+        *self.slot.blocking_lock() = SessionResidency::resident(Some(session));
+        if let Some(mut cache) = updated {
+            cache.save(self.store);
+        }
+        Ok(())
+    }
+    fn publish_layout(&self, plan: LayoutPlan, scope: Scope) -> Result<(), String> {
+        let mut cache = self.clusters.lock().expect("review cluster cache poisoned");
+        let layout = plan.build(Some(cache.for_session(self.store, scope)));
+        let saved = self.store.save_layout(&layout)?;
+        let mut guard = self.slot.blocking_lock();
+        let SessionResidency::Resident(Some(current), changes) = &mut *guard else {
+            unreachable!("session is pinned by the persistence gate")
+        };
+        if saved {
+            layout.apply(Arc::make_mut(current));
+            *changes = QueueChanges::default();
+            drop(guard);
+            cache.save(self.store);
+            return Ok(());
+        }
+        let mut next = current.as_ref().clone();
+        drop(guard);
+        layout.apply(&mut next);
+        self.store.save(&next)?;
+        *self.slot.blocking_lock() = SessionResidency::resident(Some(next));
+        cache.save(self.store);
+        Ok(())
+    }
+}

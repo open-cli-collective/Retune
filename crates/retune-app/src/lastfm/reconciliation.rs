@@ -251,8 +251,16 @@ impl ReviewBacklog {
         Self { rows, keys }
     }
 
-    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(super) fn same_sources(&self, session: &LastFmImportSessionV2) -> bool {
         self.keys == session.incremental_source_keys
+    }
+
+    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+        self.same_sources(session)
             && (self.keys.is_empty()
                 || session
                     .rows

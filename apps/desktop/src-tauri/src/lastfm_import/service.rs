@@ -1,6 +1,6 @@
 use super::cluster_store::{ClusterStore, Scope};
 use super::*;
-use retune_app::lastfm::reconciliation::ReviewBacklog;
+use retune_app::lastfm::backlog::BacklogReconciler;
 
 use super::store::{ImportStorage, LoadedImport};
 async fn load_importer_stores<T: Send + 'static>(
@@ -1031,155 +1031,28 @@ impl Service {
         self.ensure_hydrated()?;
         let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let gate = self.recover_pending_review_transaction(gate).await?;
-        let (sync, exact_owner) = {
-            let sync = self.committed_sync().await;
-            if sync
-                .lastfm_username
-                .as_deref()
-                .is_some_and(|owner| owner != username)
-                || sync
-                    .spotify_account_id
-                    .as_deref()
-                    .is_some_and(|id| Some(id) != spotify_account_id)
-            {
-                return Ok(());
-            }
-            (
-                sync.clone(),
-                sync.lastfm_username.as_deref() == Some(username)
-                    && sync.spotify_account_id.as_deref() == spotify_account_id,
-            )
-        };
-        let empty = sync.backlog.is_empty();
-        let projection =
-            tauri::async_runtime::spawn_blocking(move || ReviewBacklog::aggregate(&sync.backlog))
-                .await
-                .map_err(|error| error.to_string())?;
-        if exact_owner {
-            let mut slot = self.session.lock().await;
-            if let SessionResidency::Parked {
-                owner,
-                view,
-                review: Some(review),
-            } = &mut *slot
-            {
-                if owner.lastfm_username == username
-                    && owner.spotify_account_id.as_deref() == spotify_account_id
-                {
-                    if let Some(total) = review.matched_plays(&projection) {
-                        view.matched_scrobbles = total;
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        let gate = self.ensure_session_resident_under_gate(gate).await?;
-        let _lease = self.session_lease();
-        let slot = Arc::clone(&self.session);
+        let sync = self.committed_sync().await;
+        let service = self.self_weak.upgrade().expect("live importer");
         let username = username.to_owned();
         let account = spotify_account_id.map(str::to_owned);
-        let cluster_cache = Arc::clone(&self.cluster_cache);
-        // Move the gate into the worker so a cancelled caller cannot release
-        // it while a repeat update is still being published.
-        let clean = exact_owner && !self.has_queued_writer();
-        let store = self.store.clone();
-        let restore = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let lease = self.session_lease();
+        // The worker owns both guards through publication even if the caller cancels.
+        tauri::async_runtime::spawn_blocking(move || {
+            let _lease = lease;
             let _gate = gate;
-            let mut projection = projection;
-            let (mut session, rebuild) = {
-                let mut guard = slot.blocking_lock();
-                let SessionResidency::Resident(current, changes) = &mut *guard else {
-                    unreachable!("review is resident under the persistence gate");
-                };
-                if let Some(session) = current {
-                    if session.lastfm_username != username
-                        || !review_phase_allowed(session.phase)
-                        || (session.spotify_account_id.is_some()
-                            && session.spotify_account_id != account)
-                    {
-                        return Ok(());
-                    }
-                    let rebuild = !projection.matches(session);
-                    if session.spotify_account_id == account {
-                        if !rebuild {
-                            return Ok(());
-                        }
-
-                        if exact_owner {
-                            projection = match projection
-                                .refresh_tracking(Arc::make_mut(session), changes)
-                            {
-                                Ok(()) => return Ok(()),
-                                Err(projection) => projection,
-                            };
-                        }
-                    }
-                    if clean && session.spotify_account_id == account {
-                        let scope = Scope::new(session);
-                        let plan = projection.plan(session);
-                        drop(guard);
-                        let mut cache =
-                            cluster_cache.lock().expect("review cluster cache poisoned");
-                        let layout = plan.build(Some(cache.for_session(&store, scope)));
-                        let saved = store
-                            .save_layout(&layout)
-                            .inspect_err(|_| restore.mark_recovery_required())?;
-                        let mut guard = slot.blocking_lock();
-                        let SessionResidency::Resident(Some(current), changes) = &mut *guard else {
-                            unreachable!("session is pinned by the persistence gate")
-                        };
-                        if saved {
-                            layout.apply(Arc::make_mut(current));
-                            *changes = QueueChanges::default();
-                            drop(guard);
-                            cache.save(&store);
-                            return Ok(());
-                        }
-                        let mut next = current.as_ref().clone();
-                        drop(guard);
-                        layout.apply(&mut next);
-                        store
-                            .save(&next)
-                            .inspect_err(|_| restore.mark_recovery_required())?;
-                        *slot.blocking_lock() = SessionResidency::resident(Some(next));
-                        cache.save(&store);
-                        return Ok(());
-                    }
-                    (session.as_ref().clone(), rebuild)
-                } else if empty {
-                    return Ok(());
-                } else {
-                    (
-                        LastFmImportSessionV2::new_with_defaults(
-                            username,
-                            crate::unix_now(),
-                            ImportDefaults::default(),
-                        ),
-                        true,
-                    )
-                }
-            };
-            // Structural work and binding changes still publish only after
-            // the durable save. Readers can use the old session while clustering.
-            session.spotify_account_id = account;
-            let mut updated = None;
-            if rebuild {
-                if let Err(projection) = projection.refresh(&mut session) {
-                    let scope = Scope::new(&session);
-                    let mut cache = cluster_cache.lock().expect("review cluster cache poisoned");
-                    projection.replace_cached(&mut session, cache.for_session(&store, scope));
-                    updated = Some(cache);
-                }
+            BacklogReconciler {
+                slot: &service.session,
+                clusters: &service.cluster_cache,
+                store: &service.store,
             }
-            store
-                .save(&session)
-                .inspect_err(|_| restore.mark_recovery_required())?;
-            *slot.blocking_lock() = SessionResidency::resident(Some(session));
-            if let Some(mut cache) = updated {
-                cache.save(&store);
-            }
-            Ok(())
+            .reconcile(
+                &sync,
+                &username,
+                account.as_deref(),
+                crate::unix_now(),
+                service.has_queued_writer(),
+                || service.restore_mutations.mark_recovery_required(),
+            )
         })
         .await
         .map_err(|error| error.to_string())?
