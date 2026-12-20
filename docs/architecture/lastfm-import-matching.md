@@ -229,6 +229,13 @@ Spotify-membership, settings, cooldown, provider, and connection owners plus
 narrow worker/event callbacks. Lower stages never receive `AppHandle` or
 `AppState`.
 
+The portable history driver chooses whether a persisted session resumes,
+requires suspension, or stays idle. It sequences the metadata probe,
+download windows, retry waits, aggregation, and progress publication. The
+host retains a session lease per step, validates credentials and owns the
+generation-aware request and timer effects. Progress-only events check the
+live owner without projecting an unused status view.
+
 The portable incremental sync planner decides whether to initialize,
 pause on an account mismatch, resume a fixed window, start a padded range,
 or update the poll timestamp. The host inspects only the required fields

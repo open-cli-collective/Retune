@@ -6,8 +6,8 @@ use super::model::{ApplyFailure, ImportApplyFinished};
 use super::{
     apply::execute_apply_job, check_progress_owner, lastfm_username, recover_before_apply_job,
     AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
-    ImportPageView, ImportPhase, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob,
-    ReviewBatchKey, ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
+    ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob, ReviewBatchKey,
+    ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -69,44 +69,34 @@ pub(super) fn use_cases(
 pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
     let state = app.state::<crate::AppState>();
     let service = std::sync::Arc::clone(&state.lastfm_import);
-    let Some(owner) = service.owner_phase().await else {
-        return;
-    };
-    if !matches!(
-        owner.phase,
-        ImportPhase::Downloading | ImportPhase::Aggregating
-    ) {
-        return;
-    }
-    let username = owner.lastfm_username;
-    let requires_identity_check = owner.phase == ImportPhase::Aggregating;
-    let live_username = if requires_identity_check {
-        lastfm_username(state.lastfm.as_ref()).await.ok()
-    } else {
-        None
-    };
-    if requires_identity_check && live_username.as_deref() != Some(username.as_str()) {
-        if service.suspend_for_account_mismatch().await.is_ok() {
-            let _ = emit_import_invalidated(&app);
-        }
-        return;
-    }
-    if let Some(run) = service.claim_runner() {
-        let _run = run;
-        let lastfm = std::sync::Arc::clone(&state.lastfm);
-        let progress_app = app.clone();
-        let progress_service = std::sync::Arc::clone(&service);
-        let progress_lastfm = std::sync::Arc::clone(&lastfm);
-        super::run_import(lastfm, service, username, move || {
-            let app = progress_app.clone();
-            let service = std::sync::Arc::clone(&progress_service);
-            let lastfm = std::sync::Arc::clone(&progress_lastfm);
-            async move {
-                let _ = emit_import_changed(&app, &service, &lastfm).await;
+    use retune_app::lastfm::history_worker::{resume_history, HistoryResume};
+    match resume_history(service.owner_phase().await, lastfm_username(&state.lastfm)).await {
+        HistoryResume::Idle => {}
+        HistoryResume::Suspend => {
+            if service.suspend_for_account_mismatch().await.is_ok() {
+                let _ = emit_import_invalidated(&app);
             }
-        })
-        .await;
+        }
+        HistoryResume::Run(username) => {
+            if let Some(run) = service.claim_runner() {
+                let lastfm = state.lastfm.clone();
+                run_history(&app, run, lastfm, service, username).await;
+            }
+        }
     }
+}
+
+async fn run_history(
+    app: &tauri::AppHandle,
+    _run: super::RunnerGuard,
+    lastfm: std::sync::Arc<crate::lastfm::Service>,
+    service: std::sync::Arc<Service>,
+    username: String,
+) {
+    super::run_import(lastfm.clone(), service.clone(), username, || async {
+        let _ = emit_import_changed(app, &service, &lastfm).await;
+    })
+    .await;
 }
 
 async fn run_apply_job(
@@ -755,21 +745,8 @@ pub(crate) async fn start_lastfm_import(
         .start_import(
             defaults,
             move |run, lastfm, service, username| {
-                let runner_app = runner_app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _run = run;
-                    let progress_app = runner_app.clone();
-                    let progress_service = std::sync::Arc::clone(&service);
-                    let progress_lastfm = std::sync::Arc::clone(&lastfm);
-                    super::run_import(lastfm, service, username, move || {
-                        let app = progress_app.clone();
-                        let service = std::sync::Arc::clone(&progress_service);
-                        let lastfm = std::sync::Arc::clone(&progress_lastfm);
-                        async move {
-                            let _ = emit_import_changed(&app, &service, &lastfm).await;
-                        }
-                    })
-                    .await;
+                    run_history(&runner_app, run, lastfm, service, username).await;
                 });
             },
             || {
