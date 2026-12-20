@@ -9,7 +9,9 @@ in the React importer and Spotify transport policy belongs in the
 ## Local review search
 
 The portable queue view owns a read-only snapshot, ordered navigation entries
-and bounded row lookups by batch ID. Entries include counts and eligibility so
+and bounded row lookups by batch ID. Pending batches with every play still
+outstanding need only an ID and play count. A filter response includes the
+first 64 matching display rows. Entries include counts and eligibility so
 selection and progress cover offscreen results. A revision and the session and
 account identities scope each lookup. Mutations still check the live session.
 The four orders use lowercase Unicode artist keys, album for artist ties,

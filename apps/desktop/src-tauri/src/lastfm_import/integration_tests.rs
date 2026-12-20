@@ -13665,6 +13665,7 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
             .read(
                 &session,
                 QueueRequest::Filter {
+                    archived: false,
                     revision,
                     query: "ΟΣ bjork119".into()
                 }
@@ -13728,6 +13729,7 @@ fn audit_queue_views() {
             .read(
                 &s,
                 QueueRequest::Filter {
+                    archived: false,
                     revision,
                     query: "night".into(),
                 },

@@ -22,6 +22,7 @@ pub enum QueueRequest {
         selected: Option<u32>,
     },
     Filter {
+        archived: bool,
         revision: u64,
         query: String,
     },
@@ -43,8 +44,19 @@ pub struct QueueWindow {
 }
 
 // Page, total plays, imported plays, remaining plays, status, archived, remaining.
-#[derive(Serialize)]
 pub struct QueueEntry(pub u32, u64, u64, u64, Option<QueueStatus>, bool, bool);
+
+// Most batches are pending with every play still outstanding.
+impl Serialize for QueueEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(page, total, imported, remaining, status, archived, pending) = *self;
+        if imported == 0 && total == remaining && status.is_none() && !archived && pending {
+            (page, total).serialize(serializer)
+        } else {
+            (page, total, imported, remaining, status, archived, pending).serialize(serializer)
+        }
+    }
+}
 
 fn folded(value: &str) -> String {
     let mut key = String::with_capacity(value.len());
@@ -112,6 +124,7 @@ pub struct QueueViews {
     revision: u64,
     owner: Option<(String, String, Option<String>)>,
     items: Vec<ImportQueueItem>,
+    order: Vec<usize>,
     positions: HashMap<u32, usize>,
 }
 impl QueueViews {
@@ -180,7 +193,7 @@ impl QueueViews {
             .matches
             .as_ref()
             .map(|ids| ids.iter().copied().collect::<HashSet<_>>());
-        for i in order {
+        for &i in &order {
             let row = &self.items[i];
             index.push(QueueEntry(
                 row.page,
@@ -200,6 +213,7 @@ impl QueueViews {
                 result.items.push(display(row));
             }
         }
+        self.order = order;
         result.index = Some(index);
         result
     }
@@ -246,7 +260,29 @@ impl QueueViews {
             return Err(stale.into());
         }
         match request {
-            QueueRequest::Filter { query, .. } => Ok(self.filter(&query)),
+            QueueRequest::Filter {
+                query, archived, ..
+            } => {
+                let mut window = self.filter(&query);
+                if let Some(ids) = &window.matches {
+                    let matching = ids.iter().copied().collect::<HashSet<_>>();
+                    window.items = self
+                        .order
+                        .iter()
+                        .map(|&i| &self.items[i])
+                        .filter(|row| {
+                            row.archived == archived
+                                && (archived
+                                    || row.remaining
+                                    || row.status == Some(QueueStatus::Failed))
+                                && matching.contains(&row.page)
+                        })
+                        .take(64)
+                        .map(display)
+                        .collect();
+                }
+                Ok(window)
+            }
             QueueRequest::Rows { pages, .. } if pages.len() <= LASTFM_QUEUE_PAGE_LIMIT => {
                 let mut window = self.filter("");
                 for page in pages {
