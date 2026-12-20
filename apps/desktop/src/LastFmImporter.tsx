@@ -1031,6 +1031,7 @@ function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, dis
 export function ImportQueueFilter({ value, onValue }: { value: string; onValue: (value: string) => void }) {
   const [draft, setDraft] = useState(value)
   const timer = useRef(0)
+  const lastEdit = useRef(-Infinity)
   // The applied filter can lag behind typing; it must not replace the edit buffer.
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const commit = (next: string) => {
@@ -1041,7 +1042,10 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
     const next = event.currentTarget.value
     setDraft(next)
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => onValue(next), 20)
+    const now = performance.now()
+    const rapidEdit = now - lastEdit.current < 16
+    lastEdit.current = now
+    timer.current = window.setTimeout(() => onValue(next), rapidEdit ? 12 : 0)
   }} onBlur={() => commit(draft)} onKeyDown={(event) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       event.preventDefault()
@@ -1102,10 +1106,10 @@ export default function LastFmImporter() {
   // Queue edits replace the affected item, so unchanged rows can reuse their search text.
   const [searchText] = useState(() => new WeakMap<ImportQueueItem, string>())
   const filteredQueue = useMemo(() => filterImportQueue(visibleQueue, queueFilter, searchText), [visibleQueue, queueFilter, searchText])
-  const selectableFilteredQueue = queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : []
+  const selectableFilteredQueue = useMemo(() => queueView === 'active' ? filteredQueue.filter((item) => item.status !== 'failed') : [], [filteredQueue, queueView])
   const selectAllBatches = useRef<HTMLInputElement>(null)
-  const selectedBatchIds = activeQueue.filter((item) => item.status !== 'failed' && selectedBatchPages.has(item.page)).map((item) => item.page)
-  const selectedFilteredCount = selectableFilteredQueue.filter((item) => selectedBatchPages.has(item.page)).length
+  const selectedBatchIds = useMemo(() => selectedBatchPages.size ? activeQueue.filter((item) => item.status !== 'failed' && selectedBatchPages.has(item.page)).map((item) => item.page) : [], [activeQueue, selectedBatchPages])
+  const selectedFilteredCount = selectedBatchPages.size ? selectableFilteredQueue.filter((item) => selectedBatchPages.has(item.page)).length : 0
   const allFilteredSelected = selectableFilteredQueue.length > 0 && selectedFilteredCount === selectableFilteredQueue.length
   useEffect(() => {
     if (selectAllBatches.current) selectAllBatches.current.indeterminate = selectedFilteredCount > 0 && !allFilteredSelected
