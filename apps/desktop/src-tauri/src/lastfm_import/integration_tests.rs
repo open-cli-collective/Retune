@@ -15140,3 +15140,44 @@ fn picker_projection_falls_back_to_legacy_batch_rows() {
         );
     }
 }
+
+#[test]
+#[ignore = "release album classification timing"]
+fn audit_discovery_classification() {
+    let rows = (0..25)
+        .map(|i| collection_test_row(&format!("Song number {i}")))
+        .collect::<Vec<_>>();
+    let names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
+    let albums = (0..3)
+        .map(|i| {
+            collection_album_for_rows(
+                &format!("spotify:album:{i}"),
+                &rows,
+                &(0..25).collect::<Vec<_>>(),
+            )
+            .matching
+        })
+        .collect::<Vec<_>>();
+    let mut baseline = None;
+    for double in [true, false] {
+        let mut times = vec![];
+        for i in 0..12 {
+            let mut candidates = albums.clone();
+            let start = std::time::Instant::now();
+            if double {
+                classify_album_candidates_by_name(&names, &mut candidates);
+            }
+            classify_album_candidates_for_rows(&rows, &mut candidates);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            assert_eq!(
+                &candidates,
+                baseline.get_or_insert_with(|| candidates.clone())
+            );
+            if i > 0 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("DISCOVERY double={double} median_ms={:.5}", times[5]);
+    }
+}

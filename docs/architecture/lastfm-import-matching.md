@@ -405,6 +405,10 @@ scoped to the session's Spotify account ID, so an unknown or disconnected
 membership snapshot still permits local reranking; an explicitly different
 account suspends the session.
 
+`retune-app` chooses the discovery tier, requests tracks sequentially through
+the host's provider callback and classifies each release once against the
+source rows. The host retains search provenance and the shared request gate.
+
 Release search hydrates track lists only for summaries in the strongest
 album-title tier. Known advertised track counts are ranked by proximity to the
 source-row count, but a smaller release remains eligible because multiple source

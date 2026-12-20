@@ -32,26 +32,18 @@ pub(super) async fn automatic_collection_album_seed_with_source<T>(
 where
     T: retune_spotify::client::Transport,
 {
-    let source_track_names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
-    let (mut candidates, source) = album_candidates_with_source(
+    let (candidates, source) = album_candidates_with_source(
         provider,
         &album_search_term(artist, album),
-        Some(album),
-        Some(artist),
-        &source_track_names,
+        AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: rows.len(),
+        },
     )
     .await?;
-    classify_album_candidates_for_rows(rows, &mut candidates);
-    let selected_uri = automatic_album_candidate_for_rows(album, rows, &candidates)
-        .map(|candidate| candidate.uri.clone());
-    Ok((
-        candidates
-            .into_iter()
-            .map(collection_album_candidate_from_release)
-            .collect(),
-        selected_uri,
-        source,
-    ))
+    let (candidates, selected) = collection_seed(album, rows, candidates);
+    Ok((candidates, selected, source))
 }
 
 #[cfg(test)]
@@ -84,29 +76,18 @@ where
         return Ok((Vec::new(), retune_spotify::client::SearchSource::Cache));
     }
     let search_term = album_search_term(artist, album);
-    let source_track_names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
-    let (mut candidates, source) = album_candidates_with_source(
+    let (candidates, source) = album_candidates_with_source(
         provider,
         &search_term,
-        Some(album),
-        Some(artist),
-        &source_track_names,
+        AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: rows.len(),
+        },
     )
     .await?;
-    classify_album_candidates_for_rows(rows, &mut candidates);
-    let selected_uri = automatic_album_candidate_for_rows(album, rows, &candidates)
-        .map(|candidate| candidate.uri.clone());
     Ok((
-        rows.iter()
-            .map(|row| {
-                match_result_for_release(
-                    row,
-                    search_term.clone(),
-                    candidates.clone(),
-                    selected_uri.as_deref(),
-                )
-            })
-            .collect(),
+        release_matches(album, rows, search_term, candidates),
         source,
     ))
 }

@@ -8,54 +8,30 @@ pub(super) async fn album_candidates<T: retune_spotify::client::Transport>(
     source_artist: Option<&str>,
     source_track_names: &[String],
 ) -> Result<Vec<AlbumCandidate>, String> {
-    album_candidates_with_source(
-        provider,
-        query,
-        source_album,
-        source_artist,
-        source_track_names,
-    )
-    .await
-    .map(|(candidates, _)| candidates)
+    let mode = match (source_album, source_artist) {
+        (Some(album), Some(artist)) => AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: source_track_names.len(),
+        },
+        _ => AlbumDiscovery::Manual,
+    };
+    let (mut candidates, _) = album_candidates_with_source(provider, query, mode).await?;
+    classify_album_candidates_by_name(source_track_names, &mut candidates);
+    Ok(candidates)
 }
 
 pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Transport>(
     provider: &retune_spotify::client::SpotifyClient<T>,
     query: &str,
-    source_album: Option<&str>,
-    source_artist: Option<&str>,
-    source_track_names: &[String],
+    mode: AlbumDiscovery<'_>,
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
     let (results, source) = crate::provider::search_albums_with_source(provider, query).await?;
-    let albums = match (source_album, source_artist) {
-        (Some(source_album), Some(source_artist)) => supported_album_summaries(
-            results.items,
-            source_album,
-            source_artist,
-            source_track_names,
-        ),
-        _ => results.items.into_iter().take(10).collect(),
-    };
-    let mut candidates = Vec::new();
-    for album in albums {
-        let tracks = crate::provider::album_tracks(provider, &album.uri).await?;
-        candidates.push(AlbumCandidate {
-            uri: album.uri,
-            name: album.name,
-            artist: album.artist,
-            in_library: false,
-            track_uris: tracks.iter().map(|track| track.uri.clone()).collect(),
-            track_names: tracks.iter().map(|track| track.name.clone()).collect(),
-            track_artists: tracks.iter().map(|track| track.art.clone()).collect(),
-            track_albums: tracks.iter().map(|track| track.alb.clone()).collect(),
-            track_durations: tracks
-                .iter()
-                .map(|track| track.duration.as_secs())
-                .collect(),
-            relation: None,
-        });
-    }
-    classify_album_candidates_by_name(source_track_names, &mut candidates);
+    let candidates = mode
+        .retrieve(results.items, |uri| async move {
+            crate::provider::album_tracks(provider, &uri).await
+        })
+        .await?;
     Ok((candidates, source))
 }
 
@@ -1005,9 +981,7 @@ where
         album_candidates_with_source(
             resolved_provider.as_ref(),
             plan.term(),
-            None,
-            None,
-            &plan.related_titles(),
+            AlbumDiscovery::Manual,
         )
         .await?
     };

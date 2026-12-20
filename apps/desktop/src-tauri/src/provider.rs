@@ -71,18 +71,7 @@ pub struct SearchArtist {
     pub image_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchAlbum {
-    pub uri: String,
-    pub name: String,
-    pub artist: String,
-    pub year: Option<String>,
-    pub image_url: Option<String>,
-    pub album_type: Option<String>,
-    pub track_count: u32,
-    pub in_library: bool,
-}
+pub use retune_app::SearchAlbum;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
