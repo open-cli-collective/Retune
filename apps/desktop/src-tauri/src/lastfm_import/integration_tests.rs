@@ -13432,7 +13432,12 @@ async fn audit_cached_review_detail() {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         serde_json::to_vec(&page).unwrap().hash(&mut hasher);
-        eprintln!("DETAIL {elapsed:?} hash={}", hasher.finish());
+        eprintln!(
+            "DETAIL {elapsed:?} hash={} sources={} groups={}",
+            hasher.finish(),
+            page.rows.len(),
+            page.fuzzy_groups.len()
+        );
     }
     assert_eq!(provider_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
@@ -14506,4 +14511,22 @@ fn review_step_follows_frozen_work_and_excludes_completed_history() {
         PreparedApply::Enqueue(plan).next_step(&session),
         ReviewStep::Advance
     );
+}
+
+#[test]
+fn scoped_detail_matches_full_lookup_and_checks_identity() {
+    let mut session = apply_test_session_with_two_batches();
+    let mut duplicate = session.rows[0].clone();
+    duplicate.play_count += 10;
+    session.rows.push(duplicate);
+    let mut batch = session.batches[0].clone();
+    for ids in [vec!["source"], vec!["source-two", "source"]] {
+        batch.source_ids = ids.into_iter().map(str::to_owned).collect();
+        let (rows, _) = detail_rows(&session, &batch, "Artist", "Album").unwrap();
+        assert_eq!(rows, batch_rows(&batch, &source_row_map(&session)));
+        assert!(detail_rows(&session, &batch, "Other", "Album").is_none());
+        assert!(detail_rows(&session, &batch, "Artist", "Other").is_none());
+        batch.source_ids[0] = "missing".into();
+        assert!(detail_rows(&session, &batch, "Artist", "Album").is_none());
+    }
 }

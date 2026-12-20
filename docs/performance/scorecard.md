@@ -1,15 +1,15 @@
 # Retune performance scorecard
 
-Through [#121](https://github.com/open-cli-collective/Retune/pull/121) · 31 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#122](https://github.com/open-cli-collective/Retune/pull/122) · 32 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. Accepting a matched track takes **13.28 ms** through durable enqueue.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **11.77 ms** through durable enqueue.
 
 ## Cumulative results
 
 | Workload | Actions | Before (ms) | After (ms) | Saved (ms) | Less time | Before / after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Music player | 11 | 3,577.94 | 815.62 | **2,762.32** | **77.2%** | 4.39× |
-| Last.fm importer | 9 | 21,896.82 | 257.50 | **21,639.32** | **98.8%** | 85.04× |
+| Last.fm importer | 9 | 21,896.82 | 243.17 | **21,653.65** | **98.9%** | 90.05× |
 
 Each total counts **one of each action** in its section's first table. These are illustrative sums of published timings across different revisions and harnesses. Actual savings depend on what you do and how often. For example, the importer total includes three separate sync scenarios that each used to rebuild the queue. A normal poll takes only one path.
 
@@ -87,8 +87,8 @@ Cached search results for 10,000 matches shrank from **4.23 MB to 48.9 KB**. A r
 | --- | ---: | ---: | ---: | ---: | --- |
 | Filter importer in WebKit | 154 | 50 | 104 | 67.5% | [#86](https://github.com/open-cli-collective/Retune/pull/86) |
 | Project all 20,445 batches across 21 pages, cold | 86.7 | 30.4 | 56.3 | 64.9% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#106](https://github.com/open-cli-collective/Retune/pull/106) |
-| Construct cached release detail | 155.34 | 12.88 | 142.46 | 91.7% | [#108](https://github.com/open-cli-collective/Retune/pull/108) [#121](https://github.com/open-cli-collective/Retune/pull/121) |
-| Accept a matched row through durable enqueue | 175.92 | 13.28 | 162.64 | 92.5% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#121](https://github.com/open-cli-collective/Retune/pull/121) |
+| Construct cached release detail | 155.34 | 0.06 | 155.28 | >99.9% | [#108](https://github.com/open-cli-collective/Retune/pull/108) [#121](https://github.com/open-cli-collective/Retune/pull/121) [#122](https://github.com/open-cli-collective/Retune/pull/122) |
+| Accept a matched row through durable enqueue | 175.92 | 11.77 | 164.15 | 93.3% | [#105](https://github.com/open-cli-collective/Retune/pull/105) [#121](https://github.com/open-cli-collective/Retune/pull/121) [#122](https://github.com/open-cli-collective/Retune/pull/122) |
 | Prepare offline match requests and distinct counts | 1,207.09 | 42.81 | 1,164.28 | 96.5% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
 | Skip 20 completed batches and clear durable cursor | 1,354.09 | 8.99 | 1,345.1 | 99.3% | [#107](https://github.com/open-cli-collective/Retune/pull/107) |
 | Check unchanged backlog | 6,485.68 | 1.51 | 6,484.17 | >99.9% | [#109](https://github.com/open-cli-collective/Retune/pull/109) |
@@ -212,6 +212,17 @@ Separately, parsing and applying a synthetic 20,445-entry index in Node took 1.1
 The existing release acceptance audit ran three times per stage with three isolated enqueues per run on a copy of a 38,319-row, 20,445-batch session. The median fell to 16.945 ms after dropping the unused status response, then to 13.275 ms with narrower history lookup. This ends before Spotify work. The cached detail audit took 12.88 ms across 18 warm reads and made no provider calls. The action table keeps the original published baselines.
 
 Selection timings are Node medians of 31 alternating synthetic samples with all rows selected, including index construction and membership checks. At 20 rows both paths took about 0.003 ms. These component measurements exclude IPC and rendering.
+
+### [#122](https://github.com/open-cli-collective/Retune/pull/122) · Scoped review detail
+
+| Local operation | Before | After | Less time |
+| --- | ---: | ---: | ---: |
+| Cached release detail | 12.881 ms | 0.056 ms | 99.6% |
+| Accept through durable enqueue | 13.275 ms | 11.773 ms | 11.3% |
+
+On the same 38,319-source, 20,445-batch review, removing aggregate status took the cached detail median to 8.172 ms. Restricting count work to visible groups took it to 1.754 ms. Portable row construction and scoped source lookup brought it to 0.056 ms. The serialized detail hash stayed identical after removing the unused status field.
+
+Three release runs measured six warm reads each for one cached release without provider calls. This fast path has a single source and no count controls. Multi-source collections and network searches have different costs. Accept uses the median of nine isolated enqueues and excludes Spotify work. Neither measurement includes IPC or paint.
 
 ## Updating this record
 

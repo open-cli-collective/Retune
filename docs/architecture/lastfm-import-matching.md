@@ -8,6 +8,14 @@ in the React importer and Spotify transport policy belongs in the
 
 ## Review drafts
 
+Importer progress is read through the status command. Detail pages carry
+only the requested review and keep the owner ID private to the Rust library
+metadata check. Opening or prefetching a detail never recalculates progress.
+
+The portable page builder places actionable rows with missing tracks first,
+preserving source order within both groups. It builds shared candidate
+suggestions only for those missing matches.
+
 The portable review draft classifies original page rows once. Mapped and
 unmapped work, retained history, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before
@@ -19,6 +27,14 @@ membership in the frozen plan. Partial acceptance stays on the batch unless
 the user archives the remainder. Full acceptance advances. The desktop
 returns that step only after durable enqueue or retry. Completion and
 failure continue to arrive independently through importer events.
+
+Detail reads, acceptance and frozen-job verification use the same scoped
+source lookup. It validates every requested ID and the representative
+artist and album before returning rows in batch order.
+
+The portable count projection resolves history and locked modes only for
+groups displayed in review. A single row with multiple spellings still
+needs those controls. A standalone row with one spelling skips both scans.
 
 History aggregation limits batch lookups to current rows and saved history
 selections that could match a requested track. It still checks the owning

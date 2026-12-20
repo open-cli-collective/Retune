@@ -17,7 +17,7 @@ export type ReviewDraft = {
   albumRow: number | null
   toggle: 'skip-album' | 'restore' | null
 }
-export type PageView = { draft: ReviewDraft; state: LastFmImportState; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; options: ImportPageOptions; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo>; suggestedGenre?: string | null }
+export type PageView = { draft: ReviewDraft; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; options: ImportPageOptions; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo>; suggestedGenre?: string | null }
 export type ReviewStep = 'stay' | 'advance' | 'archive-remainder'
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 

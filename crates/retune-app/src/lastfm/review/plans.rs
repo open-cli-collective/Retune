@@ -101,12 +101,9 @@ pub fn build_apply_plan(
     {
         return Err("The Last.fm review belongs to another Spotify account.".into());
     }
-    let rows_by_id = source_row_map(session);
-    let Some(batch) = requested_batch_with_rows(session, batch_id, artist, album, &rows_by_id)
-    else {
+    let Some((batch, all_batch_rows)) = requested_detail(session, batch_id, artist, album) else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let all_batch_rows = batch_rows(&batch, &rows_by_id);
     let collection_shaped = batch_is_collection_shaped(session, &batch, &all_batch_rows);
     let converted_collection = is_converted_collection_batch(session, batch_id, album);
     if converted_collection && options.whole_album {
@@ -547,15 +544,8 @@ fn locate_plan_batch(
     if candidates.next().is_some() {
         return None;
     }
-    let rows = source_row_map(session);
-    let members = batch_rows(batch, &rows);
-    if members.len() != batch.source_ids.len() {
-        return None;
-    }
-    let projection = super::batch_projection(batch, &members);
-    (projection.representative_artist == plan.artist
-        && projection.representative_album == plan.album)
-        .then(|| batch.clone())
+    detail_rows(session, batch, &plan.artist, &plan.album)?;
+    Some(batch.clone())
 }
 
 pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {
