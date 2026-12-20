@@ -133,15 +133,25 @@ pub fn detail_rows<'a>(
     album: &str,
 ) -> Option<(Vec<&'a SourceRow>, BatchProjection)> {
     let rows = scoped_rows(session, batch);
+    let projection = validate_detail(batch, &rows, artist, album)?;
+    Some((rows, projection))
+}
+
+pub(super) fn validate_detail(
+    batch: &ImportBatch,
+    rows: &[&SourceRow],
+    artist: &str,
+    album: &str,
+) -> Option<BatchProjection> {
     if rows.len() != batch.source_ids.len() {
         return None;
     }
-    let projection = batch_projection(batch, &rows);
+    let projection = batch_projection(batch, rows);
     if projection.representative_artist != artist || projection.representative_album != album {
         return None;
     }
 
-    Some((rows, projection))
+    Some(projection)
 }
 
 pub struct CollectionDetail {

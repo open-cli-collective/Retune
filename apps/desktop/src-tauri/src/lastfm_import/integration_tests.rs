@@ -15968,19 +15968,15 @@ fn legacy_drafts_inherit_choices_and_invalid_targets_fail_before_changes() {
 #[ignore = "release page projection and combine"]
 fn audit_portable_page() {
     let mut session = collection_edit_fixture(5000);
-    let sync = LastFmSyncState::default();
+    let mut hints = QueueRowHints::default();
+    hints.page(Some(&session), &[], 0, 1).unwrap();
     let mut pages = vec![];
     let mut merges = vec![];
     for _ in 0..22 {
         let start = std::time::Instant::now();
-        let page = page_view(
-            Some(&session),
-            &sync,
-            session.batches[0].page,
-            "Artist",
-            "Release",
-        )
-        .unwrap();
+        let page = hints
+            .detail_page(&session, &[], session.batches[0].page, "Artist", "Release")
+            .unwrap();
         pages.push(start.elapsed().as_secs_f64() * 1000.);
         assert_eq!((page.rows.len(), page.page_count), (3, 5001));
         let batches = session.batches.clone();
@@ -16000,4 +15996,24 @@ fn audit_portable_page() {
             times[10], times[0], times[20]
         );
     }
+}
+
+#[test]
+fn detail_pages_validate_cached_positions_and_fall_back_after_reordering() {
+    let mut session = collection_edit_fixture(3);
+    let page = session.batches[0].page;
+    let mut hints = QueueRowHints::default();
+    hints.page(Some(&session), &[], 0, 1).unwrap();
+    let detail = |session: &LastFmImportSessionV2| {
+        hints.detail_page(session, &[], page, "Artist", "Release")
+    };
+    let before = detail(&session).unwrap();
+    session.rows.reverse();
+    assert_eq!(detail(&session).unwrap(), before);
+    session.batches.reverse();
+    let moved = detail(&session).unwrap();
+    assert_eq!((moved.page_number, moved.page_count), (4, 4));
+    assert_eq!(moved.rows, before.rows);
+    session.rows.pop();
+    assert!(detail(&session).is_none());
 }

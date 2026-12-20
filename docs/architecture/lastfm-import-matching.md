@@ -14,8 +14,11 @@ conversion and reranking. The host owns provider requests and persistence.
 
 The portable review layer computes coverage, ambiguity, unique contributions
 and per-track preview statuses from cached albums and the review session.
-The desktop adapter loads provider and library data and attaches the results
-to the detail page.
+The portable page builder accepts the import session and pending jobs.
+It verifies queue row offsets against source IDs and falls back to a scoped
+lookup when a page has moved. It projects live metadata from a browse
+snapshot and a saved-membership interface, checking the Spotify account.
+The desktop supplies snapshots and owns synchronization.
 
 ## Review drafts
 

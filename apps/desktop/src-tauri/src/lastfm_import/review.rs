@@ -1,3 +1,11 @@
+use super::matching::CollectionLookup;
+use super::model::{CollectionAlbumMatchState, ImportBatch};
+use super::model::{ImportPageView, LastFmImportSessionV2};
+#[cfg(test)]
+use super::model::{ImportPhase, LastFmSyncState};
+use super::*;
+#[cfg(test)]
+use super::{batch_options_key, QueueRowHints};
 #[cfg(test)]
 use retune_app::lastfm::review::{
     apply_review_action, default_decision, ignore_artist, is_actionable,
@@ -7,23 +15,9 @@ use retune_app::lastfm::review::{
     },
     queue_item, queue_page_view, source_album_key,
 };
-pub(crate) use retune_app::lastfm::review::{
-    collection_match_view, has_archived_review_work, hidden_apply_batches, review_phase_allowed,
-};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
-
-use super::matching::CollectionLookup;
-use super::model::{
-    CollectionAlbumMatchState, ImportBatch, ImportPageView, ImportPhase, LastFmImportSessionV2,
-    LastFmSyncState, LibraryMatchInfo, PersistedLastFmMappings,
-};
-use super::{
-    batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,
-    derived_batch_projection, locked_count_modes, matched_track_uri, normalize_catalog_text,
-    resolved_batch_name, review_batches, review_batches_for_read, source_row_map,
-    LASTFM_MAPPINGS_VERSION,
-};
-
+#[cfg(test)]
 pub(super) fn page_view(
     session: Option<&LastFmImportSessionV2>,
     sync: &LastFmSyncState,
@@ -31,53 +25,7 @@ pub(super) fn page_view(
     artist: &str,
     album: &str,
 ) -> Option<ImportPageView> {
-    let session = session.filter(|session| session.phase != ImportPhase::Suspended)?;
-    let hidden = hidden_apply_batches(session, &sync.apply_queue);
-    let batches = review_batches_for_read(session);
-    let visible = || batches.iter().filter(|batch| !hidden.contains(&batch.page));
-    let batch = visible().find(|batch| batch.page == batch_id)?;
-    let (rows, projection) = super::detail_rows(session, batch, artist, album)?;
-    let collection_shaped = batch_is_collection_shaped(session, batch, &rows);
-    let page_number = visible().position(|candidate| candidate.page == batch_id)? + 1;
-    let page_count = visible().count();
-    let options = session.options_for_page_batch(batch, artist, album, &rows);
-    let mut items = super::review_items(session, batch, &rows);
-    let super::ReviewCounts {
-        fuzzy_groups,
-        count_modes,
-        locked_count_modes,
-        resolved_counts,
-    } = super::review_counts(session, &rows, &options);
-    let collection = (collection_shaped
-        || session.collection_album_matches.contains_key(&batch_id))
-    .then(|| collection_match_view(session, batch_id, &rows));
-    retune_app::lastfm::review::project_picker_hints(&mut items, collection.as_ref());
-    let archived = has_archived_review_work(session, &rows);
-    let draft = super::ReviewDraft::project(&items, archived);
-    Some(ImportPageView {
-        controls: super::ReviewControls::project(session, batch, &options, &draft),
-        draft,
-        spotify_account_id: session.spotify_account_id.clone(),
-        batch_id,
-        name: resolved_batch_name(batch, &projection),
-        artist: artist.to_owned(),
-        album: album.to_owned(),
-        custom_batch: batch.custom,
-        archived,
-        collection_shaped,
-        album_label_count: projection.album_labels.len(),
-        page_number,
-        page_count,
-        rows: items,
-        options,
-        fuzzy_groups,
-        count_modes,
-        resolved_counts,
-        locked_count_modes,
-        collection,
-        library_matches: BTreeMap::new(),
-        suggested_genre: None,
-    })
+    QueueRowHints::default().detail_page(session?, &sync.apply_queue, batch_id, artist, album)
 }
 
 // Library metadata is a live view, never cached in a matching candidate or imported
@@ -97,128 +45,27 @@ pub(super) fn project_library_matches(
         },
     );
 }
-pub(super) fn project_snapshot_matches(page: &mut ImportPageView, snapshot: &CollectionSnapshot) {
-    use retune_core::{AlbumKey, Rating, TrackRecord, UNCATEGORIZED};
-    let library = snapshot.catalog.library();
-    let spotify = &snapshot.spotify.state;
-    let local = |uri: &str| snapshot.catalog.track_at_uri(library.canonical_uri(uri));
+impl retune_app::lastfm::review::SavedMembership
+    for crate::spotify_membership::PublishedMembership
+{
+    fn exact_account(&self) -> Option<&str> {
+        self.state
+            .is_exact()
+            .then_some(self.state.account_id.as_str())
+    }
+    fn saved_album(&self, uri: &str) -> bool {
+        self.state.saved_albums.contains_key(uri)
+    }
+    fn saved_track(&self, uri: &str) -> bool {
+        self.state.saved_tracks.contains_key(uri)
+    }
+    fn album_track(&self, uri: &str) -> bool {
+        self.album_contains(uri)
+    }
+}
 
-    let albums = if let Some(collection) = &page.collection {
-        collection
-            .cached_albums
-            .iter()
-            .filter(|album| collection.selected_album_uris.contains(&album.matching.uri))
-            .map(|album| (&album.matching.uri, &album.matching))
-            .collect::<BTreeMap<_, _>>()
-    } else {
-        page.rows
-            .iter()
-            .filter_map(|item| {
-                let result = item.match_result.as_ref()?;
-                let uri = result
-                    .selected_uri
-                    .as_ref()
-                    .filter(|uri| uri.starts_with("spotify:album:"))?;
-                result
-                    .candidates
-                    .iter()
-                    .find(|candidate| &candidate.uri == uri)
-                    .map(|candidate| (uri, candidate))
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
-    let target_uris = page
-        .rows
-        .iter()
-        .filter_map(|item| matched_track_uri(item.match_result.as_ref()?, &item.source.stable_id))
-        .collect::<BTreeSet<_>>();
-    let exact = spotify.is_exact()
-        && page.spotify_account_id.as_deref() == Some(spotify.account_id.as_str());
-    let mut album_tracks = BTreeSet::new();
-    let genres = |tracks: &[&TrackRecord]| {
-        tracks
-            .iter()
-            .map(|track| track.cat.trim())
-            .filter(|genre| !genre.is_empty() && *genre != UNCATEGORIZED)
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
-    let mut matches = BTreeMap::new();
-    for (uri, album) in &albums {
-        let uris = album.track_uris.iter().collect::<BTreeSet<_>>();
-        let tracks = uris
-            .iter()
-            .filter_map(|uri| local(uri.as_str()))
-            .collect::<Vec<_>>();
-        let in_library = if exact {
-            spotify.saved_albums.contains_key(*uri)
-        } else {
-            !uris.is_empty() && tracks.len() == uris.len()
-        };
-        if in_library {
-            album_tracks.extend(album.track_uris.iter().cloned());
-        }
-        let keys = tracks
-            .iter()
-            .map(|track| AlbumKey::of(track))
-            .collect::<BTreeSet<_>>();
-        let rating = if keys.len() == 1 {
-            keys.first()
-                .and_then(|key| library.album_rating(key))
-                .map(Rating::stars)
-        } else {
-            None
-        };
-        matches.insert(
-            (*uri).clone(),
-            LibraryMatchInfo {
-                in_library,
-                album_in_library: false,
-                genres: genres(&tracks),
-                play_count: (!tracks.is_empty())
-                    .then(|| tracks.iter().map(|track| u64::from(track.play_count)).sum()),
-                rating,
-            },
-        );
-    }
-    let album_genres = albums
-        .keys()
-        .map(|uri| matches.get(*uri).map(|info| info.genres.as_slice()))
-        .collect::<Vec<_>>();
-    page.suggested_genre = album_genres.first().and_then(|first| {
-        let genre = first.filter(|genres| genres.len() == 1)?;
-        album_genres
-            .iter()
-            .all(|other| *other == Some(genre))
-            .then(|| genre[0].clone())
-    });
-    page.controls
-        .prefill_genre(&page.options, page.suggested_genre.as_deref());
-    for uri in target_uris {
-        let track = local(uri.as_str());
-        let album_in_library =
-            album_tracks.contains(&uri) || (exact && snapshot.spotify.album_contains(&uri));
-        matches.insert(
-            uri.clone(),
-            LibraryMatchInfo {
-                in_library: track.is_some()
-                    || album_in_library
-                    || (exact && spotify.saved_tracks.contains_key(&uri)),
-                album_in_library,
-                genres: genres(&track.into_iter().collect::<Vec<_>>()),
-                play_count: track.map(|track| u64::from(track.play_count)),
-                rating: track
-                    .and_then(|track| library.effective_rating(track))
-                    .map(|rating| match rating {
-                        retune_core::model::EffectiveRating::Explicit(rating)
-                        | retune_core::model::EffectiveRating::Inherited(rating) => rating.stars(),
-                    }),
-            },
-        );
-    }
-    page.library_matches = matches;
+pub(super) fn project_snapshot_matches(page: &mut ImportPageView, snapshot: &CollectionSnapshot) {
+    page.project_library_matches(&snapshot.catalog, snapshot.spotify.as_ref());
 }
 
 pub(super) fn set_count_mode_in_review(
