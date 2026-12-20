@@ -15518,3 +15518,59 @@ fn audit_selected_album_rerank() {
         times[2], times[0], times[4]
     );
 }
+
+#[test]
+fn selected_album_cutoff_does_not_resolve_ties_or_leak_removed_tracks() {
+    let row = collection_test_row("One");
+    let mut session = collection_session(std::slice::from_ref(&row));
+    let cached_candidates = (0..12)
+        .map(|index| {
+            collection_album(
+                &format!("spotify:album:{index}"),
+                "Artist",
+                &[("One", &format!("spotify:track:{index}"))],
+            )
+        })
+        .collect::<Vec<_>>();
+    session.collection_album_matches.insert(
+        1,
+        CollectionAlbumMatchState {
+            selected_album_uris: cached_candidates
+                .iter()
+                .map(|c| c.matching.uri.clone())
+                .collect(),
+            cached_candidates,
+            ..Default::default()
+        },
+    );
+    let rerank = |session: &mut LastFmImportSessionV2| {
+        rerank_collection_session(
+            session,
+            1,
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .unwrap()
+    };
+    rerank(&mut session);
+    let first = session.matches[&row.stable_id].clone();
+    assert_eq!(first.candidates.len(), 10);
+    assert!(first.track_matches.is_empty());
+    let remaining = (0..12)
+        .map(|i| format!("spotify:track:{i}"))
+        .find(|uri| !first.candidates.iter().any(|c| &c.uri == uri))
+        .unwrap();
+    rerank(&mut session);
+    assert_eq!(session.matches[&row.stable_id], first);
+    let selected = &mut session
+        .collection_album_matches
+        .get_mut(&1)
+        .unwrap()
+        .selected_album_uris;
+    let album = remaining.replace("spotify:track:", "spotify:album:");
+    selected.retain(|uri| uri == &album);
+    rerank(&mut session);
+    let result = &session.matches[&row.stable_id];
+    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(result.track_matches[&row.stable_id], remaining);
+}
