@@ -7,6 +7,7 @@ pub mod reconciliation;
 pub mod review;
 pub mod service;
 pub mod status;
+pub mod storage;
 pub mod sync;
 pub mod worker;
 use retune_core::model::Library;

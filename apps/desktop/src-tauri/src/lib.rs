@@ -11,7 +11,7 @@ mod library_track_commands;
 mod localfiles;
 mod main_events;
 mod media_keys;
-mod persistence;
+pub(crate) use retune_app::durable_file as persistence;
 use retune_app::playback;
 mod playback_commands;
 use retune_app::playback_resources;

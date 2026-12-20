@@ -1,3 +1,4 @@
+//! Bounded reads, atomic replacement and durable removal for host-owned files.
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -5,25 +6,25 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-#[cfg(test)]
-use std::sync::Mutex;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_ATOMIC_WRITES: Mutex<Vec<(PathBuf, FailureStage, usize)>> = Mutex::new(Vec::new());
 
 #[cfg(windows)]
 static ATOMIC_REPLACE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     read_limited_file(File::open(path)?, path, limit)
 }
 
-pub(crate) fn read_limited_file(file: File, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub fn read_limited_file(file: File, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let length = file.metadata()?.len();
     if length > limit {
         return Err(io::Error::new(
@@ -42,12 +43,12 @@ pub(crate) fn read_limited_file(file: File, path: &Path, limit: u64) -> io::Resu
     Ok(bytes)
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     atomic_write_inner(
         path,
         bytes,
         mode,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None,
     )
 }
@@ -56,18 +57,18 @@ fn atomic_write_inner(
     path: &Path,
     bytes: &[u8],
     mode: Option<u32>,
-    #[cfg(test)] hooks: Option<&TestHooks<'_>>,
+    #[cfg(any(test, feature = "test-support"))] hooks: Option<&TestHooks<'_>>,
 ) -> io::Result<()> {
     atomic_write_with(
         path,
         mode,
         |file| file.write_all(bytes),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         hooks,
     )
 }
 
-pub(crate) fn atomic_write_stream(
+pub fn atomic_write_stream(
     path: &Path,
     mode: Option<u32>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -76,7 +77,7 @@ pub(crate) fn atomic_write_stream(
         path,
         mode,
         write,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         None,
     )
 }
@@ -85,31 +86,31 @@ fn atomic_write_with(
     path: &Path,
     mode: Option<u32>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
-    #[cfg(test)] hooks: Option<&TestHooks<'_>>,
+    #[cfg(any(test, feature = "test-support"))] hooks: Option<&TestHooks<'_>>,
 ) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "store path has no parent"))?;
     fs::create_dir_all(parent)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_at(path, hooks, FailureStage::Create)?;
     let (temporary, mut file) = create_temporary(path, mode)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(created) = hooks.and_then(|hooks| hooks.created) {
         created(&temporary);
     }
     let result = (|| {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         fail_at(path, hooks, FailureStage::Write)?;
         write(&mut file)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         fail_at(path, hooks, FailureStage::Sync)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         fail_at(path, hooks, FailureStage::Rename)?;
         replace(&temporary, path)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         fail_at(path, hooks, FailureStage::ParentSync)?;
         sync_parent(path)?;
         Ok(())
@@ -120,9 +121,9 @@ fn atomic_write_with(
     result
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FailureStage {
+pub enum FailureStage {
     Create,
     Write,
     Sync,
@@ -130,8 +131,8 @@ pub(crate) enum FailureStage {
     ParentSync,
 }
 
-#[cfg(test)]
-pub(crate) fn atomic_write_with_failure(
+#[cfg(any(test, feature = "test-support"))]
+pub fn atomic_write_with_failure(
     path: &Path,
     bytes: &[u8],
     mode: Option<u32>,
@@ -153,7 +154,7 @@ pub(crate) fn atomic_write_with_failure(
 /// Unix filesystems need this second barrier to make the replacement or
 /// removal durable. Windows replacement already uses MOVEFILE_WRITE_THROUGH,
 /// and directory handles are not opened here on non-Unix platforms.
-pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+pub fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         let parent = path.parent().ok_or_else(|| {
@@ -168,13 +169,13 @@ pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn fail_next_atomic_write(path: &Path, failure: FailureStage) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_atomic_write(path: &Path, failure: FailureStage) {
     fail_atomic_writes(path, failure, 1);
 }
 
-#[cfg(test)]
-pub(crate) fn fail_atomic_writes(path: &Path, failure: FailureStage, count: usize) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_atomic_writes(path: &Path, failure: FailureStage, count: usize) {
     if count != 0 {
         FAIL_ATOMIC_WRITES
             .lock()
@@ -188,7 +189,7 @@ pub(crate) fn fail_atomic_writes(path: &Path, failure: FailureStage, count: usiz
 /// An already absent file still needs the directory barrier: this is the
 /// retry path after an unlink succeeded but its first barrier failed. If the
 /// directory itself is gone, there is no deletion left to make durable.
-pub(crate) fn durable_remove(path: &Path) -> io::Result<()> {
+pub fn durable_remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => sync_parent(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => match sync_parent(path) {
@@ -200,18 +201,18 @@ pub(crate) fn durable_remove(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestHooks<'a> {
     failure: Option<FailureStage>,
     created: Option<&'a dyn Fn(&Path)>,
 }
 
-#[cfg(test)]
-pub(crate) fn check_append_failure(path: &Path, stage: FailureStage) -> io::Result<()> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn check_append_failure(path: &Path, stage: FailureStage) -> io::Result<()> {
     fail_at(path, None, stage)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fail_at(path: &Path, hooks: Option<&TestHooks<'_>>, stage: FailureStage) -> io::Result<()> {
     if hooks.and_then(|hooks| hooks.failure) == Some(stage) {
         Err(io::Error::other("injected atomic-write failure"))
@@ -313,6 +314,50 @@ fn create_temporary(path: &Path, mode: Option<u32>) -> io::Result<(PathBuf, File
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub struct SaveHook {
+    reached: Barrier,
+    release: Barrier,
+    is_reached: AtomicBool,
+    fail: AtomicBool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SaveHook {
+    pub fn new(fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            reached: Barrier::new(2),
+            release: Barrier::new(2),
+            is_reached: AtomicBool::new(false),
+            fail: AtomicBool::new(fail),
+        })
+    }
+
+    pub fn wait_until_reached(&self) {
+        self.reached.wait();
+    }
+
+    pub fn release(&self) {
+        self.release.wait();
+    }
+
+    pub fn is_reached(&self) -> bool {
+        self.is_reached.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn pause(&self) -> io::Result<()> {
+        self.is_reached
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.reached.wait();
+        self.release.wait();
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(io::Error::other("injected save failure"))
+        } else {
+            Ok(())
         }
     }
 }

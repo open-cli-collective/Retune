@@ -1894,7 +1894,7 @@ fn remove_snapshot_is_idempotent_and_surfaces_non_directory_targets() {
     assert!(!snapshot.exists());
     store.remove_snapshot("complete").unwrap();
 
-    fs::create_dir_all(&store.cache_root).unwrap();
+    fs::create_dir_all(store.cache_root()).unwrap();
     let not_a_directory = store.cache_path("not-a-directory").unwrap();
     fs::write(&not_a_directory, b"cached").unwrap();
     let error = store.remove_snapshot("not-a-directory").unwrap_err();
@@ -2129,7 +2129,7 @@ async fn incremental_account_switch_keeps_old_identity_when_cache_cleanup_fails(
         .await
         .unwrap();
     let before = service.sync_snapshot().await;
-    fs::create_dir_all(&service.store.cache_root).unwrap();
+    fs::create_dir_all(service.store.cache_root()).unwrap();
     fs::write(
         service.store.cache_path(&cache_id).unwrap(),
         b"not a directory",
@@ -3248,7 +3248,7 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
         .await
         .unwrap();
     let store = ImportSessionStore::new(dir.path());
-    let original = fs::read(&store.path).unwrap();
+    let original = fs::read(store.path()).unwrap();
     let open = || service.queue_view(projection_open(), None);
     assert_eq!(open().await.unwrap().unwrap().items[0].play_count, 2);
     let first = service.snapshot().await.unwrap();
@@ -3293,7 +3293,7 @@ async fn repeat_counts_recover_from_the_committed_backlog_without_rewriting_revi
     service.close_importer_window_and_park().await.unwrap();
     service.set_importer_window_open(true);
     assert_eq!(service.snapshot().await.unwrap(), recovered);
-    assert_eq!(fs::read(&store.path).unwrap(), original);
+    assert_eq!(fs::read(store.path()).unwrap(), original);
 
     // A normal review edit checkpoints the projected totals. Replaying is absolute.
     service
@@ -3350,7 +3350,7 @@ fn v2_session_without_downloaded_through_loads_safely() {
         LastFmImportSessionV2::new_with_defaults("user".into(), 100, ImportDefaults::default());
     let mut json = serde_json::to_value(&session).unwrap();
     json.as_object_mut().unwrap().remove("downloadedThrough");
-    fs::write(&store.path, serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::write(store.path(), serde_json::to_vec(&json).unwrap()).unwrap();
 
     assert_eq!(store.load().unwrap().unwrap().downloaded_through, None);
 }
@@ -4217,7 +4217,7 @@ fn cache_identity_uses_exact_username_and_rejects_metadata_mismatch() {
     mismatch.lastfm_username = "user-name".into();
     mismatch.cache_id = session.cache_id.clone();
     assert!(store.validate_cache(&mismatch).is_err());
-    fs::write(&store.path, serde_json::to_vec(&mismatch).unwrap()).unwrap();
+    fs::write(store.path(), serde_json::to_vec(&mismatch).unwrap()).unwrap();
     assert!(store.load().unwrap().is_none());
 }
 
@@ -12565,7 +12565,7 @@ async fn incremental_progress_projects_checkpoint_counts_separately_from_history
     assert_eq!(view.downloaded_pages, 0);
     assert_eq!(
         view.sync_progress.unwrap(),
-        super::model::SyncProgress {
+        retune_app::lastfm::status::SyncProgress {
             downloaded_pages: 3,
             total_pages: Some(8)
         }
@@ -12649,7 +12649,7 @@ async fn only_displaced_complete_decisions_are_retired_on_reload() {
     let mut sync = service.sync_snapshot().await;
     sync.apply_queue[0].status = ApplyJobStatus::Failed;
     sync.apply_queue[0].stage = ApplyJobStage::Decision;
-    assert!(!super::apply::retire_displaced_decisions(
+    assert!(!super::store::retire_displaced_decisions(
         &session, &mut sync
     ));
     session.decisions.insert(
@@ -12665,7 +12665,7 @@ async fn only_displaced_complete_decisions_are_retired_on_reload() {
             1 => unsafe_sync.apply_queue[0].plan.spotify_account_id = "other".into(),
             _ => unsafe_sync.apply_queue[0].bulk_index = Some(2),
         }
-        assert!(!super::apply::retire_displaced_decisions(
+        assert!(!super::store::retire_displaced_decisions(
             &session,
             &mut unsafe_sync
         ));
@@ -14746,7 +14746,7 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
         .page_options
         .insert("legacy".into(), PageOptions::default());
     service.save(expected.clone()).await.unwrap();
-    let base = fs::read(&service.store.path).unwrap();
+    let base = fs::read(service.store.path()).unwrap();
     let path = service.store.layout_path();
     let options = PageOptions {
         rating: Some(4),
@@ -14783,7 +14783,7 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
         .await
         .unwrap();
     restart.wait_for_queued_writes().await;
-    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    assert_eq!(base, fs::read(service.store.path()).unwrap());
     let load = || ImportSessionStore::new(dir.path()).load();
     expected.page_options.insert(batch_options_key(1), options);
     expected.batches[0].presentation_name = Some("Edited".into());
@@ -15895,7 +15895,7 @@ fn audit_collection_choice_save() {
     }
     times.remove(0);
     times.sort_by(f64::total_cmp);
-    let base = fs::metadata(&store.path).unwrap().len();
+    let base = fs::metadata(store.path()).unwrap().len();
     let bytes = fs::metadata(store.layout_path())
         .map(|m| m.len())
         .unwrap_or(base);
@@ -15915,14 +15915,14 @@ async fn album_choice_overlay_survives_restart_and_compacts_on_removal() {
     let page = session.batches[0].page;
     let uri = "spotify:album:one";
     service.save(session).await.unwrap();
-    let base = fs::read(&service.store.path).unwrap();
+    let base = fs::read(service.store.path()).unwrap();
     let path = service.store.layout_path();
     service
         .set_collection_album_import("user", "spotify", page, "Artist", uri, true)
         .await
         .unwrap();
     service.wait_for_queued_writes().await;
-    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    assert_eq!(base, fs::read(service.store.path()).unwrap());
     let restart = Service::new(dir.path());
     restart.set_importer_window_open(true);
     assert!(
@@ -15944,7 +15944,7 @@ async fn album_choice_overlay_survives_restart_and_compacts_on_removal() {
         Some("Edited")
     );
     assert!(!persisted.collection_album_matches[&page].full_album_choices[uri]);
-    assert_eq!(base, fs::read(&service.store.path).unwrap());
+    assert_eq!(base, fs::read(service.store.path()).unwrap());
     let stale = fs::read(&path).unwrap();
     restart
         .remove_collection_album(

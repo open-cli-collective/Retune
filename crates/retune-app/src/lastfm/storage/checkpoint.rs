@@ -1,10 +1,10 @@
 //! Parallel decoding of the existing compact V2 checkpoint. Splits are
 //! hints only. Serde validates every section and any miss retries the normal
 //! whole-document decoder, which owns compatibility and error reporting.
-use super::model::{LastFmImportSessionV2, MatchResult};
+use crate::lastfm::review::model::{LastFmImportSessionV2, MatchResult};
 use std::{collections::BTreeMap, thread};
 
-pub(super) fn decode(bytes: &[u8]) -> serde_json::Result<LastFmImportSessionV2> {
+pub fn decode(bytes: &[u8]) -> serde_json::Result<LastFmImportSessionV2> {
     if bytes.len() >= 8 * 1024 * 1024 && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
     {
         if let Some(session) = parallel(bytes) {

@@ -5,6 +5,7 @@ mod application;
 pub use application::{Application, BrowseRequest, HistoryMiss, InitialMusic, NavigationTarget};
 
 pub mod browse;
+pub mod durable_file;
 pub mod lastfm;
 pub mod library;
 pub mod library_view;

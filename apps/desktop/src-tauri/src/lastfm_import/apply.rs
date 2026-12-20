@@ -11,9 +11,7 @@ use super::{
     },
     Service,
 };
-use retune_app::lastfm::review::{
-    finish_decision_with_page, prepare_apply, retry_plan, ReviewJobs,
-};
+use retune_app::lastfm::review::{finish_decision_with_page, prepare_apply, retry_plan};
 
 impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
     fn from(failure: crate::spotify_membership::SpotifyActionFailure) -> Self {
@@ -38,14 +36,6 @@ impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
     }
 }
 
-impl super::LastFmSyncState {
-    pub(super) fn review_jobs(&mut self) -> ReviewJobs<'_> {
-        ReviewJobs {
-            apply_queue: &mut self.apply_queue,
-            accept_all: &mut self.accept_all,
-        }
-    }
-}
 impl Service {
     pub(super) async fn enqueue_apply_plan(
         &self,
@@ -216,18 +206,6 @@ pub(super) async fn apply_page(
     Ok(step)
 }
 
-pub(super) fn retire_displaced_decisions(
-    session: &LastFmImportSessionV2,
-    sync: &mut super::LastFmSyncState,
-) -> bool {
-    retune_app::lastfm::review::retire_displaced_decisions(
-        session,
-        &mut sync.apply_queue,
-        sync.accept_all.is_some(),
-        sync.lastfm_username.as_deref(),
-        sync.spotify_account_id.as_deref(),
-    )
-}
 pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Result<(), String> {
     service
         .mutate_session_with_edit(|current| {

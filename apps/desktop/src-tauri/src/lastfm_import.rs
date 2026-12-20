@@ -20,10 +20,9 @@ use tokio::sync::Mutex;
 #[cfg(test)]
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
-pub(crate) const MAX_SERIALIZED_SESSION_BYTES: usize = 512 * 1024 * 1024;
-const MAX_RAW_CACHE_BYTES: u64 = 100 * 1024 * 1024;
-const LASTFM_SYNC_VERSION: u8 = 1;
-
+use retune_app::lastfm::storage::{self as store, cluster_store, summary, LASTFM_SYNC_VERSION};
+#[cfg(test)]
+use retune_app::lastfm::storage::{checkpoint, MAX_RAW_CACHE_BYTES};
 pub(super) fn clear_search_quota(
     cooldown_store: &crate::store::FsCooldownStore,
     source: retune_spotify::client::SearchSource,
@@ -45,8 +44,6 @@ mod model;
 use matching::is_album_search_term;
 #[cfg(test)]
 use model::{CollectionAlbumMatchState, SourceVariant};
-mod checkpoint;
-mod cluster_store;
 mod reconciliation;
 mod review;
 #[cfg(test)]
@@ -55,8 +52,6 @@ use model::ApplyJobStatus;
 use retune_app::lastfm::sync::{incremental_cache_id, IncrementalRange};
 mod service;
 mod source;
-mod store;
-mod summary;
 
 #[cfg(test)]
 use apply::{apply_work_pending, commit_apply_plan, execute_apply_job, run_apply_upstream_effect};
