@@ -3097,7 +3097,8 @@ impl Service {
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Display(batch_id),
-            |mut session| {
+            |session| {
+                let mut session = Arc::new(session);
                 DraftEdit::Options(options).publish(
                     &mut session,
                     username,
@@ -3106,7 +3107,7 @@ impl Service {
                     artist,
                     album,
                 )?;
-                Ok((session, ()))
+                Ok((Arc::unwrap_or_clone(session), ()))
             },
         )
         .await
@@ -3155,7 +3156,7 @@ impl Service {
         };
         self.restore_mutations.ensure_allowed()?;
         if edit.publish(
-            Arc::make_mut(session),
+            session,
             username,
             spotify_account_id,
             batch_id,

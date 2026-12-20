@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 /// Small changes that can be fully checked before touching the live session.
 pub enum DraftEdit<'a> {
@@ -9,7 +10,7 @@ pub enum DraftEdit<'a> {
 impl DraftEdit<'_> {
     pub fn publish(
         self,
-        session: &mut LastFmImportSessionV2,
+        session: &mut Arc<LastFmImportSessionV2>,
         username: &str,
         spotify_account_id: &str,
         batch_id: u32,
@@ -31,7 +32,7 @@ impl DraftEdit<'_> {
         };
         // Binding an older unbound import is itself a persisted change.
         if session.spotify_account_id.is_none() {
-            session.spotify_account_id = Some(spotify_account_id.to_owned());
+            Arc::make_mut(session).spotify_account_id = Some(spotify_account_id.to_owned());
             return Ok(true);
         }
         Ok(changed)
@@ -39,7 +40,7 @@ impl DraftEdit<'_> {
 }
 
 fn set_options(
-    session: &mut LastFmImportSessionV2,
+    session: &mut Arc<LastFmImportSessionV2>,
     batch_id: u32,
     artist: &str,
     album: &str,
@@ -72,12 +73,12 @@ fn set_options(
     if session.page_options.get(&key) == Some(&options) {
         return Ok(false);
     }
-    session.page_options.insert(key, options);
+    Arc::make_mut(session).page_options.insert(key, options);
     Ok(true)
 }
 
 fn rename(
-    session: &mut LastFmImportSessionV2,
+    session: &mut Arc<LastFmImportSessionV2>,
     batch_id: u32,
     artist: &str,
     album: &str,
@@ -99,16 +100,16 @@ fn rename(
     let Some(batch) = requested_batch(session, batch_id, artist, album) else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    let Some(batch) = session
+    let Some(index) = session
         .batches
-        .iter_mut()
-        .find(|candidate| candidate.page == batch.page)
+        .iter()
+        .position(|candidate| candidate.page == batch.page)
     else {
         return Err("Unknown Last.fm import review batch.".into());
     };
-    if batch.presentation_name.as_deref() == Some(name) {
+    if session.batches[index].presentation_name.as_deref() == Some(name) {
         return Ok(false);
     }
-    batch.presentation_name = Some(name.to_owned());
+    Arc::make_mut(session).batches[index].presentation_name = Some(name.to_owned());
     Ok(true)
 }

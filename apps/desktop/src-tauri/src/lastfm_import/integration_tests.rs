@@ -14535,6 +14535,7 @@ fn scoped_detail_matches_full_lookup_and_checks_identity() {
 fn draft_edit_checks_owner_and_batch_before_binding_or_mutation() {
     let mut session = apply_test_session();
     session.spotify_account_id = None;
+    let mut session = Arc::new(session);
     let original = session.clone();
     let edit = || DraftEdit::Options(PageOptions::default());
     assert!(edit()
@@ -14592,6 +14593,21 @@ async fn queued_draft_preserves_concurrent_reader_and_survives_reload() {
         Some(&options)
     );
     service.wait_for_queued_writes().await;
+    for artist in ["Other", "Artist"] {
+        let result = service
+            .update_options_queued(
+                "lastfm-user",
+                "spotify-user",
+                1,
+                artist,
+                "Album",
+                options.clone(),
+            )
+            .await;
+        assert_eq!(result.is_ok(), artist == "Artist");
+        let current = service.snapshot_for_work().await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&after.session, &current.session));
+    }
     assert_eq!(
         service.store.load().unwrap().as_ref(),
         Some(after.session.as_ref())

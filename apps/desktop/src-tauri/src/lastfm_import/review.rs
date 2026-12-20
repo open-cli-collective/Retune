@@ -1174,6 +1174,7 @@ mod tests {
         }];
 
         session.phase = ImportPhase::Review;
+        let mut session = std::sync::Arc::new(session);
         let mut rename = |name: &str| {
             super::super::DraftEdit::Rename(name).publish(
                 &mut session,
@@ -1597,6 +1598,7 @@ mod tests {
             selected_track_ids: ["one".to_owned()].into_iter().collect(),
             ..PageOptions::default()
         };
+        let mut session = std::sync::Arc::new(session);
         super::super::DraftEdit::Options(options.clone())
             .publish(
                 &mut session,
@@ -1607,6 +1609,7 @@ mod tests {
                 &item.album,
             )
             .unwrap();
+        let session = std::sync::Arc::unwrap_or_clone(session);
         assert_eq!(
             session.page_options.get(&batch_options_key(item.page)),
             Some(&options)
