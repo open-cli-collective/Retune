@@ -12,6 +12,10 @@ Importer progress is read through the status command. Detail pages carry
 only the requested review and keep the owner ID private to the Rust library
 metadata check. Opening or prefetching a detail never recalculates progress.
 
+The portable page builder places actionable rows with missing tracks first,
+preserving source order within both groups. It builds shared candidate
+suggestions only for those missing matches.
+
 The portable review draft classifies original page rows once. Mapped and
 unmapped work, retained history, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before

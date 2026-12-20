@@ -206,3 +206,90 @@ pub fn locked_count_modes(session: &LastFmImportSessionV2) -> BTreeSet<String> {
         })
         .collect()
 }
+
+pub fn empty_track_match(row: &SourceRow) -> MatchResult {
+    MatchResult {
+        source_id: row.stable_id.clone(),
+        search_term: track_search_term(&row.artist, &row.track),
+        confidence: None,
+        selected_uri: None,
+        candidates: Vec::new(),
+        track_matches: BTreeMap::new(),
+    }
+}
+
+pub fn selected_batch_track_candidates(
+    session: &LastFmImportSessionV2,
+    batch: &ImportBatch,
+) -> Vec<AlbumCandidate> {
+    batch
+        .source_ids
+        .iter()
+        .filter_map(|id| {
+            let result = session.matches.get(id)?;
+            let selected = result.selected_uri.as_deref()?;
+            let uri = if selected.starts_with("spotify:track:") {
+                selected
+            } else {
+                result.track_matches.get(id)?.as_str()
+            };
+            // A standalone candidate identifies a track choice, including a release override.
+            let candidate = result
+                .candidates
+                .iter()
+                .find(|candidate| candidate.uri == uri && uri.starts_with("spotify:track:"))?;
+            Some((uri.to_owned(), candidate.clone()))
+        })
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect()
+}
+
+/// Missing matches lead the original batch order. Building shared suggestions
+/// is only necessary when at least one active source lacks a track.
+pub fn review_items(
+    session: &LastFmImportSessionV2,
+    batch: &ImportBatch,
+    rows: &[&SourceRow],
+) -> Vec<ImportPageItem> {
+    let (missing, ready): (Vec<_>, Vec<_>) = rows.iter().copied().partition(|row| {
+        is_actionable(session, &row.stable_id)
+            && session
+                .matches
+                .get(&row.stable_id)
+                .and_then(|result| matched_track_uri(result, &row.stable_id))
+                .is_none()
+    });
+    let mut items = Vec::with_capacity(rows.len());
+    if !missing.is_empty() {
+        let chosen = selected_batch_track_candidates(session, batch);
+        for row in missing {
+            let mut item = page_item(session, row);
+            for candidate in shared_track_candidates(row, &chosen) {
+                let result = item
+                    .match_result
+                    .get_or_insert_with(|| empty_track_match(row));
+                if let Some(existing) = result
+                    .candidates
+                    .iter_mut()
+                    .find(|existing| existing.uri == candidate.uri)
+                {
+                    existing.relation = candidate.relation;
+                } else {
+                    result.candidates.push(candidate);
+                }
+            }
+            items.push(item);
+        }
+    }
+    items.extend(ready.into_iter().map(|row| page_item(session, row)));
+    items
+}
+
+fn page_item(session: &LastFmImportSessionV2, row: &SourceRow) -> ImportPageItem {
+    ImportPageItem {
+        source: row.clone(),
+        decision: default_decision(session, &row.stable_id),
+        match_result: session.matches.get(&row.stable_id).cloned(),
+    }
+}

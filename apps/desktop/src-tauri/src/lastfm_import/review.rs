@@ -21,16 +21,17 @@ use super::matching::{
 use super::model::{
     AlbumCandidate, CollectionAlbumCandidate, CollectionAlbumCoverage, CollectionAlbumMatchState,
     CollectionAlbumPreviewCoverage, CollectionCoverage, CollectionMatchView,
-    CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch, ImportPageItem, ImportPageView,
-    ImportPhase, LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo,
-    MatchResult, PageOptions, PersistedLastFmMappings, RowStatus, SourceRow,
+    CollectionTrackMatchStatus, CollectionTrackStatus, ImportBatch, ImportPageView, ImportPhase,
+    LastFmImportSessionV2, LastFmMappings, LastFmSyncState, LibraryMatchInfo, MatchResult,
+    PageOptions, PersistedLastFmMappings, RowStatus, SourceRow,
 };
 use super::{
     batch_is_collection_shaped, batch_options_key, batch_projection, batch_rows,
-    derived_batch_projection, exact_album_match_for_rows, is_converted_collection_batch,
-    locked_count_modes, matched_track_uri, normalize_catalog_text, requested_batch,
-    resolved_batch_name, review_batches, review_batches_for_read, select_match_in_session,
-    source_row_map, LASTFM_MAPPINGS_VERSION,
+    derived_batch_projection, empty_track_match, exact_album_match_for_rows,
+    is_converted_collection_batch, locked_count_modes, matched_track_uri, normalize_catalog_text,
+    requested_batch, resolved_batch_name, review_batches, review_batches_for_read,
+    select_match_in_session, selected_batch_track_candidates, source_row_map,
+    LASTFM_MAPPINGS_VERSION,
 };
 
 pub(super) fn page_view(
@@ -50,45 +51,7 @@ pub(super) fn page_view(
     let page_number = visible().position(|candidate| candidate.page == batch_id)? + 1;
     let page_count = visible().count();
     let options = session.options_for_page_batch(batch, artist, album, &rows);
-    let required_ids = required_import_match_ids(session, &rows);
-    let chosen_tracks = selected_batch_track_candidates(session, batch);
-    let items: Vec<_> = rows
-        .iter()
-        .filter(|row| required_ids.contains(&row.stable_id))
-        .chain(
-            rows.iter()
-                .filter(|row| !required_ids.contains(&row.stable_id)),
-        )
-        .map(|row| ImportPageItem {
-            source: (*row).clone(),
-            decision: default_decision(session, &row.stable_id),
-            match_result: {
-                let mut result = session.matches.get(&row.stable_id).cloned();
-                if is_actionable(session, &row.stable_id)
-                    && result
-                        .as_ref()
-                        .is_none_or(|result| matched_track_uri(result, &row.stable_id).is_none())
-                {
-                    let suggestions = shared_track_candidates(row, &chosen_tracks);
-                    if !suggestions.is_empty() {
-                        let result = result.get_or_insert_with(|| empty_track_match(row));
-                        for candidate in suggestions {
-                            if let Some(existing) = result
-                                .candidates
-                                .iter_mut()
-                                .find(|existing| existing.uri == candidate.uri)
-                            {
-                                existing.relation = candidate.relation;
-                            } else {
-                                result.candidates.push(candidate);
-                            }
-                        }
-                    }
-                }
-                result
-            },
-        })
-        .collect();
+    let items = super::review_items(session, batch, &rows);
     let super::ReviewCounts {
         fuzzy_groups,
         count_modes,
@@ -340,44 +303,6 @@ pub(super) fn rename_batch_in_session(
     };
     batch.presentation_name = Some(name.to_owned());
     Ok(session)
-}
-
-fn empty_track_match(row: &SourceRow) -> MatchResult {
-    MatchResult {
-        source_id: row.stable_id.clone(),
-        search_term: track_search_term(&row.artist, &row.track),
-        confidence: None,
-        selected_uri: None,
-        candidates: Vec::new(),
-        track_matches: BTreeMap::new(),
-    }
-}
-
-fn selected_batch_track_candidates(
-    session: &LastFmImportSessionV2,
-    batch: &ImportBatch,
-) -> Vec<AlbumCandidate> {
-    batch
-        .source_ids
-        .iter()
-        .filter_map(|id| {
-            let result = session.matches.get(id)?;
-            let selected = result.selected_uri.as_deref()?;
-            let uri = if selected.starts_with("spotify:track:") {
-                selected
-            } else {
-                result.track_matches.get(id)?.as_str()
-            };
-            // A standalone candidate identifies a track choice, including a release override.
-            let candidate = result
-                .candidates
-                .iter()
-                .find(|candidate| candidate.uri == uri && uri.starts_with("spotify:track:"))?;
-            Some((uri.to_owned(), candidate.clone()))
-        })
-        .collect::<BTreeMap<_, _>>()
-        .into_values()
-        .collect()
 }
 
 fn share_selected_batch_tracks(session: &mut LastFmImportSessionV2, batch_id: u32) {
@@ -1242,23 +1167,6 @@ pub(super) fn collection_membership_from(
         track_uris,
         album_uris,
     }
-}
-
-pub(super) fn required_import_match_ids(
-    session: &LastFmImportSessionV2,
-    rows: &[&SourceRow],
-) -> BTreeSet<String> {
-    rows.iter()
-        .filter(|row| {
-            is_actionable(session, &row.stable_id)
-                && session
-                    .matches
-                    .get(&row.stable_id)
-                    .and_then(|result| matched_track_uri(result, &row.stable_id))
-                    .is_none()
-        })
-        .map(|row| row.stable_id.clone())
-        .collect()
 }
 
 #[cfg(test)]
