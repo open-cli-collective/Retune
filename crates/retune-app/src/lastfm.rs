@@ -2,6 +2,7 @@
 pub mod layout;
 pub mod reconciliation;
 pub mod review;
+pub mod status;
 pub mod sync;
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};

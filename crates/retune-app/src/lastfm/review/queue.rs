@@ -437,6 +437,16 @@ impl ReviewProgress {
     pub fn calculate(session: &LastFmImportSessionV2, pending: &PendingApplies) -> Self {
         let mut result = Self::default();
         let review = matches!(session.phase, ImportPhase::Review | ImportPhase::Done);
+        // The default row is pending. Without decisions there are no matched
+        // plays, and an untouched review has exactly one item per source.
+        if session.decisions.is_empty()
+            && (!review || (session.archived_source_ids.is_empty() && pending.is_empty()))
+        {
+            if review {
+                result.remaining = session.rows.len();
+            }
+            return result;
+        }
         for row in &session.rows {
             match default_decision(session, &row.stable_id).status {
                 RowStatus::Done => result.matched_scrobbles += row.play_count,

@@ -7713,7 +7713,7 @@ fn setup_state_view_reports_review_only_remaining() {
     );
     assert_eq!(state_view(Some(&session)).matched_scrobbles, 1);
     session.phase = ImportPhase::Suspended;
-    assert_eq!(suspended_state_view(&session).matched_scrobbles, 1);
+    assert_eq!(state_view(Some(&session)).matched_scrobbles, 1);
 }
 
 #[test]
@@ -14161,7 +14161,12 @@ fn audit_incremental_projection_progress() {
     let pending = PendingApplies::default();
     for _ in 0..10 {
         let start = Instant::now();
-        let matched = matched_scrobbles(&session);
+        let matched = session
+            .rows
+            .iter()
+            .filter(|row| default_decision(&session, &row.stable_id).status == RowStatus::Done)
+            .map(|row| row.play_count)
+            .sum::<u64>();
         std::hint::black_box(session.remaining());
         let remaining = session
             .rows

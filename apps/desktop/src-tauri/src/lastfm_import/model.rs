@@ -6,40 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lastfm::AcceptedScrobbleReceipt;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ImportStateView {
-    pub phase: Option<ImportPhase>,
-    pub username: Option<String>,
-    pub spotify_account_id: Option<String>,
-    pub history_to: Option<u64>,
-    pub downloaded_through: Option<u64>,
-    pub next_page: u32,
-    pub total_pages: Option<u32>,
-    pub downloaded_pages: u32,
-    pub total_scrobbles: u64,
-    pub included_scrobbles: u64,
-    pub processed_scrobbles: u64,
-    pub matched_scrobbles: u64,
-    pub defaults: ImportDefaults,
-    pub remaining: usize,
-    pub retryable_error: Option<RetryableError>,
-    pub search_terms: bool,
-    pub syncing: bool,
-    pub sync_progress: Option<SyncProgress>,
-    pub last_synced_at: Option<u64>,
-    pub pending_review: usize,
-    pub sync_problem: Option<String>,
-    pub applying_all: bool,
-    pub spotify_limit: Option<crate::store::Cooldown>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SyncProgress {
-    pub downloaded_pages: u32,
-    pub total_pages: Option<u32>,
-}
+pub(crate) type ImportStateView =
+    retune_app::lastfm::status::ImportStateView<crate::store::Cooldown>;
+pub(crate) use retune_app::lastfm::status::{SyncProgress, SyncStatus};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,12 +100,17 @@ mod tests {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SyncStatus {
-    pub syncing: bool,
-    pub sync_progress: Option<SyncProgress>,
-    pub sync_problem: Option<String>,
-    pub last_synced_at: Option<u64>,
-    pub pending_review: usize,
+impl LastFmSyncState {
+    pub(super) fn status(&self, syncing: bool) -> SyncStatus {
+        SyncStatus {
+            syncing,
+            sync_progress: self.active.as_ref().map(|range| SyncProgress {
+                downloaded_pages: range.downloaded_pages,
+                total_pages: range.total_pages,
+            }),
+            sync_problem: self.sync_problem.clone(),
+            last_synced_at: self.last_synced_at,
+            pending_review: self.backlog.len(),
+        }
+    }
 }

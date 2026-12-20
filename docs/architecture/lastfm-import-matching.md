@@ -28,6 +28,15 @@ editing the session, retaining source order and the lowest requested page.
 A duplicate or missing source rejects the change. The host serializes edits
 against apply jobs and persists the resulting session and mappings.
 
+## Import status
+
+The portable status projection combines historical progress with a separate
+incremental sync status. The host supplies its Spotify cooldown type.
+Suspended imports retain the matched play total while hiding saved account
+identifiers, download history, defaults and remaining work. An untouched
+review can report the source count directly until a decision, archive or
+pending apply requires per-row checks.
+
 ## Review drafts
 
 The page sends editable controls instead of persisted options. The host
