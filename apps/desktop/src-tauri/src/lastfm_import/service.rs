@@ -1,5 +1,5 @@
 use super::*;
-use retune_app::lastfm::reconciliation::ReviewBacklog;
+use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
 /// Reproject absolute totals only. A different owner or changed membership
 /// must go through normal reconciliation, never a speculative startup write.
@@ -69,6 +69,7 @@ enum SessionResidency {
     Parked {
         owner: ImportOwnerPhase,
         view: ImportStateView,
+        review: Option<ParkedReview>,
     },
 }
 
@@ -463,7 +464,19 @@ impl Service {
             view.applying_all = sync.accept_all.is_some();
             drop(sync);
             *self.queue_hints.lock().expect("queue hints poisoned") = QueueRowHints::default();
-            let previous = std::mem::replace(&mut *slot, SessionResidency::Parked { owner, view });
+            let review = if review_phase_allowed(session.phase) {
+                ParkedReview::capture(session, view.matched_scrobbles)
+            } else {
+                None
+            };
+            let previous = std::mem::replace(
+                &mut *slot,
+                SessionResidency::Parked {
+                    owner,
+                    view,
+                    review,
+                },
+            );
             match previous {
                 SessionResidency::Resident(Some(session)) => session,
                 _ => unreachable!("resident Last.fm session changed while locked"),
@@ -1264,6 +1277,29 @@ impl Service {
                     && sync.spotify_account_id.as_deref() == spotify_account_id,
             )
         };
+        let empty = backlog.is_empty();
+        let projection =
+            tauri::async_runtime::spawn_blocking(move || ReviewBacklog::aggregate(&backlog))
+                .await
+                .map_err(|error| error.to_string())?;
+        if exact_owner {
+            let mut slot = self.session.lock().await;
+            if let SessionResidency::Parked {
+                owner,
+                view,
+                review: Some(review),
+            } = &mut *slot
+            {
+                if owner.lastfm_username == username
+                    && owner.spotify_account_id.as_deref() == spotify_account_id
+                {
+                    if let Some(total) = review.matched_plays(&projection) {
+                        view.matched_scrobbles = total;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.ensure_session_resident_under_gate().await?;
         let _lease = self.session_lease();
         let slot = Arc::clone(&self.session);
@@ -1272,7 +1308,7 @@ impl Service {
         // Move the gate into the worker so a cancelled caller cannot release
         // it while a repeat update is still being published.
         let (gate, next) = tauri::async_runtime::spawn_blocking(move || {
-            let mut projection = ReviewBacklog::aggregate(&backlog);
+            let mut projection = projection;
             let (mut session, rebuild) = {
                 let mut guard = slot.blocking_lock();
                 let SessionResidency::Resident(current) = &mut *guard else {
@@ -1299,7 +1335,7 @@ impl Service {
                         }
                     }
                     (session.clone(), rebuild)
-                } else if backlog.is_empty() {
+                } else if empty {
                     return (gate, None);
                 } else {
                     (
@@ -3328,6 +3364,86 @@ mod hydration_tests {
             SessionResidency::Resident(Some(_))
         ));
         assert!(service.has_session().await);
+    }
+
+    #[tokio::test]
+    async fn parked_repeats_refresh_matched_counts_without_reopening_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        service.set_importer_window_open(true);
+        let play = ExternalScrobble {
+            artist: "Artist".into(),
+            album: "Album".into(),
+            track: "Song".into(),
+            timestamp: 1,
+            submitted: None,
+        };
+        service
+            .mutate_sync(|sync| {
+                sync.lastfm_username = Some("user".into());
+                sync.spotify_account_id = Some("spotify".into());
+                sync.backlog.push(play.clone());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        service
+            .mutate_session(|session| {
+                let mut session = session.unwrap();
+                session.decisions.insert(
+                    session.rows[0].stable_id.clone(),
+                    RowDecision {
+                        status: RowStatus::Done,
+                    },
+                );
+                Ok((Some(session), ()))
+            })
+            .await
+            .unwrap();
+        service.close_importer_window_and_park().await.unwrap();
+        let original = std::fs::read(&service.store.path).unwrap();
+        for count in 2..=3 {
+            service
+                .mutate_sync(|sync| {
+                    sync.backlog.push(play.clone());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                &*service.session.lock().await,
+                SessionResidency::Parked { .. }
+            ));
+            assert_eq!(service.state().await.matched_scrobbles, count);
+        }
+        assert_eq!(std::fs::read(&service.store.path).unwrap(), original);
+        service.set_importer_window_open(true);
+        assert_eq!(service.snapshot().await.unwrap().rows[0].play_count, 3);
+        assert_eq!(service.state().await.matched_scrobbles, 3);
+        service.close_importer_window_and_park().await.unwrap();
+        service
+            .mutate_sync(|sync| {
+                sync.backlog.push(ExternalScrobble {
+                    track: "New".into(),
+                    ..play
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        assert_eq!(service.store.load().unwrap().unwrap().rows.len(), 2);
     }
 
     #[tokio::test]

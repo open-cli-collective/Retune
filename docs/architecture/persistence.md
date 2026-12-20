@@ -374,7 +374,10 @@ Startup and parked reload project absolute counts, dates, variants and
 automatic representatives from the backlog for the exact Last.fm and Spotify
 identities and unchanged source membership. Replaying twice is idempotent.
 Changed membership, account binding and review edits still write a full
-session checkpoint. No extra log or file format is required.
+session checkpoint. A parked importer keeps up to 1 MiB of incremental
+source labels and completion flags so repeat plays can refresh the matched
+count without loading the session. Larger or invalid summaries fall back to
+normal reload. No extra log or file format is required.
 
 The portable `retune-app::lastfm` journal checks checkpoint and backlog
 identity and decides whether to replay a library update. Recovery checks the

@@ -241,9 +241,24 @@ pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalS
 /// Membership depends on the ordered source labels, never the play totals.
 /// Only the representative of a merged release can change on a repeat play.
 fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<SourceRow>) -> bool {
-    let Some(start) = session.rows.len().checked_sub(updated.len()) else {
+    let Some(labels) = updated_labels(session, updated) else {
         return false;
     };
+    let start = session.rows.len() - updated.len();
+    for (index, artist, album) in labels {
+        session.batches[index].representative_artist = Some(artist);
+        session.batches[index].representative_album = Some(album);
+    }
+    session.rows.truncate(start);
+    session.rows.append(updated);
+    true
+}
+
+fn updated_labels(
+    session: &LastFmImportSessionV2,
+    updated: &[SourceRow],
+) -> Option<Vec<(usize, String, String)>> {
+    let start = session.rows.len().checked_sub(updated.len())?;
     if updated.is_empty()
         || updated.len() != session.incremental_source_keys.len()
         || session.rows[start..]
@@ -256,7 +271,7 @@ fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<So
                     || old.track != new.track
             })
     {
-        return false;
+        return None;
     }
 
     // Reject incomplete or legacy membership before touching the live rows.
@@ -267,7 +282,7 @@ fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<So
         .map(|(i, row)| (row.stable_id.as_str(), i))
         .collect::<HashMap<_, _>>();
     if positions.len() != session.rows.len() {
-        return false;
+        return None;
     }
     let mut indices = Vec::new();
     let mut labels = Vec::new();
@@ -278,14 +293,12 @@ fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<So
             || batch.representative_album.is_none()
             || batch.representative_artist.is_none()
         {
-            return false;
+            return None;
         }
         indices.clear();
         let mut changed = false;
         for id in &batch.source_ids {
-            let Some(i) = positions.remove(id.as_str()) else {
-                return false;
-            };
+            let i = positions.remove(id.as_str())?;
             indices.push(i);
             if i >= start && session.rows[i].play_count != updated[i - start].play_count {
                 changed = true;
@@ -303,15 +316,90 @@ fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<So
         }
     }
     if !positions.is_empty() {
-        return false;
+        return None;
     }
-    for (index, artist, album) in labels {
-        session.batches[index].representative_artist = Some(artist);
-        session.batches[index].representative_album = Some(album);
+    Some(labels)
+}
+
+struct ParkedSource {
+    artist: String,
+    album: String,
+    track: String,
+    done: bool,
+}
+
+/// Enough information to refresh the closed importer's summary. The actual
+/// rows and automatic labels are reconstructed on demand from the sync file.
+pub struct ParkedReview {
+    sources: Vec<ParkedSource>,
+    historical_matches: u64,
+}
+
+impl ParkedReview {
+    pub fn capture(session: &LastFmImportSessionV2, matched: u64) -> Option<Self> {
+        use super::review::model::RowStatus;
+        let count = session.incremental_source_keys.len();
+        let start = session.rows.len().checked_sub(count)?;
+        let rows = &session.rows[start..];
+        // A very large backlog should not keep the review resident by proxy.
+        let bytes = count * std::mem::size_of::<ParkedSource>();
+        if bytes
+            + rows
+                .iter()
+                .map(|row| row.artist.len() + row.album.len() + row.track.len())
+                .sum::<usize>()
+            > 1024 * 1024
+        {
+            return None;
+        }
+        if count > 0 {
+            updated_labels(session, rows)?;
+        }
+        let mut historical_matches = matched;
+        let mut sources = Vec::with_capacity(count);
+        for row in rows {
+            let key = source_id(&row.artist, &row.album, &row.track);
+            if session.incremental_source_keys.get(&row.stable_id) != Some(&key)
+                || row.stable_id != incremental_source_id(&key)
+            {
+                return None;
+            }
+            let done = session
+                .decisions
+                .get(&row.stable_id)
+                .is_some_and(|d| d.status == RowStatus::Done);
+            if done {
+                historical_matches = historical_matches.checked_sub(row.play_count)?;
+            }
+            sources.push(ParkedSource {
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                track: row.track.clone(),
+                done,
+            });
+        }
+        Some(Self {
+            sources,
+            historical_matches,
+        })
     }
-    session.rows.truncate(start);
-    session.rows.append(updated);
-    true
+
+    pub fn matched_plays(&self, backlog: &ReviewBacklog) -> Option<u64> {
+        if self.sources.len() != backlog.rows.len() {
+            return None;
+        }
+        let mut total = self.historical_matches;
+        for (source, row) in self.sources.iter().zip(&backlog.rows) {
+            if source.artist != row.artist || source.album != row.album || source.track != row.track
+            {
+                return None;
+            }
+            if source.done {
+                total = total.checked_add(row.play_count)?;
+            }
+        }
+        Some(total)
+    }
 }
 
 fn replace_rows(
