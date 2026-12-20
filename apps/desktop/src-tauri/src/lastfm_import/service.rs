@@ -2,25 +2,20 @@ use super::cluster_store::{ClusterStore, Scope};
 use super::*;
 use retune_app::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
 
-fn load_review(store: &ImportSessionStore) -> Result<Option<LastFmImportSessionV2>, String> {
-    let mut session = store.load()?;
-    // Layouts retain match keys, not their values. Auto-selection during
-    // load changes values that a later, larger batch may no longer derive.
-    if session.as_mut().is_some_and(refresh_cached_album_matches) {
+fn restore_review(
+    store: &ImportSessionStore,
+    session: &mut LastFmImportSessionV2,
+    sync: &LastFmSyncState,
+) {
+    // Layouts retain match keys only. A refreshed selection must survive
+    // even when a later structural edit changes its source batch.
+    if retune_app::lastfm::reconciliation::restore_review(
+        session,
+        sync.lastfm_username.as_deref(),
+        sync.spotify_account_id.as_deref(),
+        &sync.backlog,
+    ) {
         store.require_full_checkpoint();
-    }
-    Ok(session)
-}
-
-/// Reproject absolute totals only. A different owner or changed membership
-/// must go through normal reconciliation, never a speculative startup write.
-fn restore_review_totals(session: &mut LastFmImportSessionV2, sync: &LastFmSyncState) {
-    if !session.incremental_source_keys.is_empty()
-        && review_phase_allowed(session.phase)
-        && sync.lastfm_username.as_ref() == Some(&session.lastfm_username)
-        && sync.spotify_account_id == session.spotify_account_id
-    {
-        let _ = ReviewBacklog::aggregate(&sync.backlog).refresh(session);
     }
 }
 
@@ -223,7 +218,7 @@ impl Service {
             .sync_parent()
             .expect("Last.fm review transaction directory sync failed");
         let mut load_problems = Vec::new();
-        let mut session = match load_review(&store) {
+        let mut session = match store.load() {
             Ok(session) => session,
             Err(error) => {
                 log::warn!("Last.fm importer state is unavailable: {error}");
@@ -253,7 +248,7 @@ impl Service {
             }
         };
         if let Some(session) = session.as_mut() {
-            restore_review_totals(session, &sync_state);
+            restore_review(&store, session, &sync_state);
             if super::apply::retire_displaced_decisions(session, &mut sync_state) {
                 incremental_store
                     .save(&sync_state)
@@ -520,10 +515,10 @@ impl Service {
         let store = self.store.clone();
         let sync = self.sync_state.lock().await.clone();
         let (mut session, sync) = tauri::async_runtime::spawn_blocking(move || {
-            let mut session = load_review(&store)?.ok_or_else(|| {
+            let mut session = store.load()?.ok_or_else(|| {
                 "The parked Last.fm import session is missing from disk.".to_string()
             })?;
-            restore_review_totals(&mut session, &sync);
+            restore_review(&store, &mut session, &sync);
             Ok::<_, String>((session, sync))
         })
         .await
@@ -609,7 +604,7 @@ impl Service {
             let mut load_problems = Vec::new();
             // A failed layout read must not be mistaken for an empty queue
             // that the next poll could overwrite.
-            let mut session = load_review(&store)?;
+            let mut session = store.load()?;
             let mut sync_state = match incremental_store.load() {
                 Ok(state) => state,
                 Err(error) => {
@@ -633,7 +628,7 @@ impl Service {
                 }
             };
             if let Some(session) = session.as_mut() {
-                restore_review_totals(session, &sync_state);
+                restore_review(&store, session, &sync_state);
                 if super::apply::retire_displaced_decisions(session, &mut sync_state) {
                     incremental_store.save(&sync_state)?;
                 }

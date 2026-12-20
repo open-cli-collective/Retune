@@ -247,6 +247,13 @@ corrupt or unsupported files are quarantined. It is excluded from backup and has
 no expiry. Disconnect and OAuth grant replacement retain it; `/me` selects the
 search namespace belonging to the authenticated account.
 
+Large compact checkpoints (at least 8 MiB on machines with four or more
+available CPUs) can decode batches, rows and three match ranges concurrently.
+The desktop adapter validates the sections with Serde and falls back to
+whole-file decoding for other shapes or failed splits. A layout may load
+alongside its checkpoint, but validation of the base precedes applying
+any layout. The V2 wire format and size limits are unchanged.
+
 `lastfm-import.json` is `LastFmImportSessionV2`. It stores the immutable
 `historyTo`, an optional `downloadedThrough` timestamp, Last.fm username,
 nullable Spotify `/me` account ID, snapshot cache ID, descending page cursor,

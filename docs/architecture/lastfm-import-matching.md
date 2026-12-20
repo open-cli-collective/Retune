@@ -93,6 +93,12 @@ shutdown advance the lifecycle generation, wake sleepers, and prevent the old
 generation from issuing another request. Closing the importer window does not
 cancel checkpointed work.
 
+After the host decodes the checkpoint and applies any structural layout,
+`retune-app` refreshes cached release choices and restores absolute play
+totals for the same owner and source membership. The same operation runs
+at startup and when reopening a parked review. If match values change,
+the host requires a full checkpoint before publishing another layout.
+
 When the importer window closes and no session lease, runner, or queued writer is
 active, `Service` parks the large in-memory session while keeping its durable
 session file and raw-page cache. Status reads use a compact cached view. Any UI

@@ -250,6 +250,70 @@ pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalS
     }
 }
 
+/// Restore derived selections and absolute play totals after applying any
+/// saved layout. A changed owner or source set requires normal reconciliation.
+/// Returns whether a later structural save must include refreshed matches.
+#[must_use]
+pub fn restore_review(
+    session: &mut LastFmImportSessionV2,
+    username: Option<&str>,
+    account: Option<&str>,
+    backlog: &[ExternalScrobble],
+) -> bool {
+    let changed = super::review::refresh_cached_album_matches(session);
+    if !session.incremental_source_keys.is_empty()
+        && super::review::review_phase_allowed(session.phase)
+        && username == Some(session.lastfm_username.as_str())
+        && account == session.spotify_account_id.as_deref()
+    {
+        let _ = ReviewBacklog::aggregate(backlog).refresh(session);
+    }
+    changed
+}
+
+#[test]
+fn restore_only_replays_absolute_totals_for_matching_owners_and_sources() {
+    let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+    let play = ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: "Track".into(),
+        timestamp: 1,
+        submitted: None,
+    };
+    rebuild_backlog(&mut session, std::slice::from_ref(&play));
+    let repeats = vec![play.clone(), play.clone(), play.clone()];
+    for (user, account) in [("different", "spotify"), ("user", "other")] {
+        assert!(!restore_review(
+            &mut session,
+            Some(user),
+            Some(account),
+            &repeats
+        ));
+        assert_eq!(session.rows[0].play_count, 1);
+    }
+    let other = ExternalScrobble {
+        track: "Other".into(),
+        ..play
+    };
+    assert!(!restore_review(
+        &mut session,
+        Some("user"),
+        Some("spotify"),
+        &[other]
+    ));
+    assert_eq!(session.rows[0].track, "Track");
+    for _ in 0..2 {
+        assert!(!restore_review(
+            &mut session,
+            Some("user"),
+            Some("spotify"),
+            &repeats
+        ));
+        assert_eq!(session.rows[0].play_count, 3);
+    }
+}
+
 /// Membership depends on the ordered source labels, never the play totals.
 /// Only the representative of a merged release can change on a repeat play.
 fn refresh_play_totals(session: &mut LastFmImportSessionV2, updated: &mut Vec<SourceRow>) -> bool {
