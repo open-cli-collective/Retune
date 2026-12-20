@@ -231,38 +231,11 @@ where
     let batch_id = key.batch_id;
     let artist = key.artist.as_str();
     let album = key.album.as_str();
-    let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
-        return Ok((None, retune_spotify::client::SearchSource::Cache));
-    };
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
-        let membership_guard = spotify_membership.lock().await;
-        current_matching_account(
-            service,
-            lastfm,
-            &membership_guard,
-            provider,
-            connection_state,
-            false,
-        )
-        .await?;
-        return Ok((Some(page), retune_spotify::client::SearchSource::Cache));
-    }
-
-    let _initial_lease = session.into_lease();
-    // ponytail: one importer-wide lock; use per-batch locks only if throughput requires it.
     let _match_guard = service.lazy_match_lock.lock().await;
-    let Some(page) = service.page_for_work(batch_id, artist, album).await? else {
+    let Some((work, _lease)) = service.prepare_detail_search(key).await? else {
         return Ok((None, retune_spotify::client::SearchSource::Cache));
     };
-    let session = service
-        .snapshot_for_work()
-        .await?
-        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
-    if batch_match_plan(&session, Some((batch_id, artist, album))).is_empty() {
+    let DetailSearch::Search(rows) = work else {
         let membership_guard = spotify_membership.lock().await;
         current_matching_account(
             service,
@@ -273,8 +246,12 @@ where
             false,
         )
         .await?;
-        return Ok((Some(page), retune_spotify::client::SearchSource::Cache));
-    }
+        drop(membership_guard);
+        return Ok((
+            service.page_for_work(batch_id, artist, album).await?,
+            retune_spotify::client::SearchSource::Cache,
+        ));
+    };
     let initial_account = {
         let membership_guard = spotify_membership.lock().await;
         current_matching_account(
@@ -288,26 +265,13 @@ where
         .await?
         .0
     };
-    let batch = requested_batch(&session, batch_id, artist, album)
-        .ok_or_else(|| "Unknown Last.fm import review batch.".to_string())?;
-    let rows_by_id = source_row_map(&session);
-    let mut rows = batch_rows(&batch, &rows_by_id)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    if album.is_empty() {
-        rows.retain(|row| {
-            session
-                .matches
-                .get(&row.stable_id)
-                .is_none_or(|result| is_album_search_term(&result.search_term))
-        });
-    }
-    let row_tracks = rows
-        .iter()
-        .map(|row| (row.stable_id.clone(), row.track.clone()))
-        .collect::<HashMap<_, _>>();
-    let _lease = session.into_lease();
+    let row_tracks = if album.is_empty() {
+        rows.iter()
+            .map(|row| (row.stable_id.clone(), row.track.clone()))
+            .collect::<HashMap<_, _>>()
+    } else {
+        HashMap::new()
+    };
     let (results, source) = search(rows).await?;
     let results = if album.is_empty() {
         let current_session = service

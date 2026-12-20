@@ -239,6 +239,48 @@ pub fn detail_work(
     artist: &str,
     album: &str,
 ) -> Option<DetailWork> {
+    inspect_detail(session, jobs, batch_id, artist, album).map(|(work, _)| work)
+}
+
+pub enum DetailSearch {
+    Cached,
+    Search(Vec<SourceRow>),
+}
+
+/// Recheck after acquiring the match lock. Another request may have filled
+/// the cache, hidden this batch or frozen its choices in the meantime.
+pub fn detail_search(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+) -> Option<DetailSearch> {
+    let (work, rows) = inspect_detail(session, jobs, batch_id, artist, album)?;
+    if !work.needs_match {
+        return Some(DetailSearch::Cached);
+    }
+    let rows = rows
+        .into_iter()
+        .filter(|row| {
+            !album.is_empty()
+                || session
+                    .matches
+                    .get(&row.stable_id)
+                    .is_none_or(|result| is_album_search_term(&result.search_term))
+        })
+        .cloned()
+        .collect();
+    Some(DetailSearch::Search(rows))
+}
+
+fn inspect_detail<'a>(
+    session: &'a LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    batch_id: u32,
+    artist: &str,
+    album: &str,
+) -> Option<(DetailWork, Vec<&'a SourceRow>)> {
     if session.phase == ImportPhase::Suspended
         || hidden_apply_batches(session, jobs).contains(&batch_id)
     {
@@ -251,32 +293,38 @@ pub fn detail_work(
     // Failed jobs are visible for retry. Opening them must not start new
     // matching work that could change their frozen choices.
     if check_unfrozen_batches(session, jobs, &[batch_id]).is_err() {
-        return Some(DetailWork {
-            seed: false,
-            needs_match: false,
-            collection_owner: None,
-        });
+        return Some((
+            DetailWork {
+                seed: false,
+                needs_match: false,
+                collection_owner: None,
+            },
+            rows,
+        ));
     }
-    Some(DetailWork {
-        seed: collection && seed_rows(session, batch_id, artist, album, &rows).is_some(),
-        needs_match: !collection
-            && rows
-                .iter()
-                .any(|row| row_needs_match(row, session.matches.get(&row.stable_id))),
-        collection_owner: session
-            .spotify_account_id
-            .as_ref()
-            .filter(|_| collection)
-            .map(|id| CollectionDetail {
-                username: session.lastfm_username.clone(),
-                account_id: id.clone(),
-                cache_id: session.cache_id.clone(),
-                batch_id,
-                artist: artist.into(),
-                album: album.into(),
-                source_ids: batch.source_ids.clone(),
-            }),
-    })
+    Some((
+        DetailWork {
+            seed: collection && seed_rows(session, batch_id, artist, album, &rows).is_some(),
+            needs_match: !collection
+                && rows
+                    .iter()
+                    .any(|row| row_needs_match(row, session.matches.get(&row.stable_id))),
+            collection_owner: session
+                .spotify_account_id
+                .as_ref()
+                .filter(|_| collection)
+                .map(|id| CollectionDetail {
+                    username: session.lastfm_username.clone(),
+                    account_id: id.clone(),
+                    cache_id: session.cache_id.clone(),
+                    batch_id,
+                    artist: artist.into(),
+                    album: album.into(),
+                    source_ids: batch.source_ids.clone(),
+                }),
+        },
+        rows,
+    ))
 }
 
 pub(super) fn scoped_rows<'a>(

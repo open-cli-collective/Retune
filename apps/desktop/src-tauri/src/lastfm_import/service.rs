@@ -2298,22 +2298,34 @@ impl Service {
         &self,
         key: &ReviewBatchKey,
     ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+        self.inspect_detail(key, detail_work).await
+    }
+
+    pub(super) async fn prepare_detail_search(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailSearch, SessionLease)>, String> {
+        self.inspect_detail(key, detail_search).await
+    }
+
+    async fn inspect_detail<T>(
+        &self,
+        key: &ReviewBatchKey,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob], u32, &str, &str) -> Option<T>,
+    ) -> Result<Option<(T, SessionLease)>, String> {
         let slot = self.lock_resident_session().await?;
-        let lease = self.session_lease();
-        let work = if let SessionResidency::Resident(Some(session), _) = &*slot {
-            let sync = self.sync_state.lock().await;
-            detail_work(
-                session,
-                &sync.apply_queue,
-                key.batch_id,
-                &key.artist,
-                &key.album,
-            )
-        } else {
-            None
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return Ok(None);
         };
-        drop(slot);
-        Ok(work.map(|work| (work, lease)))
+        let sync = self.sync_state.lock().await;
+        Ok(read(
+            session,
+            &sync.apply_queue,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+        )
+        .map(|work| (work, self.session_lease())))
     }
 
     pub(crate) async fn page_for_work(

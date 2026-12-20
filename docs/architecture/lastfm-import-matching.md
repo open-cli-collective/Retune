@@ -811,7 +811,10 @@ When matching behavior changes:
 
 `retune-app` validates the visible batch and classifies matching work on borrowed
 rows. Desktop keeps a residency lease across account checks and projects the
-current page only when returning it. No session lock spans provider work.
+current page only when returning it. After acquiring the shared matching
+lock, desktop asks `retune-app` to recheck visibility, frozen jobs and
+matches against the latest revision. Only rows needed for the search
+leave the session. No session lock spans provider work.
 
 ### Incremental plays
 
