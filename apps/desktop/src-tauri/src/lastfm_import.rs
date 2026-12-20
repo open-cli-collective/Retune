@@ -255,21 +255,32 @@ async fn current_import_view(
     service: &Service,
     lastfm: &crate::lastfm::Service,
 ) -> Result<ImportStateView, String> {
+    read_for_import_owner(service, lastfm, || service.state()).await
+}
+
+async fn read_for_import_owner<T: Send, F: Future<Output = T> + Send>(
+    service: &Service,
+    lastfm: &crate::lastfm::Service,
+    read: impl Fn() -> F + Sync,
+) -> Result<T, String> {
     let Some(owner) = service.owner_phase().await else {
-        return Ok(service.state().await);
+        return Ok(read().await);
     };
-    match lastfm
-        .with_import_owner(&owner.lastfm_username, || async {
-            Ok(service.state().await)
-        })
+    if let Some(value) = lastfm
+        .with_import_owner(&owner.lastfm_username, || async { Ok(read().await) })
         .await?
     {
-        Some(view) => Ok(view),
-        None => {
-            service.suspend_for_account_mismatch().await?;
-            Ok(service.state().await)
-        }
+        return Ok(value);
     }
+    service.suspend_for_account_mismatch().await?;
+    Ok(read().await)
+}
+
+async fn check_progress_owner(
+    service: &Service,
+    lastfm: &crate::lastfm::Service,
+) -> Result<(), String> {
+    read_for_import_owner(service, lastfm, || std::future::ready(())).await
 }
 
 fn cached_spotify_account(

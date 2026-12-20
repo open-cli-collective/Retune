@@ -223,11 +223,24 @@ and remains free of network, async, filesystem, Tauri, and matching concerns.
 `lastfm_import/commands.rs` is the sole Tauri and `AppState` shell. Each command
 maps IPC values, resolves one importer `UseCases` bundle, makes one application
 call, and adapts its result to typed events or output. The Tauri-free
-`application` module owns review, matching, incremental reconciliation, and
-durable apply orchestration through concrete Last.fm, library,
+`application` module adapts review, matching, incremental reconciliation and
+durable apply operations to concrete Last.fm, library,
 Spotify-membership, settings, cooldown, provider, and connection owners plus
 narrow worker/event callbacks. Lower stages never receive `AppHandle` or
 `AppState`.
+
+The portable history driver chooses whether a persisted session resumes,
+requires suspension, or stays idle. It sequences the metadata probe,
+download windows, retry waits, aggregation, and progress publication. The
+host retains a session lease per step, validates credentials and owns the
+generation-aware request and timer effects. Progress-only events check the
+live owner without projecting an unused status view.
+
+The portable import service orders history startup and sync preflight.
+A concurrent sync observes status without starting another runner. The
+active runner holds its claim through error publication and releases it
+before producing the final view. Account checks, identity recovery,
+scrobble settlement and durable reconciliation run through host operations.
 
 The portable incremental sync planner decides whether to initialize,
 pause on an account mismatch, resume a fixed window, start a padded range,

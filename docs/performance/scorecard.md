@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#144](https://github.com/open-cli-collective/Retune/pull/144) · 54 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#145](https://github.com/open-cli-collective/Retune/pull/145) · 55 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -437,6 +437,15 @@ Release `audit_plan_dispatch`, median of 31 groups of 100. Compares the previous
 | Empty queue and final pending check | 152.792 µs | 0.084 µs |
 
 Release `audit_worker_controls`, 23-sample medians on an isolated initialized store. Identical status values avoid two rewrites after recovery and locking. The idle path skips entering a bulk review transaction with no cursor. The new measurement includes runner claim and release. Excludes scheduling, network and actual apply work. Sub-microsecond timings are sensitive to measurement noise.
+
+### [#145](https://github.com/open-cli-collective/Retune/pull/145) · Portable history and sync orchestration
+
+| History progress preparation | Before | After |
+| --- | ---: | ---: |
+| Live owner check and preparation for one invalidation | 0.967 µs | 0.893 µs |
+| Discarded status views per notification | 1 | 0 |
+
+Release `audit_progress_notification` on a synthetic one-row review, median of 31 groups of 100. Three repeat runs after the change measured 0.651–0.722 µs. This small component excludes event delivery, UI refresh, networking and persistence. History startup, retries and sync preflight now run through host interfaces.
 
 ## Updating this record
 

@@ -9,8 +9,8 @@ use super::{
     current_spotify_binding_is_current, ensure_import_readable, lastfm_username, lazy_match_page,
     prepare_accept_all_batches, run_incremental_sync, set_sync_problem, AcceptAllCursor,
     AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode, ImportDefaults,
-    ImportMatchSelection, ImportPageView, ImportPhase, ImportQueuePage, ImportStateView,
-    ReviewAction, ReviewBatchKey, ReviewControls, Service,
+    ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView, ReviewAction,
+    ReviewBatchKey, ReviewControls, Service,
 };
 
 pub(super) struct UseCases<'a, Provider, Connected> {
@@ -33,6 +33,84 @@ pub(super) struct Owners<'a> {
     pub(super) cooldown_store: &'a crate::store::FsCooldownStore,
 }
 
+impl<Provider, Connected> retune_app::lastfm::service::ImportHost
+    for UseCases<'_, Provider, Connected>
+where
+    Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String>,
+    Connected: Fn() -> Result<bool, String>,
+{
+    type Guard = super::RunnerGuard;
+    type View = ImportStateView;
+
+    async fn user(&self) -> Result<String, String> {
+        lastfm_username(self.lastfm).await
+    }
+    async fn view(&self) -> ImportStateView {
+        self.service.state().await
+    }
+    async fn history_cutoff(&self, user: &str) -> Result<u64, String> {
+        crate::settings_commands::history_cutoff_for_import(self.settings, user).await
+    }
+    async fn owner(&self) -> Option<super::service::ImportOwnerPhase> {
+        self.service.owner_phase().await
+    }
+    async fn verify_owner(&self) -> Result<bool, String> {
+        current_spotify_binding_is_current(
+            self.service,
+            self.lastfm,
+            self.membership,
+            &self.provider,
+            &self.connected,
+            true,
+        )
+        .await
+    }
+    async fn open_history(
+        &self,
+        user: &str,
+        cutoff: u64,
+        defaults: Option<ImportDefaults>,
+    ) -> Result<ImportStateView, String> {
+        self.service.start_or_resume(user, cutoff, defaults).await
+    }
+    fn claim_history(&self) -> Option<Self::Guard> {
+        self.service.claim_runner()
+    }
+    fn claim_sync(&self) -> Option<Self::Guard> {
+        self.service.claim_sync_runner()
+    }
+    async fn set_problem(&self, problem: Option<String>) -> Result<(), String> {
+        set_sync_problem(self.service, problem).await
+    }
+    async fn apply_pending(&self) -> bool {
+        super::apply::apply_work_pending(self.service).await
+    }
+    async fn settle(&self) {
+        self.lastfm.settle_before_import().await
+    }
+    async fn identity_missing(&self) -> bool {
+        self.service
+            .inspect_sync(|s| s.spotify_account_id.is_some())
+            .await
+            && super::cached_spotify_account(self.membership).is_none()
+    }
+    fn connected(&self) -> Result<bool, String> {
+        (self.connected)()
+    }
+    async fn recover_identity(&self) -> Result<(), String> {
+        super::incremental::recover_sync_identity(self.membership, &self.provider).await
+    }
+    async fn reconcile(&self, user: &str) -> Result<(), String> {
+        run_incremental_sync(
+            self.library,
+            self.membership,
+            self.lastfm,
+            self.service,
+            user,
+        )
+        .await
+    }
+}
 impl<'a, Provider, Connected> UseCases<'a, Provider, Connected>
 where
     Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String>,
@@ -466,96 +544,34 @@ where
         &self,
         defaults: Option<ImportDefaults>,
         spawn: Spawn,
-        mut changed: Changed,
+        changed: Changed,
     ) -> Result<ImportStateView, String>
     where
         Spawn:
             FnOnce(super::service::RunnerGuard, Arc<crate::lastfm::Service>, Arc<Service>, String),
         Changed: FnMut(),
     {
-        let username = lastfm_username(self.lastfm).await?;
-        let history_to =
-            crate::settings_commands::history_cutoff_for_import(self.settings, &username).await?;
-        if let Some(owner) = self.service.owner_phase().await {
-            if owner.phase == ImportPhase::Suspended
-                && owner.requires_spotify_ownership()
-                && !current_spotify_binding_is_current(
-                    self.service,
-                    self.lastfm,
-                    self.membership,
-                    &self.provider,
-                    &self.connected,
-                    true,
-                )
-                .await?
-            {
-                let view = self.service.state().await;
-                changed();
-                return Ok(view);
-            }
-        }
-        let view = self
-            .service
-            .start_or_resume(&username, history_to, defaults)
-            .await?;
-        changed();
-        if let Some(run) = self.service.claim_runner() {
-            spawn(
-                run,
-                Arc::clone(self.lastfm),
-                Arc::clone(self.service),
-                username,
-            );
-        }
-        Ok(view)
+        retune_app::lastfm::service::start_history(
+            self,
+            defaults,
+            |run, username| {
+                spawn(run, self.lastfm.clone(), self.service.clone(), username);
+            },
+            changed,
+        )
+        .await
     }
 
     pub(super) async fn sync<StartWorker, Changed>(
         &self,
-        mut start_worker: StartWorker,
-        mut changed: Changed,
+        start_worker: StartWorker,
+        changed: Changed,
     ) -> Result<ImportStateView, String>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
     {
-        let Some(run) = self.service.claim_sync_runner() else {
-            return Ok(self.service.state().await);
-        };
-        changed();
-        let result = async {
-            set_sync_problem(self.service, None).await?;
-            let username = lastfm_username(self.lastfm).await?;
-            if self.service.inspect_sync(|s|super::next_job(&s.apply_queue).is_some() || s.accept_all.is_some()).await
-            {
-                start_worker();
-            }
-            self.lastfm.settle_before_import().await;
-            if self.service.inspect_sync(|s|s.spotify_account_id.is_some()).await
-                && super::cached_spotify_account(self.membership).is_none()
-            {
-                if !(self.connected)()? {
-                    return Err("Connect Spotify, then retry Last.fm sync. Your saved progress is preserved.".into());
-                }
-                super::incremental::recover_sync_identity(self.membership, &self.provider).await?;
-            }
-            run_incremental_sync(
-                self.library,
-                self.membership,
-                self.lastfm,
-                self.service,
-                &username,
-            ).await?;
-            set_sync_problem(self.service, None).await
-        }.await;
-        if let Err(error) = &result {
-            let _ = set_sync_problem(self.service, Some(error.clone())).await;
-        }
-        // All status writes, including preflight failures, belong to this runner.
-        drop(run);
-        let view = self.service.state().await;
-        changed();
-        result.map(|()| view)
+        retune_app::lastfm::service::sync(self, start_worker, changed).await
     }
 
     #[allow(clippy::too_many_arguments)]
