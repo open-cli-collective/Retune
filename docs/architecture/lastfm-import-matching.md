@@ -307,6 +307,9 @@ reader lease through the blocking reconciliation task. The `retune-app`
 backlog reconciler checks both owners, updates parked counts, reloads when
 needed and chooses between a repeat refresh, layout save and full checkpoint.
 Structural changes become visible only after the save succeeds.
+Applying existing mappings to the library requires a matching Last.fm user
+and Spotify account on the backlog. The writer rechecks the binding and
+checkpoint before staging the journal and before retiring it.
 
 After transaction recovery, a closed importer with no queued applies can
 start parked. A private, disposable summary identifies the checkpoint and

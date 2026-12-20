@@ -9,7 +9,7 @@ use super::{
     },
     storage::{
         cluster_store::{ClusterStore, Scope},
-        model::LastFmSyncState,
+        model::{LastFmApplicationJournal, LastFmSyncState},
         ImportSessionStore,
     },
 };
@@ -22,6 +22,58 @@ pub struct BacklogReconciler<'a, L> {
     pub clusters: &'a Mutex<ClusterStore>,
     pub store: &'a ImportSessionStore,
 }
+impl LastFmSyncState {
+    /// Review projection can bind an unowned session. Applying mapped plays
+    /// to a library requires a confirmed owner on both sides.
+    pub fn owns_backlog(&self, username: &str, account: Option<&str>) -> bool {
+        self.lastfm_username.as_deref() == Some(username)
+            && self.spotify_account_id.as_deref() == account
+    }
+    pub fn stage_mapping_sweep(
+        &mut self,
+        before: &Self,
+        journal: LastFmApplicationJournal,
+    ) -> Result<(), String> {
+        self.validate_mapping_sweep(before)?;
+        if self.journal.is_some() || !journal.matches_checkpoint(self.synced_through, &self.backlog)
+        {
+            return Err("Last.fm review backlog has a pending or conflicting journal.".into());
+        }
+        self.journal = Some(journal);
+        Ok(())
+    }
+
+    pub fn finish_mapping_sweep(
+        &mut self,
+        before: &Self,
+        unresolved: Vec<super::reconciliation::ExternalScrobble>,
+    ) -> Result<(), String> {
+        self.validate_mapping_sweep(before)?;
+        if !self.journal.as_ref().is_some_and(|journal| {
+            journal.matches_checkpoint(self.synced_through, &self.backlog)
+                && journal.backlog_after == unresolved
+        }) {
+            return Err("Last.fm mapping journal changed before checkpointing.".into());
+        }
+        self.backlog = unresolved;
+        self.journal = None;
+        self.sync_problem = None;
+        Ok(())
+    }
+
+    fn validate_mapping_sweep(&self, before: &Self) -> Result<(), String> {
+        if self.active.is_some()
+            || self.lastfm_username != before.lastfm_username
+            || self.spotify_account_id != before.spotify_account_id
+            || self.synced_through != before.synced_through
+            || self.backlog != before.backlog
+        {
+            return Err("Last.fm review backlog changed before applying mappings.".into());
+        }
+        Ok(())
+    }
+}
+
 impl<L> BacklogReconciler<'_, L> {
     pub fn reconcile(
         &self,
@@ -43,8 +95,7 @@ impl<L> BacklogReconciler<'_, L> {
         {
             return Ok(());
         }
-        let exact_owner = sync.lastfm_username.as_deref() == Some(username)
-            && sync.spotify_account_id.as_deref() == spotify_account_id;
+        let exact_owner = sync.owns_backlog(username, spotify_account_id);
         let (parked, summary) = {
             let slot = self.slot.blocking_lock();
             let summary = match &*slot {

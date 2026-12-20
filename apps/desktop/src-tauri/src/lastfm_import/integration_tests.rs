@@ -2257,6 +2257,59 @@ async fn three_remote_plays_and_one_local_receipt_publish_plus_three_once_withou
     assert!(ledger["accepted"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn backlog_mapping_sweep_checks_both_owners_before_applying_counts() {
+    for (user, account, expected) in [
+        ("other", "spotify", 100),
+        ("user", "other", 100),
+        ("user", "spotify", 103),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, service, state) = test_app_state(dir.path(), library_with_count(100), &[]);
+        service
+            .save_mappings_for(
+                "user",
+                Some("spotify"),
+                LastFmMappings {
+                    track_mappings: BTreeMap::from([(
+                        source_id("Artist", "Album", "Song"),
+                        "spotify:track:one".into(),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        service
+            .mutate_sync(|sync| {
+                sync.lastfm_username = Some(user.into());
+                sync.spotify_account_id = Some(account.into());
+                sync.backlog = (1..=3)
+                    .map(|n| event("Artist", "Album", "Song", n))
+                    .collect();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            service
+                .sweep_backlog_with_mappings(&state.library, "user", "spotify")
+                .await
+                .unwrap();
+            assert_eq!(
+                state.library.read_snapshot().tracks()[0].play_count,
+                expected,
+                "{user}/{account}"
+            );
+            assert_eq!(
+                service.committed_sync().await.backlog.len(),
+                if expected == 100 { 3 } else { 0 }
+            );
+            assert!(!service.has_session().await);
+        }
+    }
+}
+
 async fn recover_persisted_journal(library: Library) -> (Library, Value) {
     let directory = tempfile::tempdir().unwrap();
     let accepted = receipt(("Artist", "Album", "Song"), ("Artist", "Album", "Song"), 20);

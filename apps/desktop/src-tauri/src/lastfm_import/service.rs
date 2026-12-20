@@ -1071,6 +1071,9 @@ impl Service {
                 .sync_backlog_into_review(username, Some(spotify_account_id))
                 .await;
         }
+        if !before.owns_backlog(username, Some(spotify_account_id)) {
+            return Ok(());
+        }
         let library_transaction = library.begin_transaction()?;
         let available = library
             .lock()
@@ -1106,19 +1109,8 @@ impl Service {
             backlog_after: result.unresolved.clone(),
             consumed_receipts: Vec::new(),
         };
-        self.mutate_sync(|state| {
-            if state.active.is_some() || state.backlog != before.backlog {
-                return Err("Last.fm review backlog changed before applying mappings.".into());
-            }
-            if state.journal.is_some()
-                || !journal.matches_checkpoint(state.synced_through, &state.backlog)
-            {
-                return Err("Last.fm review backlog has a pending or conflicting journal.".into());
-            }
-            state.journal = Some(journal);
-            Ok(())
-        })
-        .await?;
+        self.mutate_sync(|state| state.stage_mapping_sweep(&before, journal))
+            .await?;
         let library_transaction = if !result.increments.is_empty() {
             let (transaction, ()) = library
                 .replace_in_transaction(library_transaction, after_library, ())
@@ -1127,13 +1119,8 @@ impl Service {
         } else {
             library_transaction
         };
-        self.mutate_sync(|state| {
-            state.backlog = result.unresolved;
-            state.journal = None;
-            state.sync_problem = None;
-            Ok(())
-        })
-        .await?;
+        self.mutate_sync(|state| state.finish_mapping_sweep(&before, result.unresolved))
+            .await?;
         let result = self
             .sync_backlog_into_review(username, Some(spotify_account_id))
             .await;
