@@ -15963,3 +15963,41 @@ fn legacy_drafts_inherit_choices_and_invalid_targets_fail_before_changes() {
         assert_eq!(original, session);
     }
 }
+
+#[test]
+#[ignore = "release page projection and combine"]
+fn audit_portable_page() {
+    let mut session = collection_edit_fixture(5000);
+    let sync = LastFmSyncState::default();
+    let mut pages = vec![];
+    let mut merges = vec![];
+    for _ in 0..22 {
+        let start = std::time::Instant::now();
+        let page = page_view(
+            Some(&session),
+            &sync,
+            session.batches[0].page,
+            "Artist",
+            "Release",
+        )
+        .unwrap();
+        pages.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!((page.rows.len(), page.page_count), (3, 5001));
+        let batches = session.batches.clone();
+        let start = std::time::Instant::now();
+        let (target, _, _) = combine_review_batches(&mut session, &[100, 101]).unwrap();
+        merges.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!((target, session.batches.len()), (100, 5000));
+        session.batches = batches;
+        session.page_options.remove(&batch_options_key(target));
+        session.collection_album_matches.remove(&target);
+    }
+    for (name, mut times) in [("page", pages), ("combine", merges)] {
+        times.remove(0);
+        times.sort_by(f64::total_cmp);
+        println!(
+            "PORTABLE_PAGE {name} median={:.6} min={} max={}",
+            times[10], times[0], times[20]
+        );
+    }
+}
