@@ -356,6 +356,12 @@ Startup and the next serialized mutation roll any surviving record forward
 before accepting a third value. Disk work runs on the blocking pool, and an
 owned completion publishes all corresponding in-memory snapshots together even
 if the initiating command is cancelled.
+Options and batch names are validated in retune-app under the desktop's
+persistence gate and resident session lock. The host updates one display
+entry and marks the queued writer dirty without a cancellation point.
+An unchanged value schedules no write. The writer snapshots the session
+under the same gate, retaining the existing file and recovery format.
+
 Interactive review changes publish to memory first and mark one coalesced
 writer dirty. The writer takes the shared persistence gate before reading the
 latest live session and mappings and holds it through the transaction, so a

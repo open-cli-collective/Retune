@@ -1519,9 +1519,8 @@ impl Service {
         self.mutate_session(|_| Ok((Some(session), ()))).await
     }
 
-    async fn enqueue_session_save(&self) {
+    fn start_session_writer(&self) {
         let queue = Arc::clone(&self.session_writes);
-        *queue.pending.lock().await = true;
         if queue.running.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -1803,7 +1802,8 @@ impl Service {
             let has_session = next.is_some();
             self.session.lock().await.publish(next, edit);
             if has_session {
-                self.enqueue_session_save().await;
+                *self.session_writes.pending.lock().await = true;
+                self.start_session_writer();
             }
         }
         drop(persistence_gate);
@@ -3112,38 +3112,52 @@ impl Service {
         album: &str,
         options: PageOptions,
     ) -> Result<(), String> {
-        #[cfg(test)]
-        return self
-            .update_options(
-                username,
-                spotify_account_id,
-                batch_id,
-                artist,
-                album,
-                options,
-            )
-            .await;
-        #[cfg(not(test))]
-        options.validate()?;
-        #[cfg(not(test))]
-        self.mutate_owned_session(
+        self.publish_draft_edit(
             username,
             spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Display(batch_id),
-            |mut session| {
-                DraftEdit::Options(options).publish(
-                    &mut session,
-                    username,
-                    spotify_account_id,
-                    batch_id,
-                    artist,
-                    album,
-                )?;
-                Ok((session, ()))
-            },
+            batch_id,
+            artist,
+            album,
+            DraftEdit::Options(options),
         )
         .await
+    }
+
+    async fn publish_draft_edit(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        edit: DraftEdit<'_>,
+    ) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let _gate = self.recover_pending_review_transaction(gate).await?;
+        self.ensure_session_resident_under_gate().await?;
+        let _lease = self.session_lease();
+        // Acquire both guards before publication. Cancellation cannot separate
+        // a visible edit from invalidation and scheduling its durable write.
+        let mut pending = self.session_writes.pending.lock().await;
+        let mut slot = self.session.lock().await;
+        let SessionResidency::Resident(Some(session), changes) = &mut *slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        self.restore_mutations.ensure_allowed()?;
+        if edit.publish(
+            session,
+            username,
+            spotify_account_id,
+            batch_id,
+            artist,
+            album,
+        )? {
+            changes.display_changed(batch_id);
+            *pending = true;
+            self.start_session_writer();
+        }
+        Ok(())
     }
 
     // Outermost lock for operations that can change membership or freeze a
@@ -3190,22 +3204,13 @@ impl Service {
         album: &str,
         name: &str,
     ) -> Result<(), String> {
-        self.mutate_owned_session(
+        self.publish_draft_edit(
             username,
             spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Display(batch_id),
-            |mut session| {
-                DraftEdit::Rename(name).publish(
-                    &mut session,
-                    username,
-                    spotify_account_id,
-                    batch_id,
-                    artist,
-                    album,
-                )?;
-                Ok((session, ()))
-            },
+            batch_id,
+            artist,
+            album,
+            DraftEdit::Rename(name),
         )
         .await
     }
@@ -3963,18 +3968,7 @@ async fn audit_draft_publication() {
                 DraftEdit::Options(options.clone())
             };
             service
-                .mutate_session_queued(QueueEdit::Display(item.page), |previous| {
-                    let mut session = previous.unwrap();
-                    edit.publish(
-                        &mut session,
-                        &user,
-                        &account,
-                        item.page,
-                        &item.artist,
-                        &item.album,
-                    )?;
-                    Ok((Some(session), ()))
-                })
+                .publish_draft_edit(&user, &account, item.page, &item.artist, &item.album, edit)
                 .await
                 .unwrap();
             let elapsed = start.elapsed();
