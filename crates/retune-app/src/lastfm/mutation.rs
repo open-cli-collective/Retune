@@ -71,10 +71,10 @@ impl SessionMutation {
             return Err("Release matching is unavailable after switching to album matches.".into());
         }
 
-        let updates: BTreeMap<_, _> = results
-            .into_iter()
-            .map(|result| (result.source_id.clone(), result))
-            .collect();
+        let mut updates = BTreeMap::new();
+        for result in results {
+            updates.insert(result.source_id.clone(), result);
+        }
         if session.spotify_account_id.is_some()
             && updates
                 .iter()
