@@ -32,26 +32,18 @@ pub(super) async fn automatic_collection_album_seed_with_source<T>(
 where
     T: retune_spotify::client::Transport,
 {
-    let source_track_names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
-    let (mut candidates, source) = album_candidates_with_source(
+    let (candidates, source) = album_candidates_with_source(
         provider,
         &album_search_term(artist, album),
-        Some(album),
-        Some(artist),
-        &source_track_names,
+        AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: rows.len(),
+        },
     )
     .await?;
-    classify_album_candidates_for_rows(rows, &mut candidates);
-    let selected_uri = automatic_album_candidate_for_rows(album, rows, &candidates)
-        .map(|candidate| candidate.uri.clone());
-    Ok((
-        candidates
-            .into_iter()
-            .map(collection_album_candidate_from_release)
-            .collect(),
-        selected_uri,
-        source,
-    ))
+    let (candidates, selected) = collection_seed(album, rows, candidates);
+    Ok((candidates, selected, source))
 }
 
 #[cfg(test)]
@@ -84,29 +76,18 @@ where
         return Ok((Vec::new(), retune_spotify::client::SearchSource::Cache));
     }
     let search_term = album_search_term(artist, album);
-    let source_track_names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
-    let (mut candidates, source) = album_candidates_with_source(
+    let (candidates, source) = album_candidates_with_source(
         provider,
         &search_term,
-        Some(album),
-        Some(artist),
-        &source_track_names,
+        AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: rows.len(),
+        },
     )
     .await?;
-    classify_album_candidates_for_rows(rows, &mut candidates);
-    let selected_uri = automatic_album_candidate_for_rows(album, rows, &candidates)
-        .map(|candidate| candidate.uri.clone());
     Ok((
-        rows.iter()
-            .map(|row| {
-                match_result_for_release(
-                    row,
-                    search_term.clone(),
-                    candidates.clone(),
-                    selected_uri.as_deref(),
-                )
-            })
-            .collect(),
+        release_matches(album, rows, search_term, candidates),
         source,
     ))
 }
@@ -174,8 +155,7 @@ pub(super) async fn cached_spotify_binding_is_current(
     let Some(expected) = owner.spotify_account_id.as_deref() else {
         return Ok(Some(true));
     };
-    let cached = spotify_membership.snapshot();
-    match cached_spotify_identity_matches(expected, &cached) {
+    match spotify_membership.inspect(|cached| cached_spotify_identity_matches(expected, cached)) {
         Some(true)
             if review_phase_allowed(owner.phase)
                 && lastfm_username(lastfm).await.as_deref()
@@ -189,6 +169,10 @@ pub(super) async fn cached_spotify_binding_is_current(
         }
         None => Ok(None),
     }
+}
+
+pub(super) fn exact_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
+    library.is_exact().then(|| library.account_id.clone())
 }
 
 pub(super) fn cached_spotify_identity_matches(
@@ -535,23 +519,24 @@ where
             return Ok((None, false, false));
         }
         if let Some(owner) = collection_owner {
-            let membership_snapshot = spotify_membership.snapshot();
             let (cached_membership_stale, _) = service
                 .read_review(|session| {
-                    session
-                        .collection_album_matches
-                        .get(&batch_id)
-                        .is_some_and(|state| {
-                            state.cached_candidates.iter().any(|candidate| {
-                                candidate.matching.in_library
-                                    != membership_snapshot
-                                        .saved_albums
-                                        .contains_key(&candidate.matching.uri)
-                            })
-                        })
+                    spotify_membership.inspect(|membership_snapshot| {
+                        !membership_snapshot.is_exact()
+                            || session.collection_album_matches.get(&batch_id).is_some_and(
+                                |state| {
+                                    state.cached_candidates.iter().any(|candidate| {
+                                        candidate.matching.in_library
+                                            != membership_snapshot
+                                                .saved_albums
+                                                .contains_key(&candidate.matching.uri)
+                                    })
+                                },
+                            )
+                    })
                 })
                 .await?;
-            if !membership_snapshot.is_exact() || cached_membership_stale {
+            if cached_membership_stale {
                 let _membership_guard = spotify_membership.lock().await;
                 let membership = collection_membership_from(library, spotify_membership);
                 let mappings = service

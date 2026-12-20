@@ -398,12 +398,19 @@ does not search again. No collection path issues automatic per-track searches.
 The user can still add likely albums or explicitly change a track; the selected
 albums' cached track union then drives local matching. Explicit collection-album
 search accepts ordinary user text as well as Spotify field syntax. Search
-returns album summaries; the first Preview or Add obtains the complete album,
+returns album summaries. Text queries need no local membership index. Direct
+album lookups check only the returned album against exact membership. Account
+checks read the current identity without copying saved tracks or albums.
+The first Preview or Add obtains the complete album,
 after which preview, add, remove, revisit, and reranking are local. Opening a
 cached collection page never resolves `/me`. Its candidates and mappings remain
 scoped to the session's Spotify account ID, so an unknown or disconnected
 membership snapshot still permits local reranking; an explicitly different
 account suspends the session.
+
+`retune-app` chooses the discovery tier, requests tracks sequentially through
+the host's provider callback and classifies each release once against the
+source rows. The host retains search provenance and the shared request gate.
 
 Release search hydrates track lists only for summaries in the strongest
 album-title tier. Known advertised track counts are ranked by proximity to the

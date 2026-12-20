@@ -14,6 +14,8 @@ pub use edits::DraftEdit;
 mod clustering;
 mod jobs;
 pub use jobs::*;
+mod discovery;
+pub use discovery::*;
 mod hints;
 pub use hints::*;
 mod picker_search;

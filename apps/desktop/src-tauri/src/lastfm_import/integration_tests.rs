@@ -15140,3 +15140,84 @@ fn picker_projection_falls_back_to_legacy_batch_rows() {
         );
     }
 }
+
+#[test]
+#[ignore = "release album classification timing"]
+fn audit_discovery_classification() {
+    let rows = (0..25)
+        .map(|i| collection_test_row(&format!("Song number {i}")))
+        .collect::<Vec<_>>();
+    let names = rows.iter().map(|row| row.track.clone()).collect::<Vec<_>>();
+    let albums = (0..3)
+        .map(|i| {
+            collection_album_for_rows(
+                &format!("spotify:album:{i}"),
+                &rows,
+                &(0..25).collect::<Vec<_>>(),
+            )
+            .matching
+        })
+        .collect::<Vec<_>>();
+    let mut baseline = None;
+    for double in [true, false] {
+        let mut times = vec![];
+        for i in 0..12 {
+            let mut candidates = albums.clone();
+            let start = std::time::Instant::now();
+            if double {
+                classify_album_candidates_by_name(&names, &mut candidates);
+            }
+            classify_album_candidates_for_rows(&rows, &mut candidates);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            assert_eq!(
+                &candidates,
+                baseline.get_or_insert_with(|| candidates.clone())
+            );
+            if i > 0 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("DISCOVERY double={double} median_ms={:.5}", times[5]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "release membership lookup timing"]
+async fn audit_collection_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::test_app_state(
+        dir.path(),
+        Library::new(),
+        SpotifyLibraryState {
+            account_id: "spotify".into(),
+            complete: true,
+            saved_tracks: (0..50000)
+                .map(|i| (format!("spotify:track:{i:022}"), None))
+                .collect(),
+            saved_albums: Default::default(),
+        },
+        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        Service::new(dir.path()),
+    );
+    let guard = state.spotify_membership.lock().await;
+    for old in [true, false] {
+        let mut times = vec![];
+        for i in 0..22 {
+            let start = std::time::Instant::now();
+            let id = if old {
+                let cached = guard.snapshot();
+                cached.is_exact().then_some(cached.account_id)
+            } else {
+                guard.inspect(exact_account_id)
+            };
+            let elapsed = start.elapsed().as_secs_f64() * 1e6;
+            assert_eq!(id.as_deref(), Some("spotify"));
+            if i > 0 {
+                times.push(elapsed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("IDENTITY old={old} median_us={:.4}", times[10]);
+    }
+}

@@ -65,19 +65,18 @@ use collection::*;
 pub(crate) use commands::{resume_persisted_apply, resume_persisted_import};
 use coordinator::*;
 use incremental::*;
+#[cfg(test)]
 pub(crate) use matching::classify_album_candidates_by_name;
 use matching::{
-    album_search_term, album_tracks_complete, automatic_album_candidate_for_rows,
-    classify_album_candidates_for_rows, collection_album_candidate,
-    collection_album_candidate_from_release, collection_album_search_term,
-    collection_album_summary, match_result_for_release, preserve_match_selection,
-    supported_album_summaries, CollectionMembership,
+    album_search_term, album_tracks_complete, collection_album_candidate, preserve_match_selection,
+    CollectionMembership,
 };
 #[cfg(test)]
 use matching::{
     album_track_candidate, album_track_match_index, automatic_album_candidate,
-    collection_track_candidates, match_result_for, rank_collection_candidates,
-    ratify_collection_result, ratify_collection_result_with_selected_albums, track_search_term,
+    classify_album_candidates_for_rows, collection_album_search_term, collection_track_candidates,
+    match_result_for, rank_collection_candidates, ratify_collection_result,
+    ratify_collection_result_with_selected_albums, track_search_term,
 };
 #[allow(unused_imports)]
 pub(crate) use model::LastFmAlbumMapping;
@@ -314,8 +313,9 @@ where
     }
     let membership_guard = spotify_membership.lock().await;
     let expected = owner.spotify_account_id.as_deref().unwrap_or_default();
-    let cached = membership_guard.snapshot();
-    if cached_spotify_identity_matches(expected, &cached) == Some(false) {
+    if membership_guard.inspect(|cached| cached_spotify_identity_matches(expected, cached))
+        == Some(false)
+    {
         service.suspend_for_account_mismatch().await?;
         return Ok(false);
     }
@@ -536,9 +536,10 @@ mod tests {
             "",
         );
 
-        let (_, source) = album_candidates_with_source(&client, "Artist Album", None, None, &[])
-            .await
-            .unwrap();
+        let (_, source) =
+            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual)
+                .await
+                .unwrap();
         assert_eq!(source, SearchSource::Network);
         clear_search_quota(&cooldown_store, source).unwrap();
         assert!(cooldown_store.effective_cooldown(now).unwrap().is_none());
@@ -546,9 +547,10 @@ mod tests {
         cooldown_store
             .record_cooldown("/search", crate::store::CooldownKind::Quota, deadline, now)
             .unwrap();
-        let (_, source) = album_candidates_with_source(&client, "Artist Album", None, None, &[])
-            .await
-            .unwrap();
+        let (_, source) =
+            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual)
+                .await
+                .unwrap();
         assert_eq!(source, SearchSource::Cache);
         clear_search_quota(&cooldown_store, source).unwrap();
         assert_eq!(

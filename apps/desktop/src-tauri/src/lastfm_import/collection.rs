@@ -8,54 +8,30 @@ pub(super) async fn album_candidates<T: retune_spotify::client::Transport>(
     source_artist: Option<&str>,
     source_track_names: &[String],
 ) -> Result<Vec<AlbumCandidate>, String> {
-    album_candidates_with_source(
-        provider,
-        query,
-        source_album,
-        source_artist,
-        source_track_names,
-    )
-    .await
-    .map(|(candidates, _)| candidates)
+    let mode = match (source_album, source_artist) {
+        (Some(album), Some(artist)) => AlbumDiscovery::Automatic {
+            album,
+            artist,
+            source_count: source_track_names.len(),
+        },
+        _ => AlbumDiscovery::Manual,
+    };
+    let (mut candidates, _) = album_candidates_with_source(provider, query, mode).await?;
+    classify_album_candidates_by_name(source_track_names, &mut candidates);
+    Ok(candidates)
 }
 
 pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Transport>(
     provider: &retune_spotify::client::SpotifyClient<T>,
     query: &str,
-    source_album: Option<&str>,
-    source_artist: Option<&str>,
-    source_track_names: &[String],
+    mode: AlbumDiscovery<'_>,
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
     let (results, source) = crate::provider::search_albums_with_source(provider, query).await?;
-    let albums = match (source_album, source_artist) {
-        (Some(source_album), Some(source_artist)) => supported_album_summaries(
-            results.items,
-            source_album,
-            source_artist,
-            source_track_names,
-        ),
-        _ => results.items.into_iter().take(10).collect(),
-    };
-    let mut candidates = Vec::new();
-    for album in albums {
-        let tracks = crate::provider::album_tracks(provider, &album.uri).await?;
-        candidates.push(AlbumCandidate {
-            uri: album.uri,
-            name: album.name,
-            artist: album.artist,
-            in_library: false,
-            track_uris: tracks.iter().map(|track| track.uri.clone()).collect(),
-            track_names: tracks.iter().map(|track| track.name.clone()).collect(),
-            track_artists: tracks.iter().map(|track| track.art.clone()).collect(),
-            track_albums: tracks.iter().map(|track| track.alb.clone()).collect(),
-            track_durations: tracks
-                .iter()
-                .map(|track| track.duration.as_secs())
-                .collect(),
-            relation: None,
-        });
-    }
-    classify_album_candidates_by_name(source_track_names, &mut candidates);
+    let candidates = mode
+        .retrieve(results.items, |uri| async move {
+            crate::provider::album_tracks(provider, &uri).await
+        })
+        .await?;
     Ok((candidates, source))
 }
 
@@ -124,12 +100,12 @@ where
         .await
         .username
         .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())?;
-    let cached_library = membership_guard.snapshot();
-    let provider = (!cached_library.is_exact() || require_provider)
+    let cached_id = membership_guard.inspect(exact_account_id);
+    let provider = (cached_id.is_none() || require_provider)
         .then(provider)
         .transpose()?;
-    let spotify_account_id = if cached_library.is_exact() {
-        cached_library.account_id
+    let spotify_account_id = if let Some(id) = cached_id {
+        id
     } else {
         provider
             .as_ref()
@@ -463,7 +439,6 @@ pub(super) async fn search_collection_albums_with_source<T>(
     service: &Service,
     lastfm: &crate::lastfm::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     batch_id: u32,
@@ -480,12 +455,9 @@ where
     T: retune_spotify::client::Transport,
 {
     ensure_review_mutable(service).await?;
-    let query = query.trim();
-    if query.is_empty() {
+    let Some(search) = CollectionSearch::parse(query)? else {
         return Ok((Vec::new(), retune_spotify::client::SearchSource::Cache));
-    }
-    let direct_uri = spotify_share_uri(query, "album")?;
-    let search_term = collection_album_search_term(query);
+    };
     let (initial, resolved_provider) = {
         let guard = spotify_membership.lock().await;
         let (binding, resolved_provider) = current_account_binding(
@@ -510,18 +482,23 @@ where
             resolved_provider.expect("required provider is resolved"),
         )
     };
-    let direct_album = if let Some(uri) = direct_uri {
-        Some(fetch_complete_collection_album(resolved_provider.as_ref(), &uri).await?)
-    } else {
-        None
-    };
-    let (results, source) = if direct_album.is_none() {
-        let (results, source) =
-            crate::provider::search_albums_with_source(resolved_provider.as_ref(), &search_term)
-                .await?;
-        (Some(results), source)
-    } else {
-        (None, retune_spotify::client::SearchSource::Cache)
+    let (output, source) = match search {
+        CollectionSearch::Direct(uri) => {
+            let album = fetch_complete_collection_album(resolved_provider.as_ref(), &uri).await?;
+            (
+                CollectionResults::Album(Box::new(collection_album_candidate(
+                    &album,
+                    &CollectionMembership::default(),
+                ))),
+                retune_spotify::client::SearchSource::Cache,
+            )
+        }
+        CollectionSearch::Text(term) => {
+            let (results, source) =
+                crate::provider::search_albums_with_source(resolved_provider.as_ref(), &term)
+                    .await?;
+            (CollectionResults::Summaries(results.items), source)
+        }
     };
     let guard = spotify_membership.lock().await;
     let current = current_account_binding(
@@ -545,17 +522,9 @@ where
         .await?
         .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
     requested_collection_batch(&session, batch_id, artist)?;
-    let membership = collection_membership_from(library, spotify_membership);
-    let output = if let Some(album) = direct_album {
-        vec![collection_album_candidate(&album, &membership)]
-    } else {
-        results
-            .expect("text search results are present")
-            .items
-            .into_iter()
-            .map(collection_album_summary)
-            .collect()
-    };
+    let output = output.finish(|uri| {
+        guard.inspect(|state| state.is_exact() && state.saved_albums.contains_key(uri))
+    });
     drop(guard);
     Ok((output, source))
 }
@@ -1005,9 +974,7 @@ where
         album_candidates_with_source(
             resolved_provider.as_ref(),
             plan.term(),
-            None,
-            None,
-            &plan.related_titles(),
+            AlbumDiscovery::Manual,
         )
         .await?
     };

@@ -223,6 +223,11 @@ impl SpotifyMembership {
         }
     }
 
+    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
+        let state = self.current.lock().expect("Spotify library mutex poisoned");
+        read(&state)
+    }
+
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
         self.current
             .lock()
@@ -246,6 +251,11 @@ impl SpotifyMembership {
 }
 
 impl SpotifyMembershipGuard {
+    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
+        let state = self.current.lock().expect("Spotify library mutex poisoned");
+        read(&state)
+    }
+
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
         self.current
             .lock()
