@@ -41,30 +41,58 @@ pub struct ReconciliationResult {
     pub unresolved: Vec<ExternalScrobble>,
     pub consumed_receipts: Vec<AcceptedScrobbleReceipt>,
 }
-fn mapped_target(event: &ExternalScrobble, mappings: &LastFmMappings) -> Option<Option<String>> {
-    let track_key = source_id(&event.artist, &event.album, &event.track);
-    if mappings
-        .ignored_albums
-        .contains(&source_album_key(&event.artist, &event.album))
-        || mappings
-            .ignored_artists
-            .contains(&normalize_for_match(&event.artist))
+
+// The keys borrow one pass's input. Bound auxiliary memory even when
+// every play has different metadata.
+const MAX_SPELLINGS: usize = 4096;
+impl ExternalScrobble {
+    fn spelling(&self) -> (&str, &str, &str) {
+        (&self.artist, &self.album, &self.track)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Ignored,
+    Unresolved,
+    Track(&'a str),
+}
+
+fn mapped_target<'a>(
+    event: &ExternalScrobble,
+    mappings: &'a LastFmMappings,
+    available: &BTreeSet<String>,
+) -> Target<'a> {
+    let album = (!mappings.ignored_albums.is_empty() || !mappings.album_mappings.is_empty())
+        .then(|| source_album_key(&event.artist, &event.album));
+    if album
+        .as_ref()
+        .is_some_and(|key| mappings.ignored_albums.contains(key))
+        || (!mappings.ignored_artists.is_empty()
+            && mappings
+                .ignored_artists
+                .contains(&normalize_for_match(&event.artist)))
     {
-        return Some(None);
+        return Target::Ignored;
     }
-    if let Some(uri) = mappings.track_mappings.get(&track_key) {
-        return Some(Some(uri.clone()));
+    let direct = if mappings.track_mappings.is_empty() {
+        None
+    } else {
+        mappings
+            .track_mappings
+            .get(&source_id(&event.artist, &event.album, &event.track))
+    };
+    let uri = direct.or_else(|| {
+        mappings
+            .album_mappings
+            .get(album.as_ref()?)?
+            .track_uris_by_name
+            .get(&normalize_for_match(&event.track))
+    });
+    match uri {
+        Some(uri) if available.contains(uri) => Target::Track(uri),
+        _ => Target::Unresolved,
     }
-    mappings
-        .album_mappings
-        .get(&source_album_key(&event.artist, &event.album))
-        .and_then(|mapping| {
-            mapping
-                .track_uris_by_name
-                .get(&normalize_for_match(&event.track))
-                .cloned()
-        })
-        .map(Some)
 }
 
 pub fn reconcile_incremental<'a>(
@@ -76,6 +104,11 @@ pub fn reconcile_incremental<'a>(
     to: u64,
 ) -> ReconciliationResult {
     let mut result = ReconciliationResult::default();
+    let mut targets = HashMap::new();
+    let has_rules = !(mappings.ignored_artists.is_empty()
+        && mappings.ignored_albums.is_empty()
+        && mappings.track_mappings.is_empty()
+        && mappings.album_mappings.is_empty());
     let mut matcher = super::receipts::ReceiptMatcher::new(receipts);
     for event in events
         .into_iter()
@@ -85,25 +118,35 @@ pub fn reconcile_incremental<'a>(
             result.consumed_receipts.push(receipt.clone());
             continue;
         }
-        let Some(target) = mapped_target(event, mappings) else {
-            result.unresolved.push(event.clone());
-            continue;
+        // Receipts are consumed per event. Only the mapping result is stable
+        // across plays with identical metadata in this reconciliation.
+        let target = if !has_rules {
+            Target::Unresolved
+        } else if let Some(&known) = targets.get(&event.spelling()) {
+            known
+        } else {
+            let resolved = mapped_target(event, mappings, available_library_uris);
+            if targets.len() < MAX_SPELLINGS {
+                targets.insert(event.spelling(), resolved);
+            }
+            resolved
         };
-        let Some(target) = target else {
-            continue;
+        let target = match target {
+            Target::Ignored => continue,
+            Target::Unresolved => {
+                result.unresolved.push(event.clone());
+                continue;
+            }
+            Target::Track(uri) => uri,
         };
-        if !available_library_uris.contains(&target) {
-            result.unresolved.push(event.clone());
-            continue;
-        }
         result
             .increments
-            .entry(target.clone())
+            .entry(target.to_owned())
             .and_modify(|count| *count = count.saturating_add(1))
             .or_insert(1);
         result
             .latest
-            .entry(target)
+            .entry(target.to_owned())
             .and_modify(|latest| *latest = (*latest).max(event.timestamp))
             .or_insert(event.timestamp);
     }
@@ -142,11 +185,7 @@ pub fn aggregate_incremental_scrobbles(
     // index so a backlog of entirely unique titles stays bounded.
     let mut spellings = HashMap::new();
     for scrobble in scrobbles {
-        let spelling = (
-            scrobble.artist.as_str(),
-            scrobble.album.as_str(),
-            scrobble.track.as_str(),
-        );
+        let spelling = scrobble.spelling();
         let index = if let Some(&index) = spellings.get(&spelling) {
             index
         } else {
@@ -170,7 +209,7 @@ pub fn aggregate_incremental_scrobbles(
                 row_indices.insert(source_key, index);
                 index
             };
-            if spellings.len() < 4096 {
+            if spellings.len() < MAX_SPELLINGS {
                 spellings.insert(spelling, index);
             }
             index

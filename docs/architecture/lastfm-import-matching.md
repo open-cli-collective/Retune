@@ -809,7 +809,9 @@ current page only when returning it. No session lock spans provider work.
 using a timestamp index. At shared timestamps, corrected and submitted
 names refer to the same ledger entry. The earliest remaining match wins.
 Reconciliation honors ignores, resolves exact track mappings before album mappings, adds each
-remaining mapped play, and groups unresolved events for review. Desktop owns
+remaining mapped play, and groups unresolved events for review. A pass
+reuses mapping outcomes for up to 4,096 exact artist, album and title
+spellings. Receipt matching always precedes this lookup for each play. Desktop owns
 account binding, download checkpoints, storage, recovery and notifications.
 
 Desktop polls connected Last.fm accounts every five minutes. A new checkpoint
