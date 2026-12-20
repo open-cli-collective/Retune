@@ -3088,9 +3088,16 @@ impl Service {
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Display(batch_id),
-            |session| {
-                update_options_in_session(session, batch_id, artist, album, options)
-                    .map(|session| (session, ()))
+            |mut session| {
+                DraftEdit::Options(options).publish(
+                    &mut session,
+                    username,
+                    spotify_account_id,
+                    batch_id,
+                    artist,
+                    album,
+                )?;
+                Ok((session, ()))
             },
         )
         .await
@@ -3124,9 +3131,16 @@ impl Service {
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Display(batch_id),
-            |session| {
-                update_options_in_session(session, batch_id, artist, album, options)
-                    .map(|session| (session, ()))
+            |mut session| {
+                DraftEdit::Options(options).publish(
+                    &mut session,
+                    username,
+                    spotify_account_id,
+                    batch_id,
+                    artist,
+                    album,
+                )?;
+                Ok((session, ()))
             },
         )
         .await
@@ -3181,9 +3195,16 @@ impl Service {
             spotify_account_id,
             review_phase_allowed,
             QueueEdit::Display(batch_id),
-            |session| {
-                rename_batch_in_session(session, batch_id, artist, album, name)
-                    .map(|session| (session, ()))
+            |mut session| {
+                DraftEdit::Rename(name).publish(
+                    &mut session,
+                    username,
+                    spotify_account_id,
+                    batch_id,
+                    artist,
+                    album,
+                )?;
+                Ok((session, ()))
             },
         )
         .await
@@ -3936,31 +3957,22 @@ async fn audit_draft_publication() {
             };
             let name = format!("Audit {n}");
             let start = std::time::Instant::now();
+            let edit = if kind == "rename" {
+                DraftEdit::Rename(&name)
+            } else {
+                DraftEdit::Options(options.clone())
+            };
             service
                 .mutate_session_queued(QueueEdit::Display(item.page), |previous| {
-                    let session = previous.unwrap();
-                    assert_eq!(session.lastfm_username, user);
-                    assert_eq!(
-                        session.spotify_account_id.as_deref(),
-                        Some(account.as_str())
-                    );
-                    let session = if kind == "rename" {
-                        rename_batch_in_session(
-                            session,
-                            item.page,
-                            &item.artist,
-                            &item.album,
-                            &name,
-                        )?
-                    } else {
-                        update_options_in_session(
-                            session,
-                            item.page,
-                            &item.artist,
-                            &item.album,
-                            options.clone(),
-                        )?
-                    };
+                    let mut session = previous.unwrap();
+                    edit.publish(
+                        &mut session,
+                        &user,
+                        &account,
+                        item.page,
+                        &item.artist,
+                        &item.album,
+                    )?;
                     Ok((Some(session), ()))
                 })
                 .await

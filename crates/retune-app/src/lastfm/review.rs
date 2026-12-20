@@ -5,7 +5,9 @@ use std::{
 };
 mod actions;
 mod draft;
+mod edits;
 pub use draft::*;
+pub use edits::DraftEdit;
 mod clustering;
 mod jobs;
 pub use jobs::*;

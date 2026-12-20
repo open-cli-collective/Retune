@@ -14530,3 +14530,33 @@ fn scoped_detail_matches_full_lookup_and_checks_identity() {
         assert!(detail_rows(&session, &batch, "Artist", "Album").is_none());
     }
 }
+
+#[test]
+fn draft_edit_checks_owner_and_batch_before_binding_or_mutation() {
+    let mut session = apply_test_session();
+    session.spotify_account_id = None;
+    let original = session.clone();
+    let edit = || DraftEdit::Options(PageOptions::default());
+    assert!(edit()
+        .publish(&mut session, "other", "account", 1, "Artist", "Album")
+        .is_err());
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Other", "Album")
+        .is_err());
+    assert!(DraftEdit::Rename(" ")
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .is_err());
+    assert_eq!(session, original);
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .unwrap());
+    assert_eq!(session.spotify_account_id.as_deref(), Some("account"));
+    assert!(!edit()
+        .publish(&mut session, "lastfm-user", "account", 1, "Artist", "Album")
+        .unwrap());
+    let saved = session.clone();
+    assert!(edit()
+        .publish(&mut session, "lastfm-user", "other", 1, "Artist", "Album")
+        .is_err());
+    assert_eq!(session, saved);
+}
