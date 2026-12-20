@@ -3621,6 +3621,18 @@ mod hydration_tests {
             assert_eq!(service.state().await.matched_scrobbles, count);
         }
         assert_eq!(std::fs::read(&service.store.path).unwrap(), original);
+        // The summary predates both repeats. Replay absolute totals from
+        // the durable backlog before any detail is loaded.
+        let restarted = Service::new_unhydrated_with_restore_state(
+            directory.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        restarted.hydrate().await.unwrap();
+        assert!(matches!(
+            &*restarted.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        assert_eq!(restarted.state().await.matched_scrobbles, 3);
         service.set_importer_window_open(true);
         assert_eq!(service.snapshot().await.unwrap().rows[0].play_count, 3);
         assert_eq!(service.state().await.matched_scrobbles, 3);

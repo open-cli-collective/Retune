@@ -200,7 +200,7 @@ pub fn queue_item(
     rows: &[&SourceRow],
     failure: Option<(&ReviewApplyJob, bool)>,
 ) -> Option<ImportQueueItem> {
-    rows.first()?;
+    let first = rows.first()?;
     let failed = failure.map(|(job, _)| job);
     let projection = batch_projection(batch, rows);
     let collection_shaped =
@@ -211,7 +211,7 @@ pub fn queue_item(
     let mut source_search = String::with_capacity(
         projection.representative_artist.len()
             + projection.representative_album.len()
-            + rows[0].track.len()
+            + first.track.len()
             + 2,
     );
     append_label(&mut source_search, &projection.representative_artist);

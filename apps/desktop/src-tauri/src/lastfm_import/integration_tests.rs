@@ -13580,11 +13580,6 @@ async fn audit_lazy_review() {
             encoded.len(),
             start.elapsed()
         );
-        if let Ok(path) = std::env::var("RETUNE_QUEUE_OUTPUT") {
-            if !std::path::Path::new(&path).exists() {
-                fs::write(path, encoded).unwrap();
-            }
-        }
     }
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(dir.path());

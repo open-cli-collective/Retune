@@ -202,8 +202,9 @@ plays accounted for as imported; ignored, skipped, and merely queued batches do
 not count as imported.
 Queue projections report imported and remaining play totals separately so a
 cluster containing completed rows does not present its full history as new
-work. Queue-filter keystrokes remain local to the queue control and coalesce
-before updating its projection. Applied-filter echoes never overwrite newer
+work. Settled filter edits project in the next task. Edits less than 16 ms apart
+coalesce for 12 ms. Empty optional error fields and false queue flags are
+omitted from the IPC response. Applied-filter echoes never overwrite newer
 text or cancel its pending update, and keystrokes do not reconcile the visible review
 draft on every character. The genre field likewise owns its live draft and
 flushes it on blur or Enter and before any whole-options write or Apply; page
