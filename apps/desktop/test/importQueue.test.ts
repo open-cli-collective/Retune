@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
-import { loadImportQueue } from '../src/loadImportQueue.ts'
+import { loadImportQueue, queueMatches } from '../src/loadImportQueue.ts'
 import { applyCurrentImportRefresh } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
@@ -38,4 +38,16 @@ test('current queue loads retry changing totals and reject malformed or repeated
   await expect(loadImportQueue(() => true)).rejects.toThrow('pagination is invalid')
   queue.mockResolvedValue({ cursor: 0, items: [item], total: 2, nextCursor: null })
   await expect(loadImportQueue(() => true)).rejects.toThrow('changed while it was loading')
+})
+
+test('dense and sparse filter membership preserve stable batch IDs', () => {
+  const ids = Array.from({ length: 500 }, (_, i) => i * 2)
+  for (const last of [1000, 0xffffffff]) {
+    const matches = queueMatches([...ids, last])!
+    expect(matches.has(998)).toBe(true)
+    expect(matches.has(999)).toBe(false)
+    expect(matches.has(last)).toBe(true)
+  }
+  expect(queueMatches([])?.has(1)).toBe(false)
+  expect(queueMatches(undefined)).toBeUndefined()
 })

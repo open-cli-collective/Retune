@@ -13,7 +13,7 @@ import { appGateway } from './appGateway.ts'
 import { activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionAmbiguousChoices, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionPreviewCoverageCopy, collectionSuggestion, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importEmptyPageMessage, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, isCurrentImportRefresh, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextArchivedImportQueue, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerSelectedUri, projectAcknowledgedImportApply, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type CollectionAmbiguousChoice, type CollectionTrackStatusProjection, type CountMode, type ImportApplyErrorCode, type ImportConfidence, type ImportNavigationTarget, type ImportPickerKind, type ImportQueueItem, type ImportQueueTabTarget, type ImportRowSelection, type ImportRowSort, type ImportSourceRow, type ReviewBatchKey, type ReviewState } from './lastfmImportState.ts'
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
-import { cacheQueueRows, displayQueueRow, loadImportQueue, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
+import { cacheQueueRows, displayQueueRow, loadImportQueue, queueMatches, readQueueWindow, resolveQueueRow } from './loadImportQueue.ts'
 
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
@@ -1263,7 +1263,7 @@ export default function LastFmImporter() {
     void readQueueWindow({ kind: 'filter', sort: snapshot.sort, revision: snapshot.revision, query, archived: queueView === 'archives' }).then(response => {
       if (generation !== filterGeneration.current) return
       cacheQueueRows(snapshot, response.items)
-      snapshot.matches = response.matches && new Set(response.matches)
+      snapshot.matches = queueMatches(response.matches)
       snapshot.query = query
       setQueueFilter(query)
     }).catch(error => { if (generation === filterGeneration.current) handleQueueError(error) })

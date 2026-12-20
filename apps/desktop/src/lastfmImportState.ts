@@ -111,7 +111,7 @@ export type QueueSnapshot = {
   revision: number
   sort: ImportSort
   query: string
-  matches?: Set<number>
+  matches?: Pick<Set<number>, 'has'>
   rows: Map<number, ImportQueueItem>
 }
 

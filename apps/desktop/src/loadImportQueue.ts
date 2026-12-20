@@ -5,11 +5,21 @@ const importQueuePageLimit = 1000
 
 type OpenQueue = Extract<QueueRequest, { kind: 'open' }>
 
+// Dense batch IDs are common, but imported or regrouped queues can be sparse.
+export function queueMatches(ids?: number[]) {
+  if (!ids) return undefined
+  const limit = ids.length * 8
+  if (ids.length < 128 || ids.some(id => id >= limit)) return new Set(ids)
+  const flags = new Uint8Array(limit)
+  for (const id of ids) flags[id] = 1
+  return { has: (id: number) => flags[id] === 1 }
+}
+
 function navigation(window: QueueWindow, request: OpenQueue): ImportQueueItem[] {
   if (!window.index) throw new Error('Missing Last.fm queue index.')
   const snapshot: QueueSnapshot = {
     revision: window.revision, sort: request.sort, query: request.query,
-    matches: window.matches && new Set(window.matches),
+    matches: queueMatches(window.matches),
     rows: new Map(window.items.map(item => [item.page, item])),
   }
   return window.index.map(([page, playCount, importedPlayCount = 0, remainingPlayCount = playCount, status, archived = false, remaining = true], rank) => ({
@@ -54,7 +64,7 @@ export async function loadImportQueue(isCurrent: () => boolean, request?: OpenQu
       if (!isCurrent()) return []
       const page = cursor === 0 && request ? await lastfmGateway.queueView(request) : await lastfmGateway.queue(cursor, importQueuePageLimit)
       if (!isCurrent()) return []
-      if ('revision' in page && request) return navigation(page as QueueWindow, request)
+      if ('revision' in page && request) return navigation(page, request)
       if (!('cursor' in page)) throw new Error('Unexpected Last.fm queue response.')
       if (page.cursor !== cursor || page.items.length > importQueuePageLimit) throw new Error('Last.fm import queue pagination is invalid.')
       if (total !== undefined && page.total !== total) break
