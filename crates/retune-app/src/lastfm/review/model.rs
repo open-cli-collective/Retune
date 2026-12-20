@@ -421,6 +421,8 @@ pub enum ImportApplyFinished {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportQueueItem {
+    /// Space-delimited normalized source fields, never provider selections.
+    pub source_search: String,
     pub page: u32,
     pub name: String,
     pub artist: String,

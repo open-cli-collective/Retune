@@ -162,6 +162,38 @@ impl QueueRowHints {
     }
 }
 
+// Retain boundaries so a substring cannot span two unrelated labels.
+fn append_label(text: &mut String, label: &str) {
+    if label.is_empty() {
+        return;
+    }
+    if !text.is_empty() {
+        text.push(' ');
+    }
+    text.push_str(&normalize_catalog_text(label));
+}
+
+fn append_source(text: &mut String, projection: &BatchProjection, row: &SourceRow) {
+    append_label(text, &row.track);
+    if row.artist != projection.representative_artist {
+        append_label(text, &row.artist);
+    }
+    if row.album != projection.representative_album {
+        append_label(text, &row.album);
+    }
+    for variant in &row.variants {
+        if variant.track != row.track {
+            append_label(text, &variant.track);
+        }
+        if variant.artist != row.artist && variant.artist != projection.representative_artist {
+            append_label(text, &variant.artist);
+        }
+        if variant.album != row.album && variant.album != projection.representative_album {
+            append_label(text, &variant.album);
+        }
+    }
+}
+
 pub fn queue_item(
     session: &LastFmImportSessionV2,
     batch: &ImportBatch,
@@ -176,6 +208,8 @@ pub fn queue_item(
     let archived = has_archived_review_work(session, rows);
     let mut remaining = false;
     let mut has_match = false;
+    let mut source_search = normalize_catalog_text(&projection.representative_artist);
+    append_label(&mut source_search, &projection.representative_album);
     let (mut play_count, mut imported_play_count, mut remaining_play_count) = (0_u64, 0_u64, 0_u64);
     let mut latest = 0;
     for row in rows {
@@ -186,6 +220,7 @@ pub fn queue_item(
                 imported_play_count = imported_play_count.saturating_add(row.play_count)
             }
             RowStatus::Pending | RowStatus::Skipped if !archived => {
+                append_source(&mut source_search, &projection, row);
                 remaining = true;
                 remaining_play_count = remaining_play_count.saturating_add(row.play_count);
                 has_match |= session.matches.contains_key(&row.stable_id);
@@ -209,6 +244,7 @@ pub fn queue_item(
             (0, 0)
         };
     Some(ImportQueueItem {
+        source_search,
         page: batch.page,
         name: resolved_batch_name(batch, &projection),
         artist:projection.representative_artist,

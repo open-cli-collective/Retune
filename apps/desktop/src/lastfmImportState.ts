@@ -100,6 +100,7 @@ export type ImportVariant = {
 }
 
 export type ImportQueueItem = {
+  sourceSearch?: string
   page: number
   name?: string
   artist: string
@@ -156,23 +157,34 @@ export function archivedImportQueue(items: ImportQueueItem[]): ImportQueueItem[]
   return items.filter((item) => item.archived)
 }
 
+// Match the folded, independent source fields projected by retune-app.
+// Keep provider matching rules separate from this local substring search.
+function queueTerm(value: string): string {
+  return normalizeImportMatch(value.normalize('NFD')).replaceAll('ς', 'σ')
+}
+
 export function filterImportQueue(items: ImportQueueItem[], query: string, cache?: WeakMap<ImportQueueItem, string>): ImportQueueItem[] {
-  const terms = query.split(/\s+/u).map(normalizeImportMatch).filter(Boolean)
+  const terms = query.split(/\s+/u).map(queueTerm).filter(Boolean)
   if (!terms.length) return items
-  return items.filter((item) => {
-    let searchable = cache?.get(item)
-    if (searchable === undefined) {
-      // Spaces keep a term from matching across two independently normalized fields.
-      const fields: string[] = []
-      for (const value of Object.values(item)) {
-        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-          fields.push(normalizeImportMatch(String(value)))
-        }
+  const numbers = terms.some(term => /^[0-9]+$/.test(term))
+  const flags = terms.some(term => 'true'.includes(term) || 'false'.includes(term))
+  return items.filter(item => {
+    let searchable = item.sourceSearch
+    if (searchable === undefined || (item.name && item.name !== item.album) || item.status || item.error || item.errorCode) {
+      searchable = cache?.get(item)
+      if (searchable === undefined) {
+        const labels = item.sourceSearch ?? `${queueTerm(item.artist)} ${queueTerm(item.album)}`
+        searchable = [labels, queueTerm(item.name ?? ''), queueTerm(item.status ?? ''), queueTerm(item.error ?? ''), queueTerm(String(item.errorCode ?? ''))].join(' ')
+        cache?.set(item, searchable)
       }
-      searchable = fields.join(' ')
-      cache?.set(item, searchable)
     }
-    return terms.every((term) => searchable.includes(term))
+    for (const term of terms) {
+      if (searchable.includes(term)) continue
+      if (flags && [item.customBatch, item.collectionShaped, item.remaining, item.archived].some(flag => flag != null && String(flag).includes(term))) continue
+      if (numbers && [item.page, item.albumLabelCount, item.playCount, item.importedPlayCount, item.remainingPlayCount, item.latest, item.sourceCount, item.albumEntities, item.trackEntities, item.retryAt].some(n => n != null && String(n).includes(term))) continue
+      return false
+    }
+    return true
   })
 }
 

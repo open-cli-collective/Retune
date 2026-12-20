@@ -12918,6 +12918,44 @@ async fn partial_legacy_archive_restarts_at_decision_and_leaves_remaining_rows_a
 }
 
 #[test]
+fn queue_search_includes_pending_source_variants_and_drops_completed_tracks() {
+    let mut session = unselected_cached_release();
+    session.rows[0].track = "Björk (Live)".into();
+    session.rows[0].variants.push(SourceVariant {
+        artist: "Alternate Artist".into(),
+        album: "Another Release".into(),
+        track: "Spélling!".into(),
+        play_count: 1,
+        earliest: 1,
+        latest: 1,
+    });
+    let search = |s: &LastFmImportSessionV2| {
+        queue_page_view(Some(s), &[], 0, 1000).unwrap().items[0]
+            .source_search
+            .clone()
+    };
+    let text = search(&session);
+    for key in [
+        "bjorklive",
+        "alternateartist",
+        "anotherrelease",
+        "spelling",
+        "call",
+    ] {
+        assert!(text.split_whitespace().any(|field| field == key));
+    }
+    session.decisions.insert(
+        session.rows[0].stable_id.clone(),
+        RowDecision {
+            status: RowStatus::Done,
+        },
+    );
+    let text = search(&session);
+    assert!(text.contains("call"));
+    assert!(!text.contains("bjorklive") && !text.contains("spelling"));
+}
+
+#[test]
 fn queue_hints_check_live_membership_and_decisions_before_each_read() {
     let mut session = apply_test_session_with_two_batches();
     let mut hints = QueueRowHints::default();
@@ -13543,7 +13581,9 @@ async fn audit_lazy_review() {
             start.elapsed()
         );
         if let Ok(path) = std::env::var("RETUNE_QUEUE_OUTPUT") {
-            fs::write(path, encoded).unwrap();
+            if !std::path::Path::new(&path).exists() {
+                fs::write(path, encoded).unwrap();
+            }
         }
     }
     let dir = tempfile::tempdir().unwrap();

@@ -320,6 +320,11 @@ test('Last.fm queue filter matches all scalar batch data across search terms', (
   assert.deepEqual(filterImportQueue([renamed, queue[1]], 'opera', cache), [])
   assert.deepEqual(filterImportQueue([renamed, queue[1]], 'new quota', cache), [renamed])
   assert.deepEqual(filterImportQueue(queue, 'parkhybrid', cache), [])
+  const projected = { ...queue[1], sourceSearch: 'creed humanclay higher myownprison' }
+  assert.deepEqual(filterImportQueue([projected], 'CRÉÉD my-own prison'), [projected])
+  assert.deepEqual(filterImportQueue([projected], 'clayhigh'), [])
+  assert.deepEqual(filterImportQueue([projected], 'higher 165'), [projected])
+  assert.deepEqual(filterImportQueue([{ ...projected, name: 'Björk' }], 'bjork higher'), [{ ...projected, name: 'Björk' }])
 })
 
 test('Last.fm collection ambiguities rank exact selected-album choices by existing coverage', () => {
