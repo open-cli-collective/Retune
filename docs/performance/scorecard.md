@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#133](https://github.com/open-cli-collective/Retune/pull/133) · 43 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#134](https://github.com/open-cli-collective/Retune/pull/134) · 44 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -336,6 +336,15 @@ Release `audit_collection_preview_commit`, 1,000 synthetic rows, 25 album tracks
 | Observed range | 376.619–390.350 ms | 12.268–12.674 ms | |
 
 Release `audit_selected_album_rerank`, five timed runs after warmup on synthetic titles, 8 cached albums total. Both paths produced 100 mapped rows and 10 candidates per row. This measures the initial in-memory rerank, excluding fixture cloning, membership construction, persistence, provider calls, IPC and paint. The separate ranking test checks 252 combinations against full candidate ranking and ambiguity detection. The fixed importer workload is unchanged.
+
+### [#134](https://github.com/open-cli-collective/Retune/pull/134) · Shared collection membership snapshots
+
+| Last.fm membership lookup | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| First lookup | 15.84 ms | 2.44 ms | 84.6% |
+| Warm median | 15.21 ms | 0.0059 ms | 99.96% |
+
+Release `audit_collection_membership_lookup` checks 100 tracks and one album against 50,000 local tracks, 50,000 saved tracks (25,000 overlapping) and 10,000 saved-album tracks. One cold run and 11 warm samples include snapshot preparation and drop. Excludes network, persistence and UI. The lazy Spotify index retains one URI per distinct saved-album track until its snapshot is released. Detail pages also reuse these indexes. Fixed workload totals are unchanged.
 
 ## Updating this record
 
