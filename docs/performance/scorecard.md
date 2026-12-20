@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#136](https://github.com/open-cli-collective/Retune/pull/136) · 46 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#137](https://github.com/open-cli-collective/Retune/pull/137) · 47 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**.
 
@@ -363,6 +363,15 @@ Release `audit_collection_session_edit` with 5,000 unrelated batches and 50,000 
 | File bytes written per edit | 16,951,618 | 148 | >99.99% |
 
 Release `audit_collection_choice_save` alternates one explicit choice on the 5,000 unrelated batch fixture from #135. Eleven timed saves after warmup, including atomic replacement and sync, followed by a full reload equality check. Observed ranges were 25.05–26.21 ms and 8.94–11.40 ms. Bytes are serialized file lengths, excluding filesystem metadata. Background save timing excludes queueing, rendering and network. Fixed workload totals are unchanged.
+
+### [#137](https://github.com/open-cli-collective/Retune/pull/137) · Portable review pages and batch edits
+
+| Review operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Three-track detail after opening the queue | 0.0860 ms | 0.0130 ms | 84.9% |
+| Combine two one-track batches | 0.7780 ms | 0.0850 ms | 89.1% |
+
+Release `audit_portable_page`, medians of 21 samples after warmup on 5,001 batches with 50,000 unrelated candidates. The detail path reuses verified queue offsets from the first page. The combine path now retains unaffected batches in place. Excludes fixture setup, queue opening, live metadata, I/O and rendering. Fixed workload totals are unchanged.
 
 ## Updating this record
 
