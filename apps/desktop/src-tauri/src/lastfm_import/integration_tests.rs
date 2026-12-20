@@ -16276,3 +16276,43 @@ async fn progress_only_notification_still_suspends_a_changed_owner() {
         ImportPhase::Suspended
     );
 }
+
+#[tokio::test]
+#[ignore = "release page handoff without network or disk"]
+async fn audit_page_handoff() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let tracks: Vec<_> = (0..200)
+        .map(|i| scrobble("Album Artist", "Release", "Track", i + 1))
+        .collect();
+    let mut timings = vec![];
+    for _ in 0..51 {
+        let pages: Arc<Vec<_>> = Arc::new(
+            (1..=4)
+                .map(|n| std::sync::Mutex::new(Some(parsed_page(n, 4, tracks.clone()))))
+                .collect(),
+        );
+        let start = std::time::Instant::now();
+        let outcome = download_page_window_with_checkpoint(
+            Arc::clone(&service),
+            4,
+            4,
+            move |n| {
+                let page = pages[n as usize - 1].lock().unwrap().take().unwrap();
+                std::future::ready(SourcePageFetchResult::Success(page))
+            },
+            |n, page| {
+                assert_eq!(n, page.page);
+                assert_eq!(page.tracks.len(), 200);
+                std::hint::black_box(page);
+                std::future::ready(Ok(()))
+            },
+        )
+        .await
+        .unwrap();
+        timings.push(start.elapsed().as_nanos());
+        assert_eq!(outcome, SourceWindowOutcome::Complete(vec![4, 3, 2, 1]));
+    }
+    timings.sort_unstable();
+    println!("HANDOFF median_ns={} p95_ns={}", timings[25], timings[48]);
+}
