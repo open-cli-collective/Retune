@@ -1,8 +1,8 @@
 //! Incremental Last.fm play attribution and unresolved review rows.
 use super::review::{
-    add_variant,
-    model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, ParsedScrobble, SourceRow},
-    normalize_for_match, source_album_key, source_id, QueueChanges, ReviewClusterCache,
+    model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, SourceRow},
+    normalize_for_match, record_variant, source_album_key, source_id, QueueChanges,
+    ReviewClusterCache,
 };
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
@@ -158,37 +158,82 @@ pub fn aggregate_incremental_scrobbles(
                 .map(|source_key| (source_key.clone(), index))
         })
         .collect::<HashMap<_, _>>();
+    // Exact spellings borrow the input only for this pass. Cap the extra
+    // index so a backlog of entirely unique titles stays bounded.
+    let mut spellings = HashMap::new();
     for scrobble in scrobbles {
-        let source_key = source_id(&scrobble.artist, &scrobble.album, &scrobble.track);
-        let stable_id = incremental_source_id(&source_key);
-        let index = if let Some(index) = row_indices.get(&source_key).copied() {
+        let spelling = (
+            scrobble.artist.as_str(),
+            scrobble.album.as_str(),
+            scrobble.track.as_str(),
+        );
+        let index = if let Some(&index) = spellings.get(&spelling) {
             index
         } else {
-            let index = rows.len();
-            rows.push(SourceRow {
-                stable_id: stable_id.clone(),
-                artist: scrobble.artist.clone(),
-                album: scrobble.album.clone(),
-                track: scrobble.track.clone(),
-                variants: Vec::new(),
-                play_count: 0,
-                earliest: scrobble.timestamp,
-                latest: scrobble.timestamp,
-            });
-            source_keys.insert(stable_id, source_key.clone());
-            row_indices.insert(source_key, index);
+            let source_key = source_id(&scrobble.artist, &scrobble.album, &scrobble.track);
+            let index = if let Some(index) = row_indices.get(&source_key).copied() {
+                index
+            } else {
+                let stable_id = incremental_source_id(&source_key);
+                let index = rows.len();
+                rows.push(SourceRow {
+                    stable_id: stable_id.clone(),
+                    artist: scrobble.artist.clone(),
+                    album: scrobble.album.clone(),
+                    track: scrobble.track.clone(),
+                    variants: Vec::new(),
+                    play_count: 0,
+                    earliest: scrobble.timestamp,
+                    latest: scrobble.timestamp,
+                });
+                source_keys.insert(stable_id, source_key.clone());
+                row_indices.insert(source_key, index);
+                index
+            };
+            if spellings.len() < 4096 {
+                spellings.insert(spelling, index);
+            }
             index
         };
-        add_variant(
+        record_variant(
             &mut rows[index],
-            &ParsedScrobble {
-                artist: scrobble.artist.clone(),
-                album: scrobble.album.clone(),
-                track: scrobble.track.clone(),
-                timestamp: scrobble.timestamp,
-            },
+            spelling.0,
+            spelling.1,
+            spelling.2,
+            scrobble.timestamp,
         );
     }
+}
+
+#[test]
+fn repeated_spellings_match_individual_aggregation() {
+    let event = |track: &str, timestamp| ExternalScrobble {
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: track.into(),
+        timestamp,
+        submitted: None,
+    };
+    let events = [
+        event("Song", 9),
+        event("Another", 3),
+        event("SONG!", 7),
+        event("Song", 1),
+        event("SONG!", 14),
+    ];
+    let mut rows = Vec::new();
+    let mut keys = BTreeMap::new();
+    for event in &events {
+        aggregate_incremental_scrobbles(&mut rows, &mut keys, std::slice::from_ref(event));
+    }
+    let together = ReviewBacklog::aggregate(&events);
+    assert_eq!(together.rows, rows);
+    assert_eq!(together.keys, keys);
+    assert_eq!(rows[0].variants.len(), 2);
+    assert_eq!(
+        (rows[0].play_count, rows[0].earliest, rows[0].latest),
+        (4, 1, 14)
+    );
 }
 
 /// The committed backlog is the durable source of repeat counts, timestamps
