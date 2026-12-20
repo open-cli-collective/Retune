@@ -6,6 +6,7 @@ pub mod history_worker;
 pub mod layout;
 pub mod page_window;
 pub mod receipts;
+pub mod recent_tracks;
 pub mod reconciliation;
 pub mod residency;
 pub mod review;

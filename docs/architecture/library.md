@@ -346,7 +346,7 @@ under the import and connector locks and holds both through publication. It does
 older post-enable history. Launch, reconnect, and the explicit “Sync Last.fm
 plays” action each process one fixed half-open window. The query is padded for
 Last.fm’s exclusive bounds and the exact window is filtered locally. Incremental
-download reuses the historical parser, 200-row pages, four-page downloader,
+download reuses the historical parser in `retune-app`, 200-row pages, four-page downloader,
 manifest/cache, retry protections, and oldest-to-newest checkpoints.
 `retune-app` owns activation, window planning, the probe, ordered acknowledgements,
 resumption and retry decisions. The adapter supplies generation-bound fetches,

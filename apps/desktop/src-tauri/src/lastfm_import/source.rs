@@ -6,105 +6,15 @@ use std::{future::Future, sync::Arc};
 use serde_json::Value;
 
 #[cfg(test)]
+use super::model::ParsedScrobble;
+use super::model::RetryableError;
+#[cfg(test)]
 use super::model::{ImportPhase, LastFmImportSessionV2};
-use super::model::{ParsedRecentTracksPage, ParsedScrobble, RetryableError};
 use super::Service;
-
-pub(crate) fn parse_recent_tracks_page(value: &Value) -> Result<ParsedRecentTracksPage, String> {
-    let recent = value
-        .get("recenttracks")
-        .ok_or_else(|| "Last.fm response did not contain recent tracks.".to_string())?;
-    let attributes = recent.get("@attr");
-    let page = attributes
-        .and_then(|value| value.get("page"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let total_pages = attributes
-        .and_then(|value| value.get("totalPages"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok());
-    let total = attributes
-        .and_then(|value| value.get("total"))
-        .and_then(value_string)
-        .and_then(|value| value.parse().ok());
-    let entries = match recent.get("track") {
-        Some(Value::Array(entries)) => entries.iter().collect::<Vec<_>>(),
-        Some(Value::Object(_)) => vec![recent.get("track").expect("track was just checked")],
-        Some(Value::Null) | None => Vec::new(),
-        Some(_) => return Err("Last.fm recent tracks had an invalid track list.".into()),
-    };
-    let mut parsed = ParsedRecentTracksPage {
-        page,
-        total_pages,
-        total,
-        ..ParsedRecentTracksPage::default()
-    };
-    for entry in entries {
-        if is_now_playing(entry) {
-            parsed.skipped_now_playing += 1;
-            continue;
-        }
-        let artist = entry.get("artist").and_then(value_text).unwrap_or_default();
-        let track = entry.get("name").and_then(value_string).unwrap_or_default();
-        let album = entry.get("album").and_then(value_text).unwrap_or_default();
-        let timestamp = entry
-            .get("date")
-            .and_then(|date| date.get("uts"))
-            .and_then(value_string)
-            .and_then(|value| value.parse().ok())
-            .filter(|timestamp| *timestamp > 0);
-        let Some(timestamp) = timestamp else {
-            parsed.skipped_undated += 1;
-            continue;
-        };
-        if artist.trim().is_empty() || track.trim().is_empty() {
-            parsed.skipped_undated += 1;
-            continue;
-        }
-        parsed.tracks.push(ParsedScrobble {
-            artist: artist.trim().to_owned(),
-            album: album.trim().to_owned(),
-            track: track.trim().to_owned(),
-            timestamp,
-        });
-    }
-    Ok(parsed)
-}
 
 #[cfg(test)]
 use retune_app::lastfm::history::sort_scrobbles;
-
-fn value_string(value: &Value) -> Option<&str> {
-    value.as_str()
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| value.get("#text").and_then(value_string).map(str::to_owned))
-        .or_else(|| value.get("text").and_then(value_string).map(str::to_owned))
-}
-
-fn is_now_playing(value: &Value) -> bool {
-    matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::String(value)) if value == "1" || value.eq_ignore_ascii_case("true")
-    ) || matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::Number(value)) if value.as_u64() == Some(1)
-    ) || matches!(
-        value
-            .get("@attr")
-            .and_then(|attributes| attributes.get("nowplaying")),
-        Some(Value::Bool(true))
-    )
-}
+pub(super) use retune_app::lastfm::recent_tracks::parse_recent_tracks_page;
 
 pub(super) use retune_app::lastfm::history_worker::SourceWindowOutcome;
 #[cfg(test)]
@@ -379,15 +289,6 @@ async fn fetch_import_page_with_retry(
 mod tests {
     use super::*;
 
-    fn response(entries: Value) -> Value {
-        serde_json::json!({
-            "recenttracks": {
-                "track": entries,
-                "@attr": {"page": "2", "totalPages": "4", "total": "601"}
-            }
-        })
-    }
-
     fn scrobble(artist: &str, album: &str, track: &str, timestamp: u64) -> ParsedScrobble {
         ParsedScrobble {
             artist: artist.into(),
@@ -395,34 +296,6 @@ mod tests {
             track: track.into(),
             timestamp,
         }
-    }
-
-    #[test]
-    fn parses_nowplaying_and_undated_rows_without_retaining_them() {
-        let parsed = parse_recent_tracks_page(&response(serde_json::json!([
-            {"artist": {"#text": "Artist"}, "album": {"#text": "Album"}, "name": "Song", "date": {"uts": "20"}},
-            {"artist": {"#text": "Live"}, "name": "Now", "@attr": {"nowplaying": "1"}},
-            {"artist": {"#text": "Live"}, "name": "Now too", "@attr": {"nowplaying": true}},
-            {"artist": {"#text": "Old"}, "name": "Missing date"},
-        ])))
-        .unwrap();
-
-        assert_eq!(parsed.page, 2);
-        assert_eq!(parsed.total_pages, Some(4));
-        assert_eq!(parsed.total, Some(601));
-        assert_eq!(parsed.tracks.len(), 1);
-        assert_eq!(parsed.skipped_now_playing, 2);
-        assert_eq!(parsed.skipped_undated, 1);
-        assert_eq!(parsed.tracks[0].timestamp, 20);
-    }
-
-    #[test]
-    fn parses_a_single_track_object_and_text_fields() {
-        let parsed = parse_recent_tracks_page(&response(serde_json::json!({
-            "artist": "Artist", "album": "Album", "name": "Song", "date": {"uts": "9"}
-        })))
-        .unwrap();
-        assert_eq!(parsed.tracks, vec![scrobble("Artist", "Album", "Song", 9)]);
     }
 
     #[test]
