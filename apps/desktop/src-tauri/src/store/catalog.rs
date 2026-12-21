@@ -548,6 +548,80 @@ mod tests {
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
     }
 
+    fn indexed_fixture() -> Library {
+        let mut library = Library::new();
+        library.add_all((0..1500).map(|i| retune_core::model::NewTrack {
+            uri: format!("track:{i}"),
+            name: format!("Name {i}"),
+            ..Default::default()
+        }));
+        library
+    }
+
+    fn check_startup(store: &FsOverlayStore) -> Library {
+        use retune_core::model::LibraryFingerprint;
+        let mut cached = LibraryFingerprint::default();
+        let reloaded = store
+            .load_with_fingerprints(Some(&mut cached))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cached.digest(&reloaded).unwrap(),
+            LibraryFingerprint::default().digest(&reloaded).unwrap()
+        );
+        reloaded
+    }
+
+    #[tokio::test]
+    async fn indexed_startup_replays_stats_and_structural_changes_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let original = indexed_fixture();
+        let id = original.tracks()[390].id;
+        store.save(&original).unwrap();
+        assert_eq!(check_startup(&store), original);
+        let owner = LibraryState::new(original, store.clone());
+        owner.record_play("track:700", 77).unwrap();
+        owner.set_track_enabled(id, false).unwrap();
+        assert_eq!(check_startup(&store), owner.snapshot());
+        let playback = retune_app::playback::Playback::default();
+        decisions(&owner, &playback)
+            .remove(vec![id.0])
+            .await
+            .unwrap();
+        let mut next = owner.snapshot();
+        let batch = next.apply_play_increments(
+            &[("track:390".into(), 3), ("track:1001".into(), 5)].into(),
+            &Default::default(),
+        );
+        store.save_history(&next, &batch).unwrap();
+        assert_eq!(check_startup(&store), next);
+        store.save(&next).unwrap();
+        assert_eq!(check_startup(&store), next);
+    }
+
+    #[test]
+    fn indexed_startup_ignores_stale_hints_but_rejects_invalid_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let original = indexed_fixture();
+        store.save(&original).unwrap();
+        let bytes = fs::read_to_string(&store.path).unwrap();
+        let edited = bytes.replacen("Name 1000", "Edit 1000", 1);
+        fs::write(&store.path, edited).unwrap();
+        assert_eq!(check_startup(&store).tracks()[1000].name, "Edit 1000");
+        let mut damaged = bytes.into_bytes();
+        let pos = damaged.len() - 6;
+        damaged[pos] = b'!';
+        fs::write(&store.path, damaged).unwrap();
+        assert_eq!(check_startup(&store), original);
+        store.save(&original).unwrap();
+        fs::write(store.slot(store.generation().unwrap().unwrap()), b"invalid").unwrap();
+        assert!(store
+            .load_with_fingerprints(Some(&mut Default::default()))
+            .is_err());
+    }
+
     fn decisions<'a>(
         library: &'a LibraryState,
         playback: &'a retune_app::playback::Playback,
