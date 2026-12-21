@@ -459,6 +459,22 @@ a checkpoint. Binding a new account or changing collection state also requires
 a checkpoint. The writer latches recovery on failure. Provider search results
 and Accept still use their synchronous durable commit paths.
 
+Release listings may also be shared within one file. A match overlay or
+journal can replace its array with an object containing `sharedV1`. A
+checkpoint can replace its source map with a one-element array containing
+that object when at least one quarter of its matches reuse listings and
+the source IDs exactly reproduce the map keys. Sparse checkpoints retain
+the parallel map decoder. Each entry pairs a zero-based owner index with
+a match. A row either owns its list or carries an empty list and points
+directly to an earlier owner whose first candidate is a release. Readers
+reject chains, forward references and duplicate source IDs. Reference
+resolution shares immutable listings. Each row retains its own choices.
+
+New readers accept legacy records. Older builds cannot read shared records
+and can quarantine a shared checkpoint on downgrade. Finish outstanding
+reviews before downgrading. Recovery journals contain the same session
+representation as the checkpoint. No references cross file boundaries.
+
 Earlier clients reject the compacted variant. Switching variants or saving
 matches with an outstanding queued draft compacts the session into a new
 checkpoint. The journal and layout share the existing overlay size budget.

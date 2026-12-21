@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#162](https://github.com/open-cli-collective/Retune/pull/162) · 72 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#163](https://github.com/open-cli-collective/Retune/pull/163) · 73 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**. Loading ten such releases with their saved edits takes **2.94 ms**, down from **29.93 ms**.
 
 ## Cumulative results
 
@@ -698,6 +698,26 @@ Five release runs of `manual_discovery_latency`, median from receipt of ten summ
 | Match record bytes | 538,761 | 538,761 | Unchanged |
 
 Release `audit_release_sharing` compared main at `e79a32a` with shared lists. Each Rust figure is the median of nine alternating runs of 21 samples. Node 26 parsed the corresponding JSON replies in 401 alternating samples after 50 warmups, including gateway reference resolution on the new path. The expanded pages compared deeply equal. Percentages use unrounded times. Measurements exclude Spotify, disk I/O, IPC transport and paint. Allocation counts refer only to retained candidate lists.
+
+### [#163](https://github.com/open-cli-collective/Retune/pull/163) · Shared release storage
+
+| Ten 30-track releases, ten editions each | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Checkpoint bytes | 5,434,409 | 259,564 | 95.2% |
+| Compacted edit bytes | 5,386,237 | 214,590 | 96.0% |
+| Durable checkpoint save | 19.50 ms | 15.61 ms | 20.0% |
+| Load checkpoint alone | 15.65 ms | 1.65 ms | 89.4% |
+| Durable 300-source edit | 13.97 ms | 10.51 ms | 24.8% |
+| Load checkpoint and edits | 29.93 ms | 2.94 ms | 90.2% |
+
+| Smaller reviews | Durable edit before → after | Load with edits before → after |
+| --- | ---: | ---: |
+| 30 tracks, ten editions | 10.78 → 10.63 ms | 5.28 → 1.20 ms |
+| 12 tracks, three editions | 9.26 → 10.20 ms | 0.97 → 0.71 ms |
+
+Release `audit_release_storage`, median of five alternating runs of 11 samples against `dcef0a3`. Synthetic reviews in temporary directories, warm filesystem cache, complete file and parent synchronization. Each edit changes the search term on every source. Load includes file reads, decoding, validation and replay through the store. These timings exclude provider calls and UI. Small saves were mixed, including a 0.94 ms regression. The larger fixture crosses the 256-source compaction threshold.
+
+A sparse 12,012-row experiment saved just 1.5% of bytes and slowed decoding from 21.57 to 34.11 ms by losing parallel reads. With the density guard both cases write identical 11,467,017-byte maps and decode in 15.04–15.20 ms on a separate run. These fixtures stay outside the fixed totals.
 
 ## Updating this record
 
