@@ -451,6 +451,14 @@ sync, the service blocks further mutations before releasing the writer gate.
 Restart reloads the surviving generation. Closed-window summaries include
 the journal identity.
 
+Manual picker choices use the existing asynchronous session writer. Publication
+makes the correction visible before disk completion. Under the persistence gate,
+the writer combines changed source IDs and saves their latest complete match
+results through the same journal. Combining a draft with match changes requires
+a checkpoint. Binding a new account or changing collection state also requires
+a checkpoint. The writer latches recovery on failure. Provider search results
+and Accept still use their synchronous durable commit paths.
+
 Earlier clients reject the compacted variant. Switching variants or saving
 matches with an outstanding queued draft compacts the session into a new
 checkpoint. The journal and layout share the existing overlay size budget.

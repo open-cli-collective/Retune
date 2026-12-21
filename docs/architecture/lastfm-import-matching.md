@@ -465,6 +465,14 @@ fetches candidates and passes them back to the same plan to rank results
 and retain previous selections. Account checks, cooldowns and durable
 commits remain host responsibilities.
 
+Manual track and album searches return the updated detail page. The picker
+keeps its place without reloading the importer state, queue and page. Search
+commits recheck for frozen work after provider I/O. A picker selection also
+takes the review transition lock before staging the affected batch. This
+keeps a late correction from changing an accepted batch or a failed job's
+frozen choices. The portable batch patch includes matches shared with other
+rows in that batch. Failed or unchanged selections publish nothing.
+
 
 Release matching issues one bounded Spotify album search using generated
 `album:` and `artist:` fields, then obtains complete candidate track lists for
