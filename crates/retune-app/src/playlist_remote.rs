@@ -82,6 +82,23 @@ pub(crate) async fn reconcile<T: Transport>(
 ) -> retune_spotify::Result<PlaylistCache> {
     sync_inner(client, current, true).await
 }
+fn checked_page_end(
+    offset: u32,
+    count: u32,
+    total: u32,
+    more: bool,
+) -> retune_spotify::Result<u32> {
+    let end = offset
+        .checked_add(count)
+        .ok_or_else(|| Error::InvalidRequest("Playlist offset overflow.".into()))?;
+    if (more && (count == 0 || end >= total)) || (!more && end != total) {
+        return Err(Error::InvalidRequest(
+            "Spotify returned a truncated playlist page. Refresh playlists before editing.".into(),
+        ));
+    }
+    Ok(end)
+}
+
 async fn sync_inner<T: Transport>(
     client: &SpotifyClient<T>,
     current: &PlaylistCache,
@@ -93,12 +110,21 @@ async fn sync_inner<T: Transport>(
     let mut spotify_order = vec![];
     let mut offset = 0;
     let mut incomplete = false;
+    let mut expected = None;
     loop {
         let page = client
             .playlists(offset, PLAYLIST_PAGE_SIZE, &user_id)
             .await?;
-        if strict && page.skipped > 0 {
-            return Err(Error::InvalidRequest("Spotify returned an incomplete playlist listing. Refresh playlists before editing.".into()));
+        if strict {
+            if page.skipped > 0 || *expected.get_or_insert(page.total) != page.total {
+                return Err(Error::InvalidRequest("Spotify returned an incomplete playlist listing. Refresh playlists before editing.".into()));
+            }
+            checked_page_end(
+                offset,
+                page.items.len() as u32,
+                page.total,
+                page.next.is_some(),
+            )?;
         }
         incomplete |= page.skipped > 0;
         let count = (page.items.len() + page.skipped) as u32;
@@ -579,13 +605,17 @@ async fn fetch_tracks<T: Transport>(
     let mut offset = 0;
     loop {
         let page = client.playlist_tracks(id, offset, TRACK_PAGE_SIZE).await?;
-        track_count.get_or_insert(page.total as usize);
+        if *track_count.get_or_insert(page.total as usize) != page.total as usize {
+            return Err(Error::InvalidRequest(
+                "Playlist size changed during refresh.".into(),
+            ));
+        }
         let count = (page.items.len() + page.skipped) as u32;
+        offset = checked_page_end(offset, count, page.total, page.next.is_some())?;
         for track in page.items {
             spotify_tracks.push(cached_track(&track));
         }
-        offset += count;
-        if count == 0 || page.next.is_none() {
+        if page.next.is_none() {
             break;
         }
     }

@@ -585,6 +585,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn truncated_reconciliation_keeps_reads_blocked() {
+        for next in [None, Some("next")] {
+            let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
+            let session = SpotifySession::default();
+            let service = PlaylistLifecycle {
+                state: &state,
+                session: &session,
+                changed: || panic!(),
+            };
+            let client = fake_client(
+                [
+                    Response::json(200, json!({"snapshot_id":"first"})),
+                    Response::json(403, json!({})),
+                    Response::json(200, json!({"id":"user"})),
+                    Response::json(200, json!({"items":[],"next":next,"total":1})),
+                ],
+                &retune_spotify::auth::SCOPES,
+            );
+            let edit = Edit::Add {
+                id: "playlist",
+                uris: vec!["spotify:track:3".into(); 101],
+                library: &Library::new(),
+            };
+            assert!(service
+                .execute(&client, session.revision(), edit)
+                .await
+                .is_err());
+            assert!(state.read_snapshot().is_err());
+            assert_eq!(client.transport().requests().len(), 4);
+        }
+    }
+    #[tokio::test]
+    async fn truncated_track_refresh_after_write_blocks_reads() {
+        let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
+        let session = SpotifySession::default();
+        let service = PlaylistLifecycle {
+            state: &state,
+            session: &session,
+            changed: || panic!(),
+        };
+        let client = fake_client(
+            [
+                Response::json(200, json!({"snapshot_id":"new"})),
+                Response::json(200, json!({"items":[],"next":null,"total":1})),
+            ],
+            &retune_spotify::auth::SCOPES,
+        );
+        assert!(service
+            .execute(
+                &client,
+                session.revision(),
+                Edit::Remove {
+                    id: "playlist",
+                    indices: &[0]
+                }
+            )
+            .await
+            .is_err());
+        assert!(state.read_snapshot().is_err());
+        assert_eq!(client.transport().requests().len(), 2);
+    }
+    #[tokio::test]
     async fn malformed_success_needs_reconciliation() {
         let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
         let session = SpotifySession::default();
