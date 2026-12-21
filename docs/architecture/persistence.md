@@ -153,8 +153,8 @@ to its request path.
 Built-in Spotify playback maintains an `audio-cache` directory. Cache data is
 disposable; library and settings files are not. Local embedded artwork uses a
 separate `artwork-cache` directory capped at 512 MiB. It stores raw image bytes
-keyed by the local track URI and source-file length/modification time; the data
-URL is rebuilt when an image is requested. This cache is disposable and excluded
+keyed by the local track URI and source-file length/modification time; only the native media controls
+adapter needs a data URL. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 

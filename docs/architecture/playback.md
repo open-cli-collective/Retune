@@ -406,7 +406,7 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
 tags without materializing embedded pictures. Artwork is read on demand on a
-blocking worker and rejected above 8 MiB, so tag I/O and base64 encoding do not
+blocking worker and rejected above 8 MiB, so tag I/O and media key base64 encoding do not
 stall the async executor. The hard pre-parse ceiling currently covers ID3
 PIC/APIC art in MP3 files, native FLAC PICTURE blocks, and MP4/M4A `covr` data.
 The ceiling applies to the aggregate declared bytes of every embedded picture,

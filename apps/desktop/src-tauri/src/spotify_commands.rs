@@ -907,20 +907,34 @@ pub(super) async fn track_artwork(
     state: tauri::State<'_, AppState>,
     uri: String,
     min_width: Option<u32>,
-) -> Result<Option<String>, String> {
-    let provider = provider_from(&state).ok();
+) -> Result<tauri::ipc::Response, String> {
     let local_path = crate::authorized_local_artwork_path(
         &state.library.lock().expect("library mutex poisoned"),
         &uri,
-    );
-    resolve_track_artwork(
+    )?;
+    if let Some(path) = local_path {
+        let cache = state.local_artwork_cache.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            cache.read(&uri, &path).map(|art| match art {
+                Some(image) => tauri::ipc::Response::new(image.bytes),
+                None => tauri::ipc::Response::new("null".to_owned()),
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    let provider = provider_from(&state).ok();
+    let url = resolve_track_artwork(
         provider.as_deref(),
         &state.local_artwork_cache,
-        local_path,
+        Ok(None),
         &uri,
         min_width.unwrap_or(64).clamp(1, 2048),
     )
-    .await
+    .await?;
+    serde_json::to_string(&url)
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
