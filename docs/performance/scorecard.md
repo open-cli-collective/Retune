@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#161](https://github.com/open-cli-collective/Retune/pull/161) · 71 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#162](https://github.com/open-cli-collective/Retune/pull/162) · 72 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries.
+The original goal was to halve frontend latency. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**.
 
 ## Cumulative results
 
@@ -683,6 +683,21 @@ Batch-scoped edits alone reduced the changed-choice median to 0.245 ms, with the
 | 100 ms | 1,030.15 ms | 63.03 ms | 93.9% |
 
 Five release runs of `manual_discovery_latency`, median from receipt of ten summaries in Rust. The previous delivery point is the complete result from the same runs. With immediately ready listings the result took 8.5 µs and skipped the preview. These synthetic fixtures isolate scheduling with empty track lists. They exclude initial Spotify search, IPC, persistence and paint. The time to choose still depends on full retrieval.
+
+### [#162](https://github.com/open-cli-collective/Retune/pull/162) · Shared release candidates
+
+| 30 Last.fm rows × 10 editions × 30 tracks | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Distinct candidate list allocations retained by matches | 30 | 1 | 96.7% |
+| Finish manual release matching | 740 µs | 262 µs | 64.5% |
+| Prepare review page | 511 µs | 43 µs | 91.6% |
+| Encode page JSON | 339 µs | 24 µs | 92.8% |
+| Page bytes | 544,881 | 28,101 | 94.8% |
+| Parse and resolve page in Node | 705 µs | 47 µs | 93.4% |
+| Encode self-contained match records | 337 µs | 338 µs | Flat |
+| Match record bytes | 538,761 | 538,761 | Unchanged |
+
+Release `audit_release_sharing` compared main at `e79a32a` with shared lists. Each Rust figure is the median of nine alternating runs of 21 samples. Node 26 parsed the corresponding JSON replies in 401 alternating samples after 50 warmups, including gateway reference resolution on the new path. The expanded pages compared deeply equal. Percentages use unrounded times. Measurements exclude Spotify, disk I/O, IPC transport and paint. Allocation counts refer only to retained candidate lists.
 
 ## Updating this record
 

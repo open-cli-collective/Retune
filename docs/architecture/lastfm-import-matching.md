@@ -71,6 +71,18 @@ The portable page builder places actionable rows with missing tracks first,
 preserving source order within both groups. It builds shared candidate
 suggestions only for those missing matches.
 
+Rows matched to the same release search share a candidate list in memory.
+Editing candidates detaches just that row. Selections and track overrides
+always belong to individual rows. Saved matches remain self-contained. On
+load, after journal replay, each batch can reuse its first release list for
+rows whose ordered candidates and metadata are equal.
+
+In a serialized detail page the first owner carries the full list. Later
+rows sharing it carry an empty candidate array and a zero-based
+`candidatesFrom` index into earlier rows on that page. The gateway resolves
+the reference before filtering or sorting, including pages embedded in
+acceptance receipts. Treat resolved lists as immutable.
+
 The portable review draft classifies original page rows once. Mapped and
 unmapped work, the selected album and skip or restore intent
 travel as page-relative indices and an action. A host resolves indices before
