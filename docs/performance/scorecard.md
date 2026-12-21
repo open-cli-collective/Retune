@@ -123,6 +123,8 @@ Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic
 
 `audit_alias_ingestion` starts with 50,000 tracks and one two-track merge. `audit_alias_sync` prepares 10,000 tracks across 1,000 albums. Both use seven alternating release pairs with seven samples per run. Values are medians of run medians. These in-memory components exclude network, persistence and rendering and stay outside the cumulative action totals.
 
+A follow-up `audit_spotify_browse` check on 50,000 records measured 12-track album projections. Unmatched URIs took **0.662 ms** versus **1.308 ms** (49.4% less time). Warm exact hits held at **2.42 µs** and cold hits took **0.611 ms** versus **0.600 ms**. Seven alternating release pairs used 15 samples per run. This fixture measures general fallback cost. Separate regression tests cover merged and hidden recordings.
+
 ### [#181](https://github.com/open-cli-collective/Retune/pull/181) · Spotify membership writes
 
 | Local operation | Before | After | Change |
