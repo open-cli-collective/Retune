@@ -32,14 +32,19 @@ paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 
 `PlaybackRequests` owns request admission, queue resolution, transport steps,
 retry validation, execution and outcome publication. Hosts implement
-`PlaybackSources` for library and playlist snapshots and named playlist
-access checks. The app pins display handles before dispatching blocking work
-to Tokio. Explicit library position lists of at most 128 rows resolve inline
-against the initialized index. Source and display handles stay on the worker. Both hosts receive the same ordered playback effects. Queue resolution checks the playlist generation
-and catalog revision, then applies display order and current enabled flags.
-The shared resource resolver fills missing track metadata through the Spotify client and checks the returned URI before playback. Repeated missing URIs share one validated response within a request while retaining each occurrence ID.
+`PlaybackSources` for library and playlist snapshots and named playlist access
+checks. The app pins display handles before dispatching blocking work to
+Tokio. Explicit library position lists of at most 128 rows resolve inline
+against the initialized index. Source and display handles stay on the worker.
+Both hosts receive the same ordered playback effects. Queue resolution checks
+the playlist generation and catalog revision, then applies display order and
+current enabled flags. The shared resource resolver fills missing track
+metadata through the Spotify client and checks the returned URI before
+playback. Repeated missing URIs share one validated response within a request
+while retaining each occurrence ID.
 
-Resource requests reuse the catalog URI index when present. Cold multi-row requests scan once and single requests skip temporary lookup maps.
+Resource requests reuse the catalog URI index when present. Cold multi-row
+requests scan once and single requests skip temporary lookup maps.
 
 Each catalog keeps one validated playlist-to-library mapping in playlist order.
 It holds a weak reference to the playlist cache and one storage position per
@@ -135,12 +140,13 @@ callbacks. Shutdown closes admission and waits for accepted callbacks to
 finish. A worker lost before drain reports an error. The desktop enforces
 its three-second exit timeout and handles storage errors in its callbacks.
 
-The desktop decodes IPC arguments into one typed `PlayRequest`. The application
-resolves handles, validates revisions, filters disabled rows and checks
-catalog offsets against the pinned snapshot before allocating lazy slots.
-Hosts can also supply explicit rows for mixed queues. The standalone host test
-in `crates/retune-app/tests/playback_host.rs` exercises the controller, file
-worker, reducer and effect callback on Tokio without opening an audio device.
+The desktop decodes IPC arguments into one typed `PlayRequest`. The
+application resolves handles, validates revisions, filters disabled rows and
+checks catalog offsets against the pinned snapshot before allocating lazy
+slots. Hosts can also supply explicit rows for mixed queues. The standalone
+host test in `crates/retune-app/tests/playback_host.rs` exercises the
+controller, file worker, reducer and effect callback on Tokio without opening
+an audio device.
 
 Playlist sidebar double-click loads the playlist in canonical order and starts a
 collection queue. The playback IPC uses a null start index for collection starts:
@@ -256,11 +262,11 @@ prompt and renders the dialog. Cancel, a newer selection, a backend switch
 or a client ID change invalidates the intent. File playback needs no grant.
 
 The completing grant claims its own request once while admission is protected.
-The desktop releases OAuth and membership guards before replay. A web login alone cannot satisfy a
-playback challenge. For a playlist the host checks access and the app
-validates the playlist generation and catalog metadata revision before resuming.
-A changed source requires a new selection. No playlist rows or playback
-order cross the webview boundary again.
+The desktop releases OAuth and membership guards before replay. A web login
+alone cannot satisfy a playback challenge. For a playlist the host checks
+access and the app validates the playlist generation and catalog metadata
+revision before resuming. A changed source requires a new selection. No
+playlist rows or playback order cross the webview boundary again.
 
 ## Built-in Spotify data path
 

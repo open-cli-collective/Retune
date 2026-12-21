@@ -69,8 +69,13 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
                 let client = match checked {
                     Ok(client) => client,
                     Err(error) => {
-                        self.player.discard_retry(retry);
-                        return Err(error);
+                        // A newer click may have invalidated this claim during
+                        // the host's asynchronous playlist access check.
+                        return if self.player.discard_retry(retry) {
+                            Err(error)
+                        } else {
+                            Ok(())
+                        };
                     }
                 };
                 let outcome = self.player.resume_authorized(retry, client).await?;

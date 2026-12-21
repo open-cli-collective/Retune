@@ -219,8 +219,8 @@ impl Playback {
         Some(snapshot)
     }
 
-    pub fn discard_retry(&self, retry: AuthorizedRetry) {
-        self.consume_claim(&retry);
+    pub fn discard_retry(&self, retry: AuthorizedRetry) -> bool {
+        self.consume_claim(&retry).is_some()
     }
 
     pub async fn resume_authorized(
