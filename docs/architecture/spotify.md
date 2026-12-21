@@ -161,7 +161,9 @@ removals and local reconciliation. The desktop supplies the membership store,
 typed cooldown errors, playback exclusion and window events. Bulk saves watch the
 provider revision while waiting for membership and fetching metadata. Before
 writing they claim a nonblocking session read lease or abort on replacement.
-Other interactive edits pin the provider before locking membership. Importers that already
+Album edits and track removals also wait for membership before claiming their
+lease. Queuing a credential writer cancels outstanding preparations even if
+a sync is already waiting for membership. Importers that already
 own the membership gate call the same locked save paths. The gate travels with
 each blocking publication so cancelling a caller cannot expose a partial write.
 

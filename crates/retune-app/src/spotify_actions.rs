@@ -37,6 +37,25 @@ pub trait ActionErrors<E> {
         now: Option<u64>,
     ) -> impl Future<Output = E> + Send;
 }
+pub async fn membership_edit<M: sync::Membership>(
+    session: &SpotifySession,
+    membership: &M,
+) -> Result<
+    (
+        Arc<SpotifyClient<HttpTransport>>,
+        M::Guard,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    ),
+    String,
+> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let (guard, grant) = session
+        .prepare_edit(revision, async { Ok::<_, String>(membership.lock().await) })
+        .await?;
+    Ok((provider, guard, grant))
+}
+
 pub async fn mutation_client(
     session: &SpotifySession,
 ) -> Result<

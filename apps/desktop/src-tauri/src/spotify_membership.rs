@@ -1,11 +1,9 @@
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
 
-use crate::{
-    library_state::LibraryOwner,
-    store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState},
-};
+use crate::store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState};
 
 fn save_membership_candidate(
     store: &FsSpotifyLibraryStore,
@@ -57,9 +55,7 @@ fn save_membership_candidate(
 pub(crate) use retune_app::spotify_actions::{
     apply_track_removal, preserve_track_before_removal, remove_from_library,
 };
-pub(crate) use retune_app::spotify_actions::{
-    save_album_locked, save_tracks_locked, AlbumSaveResult,
-};
+pub(crate) use retune_app::spotify_actions::{save_album_locked, save_tracks_locked};
 pub(crate) use retune_app::spotify_sync::PublishedMembership;
 #[derive(Clone)]
 pub(crate) struct SpotifyMembership {
@@ -401,37 +397,11 @@ impl retune_app::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCoold
     }
 }
 
-// This boundary coordinates independent API, membership, library, cooldown, and metadata inputs.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn save_album<T: Transport>(
-    provider: &SpotifyClient<T>,
-    membership: &SpotifyMembership,
-    library_owner: &LibraryOwner,
-    cooldown_store: &FsCooldownStore,
-    uri: &str,
-    name: &str,
-    artist: &str,
-    added_at: u64,
-) -> Result<AlbumSaveResult, SpotifyActionFailure> {
-    let mut membership = membership.lock().await;
-    save_album_locked(
-        provider,
-        &mut membership,
-        library_owner,
-        cooldown_store,
-        uri,
-        name,
-        artist,
-        added_at,
-    )
-    .await
-}
-
 #[cfg(test)]
 pub(crate) async fn save_tracks<T: Transport>(
     provider: &SpotifyClient<T>,
     membership: &SpotifyMembership,
-    library_owner: &LibraryOwner,
+    library_owner: &crate::library_state::LibraryOwner,
     cooldown_store: &FsCooldownStore,
     uris: Vec<String>,
     cached_tracks: Vec<retune_core::model::NewTrack>,

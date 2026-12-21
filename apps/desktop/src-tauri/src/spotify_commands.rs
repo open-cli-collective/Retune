@@ -1031,11 +1031,12 @@ pub(super) async fn add_spotify_album(
     artist: String,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
+    let (provider, mut membership, _grant) =
+        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
     let library_owner = state.library.owner();
-    spotify_membership::save_album(
+    actions::save_album_locked(
         provider.as_ref(),
-        &state.spotify_membership,
+        &mut membership,
         &library_owner,
         &state.cooldown_store,
         &uri,
@@ -1051,8 +1052,8 @@ pub(super) async fn add_spotify_album(
 #[tauri::command]
 pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
-    let mut membership = state.spotify_membership.lock().await;
+    let (provider, mut membership, _grant) =
+        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
     actions::remove_album(
         provider.as_ref(),
         &mut membership,
@@ -1102,8 +1103,8 @@ use retune_app::spotify_actions::validate_spotify_track_uris;
 #[tauri::command]
 pub(super) async fn remove_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
-    let mut membership = state.spotify_membership.lock().await;
+    let (provider, mut membership, _grant) =
+        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
     let excluded = actions::remove_track(
         provider.as_ref(),
         &mut membership,
