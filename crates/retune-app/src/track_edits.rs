@@ -939,7 +939,12 @@ mod tests {
             eprintln!("EDIT {name} {:?}", samples[5]);
         }
         let mut library = Library::new();
-        let uri = |i: usize| format!("spotify:track:{i}");
+        let uri = |i: usize| {
+            format!(
+                "spotify:track:{:022}",
+                (i as u64).wrapping_mul(11400714819323198485)
+            )
+        };
         library.add_all((0..50000).map(|i| NewTrack {
             uri: uri(i),
             name: format!("Song {i}"),
@@ -965,6 +970,42 @@ mod tests {
             });
         }
         let published = crate::spotify_sync::PublishedMembership::new(state);
+        let hit = uri(25_000);
+        let missing = uri(60_000);
+        measure(
+            "source-first",
+            || PublishedMembership::new(published.state.clone()),
+            |fresh| library_sources(&library, &fresh.state, &hit),
+        );
+        measure(
+            "index-build",
+            || PublishedMembership::new(published.state.clone()),
+            |fresh| fresh.album_contains(&hit),
+        );
+        assert!(published.album_contains(&hit));
+        measure(
+            "source-hit",
+            || (),
+            |_| library_sources(&library, &published.state, &hit),
+        );
+        measure(
+            "source-miss",
+            || (),
+            |_| library_sources(&library, &published.state, &missing),
+        );
+        let queries = (0..1000)
+            .map(|i| uri((i * 127) % 100_000))
+            .collect::<Vec<_>>();
+        measure(
+            "contains-1000",
+            || (),
+            |_| {
+                queries
+                    .iter()
+                    .filter(|s| published.album_contains(s))
+                    .count()
+            },
+        );
         for pos in [0, 25000, 49998] {
             let ids = [library.tracks()[pos].id.0, library.tracks()[pos + 1].id.0];
             let target = uri(pos);
@@ -1013,7 +1054,7 @@ mod tests {
                 measure(
                     "restore",
                     || removed.clone(),
-                    |l| l.restore_track("spotify:track:99").unwrap(),
+                    |l| l.restore_track(&uri(99)).unwrap(),
                 );
             }
         }
