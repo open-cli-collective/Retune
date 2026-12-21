@@ -59,6 +59,7 @@ permissions = [
   "allow-preload-library-track",
   "allow-preload-playlist-track",
   "allow-play-tracks",
+  "allow-pending-playback",
   "allow-player-toggle",
   "allow-player-next",
   "allow-player-prev",

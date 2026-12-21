@@ -8,7 +8,10 @@ use tauri::Manager;
 
 use crate::{
     media_keys::MediaControl,
-    playback::{PlayOutcome, PlaybackEffect, RepeatMode},
+    playback::{
+        PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackEffect,
+        PlaylistRevision, QueueRequest, RepeatMode,
+    },
     playback_resources::{self, PlaybackResource},
     provider_from,
     settings_commands::emit_settings_changed,
@@ -110,12 +113,97 @@ pub(super) async fn play_tracks(
     library_queue: Option<playback_resources::LibraryQueue>,
     playlist_queue: Option<playback_resources::PlaylistQueue>,
     start_index: Option<usize>,
+    disconnected_target: Option<String>,
 ) -> Result<PlayOutcome, String> {
+    let queue = match (library_queue, playlist_queue, resources) {
+        (Some(queue), None, None) => QueueRequest::Library(queue),
+        (None, Some(queue), None) => QueueRequest::Playlist(queue),
+        (None, None, Some(rows)) => QueueRequest::Resources(rows),
+        _ => return Err("Expected one playback queue.".into()),
+    };
+    let Some((request, intent)) = app.state::<AppState>().playback.begin_request(
+        PlayRequest {
+            queue,
+            start: start_index,
+        },
+        disconnected_target.as_deref(),
+    )?
+    else {
+        return Ok(PlayOutcome::Connect);
+    };
+    play_request(&app, request, intent).await
+}
+
+#[tauri::command]
+pub(super) fn pending_playback(
+    state: tauri::State<'_, AppState>,
+    cancel: bool,
+) -> Option<PlaybackAuthorizationPrompt> {
+    if cancel {
+        state.playback.begin_play_intent();
+        return None;
+    }
+    state.playback.pending_prompt()
+}
+
+pub(super) async fn resume_pending(app: &tauri::AppHandle, claim: Option<PendingRetry>) {
+    if let Err(error) = retry_playback(app, claim).await {
+        crate::notify_error(app, error);
+    }
+}
+
+async fn retry_playback(app: &tauri::AppHandle, claim: Option<PendingRetry>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let intent = state.playback.begin_play_intent();
+    match claim {
+        Some(PendingRetry::Connected(request, intent)) => {
+            play_request(app, request, intent).await?;
+        }
+        Some(PendingRetry::Authorized(retry)) => {
+            let checked = async {
+                if let Some(source) = retry.playlist() {
+                    let playlist =
+                        crate::playlist_commands::authorized_playlist(&state, &source.id).await?;
+                    source.validate(
+                        playlist.generation(),
+                        state.library.browse_snapshot(None).metadata,
+                    )?;
+                }
+                provider_from(&state)
+            }
+            .await;
+            let client = match checked {
+                Ok(client) => client,
+                Err(err) => {
+                    state.playback.discard_retry(retry);
+                    return Err(err);
+                }
+            };
+            let outcome = state.playback.resume_authorized(retry, client).await?;
+            state
+                .playback
+                .publish_outcome(&outcome, &state.spotify_session, |effect| {
+                    execute_effect(app, effect)
+                })
+                .await;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+async fn play_request(
+    app: &tauri::AppHandle,
+    request: PlayRequest,
+    intent: u64,
+) -> Result<PlayOutcome, String> {
+    let PlayRequest {
+        queue,
+        start: start_index,
+    } = request;
+    let state = app.state::<AppState>();
     let client = provider_from(&state).ok();
-    let (snapshot, resolved_index) = match (library_queue, playlist_queue, resources) {
-        (Some(queue), None, None) => {
+    let (snapshot, resolved_index) = match queue {
+        QueueRequest::Library(queue) => {
             let view = state.library.browse_snapshot(None);
             let resolve = app
                 .state::<crate::library_commands::BrowseRevision>()
@@ -125,7 +213,12 @@ pub(super) async fn play_tracks(
                 .await
                 .map_err(|error| error.to_string())??
         }
-        (None, Some(queue), None) => {
+        QueueRequest::Playlist(queue) => {
+            let revision = PlaylistRevision {
+                id: queue.id.clone(),
+                generation: queue.generation,
+                metadata: queue.metadata,
+            };
             let snapshot = crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
             let view = state.library.browse_snapshot(None);
             let catalog = Arc::clone(&state.spotify_catalog);
@@ -140,16 +233,17 @@ pub(super) async fn play_tracks(
             })
             .await
             .map_err(|error| error.to_string())??;
-            match prepared {
+            let (tracks, start) = match prepared {
                 playback_resources::PlaylistResolution::Indexed(queue, start) => (queue, start),
                 playback_resources::PlaylistResolution::Mixed(rows) => {
                     let (tracks, start) =
                         finish_resources(rows, start_index, client.as_deref()).await?;
                     (tracks.into(), start)
                 }
-            }
+            };
+            (tracks.with_playlist_revision(revision), start)
         }
-        (None, None, Some(resources)) => {
+        QueueRequest::Resources(resources) => {
             let library = state.library.read_snapshot();
             let playlists = state.playlists.read_snapshot()?;
             let (tracks, start) = resolve_resources(
@@ -163,7 +257,6 @@ pub(super) async fn play_tracks(
             .await?;
             (tracks.into(), start)
         }
-        _ => return Err("Expected one playback queue.".into()),
     };
     let outcome = state
         .playback
@@ -177,7 +270,7 @@ pub(super) async fn play_tracks(
     state
         .playback
         .publish_outcome(&outcome, &state.spotify_session, |effect| {
-            execute_effect(&app, effect)
+            execute_effect(app, effect)
         })
         .await;
     Ok(outcome)

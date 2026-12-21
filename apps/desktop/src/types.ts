@@ -93,7 +93,7 @@ export type PlaybackAuthorizationPrompt = {
   targetTrackId: number
   targetTrackUri: string
 }
-export type PlayOutcome = 'started' | { playbackAuthorizationRequired: PlaybackAuthorizationPrompt }
+export type PlayOutcome = 'connect' | 'started' | { playbackAuthorizationRequired: PlaybackAuthorizationPrompt }
 export type ImportSummary = { imported: number; duplicates: number; failed: { path: string; reason: string }[]; failureCount: number }
 export type PlaylistListView = {
   id: string

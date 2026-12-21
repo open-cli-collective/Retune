@@ -344,7 +344,10 @@ pub fn from_spotify(resource: &PlaybackResource, track: &SpotifyTrack) -> Snapsh
     }
 }
 
-fn validate_request(resources: &[PlaybackResource], start_index: usize) -> Result<(), String> {
+pub(crate) fn validate_request(
+    resources: &[PlaybackResource],
+    start_index: usize,
+) -> Result<(), String> {
     validate_size(resources.len(), start_index)?;
     for resource in resources {
         validate_uri(&resource.uri)?;
@@ -352,7 +355,7 @@ fn validate_request(resources: &[PlaybackResource], start_index: usize) -> Resul
     Ok(())
 }
 
-fn validate_size(len: usize, start_index: usize) -> Result<(), String> {
+pub(crate) fn validate_size(len: usize, start_index: usize) -> Result<(), String> {
     if len == 0 {
         return Err("Playback queue is empty.".into());
     }

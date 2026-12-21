@@ -8,7 +8,7 @@ import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
 import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
-import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
+import { appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
   const cache = createOrderCache()
@@ -1094,26 +1094,13 @@ test('Spotify origin keeps search navigation rooted in results', () => {
   assert.deepEqual(direct.spotifyNavigation, origin.navigation[0])
 })
 
-test('playback start and result decisions keep OAuth outside the controller', () => {
-  assert.equal(playbackStartAction('spotify:track:one', false), 'connect')
-  assert.equal(playbackStartAction('spotify:track:one', true), 'play')
-  assert.equal(playbackStartAction('file:///tmp/one.mp3', false), 'play')
-  const prompt = { reason: 'missing' as const, message: 'Authorize playback.', targetTrackId: 2, targetTrackUri: 'spotify:track:two' }
-  assert.deepEqual(playbackAuthorizationPrompt({ playbackAuthorizationRequired: prompt }), prompt)
-  assert.equal(playbackAuthorizationPrompt('started'), null)
-  assert.equal(pendingPlaybackTarget(prompt, [{ id: 2, uri: 'spotify:track:two', enabled: true }]), 2)
-  assert.equal(pendingPlaybackTarget(prompt, []), null)
-  assert.equal(playbackRetryReady(false, false, true), false)
-  assert.equal(playbackRetryReady(true, false, true), false)
-  assert.equal(playbackRetryReady(true, true, true), true)
-  assert.equal(playbackRetryReady(true, false, false), true)
-})
-
 test('play outcome UI handling matches the shared Rust wire fixture', () => {
   const fixture = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/play-outcomes.json', import.meta.url), 'utf8')) as {
     started: PlayOutcome
     playbackAuthorizationRequired: PlayOutcome
   }
+  assert.equal(reducer(initialState, { type: 'playbackAuthorization', prompt: null }), initialState)
+  assert.equal(playbackAuthorizationPrompt('connect'), null)
   assert.equal(playbackAuthorizationPrompt(fixture.started), null)
   assert.deepEqual(playbackAuthorizationPrompt(fixture.playbackAuthorizationRequired), {
     reason: 'missing',
@@ -1121,34 +1108,6 @@ test('play outcome UI handling matches the shared Rust wire fixture', () => {
     targetTrackId: 2,
     targetTrackUri: 'spotify:track:two',
   })
-})
-
-test('only the latest play intent can populate playback authorization and retry state', async () => {
-  const generation = { current: 0 }
-  const responseA = deferred<PlayOutcome>()
-  const responseB = deferred<PlayOutcome>()
-  const tracksA: PlaybackTrack[] = [{ id: SYNTHETIC_BASE, uri: 'spotify:track:a', name: 'A', art: '', alb: '', durationSecs: 1, enabled: true }]
-  const tracksB: PlaybackTrack[] = [{ id: SYNTHETIC_BASE, uri: 'spotify:track:b', name: 'B', art: '', alb: '', durationSecs: 1, enabled: true }]
-  let pending: { id: number; tracks: readonly PlaybackTrack[]; origin: string } | null = null
-  const start = (response: Promise<PlayOutcome>, tracks: readonly PlaybackTrack[], origin: string) => {
-    const request = beginRequestGeneration(generation)
-    return response.then((outcome) => {
-      const authorization = currentPlaybackAuthorization(request, generation, outcome, tracks)
-      if (authorization) pending = { id: authorization.id, tracks, origin }
-    })
-  }
-
-  const requestA = start(responseA.promise, tracksA, 'A')
-  const requestB = start(responseB.promise, tracksB, 'B')
-  responseB.resolve({ playbackAuthorizationRequired: { reason: 'missing', message: 'Authorize B.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' } })
-  await requestB
-  assert.deepEqual(pending, { id: SYNTHETIC_BASE, tracks: tracksB, origin: 'B' })
-
-  responseA.resolve({ playbackAuthorizationRequired: { reason: 'missing', message: 'Authorize A.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:a' } })
-  await requestA
-  assert.deepEqual(pending, { id: SYNTHETIC_BASE, tracks: tracksB, origin: 'B' })
-  assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Stale native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:a' }, tracksB), null)
-  assert.equal(pendingPlaybackTarget({ reason: 'missing', message: 'Current native event.', targetTrackId: SYNTHETIC_BASE, targetTrackUri: 'spotify:track:b' }, tracksB), SYNTHETIC_BASE)
 })
 
 test('library selection notifies only its session and survives a refresh but resets on navigation', () => {

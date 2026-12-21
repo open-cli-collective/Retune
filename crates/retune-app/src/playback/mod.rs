@@ -3,6 +3,8 @@ mod effects;
 pub use effects::{PlaybackDurableEffect, PlaybackEffects, PlaybackWorker};
 mod file;
 mod local;
+mod pending;
+pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
 mod queue;
 mod reducer;
 pub use queue::QueueTracks;
@@ -81,6 +83,7 @@ pub struct PlaybackAuthorizationPrompt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlayOutcome {
+    Connect,
     Started,
     PlaybackAuthorizationRequired(PlaybackAuthorizationPrompt),
 }
@@ -618,6 +621,7 @@ pub struct Playback {
     local_active: AtomicBool,
     backend_intent: AtomicU64,
     play_intent: AtomicU64,
+    pending: Mutex<Option<pending::Pending>>,
 }
 
 impl Default for Playback {
@@ -680,6 +684,7 @@ impl Playback {
             local_active: AtomicBool::new(false),
             backend_intent: AtomicU64::new(0),
             play_intent: AtomicU64::new(0),
+            pending: Mutex::default(),
         }
     }
 
@@ -696,9 +701,15 @@ impl Playback {
     }
 
     pub fn begin_play_intent(&self) -> u64 {
-        self.play_intent
+        let mut pending = self.pending.lock().unwrap();
+        let old = pending.take();
+        let intent = self
+            .play_intent
             .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
+            .wrapping_add(1);
+        drop(pending);
+        drop(old);
+        intent
     }
 
     fn current_play_intent(&self) -> u64 {
@@ -728,6 +739,15 @@ impl Playback {
     pub async fn exclude_track(&self, id: u64) {
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
+        if let Some(snapshot) = self
+            .pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(pending::Pending::snapshot_mut)
+        {
+            snapshot.exclude(id);
+        }
         if !state
             .reducer
             .snapshot_mut()
@@ -835,6 +855,20 @@ impl Playback {
         let mut backend = self.backend.lock().await;
         let shuffle = self.state.lock().await.reducer.shuffle();
         let snapshot = Snapshot::new_with(tracks, index, shuffle, permute);
+        self.play_snapshot_locked(&mut backend, client, snapshot, intent)
+            .await
+    }
+
+    async fn play_snapshot_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<Arc<LiveClient>>,
+        snapshot: Snapshot,
+        intent: u64,
+    ) -> Result<PlayOutcome, PlaybackError> {
+        if !self.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
         if reject_chapter(&snapshot.current().uri) {
             let generation = self.state.lock().await.generation;
             let _ = self.events.send(NeutralEvent::Error {
@@ -845,7 +879,10 @@ impl Playback {
         }
         if self.local_requested() && !is_file_uri(&snapshot.current().uri) {
             let client = require_spotify(client.as_deref())?;
-            if let Err(error) = self.ensure_local_backend(&mut backend, client).await {
+            if let Err(error) = self.ensure_local_backend(backend, client).await {
+                if matches!(&error, PlaybackError::AuthorizationRequired { .. }) {
+                    self.stage_retry(intent, snapshot.clone());
+                }
                 log_authorization_required("load", &snapshot.current().uri, &error);
                 return Err(error.with_target(snapshot.current().id, &snapshot.current().uri));
             }
@@ -854,7 +891,7 @@ impl Playback {
             return Ok(PlayOutcome::Started);
         }
         self.state.lock().await.reducer.set_snapshot(Some(snapshot));
-        self.load_current_locked(&mut backend, client, LoadCause::Manual, intent)
+        self.load_current_locked(backend, client, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
     }
@@ -993,6 +1030,17 @@ impl Playback {
     ) -> PlayerStateEvent {
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
+        if state.reducer.shuffle() != shuffle {
+            if let Some(snapshot) = self
+                .pending
+                .lock()
+                .unwrap()
+                .as_mut()
+                .and_then(pending::Pending::snapshot_mut)
+            {
+                snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
+            }
+        }
         state.reducer.set_shuffle_with(shuffle, permute);
         let snapshot = state.reducer.snapshot().cloned();
         let repeat = state.reducer.repeat();
@@ -1375,8 +1423,13 @@ impl Playback {
         let next_uri = snapshot.track_at(next).uri.clone();
         if self.local_requested() && !is_file_uri(&next_uri) {
             let client = require_spotify(client.as_deref())?;
+            let mut target = snapshot.clone();
             drop(state);
             if let Err(error) = self.ensure_local_backend(backend, client).await {
+                if matches!(&error, PlaybackError::AuthorizationRequired { .. }) {
+                    target.index = next;
+                    self.stage_retry(intent, target);
+                }
                 log_authorization_required("advance", &next_uri, &error);
                 return Err(error.with_target(next_track_id, &next_uri));
             }
@@ -1484,6 +1537,7 @@ impl Playback {
             return Vec::new();
         }
         let shuffle = state.reducer.state().shuffle;
+        self.confirm_retry(&prompt, state.reducer.snapshot());
         state.reducer.set_snapshot(None);
         vec![
             PlaybackEffect::PlayerState(empty_event(false, shuffle)),

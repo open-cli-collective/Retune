@@ -323,6 +323,7 @@ describe('mounted native interaction boundaries', () => {
         channel.onmessage({ type: 'spotifyPlayRequested', payload: args?.track as Extract<MainEvent, { type: 'spotifyPlayRequested' }>['payload'] })
       }
       if (command === 'play_tracks') {
+        if (!connected) return 'connect'
         const resource = (args!.resources as Array<{ id: number; uri: string }>)[0]
         const name = resource.uri === mainTrack.uri ? mainTrack.name : resource.uri === 'spotify:track:matched' ? 'Matched Recording' : 'Other Recording'
         playback = { ...playback, trackId: resource.id, uri: resource.uri, name, art: 'Artist', alb: 'Selected Release', elapsed: 0, isPlaying: true }
@@ -345,12 +346,14 @@ describe('mounted native interaction boundaries', () => {
     })
     expect(invokeMock).toHaveBeenCalledWith('lastfm_import_play_track', { track: { uri: 'spotify:track:matched', name: 'Matched Recording', artist: 'Artist', album: 'Selected Release', durationSecs: 180 } })
     if (!initiallyConnected) {
-      expect(invokeMock.mock.calls.some(([command]) => command === 'connect_spotify')).toBe(true)
-      expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
+      await waitFor(() => expect(invokeMock.mock.calls.some(([command]) => command === 'connect_spotify')).toBe(true))
+      expect(invokeMock).toHaveBeenCalledWith('play_tracks', expect.objectContaining({ disconnectedTarget: 'spotify:track:matched' }))
       connected = true
       await emitNativeEvent('connection-changed', null)
+      playback = { ...playback, trackId: 1, uri: 'spotify:track:matched', name: 'Matched Recording', art: 'Artist', alb: 'Selected Release', isPlaying: true }
+      await act(async () => publishPlayback())
     }
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('play_tracks', { resources: [{ id: expect.any(Number), uri: 'spotify:track:matched' }], startIndex: 0 }))
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('play_tracks', expect.objectContaining({ resources: [{ id: expect.any(Number), uri: 'spotify:track:matched' }], startIndex: 0 })))
     expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Matched Recording')
     const position = view.querySelector<HTMLInputElement>('.lcd input[aria-label="Playback position"]')!
     expect(position.disabled).toBe(false)
@@ -2082,10 +2085,10 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
-  it.each(['direct', 'advanced', 'superseded', 'replaced'])('guards sorted playlist authorization retries (%s)', async scenario => {
+  it.each(['direct', 'advanced', 'superseded', 'replaced', 'cancel', 'step', 'remount'])('guards sorted playlist authorization retries (%s)', async scenario => {
     const advanced = scenario !== 'direct'
-    const delayed = scenario === 'superseded' || scenario === 'replaced'
-    const lookup = deferred<{ revision: string; rows: Track[]; queue: { id: string; generation: number; metadata: number } }>()
+    const delayed = scenario === 'superseded' || scenario === 'replaced' || scenario === 'step'
+    const lookup = deferred<typeof prompt | null>()
     let reads = 0
     const queue = { id: 'list', generation: 3, metadata: 5 }
     const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
@@ -2101,23 +2104,37 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
-      if (command === 'playlist_tracks') return ++reads > 1 && delayed ? lookup.promise : { revision: 'r', rows, queue }
+      if (command === 'playlist_tracks') { ++reads; return { revision: 'r', rows, queue } }
+      if (command === 'pending_playback') return args?.cancel || (!reads && scenario !== 'remount') ? null : delayed ? lookup.promise : prompt
       if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
       return null
     })
     const view = await render(<App />)
+    if (scenario === 'remount') {
+      await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
+      expect(reads).toBe(0)
+      return
+    }
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
     await act(async () => view.querySelector('[data-upstream-index="2"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     if (advanced) await act(async () => channel.onmessage({ type: 'playbackAuthorizationRequired', payload: prompt }))
     if (delayed) {
-      expect(reads).toBe(2)
+      expect(reads).toBe(1)
+      if (scenario === 'step') {
+        const playing = (row: Track) => channel.onmessage({ type: 'playerState', payload: {
+          trackId: row.id, uri: row.uri, name: row.name, art: row.art, alb: row.alb,
+          elapsed: 0, durationSecs: 180, external: false, isPlaying: true, shuffle: false,
+        } })
+        await act(async () => playing(rows[0]))
+        await act(async () => view.querySelector<HTMLButtonElement>('button[aria-label="Next track"]')!.click())
+        expect(invokeMock.mock.calls.some(([command]) => command === 'player_next')).toBe(true)
+        await act(async () => playing(rows[1]))
+      }
       if (scenario === 'superseded') {
         await act(async () => view.querySelector('[data-upstream-index="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
       }
-      await act(async () => lookup.resolve(scenario === 'replaced'
-        ? { revision: 'changed', rows, queue: { ...queue, generation: queue.generation + 1 } }
-        : { revision: 'r', rows, queue }))
+      await act(async () => lookup.resolve(scenario === 'replaced' ? null : prompt))
       expect(view.querySelector('.playback-authorization')).toBeNull()
       authorized = true
       await emitNativeEvent('connection-changed', null)
@@ -2125,11 +2142,17 @@ describe('mounted native interaction boundaries', () => {
       return
     }
     await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
+    if (scenario === 'cancel') {
+      await act(async () => view.querySelector<HTMLButtonElement>('.playback-authorization button[type="button"]')!.click())
+      expect(invokeMock).toHaveBeenCalledWith('pending_playback', { cancel: true })
+      expect(view.querySelector('.playback-authorization')).toBeNull()
+    }
     authorized = true
     await emitNativeEvent('connection-changed', null)
     const calls = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')
-    expect(calls).toHaveLength(2)
-    expect(calls[1][1]).toEqual({ playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: advanced ? 0 : 2 })
+    expect(calls).toHaveLength(1)
+    expect(reads).toBe(1)
+    expect(calls[0][1]).toEqual({ playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 2 })
   })
 
   it('ignores a late playlist start after a newer double-click', async () => {

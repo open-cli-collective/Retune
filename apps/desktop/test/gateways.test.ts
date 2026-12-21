@@ -787,6 +787,9 @@ test('playback gateway preserves every command name and argument shape', async (
   const snapshot = [{ id: 7, uri: 'file:///Music/one.flac', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 180, enabled: true }]
 
   await playback.play(snapshot, 0)
+  await playback.play([], 1, undefined, { id: 'list', generation: 5, metadata: 1 }, 'spotify:track:a')
+  await playback.pending(false)
+  await playback.pending(true)
   await playback.toggle()
   await playback.previous()
   await playback.next()
@@ -797,6 +800,9 @@ test('playback gateway preserves every command name and argument shape', async (
 
   assert.deepEqual(calls, [
     ['play_tracks', { resources: [{ id: 7, uri: 'file:///Music/one.flac' }], startIndex: 0 }],
+    ['play_tracks', { playlistQueue: { id: 'list', generation: 5, metadata: 1 }, startIndex: 1, disconnectedTarget: 'spotify:track:a' }],
+    ['pending_playback', { cancel: false }],
+    ['pending_playback', { cancel: true }],
     ['player_toggle', undefined],
     ['player_prev', undefined],
     ['player_next', undefined],

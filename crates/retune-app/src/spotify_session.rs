@@ -23,11 +23,13 @@ struct SpotifySessionState {
     revision: u64,
     active_invalidations: u32,
     active_oauth: Option<Arc<AtomicBool>>,
+    login_client: Option<String>,
     retiring_listener: std::sync::Weak<AtomicBool>,
 }
 
 pub struct SpotifyOAuthAttempt<'a> {
     owner: &'a SpotifySession,
+    discard_on_failure: Option<&'a crate::playback::Playback>,
     revision: u64,
     identity: String,
     cancelled: Arc<AtomicBool>,
@@ -145,21 +147,56 @@ impl SpotifySession {
     }
 
     pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, String> {
+        self.admit_oauth(identity, None)?
+            .ok_or_else(|| "Spotify authorization is already in progress.".into())
+    }
+
+    /// Only another active web login for this client can service a new play
+    /// request. A retiring listener or playback grant cannot.
+    pub fn begin_login<'a>(
+        &'a self,
+        identity: String,
+        playback: &'a crate::playback::Playback,
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
+        self.admit_oauth(identity, Some(playback))
+    }
+
+    fn admit_oauth<'a>(
+        &'a self,
+        identity: String,
+        login: Option<&'a crate::playback::Playback>,
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         if state.active_invalidations != 0
             || state.active_oauth.is_some()
             || state.retiring_listener.upgrade().is_some()
         {
+            if let Some(playback) = login {
+                if let Some(flag) = state.active_oauth.as_ref().filter(|flag| {
+                    state.active_invalidations == 0
+                        && state.login_client.as_ref() == Some(&identity)
+                        && !flag.load(Ordering::Acquire)
+                }) {
+                    playback.join_login(flag);
+                    return Ok(None);
+                }
+                playback.login_failed();
+            }
             return Err("Spotify authorization is already in progress.".into());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         state.active_oauth = Some(Arc::clone(&cancelled));
-        Ok(SpotifyOAuthAttempt {
+        state.login_client = login.map(|playback| {
+            playback.join_login(&cancelled);
+            identity.clone()
+        });
+        Ok(Some(SpotifyOAuthAttempt {
             owner: self,
+            discard_on_failure: login,
             revision: state.revision,
             identity,
             cancelled,
-        })
+        }))
     }
 
     fn invalidate_state(&self) {
@@ -218,6 +255,28 @@ impl Drop for Invalidation<'_> {
 }
 
 impl SpotifyOAuthAttempt<'_> {
+    /// Consume the successful attempt and release admission before retrying.
+    pub fn finish_login(mut self) -> Option<crate::playback::PendingRetry> {
+        self.claim_and_close_login()
+    }
+
+    fn claim_and_close_login(&mut self) -> Option<crate::playback::PendingRetry> {
+        let state = self
+            .owner
+            .state
+            .lock()
+            .expect("Spotify session mutex poisoned");
+        if state.active_invalidations != 0 || self.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        // Close admission before extracting the request. A caller arriving
+        // before Drop retires the listener must never join a consumed flow.
+        self.cancelled.store(true, Ordering::Release);
+        let claim = self.discard_on_failure.take()?.claim_login(&self.cancelled);
+        drop(state);
+        claim
+    }
+
     /// Move this flag into the blocking listener and release it when the
     /// socket closes. A detached listener keeps the fixed port reserved.
     pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
@@ -263,8 +322,14 @@ impl Drop for SpotifyOAuthAttempt<'_> {
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &self.cancelled))
         {
+            // Admission cannot join this attempt between cleanup and retirement.
+            // Dropping a cancelled future uses the same path as an OAuth error.
+            if let Some(playback) = self.discard_on_failure {
+                playback.discard_login(Some(&self.cancelled));
+            }
             state.retiring_listener = Arc::downgrade(&self.cancelled);
             state.active_oauth = None;
+            state.login_client = None;
             self.owner.changed.notify_waiters();
         }
     }
@@ -343,6 +408,29 @@ mod tests {
         assert!(session.begin_oauth("next".into()).is_err());
         drop(listener);
         assert!(session.begin_oauth("next".into()).is_ok());
+    }
+
+    #[test]
+    fn consumed_login_cannot_be_joined_before_drop() {
+        use crate::playback::{PlayRequest, Playback, QueueRequest};
+        use crate::playback_resources::PlaybackResource;
+        let session = SpotifySession::default();
+        let player = Playback::default();
+        let login = || session.begin_login("client".into(), &player);
+        let mut attempt = login().unwrap().unwrap();
+        assert!(attempt.claim_and_close_login().is_none());
+        let uri = "spotify:track:2";
+        let request = PlayRequest {
+            queue: QueueRequest::Resources(vec![PlaybackResource {
+                id: 2,
+                uri: uri.into(),
+            }]),
+            start: None,
+        };
+        assert!(player.begin_request(request, Some(uri)).unwrap().is_none());
+        assert!(login().is_err());
+        drop(attempt);
+        assert!(login().unwrap().unwrap().finish_login().is_none());
     }
 
     #[test]

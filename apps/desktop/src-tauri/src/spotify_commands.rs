@@ -1192,11 +1192,28 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         .trim()
         .to_owned();
     if client_id.is_empty() {
+        app.state::<AppState>().playback.login_failed();
         return Err("Spotify Client ID is missing. Add it in Preferences, then try again.".into());
     }
     let app_state = app.state::<AppState>();
-    let attempt = app_state.spotify_session.begin_oauth(client_id.clone())?;
+    let Some(attempt) = app_state
+        .spotify_session
+        .begin_login(client_id.clone(), &app_state.playback)?
+    else {
+        return Ok(());
+    };
 
+    finish_connection(&app, &attempt, client_id).await?;
+    let claim = attempt.finish_login();
+    crate::playback_commands::resume_pending(&app, claim).await;
+    sync_spotify(&app).await
+}
+
+async fn finish_connection(
+    app: &tauri::AppHandle,
+    attempt: &retune_app::spotify_session::SpotifyOAuthAttempt<'_>,
+    client_id: String,
+) -> Result<(), String> {
     // Fixed port: Spotify matches redirect URIs exactly, so the dashboard
     // registration must be http://127.0.0.1:8898/callback.
     let listener =
@@ -1260,12 +1277,9 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         Arc::clone(&state.token_store),
         Arc::clone(&state.spotify_catalog),
     )?;
-    set_auto_connect(&app, true).await?;
-    emit_connection_state_async(&app).await?;
-    drop(membership);
-    drop(commit);
-    drop(attempt);
-    sync_spotify(&app).await
+    set_auto_connect(app, true).await?;
+    emit_connection_state_async(app).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1371,7 +1385,13 @@ pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<
             "The Spotify connection changed during playback authorization. Try again.".into(),
         );
     }
-    emit_connection_state_async(&app).await
+    emit_connection_state_async(&app).await?;
+    let claim = state.playback.take_retry(true, true);
+    drop(_membership_guard);
+    drop(_commit);
+    drop(attempt);
+    crate::playback_commands::resume_pending(&app, claim).await;
+    Ok(())
 }
 
 fn playback_credentials(

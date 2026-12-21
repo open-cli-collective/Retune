@@ -1,9 +1,10 @@
 //! Real controller, empty in-memory credentials and no physical output.
 use retune_app::{
     playback::{
-        ListeningFact, Playback, PlaybackBackend, PlaybackDurableEffect, PlaybackEffect,
-        PlaybackEffects, QueueTracks, SnapshotTrack,
+        ListeningFact, PendingRetry, PlayRequest, Playback, PlaybackBackend, PlaybackDurableEffect,
+        PlaybackEffect, PlaybackEffects, QueueRequest, QueueTracks, SnapshotTrack,
     },
+    playback_resources::PlaylistQueue,
     spotify_session::SpotifySession,
 };
 use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, TokenStore};
@@ -50,6 +51,33 @@ pub async fn exercise(
     }
     println!("configure + replace {:?}", start.elapsed());
 
+    let positions: Vec<_> = (0..10_000).rev().collect();
+    let storage = positions.as_ptr();
+    let request = PlayRequest {
+        queue: QueueRequest::Playlist(PlaylistQueue {
+            id: "offline".into(),
+            generation: 1,
+            metadata: 1,
+            positions: Some(positions),
+        }),
+        start: Some(42),
+    };
+    let start = Instant::now();
+    assert!(player.begin_request(request, Some(&track.uri))?.is_none());
+    let login = session
+        .begin_login("replacement".into(), &player)?
+        .ok_or("Unexpected concurrent login")?;
+    let Some(PendingRetry::Connected(request, _)) = login.finish_login() else {
+        return Err("Lost pending login".into());
+    };
+    let elapsed = start.elapsed();
+    let QueueRequest::Playlist(order) = request.queue else {
+        return Err("Lost playlist".into());
+    };
+    assert_eq!(order.positions.as_ref().unwrap().as_ptr(), storage);
+    assert_eq!(request.start, Some(42));
+    println!("defer + reclaim 10k order {elapsed:?}");
+
     let start = Instant::now();
     let outcome = player
         .play_for_intent(Some(client), queue, Some(index), player.begin_play_intent())
@@ -66,6 +94,27 @@ pub async fn exercise(
         return Err("Expected ordered playback authorization effects".into());
     }
     println!("play to auth prompt {:?}", start.elapsed());
+
+    let start = Instant::now();
+    assert!(player.take_retry(true, false).is_none());
+    let Some(PendingRetry::Authorized(retry)) = player.take_retry(true, true) else {
+        return Err("Lost authorization retry".into());
+    };
+    let elapsed = start.elapsed();
+    assert_eq!(retry.target().uri, track.uri);
+    assert_eq!(retry.target().id, track.id);
+    assert!(player.take_retry(true, true).is_none());
+    println!("connection check + claim {elapsed:?}");
+
+    // Simulate a grant notification without provisioning real credentials.
+    let start = Instant::now();
+    let outcome = player.resume_authorized(retry, session.provider()?).await?;
+    player.publish_outcome(&outcome, &session, |_| {}).await;
+    let elapsed = start.elapsed();
+    assert!(player.pending_prompt().is_some());
+    player.begin_play_intent();
+    assert!(player.take_retry(true, true).is_none());
+    println!("retry to auth prompt {elapsed:?}");
 
     let start = Instant::now();
     session.reconfigure("", tokens, catalog).await;
