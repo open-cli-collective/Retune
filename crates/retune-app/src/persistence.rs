@@ -275,7 +275,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>
             + Send
             + 'static,
-    ) -> Result<T, String> {
+    ) -> Result<Publication<T>, String> {
         let writer = self.owner();
         tokio::task::spawn_blocking(move || writer.mutate_recorded(mutation, |_, _| None))
             .await
@@ -388,14 +388,15 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
         self.mutate_recorded(
             |library| mutation(library).map(|value| (value, None)),
             classify,
-        )
+        )?
+        .finish()
     }
 
     fn mutate_recorded<T>(
         &self,
         mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>,
         classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
-    ) -> Result<T, String> {
+    ) -> Result<Publication<T>, String> {
         let _transaction_state = wait_for_transaction(self.0.transaction.as_ref())?;
         let write_gate = self
             .0
@@ -407,10 +408,13 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
         let mut next = current.as_ref().clone();
         let (value, record) = mutation(&mut next)?;
         if *current == next {
-            return Ok(value);
+            return Ok(Publication {
+                value,
+                status: Ok(()),
+            });
         }
         let change = classify(&current, &next);
-        save_and_publish(
+        let status = save_and_publish(
             self.0.store.as_ref(),
             &self.0.current,
             next,
@@ -420,9 +424,16 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
                 Some(change) => published.publish_change(saved, change),
                 None => published.replace(saved),
             },
-        )?;
+        );
+        // Only reconciliation can replace this snapshot on an error while
+        // we own the write gate. Keep the decision for post-publication effects.
+        if let Err(error) = &status {
+            if Arc::ptr_eq(&current, &published_library(&self.0.current)) {
+                return Err(error.clone());
+            }
+        }
         drop(write_gate);
-        Ok(value)
+        Ok(Publication { value, status })
     }
 
     pub async fn mutate_async<R: Send + 'static>(
@@ -520,6 +531,17 @@ fn save_library_candidate(
         None,
         LibrarySession::replace,
     )
+}
+
+pub(crate) struct Publication<T> {
+    pub value: T,
+    pub status: Result<(), String>,
+}
+
+impl<T> Publication<T> {
+    pub fn finish(self) -> Result<T, String> {
+        self.status.map(|()| self.value)
+    }
 }
 
 fn save_and_publish(

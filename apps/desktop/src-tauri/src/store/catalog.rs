@@ -630,11 +630,26 @@ mod tests {
         let owner = LibraryState::new(library.clone(), store.clone());
         let playback = retune_app::playback::Playback::default();
         let edits = decisions(&owner, &playback);
-        fail_next_atomic_write(&slot, FailureStage::Write);
-        assert!(edits.remove(vec![track.id.0]).await.is_err());
-        assert_eq!(owner.snapshot(), library);
-        fail_next_atomic_write(&slot, FailureStage::Sync);
-        assert!(edits.remove(vec![track.id.0]).await.is_err());
+        let events = std::cell::Cell::new(0);
+        let notify = || {
+            events.set(events.get() + 1);
+            Err("delivery failed".to_owned())
+        };
+        for (stage, count) in [(FailureStage::Write, 0), (FailureStage::Sync, 1)] {
+            fail_next_atomic_write(&slot, stage);
+            let error = crate::library_track_commands::notify_edit(
+                &owner,
+                edits.remove(vec![track.id.0]),
+                notify,
+            )
+            .await
+            .unwrap_err();
+            assert_ne!(error, "delivery failed");
+            assert_eq!(events.get(), count);
+            if count == 0 {
+                assert_eq!(owner.snapshot(), library);
+            }
+        }
         assert_eq!(owner.snapshot().removed_tracks().len(), 1);
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
         assert_eq!(edits.restore(track.uri.clone()).await.unwrap(), track.id.0);

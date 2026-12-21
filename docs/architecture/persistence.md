@@ -36,7 +36,9 @@ index. A cold source keeps its linear lookup without allocating a new index.
 Plays on removed recordings still use the checkpoint path. For structural
 changes the application supplies the validated candidate and the local edit
 to the store under the same write gate. The default store implementation
-saves a complete checkpoint.
+saves a complete checkpoint. If reconciliation confirms the candidate after a
+save error, the application still applies its playback exclusions and the
+desktop invalidates the main window. The caller receives the original error.
 
 ## Files
 
@@ -635,8 +637,8 @@ in-memory state.
 
 The desktop store reads standalone v1/v2 libraries and migrates on the first
 write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
-Its low bit selects a state file. Under the library write gate, a structural
-save syncs an empty state in the inactive slot while serializing the catalog.
+Its low bit selects a state file. Under the library write gate, a full
+checkpoint syncs an empty state in the inactive slot while serializing the catalog.
 It waits for the sync before atomically replacing the checkpoint. Cleanup
 of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.

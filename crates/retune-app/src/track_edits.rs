@@ -441,7 +441,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         lookup: impl FnOnce(String) -> F,
     ) -> Result<u64, String> {
         let external = self.external_target(&ids, Some(&uri), lookup).await?;
-        let (id, excluded) = self
+        let publication = self
             .library
             .structural_async(move |library| {
                 let record = merge_recorded(library, &ids, &uri, external, edit, &expected)?;
@@ -454,12 +454,13 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
                 ))
             })
             .await?;
+        let (id, excluded) = publication.value;
         self.playback.exclude_tracks(&excluded).await;
-        Ok(id)
+        publication.status.map(|()| id)
     }
 
     pub async fn undo(&self, id: u64) -> Result<(), String> {
-        let restored = self
+        let publication = self
             .library
             .structural_async(move |library| {
                 Ok((
@@ -468,15 +469,15 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
                 ))
             })
             .await?;
-        if !restored.contains(&TrackId(id)) {
+        if !publication.value.contains(&TrackId(id)) {
             self.playback.exclude_track(id).await;
         }
-        Ok(())
+        publication.status
     }
 
     pub async fn remove(&self, ids: Vec<u64>) -> Result<(), String> {
         validate_track_ids(&ids)?;
-        let removed = self
+        let publication = self
             .library
             .structural_async(move |library| {
                 let selected = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
@@ -484,8 +485,8 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
                 Ok((ids, Some(StructuralEdit::Remove(selected))))
             })
             .await?;
-        self.playback.exclude_tracks(&removed).await;
-        Ok(())
+        self.playback.exclude_tracks(&publication.value).await;
+        publication.status
     }
 
     pub async fn removed(&self) -> Result<Vec<DecisionTrack>, String> {
@@ -508,7 +509,8 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
                     .map(|track| (track.id.0, None))
                     .ok_or_else(|| "This track is no longer in Removed tracks.".to_string())
             })
-            .await
+            .await?
+            .finish()
     }
 }
 
@@ -566,19 +568,61 @@ mod tests {
         }
     }
     #[derive(Default)]
-    struct Store(std::sync::Mutex<Option<Library>>);
+    struct Store(std::sync::Mutex<Option<Library>>, Option<bool>);
     impl OverlayStore for Store {
         type Error = String;
         fn load(&self) -> Result<Option<Library>, String> {
             Ok(self.0.lock().unwrap().clone())
         }
         fn save(&self, library: &Library) -> Result<(), String> {
-            *self.0.lock().unwrap() = Some(library.clone());
+            if self.1 != Some(false) {
+                *self.0.lock().unwrap() = Some(library.clone());
+            }
+            if self.1.is_some() {
+                return Err("save failed".into());
+            }
             Ok(())
         }
     }
     async fn offline(_: String) -> Result<NewTrack, String> {
         panic!("local decision made a remote request")
+    }
+
+    #[tokio::test]
+    async fn queue_follows_reconciled_removals_even_on_save_error() {
+        for installed in [false, true] {
+            let mut library = Library::new();
+            let [a, b] = ["a", "b"].map(|uri| {
+                library
+                    .add(NewTrack {
+                        uri: uri.into(),
+                        ..Default::default()
+                    })
+                    .0
+            });
+            let store = Store(
+                std::sync::Mutex::new(Some(library.clone())),
+                Some(installed),
+            );
+            let state = LibraryState::<_, Policy>::new(library, store);
+            let playback = Playback::default();
+            playback
+                .set_test_queue(
+                    crate::playback::QueueTracks::indexed(state.read_snapshot(), vec![0, 1])
+                        .unwrap(),
+                )
+                .await;
+            let service = TrackEdits {
+                library: &state,
+                playback: &playback,
+                membership: || PublishedMembership::new(Default::default()),
+            };
+            assert_eq!(service.remove(vec![b]).await.unwrap_err(), "save failed");
+            assert_eq!(
+                playback.test_queue_ids().await,
+                if installed { vec![a] } else { vec![a, b] }
+            );
+        }
     }
 
     #[tokio::test]
