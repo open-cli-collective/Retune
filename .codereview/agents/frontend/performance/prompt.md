@@ -18,6 +18,9 @@ describe particular workloads, never acceptance thresholds.
   Watch for serial effects, waits for offscreen data, or rebuilding the entire
   display order or playback queue just to show or play one row. Preserve
   immediate gestures and rejection of stale results.
+- A sorted playback request after order confirmation went from 288,964
+  bytes to 72 (#102). Distinguish sending a known handle from the fallback
+  when Rust has yet to confirm that exact order.
 - Search the unimported tracks as a user correcting inconsistent metadata.
   Matching alternate labels found 648 batches instead of 415 for “night”
   (#117). Subsequent filter computation got slightly slower while settled

@@ -25,6 +25,9 @@ domain contract. These are clues about cost, not budgets or required designs.
   repeated scans inside loops, full checkpoints on every edit, or a status
   read hydrating a parked queue. Cold recovery and periodic compaction have
   different costs. Never trade away sync, replay or failure guarantees.
+- Input length matters even for one record. Comparing two 8,192-character
+  artist labels for typos fell from 728 to 1.23 ms (#112). Check reachable
+  worst cases in fuzzy matching as well as typical short names.
 - Check where a speedup moves work. Parking a valid Last.fm review reduced
   closed startup hydration from 94.77 to 5.88 ms while first access to parked
   rows rose from 90.99 to 93.37 ms (#117). A small, intentional cost on a
