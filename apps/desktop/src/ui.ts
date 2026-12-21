@@ -1,5 +1,5 @@
 import { createOrderedView, prefixOrder, prepareOrder, type createOrderCache } from './orderedView.ts'
-import type { BrowseView, ColumnKey, PlaybackAuthorizationPrompt, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
+import type { BrowseView, ColumnKey, PlaybackOrigin, PlaybackTrack, PlayOutcome, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
 
 export const LIBRARY_DEFAULT_COLUMN_ORDER: ColumnKey[] = ['track', 'name', 'artist', 'album', 'time', 'plays', 'rating', 'genre', 'disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
 export const LIBRARY_DEFAULT_HIDDEN_COLUMNS: ColumnKey[] = ['disc', 'kind', 'bitrate', 'lastPlayed', 'added', 'releaseDate']
@@ -111,17 +111,8 @@ export function shouldPreparePlay(event: React.MouseEvent, track: Pick<Track, 'e
 export const playbackQueue = (tracks: readonly PlaybackTrack[], requestedId?: number) =>
   tracks.filter((track) => (track.enabled || track.id === requestedId) && nativePlaybackUri(track.uri))
 
-export const playbackStartAction = (uri: string | undefined, connected: boolean) =>
-  uri?.startsWith('spotify:') && !connected ? 'connect' as const : 'play' as const
-
 export const playbackAuthorizationPrompt = (outcome: PlayOutcome | undefined) =>
   typeof outcome === 'object' ? outcome.playbackAuthorizationRequired : null
-
-export const pendingPlaybackTarget = (prompt: PlaybackAuthorizationPrompt, tracks: readonly PlaybackTrack[]) =>
-  tracks.find((track) => track.uri === prompt.targetTrackUri)?.id ?? null
-
-export const playbackRetryReady = (connected: boolean, playbackAuthorized: boolean, awaitingAuthorization: boolean) =>
-  connected && (!awaitingAuthorization || playbackAuthorized)
 
 export const playbackOriginAction = (origin: PlaybackOrigin) => ({ type: 'playingOrigin' as const, origin })
 
@@ -421,19 +412,6 @@ export const beginPendingEntity = (pending: Set<string>, key: string) => {
 }
 
 export const pendingEntities = (pending: Set<string>) => new Set(pending)
-
-export const currentPlaybackAuthorization = (
-  request: number,
-  generation: RequestGeneration,
-  outcome: PlayOutcome,
-  tracks: readonly PlaybackTrack[],
-) => {
-  if (!isCurrentRequestGeneration(request, generation)) return null
-  const prompt = playbackAuthorizationPrompt(outcome)
-  if (!prompt) return null
-  const id = pendingPlaybackTarget(prompt, tracks)
-  return id === null ? null : { id, prompt }
-}
 
 export async function loadArtwork(load: () => Promise<string | null>) {
   try {

@@ -9,7 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaybackAuthorization, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, pendingPlaybackTarget, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playbackRetryReady, playbackStartAction, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -34,7 +34,6 @@ const SPOTIFY_SYNC_ERROR = 'Retune couldn’t sync Spotify; your cached library 
 const SPOTIFY_SEARCH_ERROR = 'Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again.'
 const INFRASTRUCTURE_ERROR = 'Retune couldn’t refresh the app state. Your current view is unchanged. Try again.'
 
-const emptyTracks: Track[] = []
 const ZOOM_MIN = 0.7
 const ZOOM_MAX = 1.8
 const ZOOM_BASE = 1.15
@@ -61,13 +60,9 @@ function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): Pla
   return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, art, alb, durationSecs, enabled }
 }
 
-function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
+function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
   const [progress] = useState(createPlaybackProgress)
-  const retryTracks = useRef<readonly PlaybackTrack[]>(emptyTracks)
-  const playlistStart = useRef<PlaylistStart | undefined>(undefined)
   const origin = useRef<PlaybackOrigin | undefined>(undefined)
-  const collectionStart = useRef(false)
-  const pendingPlay = useRef<{ id: number; tracks: readonly PlaybackTrack[]; origin?: PlaybackOrigin; collection?: boolean; playlist?: PlaylistStart; awaitingPlaybackAuthorization: boolean } | null>(null)
   const playGeneration = useRef(0)
   const playingRef = useRef(playing)
   const volumeTimer = useRef<number>(undefined)
@@ -82,35 +77,15 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
     dispatch({ type: 'playerState', player, origin: origin.current })
   }, [dispatch, progress])
 
-  const onAuthorizationRequired = useCallback(async (prompt: import('./types.ts').PlaybackAuthorizationPrompt) => {
-    let playlist = playlistStart.current
-    let tracks = retryTracks.current
-    // An advance or shuffled start may need authorization for another row.
-    // Consult the original revision only on this exceptional path.
-    if (playlist && (tracks[0]?.uri !== prompt.targetTrackUri || tracks[0]?.id !== prompt.targetTrackId)) {
-      const request = playGeneration.current
-      const { queue } = playlist
-      try {
-        const rows = await spotifyGateway.playlistTracks(queue.id)
-        if (!isCurrentRequestGeneration(request, playGeneration)) return
-        const current = spotifyGateway.playlistQueue(rows)
-        if (!current || current.generation !== queue.generation || current.metadata !== queue.metadata) throw new Error()
-        const upstream = rows.findIndex((row, i) => row.uri === prompt.targetTrackUri && (row.id ?? SYNTHETIC_BASE + i) === prompt.targetTrackId)
-        if (upstream < 0) return
-        const index = queue.positions?.indexOf(upstream) ?? upstream
-        if (index < 0) return
-        playlist = { queue, index }
-        tracks = [playlistPlaybackTrack(rows[upstream], upstream)]
-      } catch {
-        if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t restore this playlist. Select the track again.' })
-        return
-      }
+  const onAuthorizationRequired = useCallback(async () => {
+    // A queued event may arrive after a newer click or cancellation.
+    const request = playGeneration.current
+    try {
+      const prompt = await playbackGateway.pending(false)
+      if (prompt && isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'playbackAuthorization', prompt })
+    } catch {
+      if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t check playback authorization. Try again.' })
     }
-    const id = pendingPlaybackTarget(prompt, tracks)
-    if (id === null) return
-    beginRequestGeneration(playGeneration)
-    pendingPlay.current = { id, tracks, playlist, origin: origin.current, collection: collectionStart.current, awaitingPlaybackAuthorization: true }
-    dispatch({ type: 'playbackAuthorization', prompt })
   }, [dispatch])
 
   const run = useCallback((request: () => Promise<unknown>, message: string) => {
@@ -131,32 +106,13 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
       return
     }
     const request = beginRequestGeneration(playGeneration)
-    retryTracks.current = playable
-    playlistStart.current = playlist
     origin.current = launchOrigin
-    collectionStart.current = collection
-    pendingPlay.current = null
     dispatch({ type: 'playbackAuthorization', prompt: null })
-    if (playbackStartAction(target.uri, connected) === 'connect') {
-      // Kick off the OAuth flow instead of erroring; the pending play fires
-      // once connection-changed reports connected.
-      pendingPlay.current = { id, tracks: playable, origin: launchOrigin, collection, playlist, awaitingPlaybackAuthorization: false }
-      run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
-      return
-    }
-    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined, playlist?.queue)
+    playbackGateway.play(playable, collection ? null : targetIndex, launchOrigin?.kind === 'library' ? libraryGateway.playbackOrder(playable) : undefined, playlist?.queue, connected ? undefined : target.uri)
       .then((outcome) => {
-        if (playlist && isCurrentRequestGeneration(request, playGeneration)) {
-          const prompt = playbackAuthorizationPrompt(outcome)
-          if (prompt) return onAuthorizationRequired(prompt)
-        }
-        const authorization = currentPlaybackAuthorization(request, playGeneration, outcome, playable)
-        if (!authorization) {
-          if (isCurrentRequestGeneration(request, playGeneration)) collectionStart.current = false
-          return
-        }
-        pendingPlay.current = { id: authorization.id, tracks: playable, origin: launchOrigin, collection, playlist, awaitingPlaybackAuthorization: true }
-        dispatch({ type: 'playbackAuthorization', prompt: authorization.prompt })
+        if (!isCurrentRequestGeneration(request, playGeneration)) return
+        if (outcome === 'connect') run(spotifyGateway.connect, 'Couldn’t connect to Spotify. Try again.')
+        else if (playbackAuthorizationPrompt(outcome)) return onAuthorizationRequired()
       })
       .catch(() => {
         if (isCurrentRequestGeneration(request, playGeneration)) dispatch({ type: 'error', error: 'Couldn’t start playback. Playback is unchanged. Try again.' })
@@ -169,8 +125,10 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
       return
     }
     const request = beginRequestGeneration(playGeneration)
-    pendingPlay.current = null
+    dispatch({ type: 'playbackAuthorization', prompt: null })
     try {
+      await playbackGateway.pending(true)
+      if (!isCurrentRequestGeneration(request, playGeneration)) return
       const rows = await spotifyGateway.playlistTracks(playlist.id)
       if (!isCurrentRequestGeneration(request, playGeneration)) return
       const index = rows.findIndex(track => track.enabled && nativePlaybackUri(track.uri))
@@ -186,19 +144,11 @@ function usePlayer(connected: boolean, playbackAuthorized: boolean, playing: Pla
     }
   }, [dispatch, start])
 
-  useEffect(() => {
-    if (!connected || !pendingPlay.current) return
-    if (!playbackRetryReady(connected, playbackAuthorized, pendingPlay.current.awaitingPlaybackAuthorization)) return
-    const { id, tracks, origin: launchOrigin, collection, playlist } = pendingPlay.current
-    pendingPlay.current = null
-    start(id, tracks, launchOrigin, collection, playlist)
-  }, [connected, playbackAuthorized, start])
-
   const cancelPending = useCallback(() => {
     beginRequestGeneration(playGeneration)
-    pendingPlay.current = null
     dispatch({ type: 'playbackAuthorization', prompt: null })
-  }, [dispatch])
+    run(() => playbackGateway.pending(true), 'Couldn’t cancel pending playback. Try again.')
+  }, [dispatch, run])
 
   const toggle = useCallback(() => {
     if (!playingRef.current || playingRef.current.external) return
@@ -329,7 +279,7 @@ function App() {
     return stop
   }, [view, tracklistVisible, state.source, hiddenColumns, ignoreLeadingThe, recentOrders])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
-  const player = usePlayer(state.connection.connected, state.connection.playback_authorized, state.playing, dispatch)
+  const player = usePlayer(state.connection.connected, state.playing, dispatch)
 
   const handleMainEvent = useEffectEvent((event: MainEvent) => dispatchMainEvent(event, {
     spotifyPlayRequested: player.playRequestedTrack,
