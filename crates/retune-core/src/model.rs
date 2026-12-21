@@ -530,7 +530,7 @@ impl Library {
             return track.id;
         }
 
-        if let Some(&id) = self.inactive_uri_ids().get(&incoming.uri) {
+        if let Some(id) = self.inactive_uri_id(&incoming.uri) {
             return id;
         }
 
@@ -544,7 +544,7 @@ impl Library {
             .iter()
             .map(|track| track.uri.clone())
             .collect::<HashSet<_>>();
-        uris.extend(self.inactive_uri_ids().into_keys());
+        uris.extend(self.inactive_uris().cloned());
         let before = self.tracks.len();
         let mut labels = HashSet::new();
         for track in incoming {
@@ -595,7 +595,7 @@ impl Library {
         {
             return Self::update(&mut self.tracks[index], incoming);
         }
-        if let Some(&id) = self.inactive_uri_ids().get(&incoming.uri) {
+        if let Some(id) = self.inactive_uri_id(&incoming.uri) {
             return id;
         }
         self.push(incoming)
@@ -603,7 +603,7 @@ impl Library {
 
     /// Upserts a batch in order using one transient URI index.
     pub fn upsert_all(&mut self, incoming: impl IntoIterator<Item = NewTrack>) {
-        let inactive = self.inactive_uri_ids();
+        let inactive = self.inactive_uris().cloned().collect::<HashSet<_>>();
         let mut indexes = self
             .tracks
             .iter()
@@ -612,7 +612,7 @@ impl Library {
             .collect::<HashMap<_, _>>();
         let mut labels = HashSet::new();
         for track in incoming {
-            if inactive.contains_key(&track.uri) {
+            if inactive.contains(track.uri.as_str()) {
                 continue;
             }
             let index = if let Some(&index) = indexes.get(&track.uri) {
@@ -1371,6 +1371,36 @@ mod tests {
             }
             samples.sort_unstable();
             eprintln!("ALIAS {kind} {}", samples[3]);
+        }
+    }
+
+    #[test]
+    fn ingestion_respects_active_and_removed_aliases_without_refreshing_metadata() {
+        let mut library = Library::new();
+        let ids = ["one", "two"].map(|uri| library.add(track(uri, "Rock", "Artist", "Album")));
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        let alias = track("two", "Wrong", "Artist", "Album");
+        for removed in [false, true] {
+            if removed {
+                library.remove_tracks(&ids[..1]).unwrap();
+            }
+            let before = library.clone();
+            assert_eq!(library.add(alias.clone()), ids[0]);
+            assert_eq!(library.upsert(alias.clone()), ids[0]);
+            assert_eq!(library.add_all([alias.clone()]), 0);
+            library.upsert_all([alias.clone()]);
+            assert_eq!(library, before);
         }
     }
 
