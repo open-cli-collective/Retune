@@ -198,7 +198,7 @@ track URI lists. Changing an album date detaches only that record.
 Published state is read-only. After a durable edit, the writer updates an
 unshared snapshot in place. With outstanding readers it detaches outside
 the publication lock. Track edits preserve the album index, while album
-edits and account replacements discard it. Each album generation lazily indexes album and track positions. Get Info, merge
+edits and account replacements discard it. Sync prepares the recovery snapshot on a blocking worker and reuses the publication for identical membership or just its index for track-only changes. Each album generation lazily indexes album and track positions. Get Info, merge
 previews, removed tracks and Last.fm reuse the same index. Hash collisions
 are checked against the full URI. Album names retain map order and duplicate
 occurrences within one album count once. Partial snapshots can display known

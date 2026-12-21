@@ -187,8 +187,14 @@ impl<S: MembershipStore, P: WritePolicy> MembershipGuard for MembershipWriter<S,
     fn published(&self) -> Arc<PublishedMembership> {
         self.session.published()
     }
-    fn install(&self, next: SpotifyLibraryState) {
-        self.install(next)
+    fn install(&self, next: Arc<PublishedMembership>) {
+        assert!(self.gate.is_some(), "membership guard is active");
+        *self
+            .session
+            .0
+            .current
+            .lock()
+            .expect("Spotify library mutex poisoned") = next;
     }
 }
 impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {

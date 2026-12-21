@@ -312,6 +312,21 @@ impl PublishedMembership {
         })
     }
 
+    pub(super) fn refreshed(self: &Arc<Self>, state: SpotifyLibraryState) -> Arc<Self> {
+        if self.state.account_id != state.account_id
+            || self.state.saved_albums != state.saved_albums
+        {
+            return Self::new(state);
+        }
+        if self.state.complete == state.complete && self.state.saved_tracks == state.saved_tracks {
+            return self.clone();
+        }
+        Arc::new(Self {
+            state,
+            album_tracks: self.album_tracks.clone(),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn index_storage(&self) -> usize {
         let index = self.album_tracks.get().unwrap();
@@ -347,6 +362,24 @@ impl PublishedMembership {
     pub fn album_contains(&self, uri: &str) -> bool {
         self.state.is_exact() && self.albums_for_track(uri).next().is_some()
     }
+}
+
+#[test]
+fn sync_preserves_only_compatible_publications() {
+    let mut state = SpotifyLibraryState {
+        complete: true,
+        account_id: "alice".into(),
+        ..Default::default()
+    };
+    let original = PublishedMembership::new(state.clone());
+    assert!(!original.album_contains("x"));
+    assert!(Arc::ptr_eq(&original, &original.refreshed(state.clone())));
+    state.add_saved_track("x".into(), Some(1));
+    let updated = original.refreshed(state.clone());
+    assert!(updated.album_index_ready());
+    assert!(original.state().saved_tracks.is_empty());
+    state.account_id = "bob".into();
+    assert!(!updated.refreshed(state).album_index_ready());
 }
 
 #[test]

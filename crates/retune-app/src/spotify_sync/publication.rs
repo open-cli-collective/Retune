@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub trait MembershipGuard: Send + 'static {
     fn published(&self) -> Arc<PublishedMembership>;
-    fn install(&self, state: SpotifyLibraryState);
+    fn install(&self, state: Arc<PublishedMembership>);
 }
 pub struct Changes {
     pub membership: Change<SpotifyLibraryState>,
@@ -85,29 +85,36 @@ pub async fn commit_sync_state<P: WritePolicy>(
                 library_changed,
             });
         }
-        let before_membership = membership.published().state().clone();
-        let journal = Changes::new(
-            Change {
-                before: before_membership,
-                after: next_membership,
-            },
-            Change {
-                before: before_library,
-                after: next_library,
-            },
-            Change {
-                before: before_settings,
-                after: next_settings,
-            },
-        );
+        let previous = membership.published();
         let policy = restore_mutations.clone();
         let (next_membership, next_library, next_settings) =
-            tokio::task::spawn_blocking(move || store.commit(journal, policy.as_ref()))
-                .await
-                .map_err(|error| {
-                    restore_mutations.mark_recovery_required();
-                    error.to_string()
-                })??;
+            tokio::task::spawn_blocking(move || {
+                let before_membership = previous.state().clone();
+                let journal = Changes::new(
+                    Change {
+                        before: before_membership,
+                        after: next_membership,
+                    },
+                    Change {
+                        before: before_library,
+                        after: next_library,
+                    },
+                    Change {
+                        before: before_settings,
+                        after: next_settings,
+                    },
+                );
+                store
+                    .commit(journal, policy.as_ref())
+                    .map(|(state, library, settings)| {
+                        (previous.refreshed(state), library, settings)
+                    })
+            })
+            .await
+            .map_err(|error| {
+                restore_mutations.mark_recovery_required();
+                error.to_string()
+            })??;
         membership.install(next_membership);
         library.install_in_transaction(&library_transaction, next_library);
         settings_guard.install(next_settings);
