@@ -109,4 +109,70 @@ mod tests {
         compare::<f32>();
         compare::<f64>();
     }
+
+    #[test]
+    #[ignore = "isolated release timings for 1,024 stereo frames"]
+    fn audit_conversion() {
+        use std::{hint::black_box, time::Instant};
+        fn run<T: Sample + FromSample<i16>>()
+        where
+            AudioBuffer<T>: AsAudioBufferRef,
+        {
+            let spec = SignalSpec::new(48000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+            let mut input = AudioBuffer::<T>::new(1024, spec);
+            input.render_reserved(None);
+            for c in 0..2 {
+                for (i, x) in input.chan_mut(c).iter_mut().enumerate() {
+                    *x = T::from_sample(((i * 37 + c * 991) as i16).wrapping_sub(12345));
+                }
+            }
+            let mut reused = SampleBuffer::<f32>::new(1024, spec);
+            let mut out = Vec::new();
+            let mut timings = [Vec::new(), Vec::new(), Vec::new()];
+            const N: u128 = 2000;
+            for pass in 0..22 {
+                for k in 0..3 {
+                    let variant = (pass + k) % 3;
+                    let start = Instant::now();
+                    for _ in 0..N {
+                        let src = black_box(input.as_audio_buffer_ref());
+                        match variant {
+                            0 => {
+                                let mut temp = SampleBuffer::<f32>::new(1024, spec);
+                                temp.copy_interleaved_ref(src);
+                                out.clear();
+                                out.extend_from_slice(temp.samples());
+                                black_box(out.as_slice());
+                            }
+                            1 => {
+                                reused.copy_interleaved_ref(src);
+                                black_box(reused.samples());
+                            }
+                            _ => {
+                                convert(src, &mut out);
+                                black_box(out.as_slice());
+                            }
+                        }
+                    }
+                    if pass != 0 {
+                        timings[variant].push(start.elapsed().as_nanos());
+                    }
+                }
+            }
+            let medians = timings.map(|mut times| {
+                times.sort_unstable();
+                times[10] as f64 / N as f64
+            });
+            eprintln!(
+                "CONVERT {} {:.2} {:.2} {:.2}",
+                std::any::type_name::<T>(),
+                medians[0],
+                medians[1],
+                medians[2]
+            );
+        }
+        run::<i16>();
+        run::<i32>();
+        run::<f32>();
+    }
 }
