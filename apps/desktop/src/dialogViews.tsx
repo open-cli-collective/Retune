@@ -281,6 +281,18 @@ function BugPreferences() {
   </>
 }
 
+function PreferenceSection({ children }: { children: React.ReactNode }) {
+  return <section className="preference-section">{children}</section>
+}
+
+/** `labelled` marks a line whose only control already carries this name. */
+function PreferenceLine({ label, labelled = false, children }: { label: string; labelled?: boolean; children: React.ReactNode }) {
+  return <div className="preference-line" {...(labelled ? {} : { role: 'group', 'aria-label': label })}>
+    <span className="preference-label" aria-hidden="true">{label}:</span>
+    <div className="preference-controls">{children}</div>
+  </div>
+}
+
 export function Preferences({ settings, saving = false, lastfm, lastfmImport, onZoom, onCancel, onLastfm, onImport, onSave, onLibraryChanged = () => {} }: {
   settings: Settings
   saving?: boolean
@@ -318,11 +330,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
     ['audio', '◉', 'Audio'],
     ['bug', '⚠', 'Bug'],
   ]
-  const themeOptions: [Theme, string, string][] = [
-    ['system', 'System', 'Follow the OS appearance, switching automatically.'],
-    ['light', 'Light', 'Always use the light theme.'],
-    ['dark', 'Dark', 'Always use the dark theme.'],
-  ]
+  const themeOptions: [Theme, string][] = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]
   const save = () => onSave({ theme, browserVisible, browserPanes, ignoreLeadingThe, autoAddSpotifyLibrary: autoAdd, autoConnect, spotifyClientId: clientId.trim(), playbackBackend, streamingBitrate, normalizeVolume, gapless, playThresholdPercent, lastfmScrobbling })
   const lastfmAction = async (action: 'connect' | 'finish' | 'disconnect') => {
     setLastfmBusy(true)
@@ -350,74 +358,89 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
       </div>
       <div className={`preference-content${tab === 'bug' ? ' preference-bug' : ''}`} id={`preferences-${tab}`} role="tabpanel" aria-labelledby={`preferences-${tab}-tab`}>
         {tab === 'appearance' && <>
-          <section className="preference-group"><h3>Theme</h3><div className="preference-inset preference-options">
-            {themeOptions.map(([value, label, help]) => <label className="preference-choice" key={value}><input type="radio" name="theme" value={value} checked={theme === value} onChange={() => setTheme(value)} /><span><strong>{label}</strong><small>{help}</small></span></label>)}
-          </div></section>
-          <section className="preference-group"><h3>Text size <small>{Math.round(settings.zoom * 100)}% · ⌘+ · ⌘− · ⌘0</small></h3><div className="preference-inset preference-size">
-            <input className="preference-range" type="range" aria-label="Text size" min="0.7" max="1.8" step="0.1" value={settings.zoom} onChange={(event) => onZoom(Number(event.target.value))} />
-            <div className="range-labels"><span>70%</span><span>180%</span></div>
-          </div></section>
-          <section className="preference-group"><h3>Column browser <small>⌘B</small></h3><div className="preference-inset">
-            <div className="preference-row">{([['Show', true], ['Hide', false]] as const).map(([label, visible]) => <label className="preference-choice" key={label}><input type="radio" name="browser-visible" checked={browserVisible === visible} onChange={() => setBrowserVisible(visible)} /><span>{label}</span></label>)}</div>
-            <div className="preference-divider" />
-            <div className={`preference-row browser-checks ${browserVisible ? '' : 'dimmed'}`}>{([['cat', 'Genre'], ['art', 'Artist'], ['alb', 'Album']] as const).map(([pane, label]) => <label className="preference-choice" key={pane}><input type="checkbox" checked={browserPanes[pane]} onChange={() => setBrowserPanes({ ...browserPanes, [pane]: !browserPanes[pane] })} /><span>{label}</span></label>)}</div>
-          </div>
-          </section>
+          <PreferenceSection>
+            <PreferenceLine label="Theme"><div className="preference-row">
+              {themeOptions.map(([value, label]) => <label className="preference-choice" key={value}><input type="radio" name="theme" value={value} checked={theme === value} onChange={() => setTheme(value)} /><span>{label}</span></label>)}
+            </div></PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Text size" labelled><div className="preference-row preference-size">
+              <input className="preference-range" type="range" aria-label="Text size" min="0.7" max="1.8" step="0.1" value={settings.zoom} onChange={(event) => onZoom(Number(event.target.value))} />
+              <output>{Math.round(settings.zoom * 100)}%</output><small>⌘+ · ⌘− · ⌘0</small>
+            </div></PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Column browser">
+              <div className="preference-row">{([['Show', true], ['Hide', false]] as const).map(([label, visible]) => <label className="preference-choice" key={label}><input type="radio" name="browser-visible" checked={browserVisible === visible} onChange={() => setBrowserVisible(visible)} /><span>{label}</span></label>)}<small>⌘B</small></div>
+              <div className={`preference-row browser-checks ${browserVisible ? '' : 'dimmed'}`}>{([['cat', 'Genre'], ['art', 'Artist'], ['alb', 'Album']] as const).map(([pane, label]) => <label className="preference-choice" key={pane}><input type="checkbox" checked={browserPanes[pane]} onChange={() => setBrowserPanes({ ...browserPanes, [pane]: !browserPanes[pane] })} /><span>{label}</span></label>)}</div>
+            </PreferenceLine>
+          </PreferenceSection>
         </>}
         {tab === 'library' && (removedTracksOpen ? <RemovedTracksManager onBack={() => { setRemovedTracksOpen(false); setTab('library') }} onChanged={onLibraryChanged} /> : <>
-          <section className="preference-group"><h3>Alphabetizing</h3><div className="preference-inset">
-            <label className="preference-choice"><input type="checkbox" checked={ignoreLeadingThe} onChange={(event) => setIgnoreLeadingThe(event.target.checked)} /><span><strong>Ignore leading “The” when sorting</strong><small>Sort The Beatles under B. Applies to artists, albums, and song titles; names and playlist order stay unchanged.</small></span></label>
-          </div></section>
-          <section className="preference-group"><h3>Spotify account</h3><div className="preference-inset client-id-field">
-            <label><span>Client ID:</span><input value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="From developer.spotify.com" /></label>
-            <small>From your Spotify Developer dashboard. Stored on this Mac only.</small>
-          </div></section>
-          <section className="preference-group"><h3>Syncing</h3><div className="preference-inset preference-options">
-            <label className="preference-choice"><input type="checkbox" checked={autoAdd} onChange={(event) => setAutoAdd(event.target.checked)} /><span><strong>Automatically add my entire Spotify library</strong><small>Everything you save on Spotify appears here automatically.</small></span></label>
-            <label className="preference-choice"><input type="checkbox" checked={autoConnect} onChange={(event) => setAutoConnect(event.target.checked)} /><span><strong>Connect to Spotify automatically at launch</strong><small>Keep pulling in music you add on Spotify each time Retune starts.</small></span></label>
-          </div></section>
-          <section className="preference-group"><h3>Last.fm</h3><div className="lastfm-section">
-            <div className="preference-inset lastfm-card">
+          <PreferenceSection>
+            <PreferenceLine label="Sorting">
+              <label className="preference-choice"><input type="checkbox" checked={ignoreLeadingThe} onChange={(event) => setIgnoreLeadingThe(event.target.checked)} /><span>Ignore leading “The”<small>Sort The Beatles under B. Names and playlist order stay unchanged.</small></span></label>
+            </PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Spotify client ID" labelled>
+              <input className="preference-text" aria-label="Spotify client ID" value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="From developer.spotify.com" />
+              <small>From your Spotify Developer dashboard. Stored on this Mac only.</small>
+            </PreferenceLine>
+            <PreferenceLine label="Syncing">
+              <label className="preference-choice"><input type="checkbox" checked={autoAdd} onChange={(event) => setAutoAdd(event.target.checked)} /><span>Automatically add my entire Spotify library</span></label>
+              <label className="preference-choice"><input type="checkbox" checked={autoConnect} onChange={(event) => setAutoConnect(event.target.checked)} /><span>Connect to Spotify automatically at launch</span></label>
+            </PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Last.fm">
               {!lastfm.available ? <p className="lastfm-unavailable">{lastfm.problem ?? 'Last.fm scrobbling is unavailable in this build.'}</p> : lastfm.connected ? <>
-                <div className="lastfm-status-row">
-                  <span className="lastfm-status-dot connected" aria-hidden="true" />
-                  <span className="lastfm-status-label">Connected as <strong>{lastfm.username ?? 'Last.fm'}</strong></span>
-                  <button type="button" className="lastfm-pill" onClick={() => void lastfmAction('disconnect')} disabled={lastfmBusy}>Disconnect</button>
+                <div className="preference-split">
+                  <span className="lastfm-status-label"><span className="lastfm-status-dot connected" aria-hidden="true" />Connected as <strong>{lastfm.username ?? 'Last.fm'}</strong></span>
+                  <button type="button" className="preference-pill" onClick={() => void lastfmAction('disconnect')} disabled={lastfmBusy}>Disconnect</button>
                 </div>
-                <label className="preference-choice"><input type="checkbox" checked={lastfmScrobbling} onChange={(event) => setLastfmScrobbling(event.target.checked)} /><span><strong>Scrobble tracks to Last.fm</strong><small>Sent once a track passes Last.fm's listening threshold.</small></span></label>
-                <small className="lastfm-sync-status">
+                <label className="preference-choice"><input type="checkbox" checked={lastfmScrobbling} onChange={(event) => setLastfmScrobbling(event.target.checked)} /><span>Scrobble tracks to Last.fm<small>
                   {lastfmImport.syncProblem ?? (lastfmImport.pendingReview ? `${lastfmImport.pendingReview.toLocaleString()} plays need review.` : lastfmImport.lastSyncedAt ? `Last synced ${new Date(lastfmImport.lastSyncedAt * 1000).toLocaleString()}.` : 'Exact play reconciliation starts with the next sync.')}
-                </small>
-              </> : <div className="lastfm-status-row">
-                <span className={`lastfm-status-dot${lastfm.pending ? ' pending' : ''}`} aria-hidden="true" />
-                <span className="lastfm-status-copy muted">
-                  <strong>{lastfm.pending ? 'Authorization pending' : 'No Last.fm account'}</strong>
-                  <small>{lastfm.pending ? 'Finish connecting to scrobble everything you play in Retune.' : 'Connect one to scrobble everything you play in Retune.'}</small>
-                </span>
-                {lastfm.pending ? <button type="button" className="lastfm-pill primary" onClick={() => void lastfmAction('finish')} disabled={lastfmBusy}>{lastfmBusy ? 'Finishing…' : 'Finish…'}</button> : <button type="button" className="lastfm-pill primary" onClick={() => void lastfmAction('connect')} disabled={lastfmBusy}>{lastfmBusy ? 'Opening…' : 'Connect…'}</button>}
+                </small></span></label>
+              </> : <div className="preference-split">
+                <span className="lastfm-status-label"><span className={`lastfm-status-dot${lastfm.pending ? ' pending' : ''}`} aria-hidden="true" />{lastfm.pending ? 'Authorization pending' : 'No Last.fm account'}</span>
+                {lastfm.pending ? <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('finish')} disabled={lastfmBusy}>{lastfmBusy ? 'Finishing…' : 'Finish…'}</button> : <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('connect')} disabled={lastfmBusy}>{lastfmBusy ? 'Opening…' : 'Connect…'}</button>}
               </div>}
               {lastfm.problem && lastfm.available && <small className="error-text" role="alert">{lastfm.problem}</small>}
               {lastfmError && lastfmError !== lastfm.problem && <small className="error-text" role="alert">{lastfmError}</small>}
-              <div className="lastfm-actions"><button type="button" className="lastfm-pill" onClick={onImport}>Open Last.fm importer</button></div>
-            </div>
-            <small className="lastfm-attribution">Powered by <a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(() => setLastfmError('Couldn’t open Last.fm. Try again.')) }}>Last.fm</a>.</small>
-          </div></section>
-          <section className="preference-group removed-tracks-preference"><h3>Removed tracks</h3><div className="preference-inset preference-recovery"><div><strong>Recover tracks removed from Retune</strong><small>Restore their metadata and play history without changing Spotify.</small></div><button type="button" onClick={() => setRemovedTracksOpen(true)}>Manage…</button></div></section>
+              <div className="preference-split">
+                <button type="button" className="preference-pill" onClick={onImport}>Open Last.fm importer</button>
+                <small className="lastfm-attribution">Powered by <a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(() => setLastfmError('Couldn’t open Last.fm. Try again.')) }}>Last.fm</a>.</small>
+              </div>
+            </PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Removed tracks"><div className="preference-split"><small>Recover tracks removed from Retune</small><button type="button" className="preference-pill" onClick={() => setRemovedTracksOpen(true)}>Manage…</button></div></PreferenceLine>
+          </PreferenceSection>
         </>)}
         {tab === 'audio' && <>
-          <section className="preference-group"><h3>Streaming quality</h3><div className="preference-inset preference-row quality-options">
-            {streamingQualities.map(([label, bitrate]) => <label className="preference-choice" key={label}><input type="radio" name="streaming-quality" checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span><strong>{label}</strong><small>{bitrate} kbps</small></span></label>)}
-          </div></section>
-          <section className="preference-group"><h3>Playback</h3><div className="preference-inset preference-options">
-            <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'local'} onChange={() => setPlaybackBackend('local')} /><span><strong>Built-in (librespot)</strong><small>Play directly inside Retune — no Spotify app window needed.</small></span></label>
-            <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'connect'} onChange={() => setPlaybackBackend('connect')} /><span><strong>Spotify app (Connect)</strong><small>Route playback through the running Spotify desktop app.</small></span></label>
-            <div className="preference-divider" />
-            <label className="preference-choice"><input type="checkbox" checked={normalizeVolume} onChange={(event) => setNormalizeVolume(event.target.checked)} /><span>Normalize volume across tracks</span></label>
-            <label className="preference-choice"><input type="checkbox" checked={gapless} onChange={(event) => setGapless(event.target.checked)} /><span>Gapless album playback</span></label>
-          </div></section>
-          <section className="preference-group"><h3>Count as played after</h3><div className="preference-inset preference-row threshold-options">
-            {playThresholds.map((percent) => <label className="preference-choice" key={percent}><input type="radio" name="play-threshold" checked={playThresholdPercent === percent} onChange={() => setPlayThresholdPercent(percent)} /><span>{percent === 100 ? 'When finished' : `${percent}%`}</span></label>)}
-          </div></section>
+          <PreferenceSection>
+            <PreferenceLine label="Streaming quality"><div className="preference-row">
+              {streamingQualities.map(([label, bitrate]) => <label className="preference-choice" key={label}><input type="radio" name="streaming-quality" checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span>{label}</span></label>)}
+              <small>{streamingBitrate} kbps</small>
+            </div></PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Play through">
+              <div className="preference-row">
+                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'local'} onChange={() => setPlaybackBackend('local')} /><span>Built-in (librespot)</span></label>
+                <label className="preference-choice"><input type="radio" name="playback-backend" checked={playbackBackend === 'connect'} onChange={() => setPlaybackBackend('connect')} /><span>Spotify app (Connect)</span></label>
+              </div>
+              <small>{playbackBackend === 'local' ? 'Plays inside Retune. No Spotify window needed.' : 'Uses the running Spotify desktop app.'}</small>
+              <label className="preference-choice"><input type="checkbox" checked={normalizeVolume} onChange={(event) => setNormalizeVolume(event.target.checked)} /><span>Normalize volume across tracks</span></label>
+              <label className="preference-choice"><input type="checkbox" checked={gapless} onChange={(event) => setGapless(event.target.checked)} /><span>Gapless album playback</span></label>
+            </PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <PreferenceLine label="Count as played"><div className="preference-row">
+              {playThresholds.map((percent) => <label className="preference-choice" key={percent}><input type="radio" name="play-threshold" checked={playThresholdPercent === percent} onChange={() => setPlayThresholdPercent(percent)} /><span>{percent === 100 ? 'When finished' : `${percent}%`}</span></label>)}
+            </div></PreferenceLine>
+          </PreferenceSection>
         </>}
         {tab === 'bug' && <BugPreferences />}
       </div>

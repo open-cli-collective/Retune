@@ -34,7 +34,7 @@ pub(super) async fn open_preferences(app: tauri::AppHandle) -> Result<(), String
     }
     WebviewWindowBuilder::new(&app, "preferences", WebviewUrl::App("index.html".into()))
         .title("Preferences")
-        .inner_size(680.0, 640.0)
+        .inner_size(680.0, 420.0)
         .min_inner_size(480.0, 360.0)
         .resizable(true)
         .build()
