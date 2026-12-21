@@ -39,7 +39,7 @@ pub enum Edit<'a> {
         indices: &'a [u32],
     },
 }
-impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
+impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + Send + 'static>
     PlaylistLifecycle<'_, S, P, F>
 {
     pub(crate) async fn save(
@@ -52,8 +52,18 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
             Some(r) => Some(self.session.commit_revision(r).await?),
             None => None,
         };
-        let _operation = self.state.commit_guarded(operation, cache, guard).await?;
-        (self.changed)()
+        self.publish(operation, cache, guard).await
+    }
+    pub(crate) async fn publish(
+        &self,
+        operation: PlaylistOperation,
+        cache: PlaylistCache,
+        guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), String> {
+        self.state
+            .commit_guarded(operation, cache, guard, self.changed.clone())
+            .await
+            .map(|_| ())
     }
     pub async fn reorder_sidebar(&self, ids: &[String]) -> Result<(), String> {
         playlists::validate_playlist_ids(ids)?;
@@ -68,7 +78,12 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
     ) -> Result<(), String> {
         let revision = self.session.revision_for(client)?;
         let (operation, current) = self.state.begin_sync().await?;
-        match playlists::sync(client, &current).await {
+        let result = if self.state.read_snapshot().is_err() {
+            playlists::reconcile(client, &current).await
+        } else {
+            playlists::sync(client, &current).await
+        };
+        match result {
             Ok(next) => self.save(operation, next, Some(revision)).await,
             Err(error) => {
                 let tokens = client.load_tokens().await.ok().flatten();
@@ -130,7 +145,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
             Edit::Reorder { id, .. } | Edit::Unfollow(id) => playlists::validate_playlist_id(id)?,
         }
         let (mut operation, mut cache) = self.state.begin_mutation().await?;
-        drop(self.session.commit_revision(revision).await?);
+        // The shared token store may change between batches. Keep the grant stable through publication.
+        let guard = self.session.commit_revision(revision).await?;
         let creating = matches!(edit, Edit::Create(_));
         operation.remote_started();
         let result = match edit {
@@ -183,11 +199,11 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
                         &[],
                     )
                 });
-                self.save(operation, cache, Some(revision)).await?;
+                self.publish(operation, cache, Some(guard)).await?;
                 Ok(created)
             }
             Err(Failure::Reloaded) => {
-                self.save(operation, cache, Some(revision)).await?;
+                self.publish(operation, cache, Some(guard)).await?;
                 Err(playlists::STALE_PLAYLIST.into())
             }
             Err(Failure::Refresh(error)) => Err(format!(
@@ -204,8 +220,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
                     return Err(playlist_error(client, error).await);
                 }
                 let message = playlist_error(client, error).await;
-                let recovery = match playlists::sync(client, &cache).await {
-                    Ok(next) => self.save(operation, next, Some(revision)).await,
+                let recovery = match playlists::reconcile(client, &cache).await {
+                    Ok(next) => self.publish(operation, next, Some(guard)).await,
                     Err(error) => Err(error.to_string()),
                 };
                 Err(match recovery {
@@ -405,15 +421,18 @@ mod tests {
     #[tokio::test]
     async fn publication_follows_save_and_rejected_edits_preserve_reads() {
         for (status, fail) in [(403, false), (200, true), (200, false)] {
-            let state = PlaylistState::<_, Policy>::new(cached(), Store { fail });
+            let state =
+                std::sync::Arc::new(PlaylistState::<_, Policy>::new(cached(), Store { fail }));
             let session = SpotifySession::default();
-            let notified = AtomicBool::new(false);
+            let notified = std::sync::Arc::new(AtomicBool::new(false));
+            let signal = notified.clone();
+            let published = state.clone();
             let service = PlaylistLifecycle {
                 state: &state,
                 session: &session,
-                changed: || {
-                    assert!(state.read_snapshot()?.playlists.is_empty());
-                    notified.store(true, Ordering::Relaxed);
+                changed: move || {
+                    assert!(published.read_snapshot()?.playlists.is_empty());
+                    signal.store(true, Ordering::Relaxed);
                     Ok(())
                 },
             };
@@ -468,6 +487,24 @@ mod tests {
         let session = SpotifySession::default();
         assert_eq!(state.list(&session, &[]).await.unwrap().len(), 1);
         assert!(state.authorized_playlist(&session, "shadow").await.is_err());
+        let service = PlaylistLifecycle {
+            state: &state,
+            session: &session,
+            changed: || panic!(),
+        };
+        assert!(service.stop_shadowing("shadow".into()).await.is_err());
+        assert_eq!(state.snapshot().unwrap().playlists.len(), 2);
+        let (gate, _) = state.begin_mutation().await.unwrap();
+        let removal = service.stop_shadowing("shadow".into());
+        tokio::pin!(removal);
+        tokio::select! {biased;
+           _=&mut removal=>panic!("removal bypassed playlist gate"),
+           _=tokio::task::yield_now()=>{}
+        }
+        session.invalidate().await;
+        drop(gate);
+        assert!(removal.await.unwrap_err().contains("connection changed"));
+        assert_eq!(state.snapshot().unwrap().playlists.len(), 2);
         let (mut operation, _) = state.begin_mutation().await.unwrap();
         operation.remote_started();
         drop(operation);
@@ -506,7 +543,8 @@ mod tests {
             [
                 Response::json(200, json!({"snapshot_id":"first"})),
                 Response::json(403, json!({})),
-                Response::json(403, json!({})),
+                Response::json(200, json!({"id":"user"})),
+                Response::json(200, json!({"items":[null],"next":null,"total":1})),
             ],
             &retune_spotify::auth::SCOPES,
         );
@@ -515,13 +553,49 @@ mod tests {
             uris: vec!["spotify:track:3".into(); 101],
             library: &Library::new(),
         };
+        let write = service.execute(&client, session.revision(), edit);
+        tokio::pin!(write);
+        // FakeTransport yields after recording each request.
+        while client.transport().requests().len() < 2 {
+            tokio::select! {biased;
+              _=&mut write=>panic!("write ended before batch two"),
+              _=tokio::task::yield_now()=>{}
+            }
+        }
+        let invalidate = session.invalidate();
+        tokio::pin!(invalidate);
+        tokio::select! {biased;
+           _=&mut invalidate=>panic!("session changed during a write"),
+           result=&mut write=>assert!(result.is_err())
+        }
+        invalidate.await;
+        assert!(state.read_snapshot().is_err());
+        let requests = client.transport().requests();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[2].method, retune_spotify::client::Method::Get);
+    }
+
+    #[tokio::test]
+    async fn malformed_success_needs_reconciliation() {
+        let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
+        let session = SpotifySession::default();
+        let service = PlaylistLifecycle {
+            state: &state,
+            session: &session,
+            changed: || panic!(),
+        };
+        let client = fake_client(
+            [
+                Response::json(201, json!({})),
+                Response::json(403, json!({})),
+            ],
+            &retune_spotify::auth::SCOPES,
+        );
         assert!(service
-            .execute(&client, session.revision(), edit)
+            .execute(&client, session.revision(), Edit::Create("new"))
             .await
             .is_err());
         assert!(state.read_snapshot().is_err());
-        let requests = client.transport().requests();
-        assert_eq!(requests.len(), 3);
-        assert_eq!(requests[2].method, retune_spotify::client::Method::Get);
+        assert_eq!(client.transport().requests().len(), 2);
     }
 }

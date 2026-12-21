@@ -1,18 +1,19 @@
 use retune_app::playlist_lifecycle::{Edit, PlaylistLifecycle};
 use retune_app::playlists::{PlaylistSnapshot, RowPlan};
 fn lifecycle<'a>(
-    app: &'a tauri::AppHandle,
+    app: &tauri::AppHandle,
     state: &'a AppState,
 ) -> PlaylistLifecycle<
     'a,
     crate::store::FsPlaylistStore,
     crate::restore_latch::RestoreMutationState,
-    impl Fn() -> Result<(), String> + Copy + 'a,
+    impl Fn() -> Result<(), String> + Clone + Send + 'static,
 > {
+    let app = app.clone();
     PlaylistLifecycle {
         state: &state.playlists,
         session: &state.spotify_session,
-        changed: move || crate::emit_main(app, "playlists-changed", ()).map_err(|e| e.to_string()),
+        changed: move || crate::emit_main(&app, "playlists-changed", ()).map_err(|e| e.to_string()),
     }
 }
 
@@ -71,13 +72,13 @@ pub(super) async fn reorder_playlists(
     ids: Vec<String>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state).reorder_sidebar(&ids).await
+    lifecycle(&app, state.inner()).reorder_sidebar(&ids).await
 }
 
 #[tauri::command]
 pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .edit(provider_from(&state)?.as_ref(), Edit::Unfollow(&id))
         .await
         .map(|_| ())
@@ -157,7 +158,7 @@ pub(super) async fn sync_playlists(
     client: &SpotifyProvider,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(app, &state)
+    lifecycle(app, state.inner())
         .sync(client, |e| notify_error(app, e))
         .await
 }
@@ -168,7 +169,7 @@ pub(super) async fn playlist_create(
     name: String,
 ) -> Result<PlaylistListView, String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .edit(provider_from(&state)?.as_ref(), Edit::Create(&name))
         .await?
         .ok_or_else(|| "Playlist was not created.".into())
@@ -181,7 +182,7 @@ pub(super) async fn playlist_add(
     uris: Vec<String>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .edit(
             provider_from(&state)?.as_ref(),
             Edit::Add {
@@ -202,7 +203,7 @@ pub(super) async fn playlist_add_album(
     album_label: Option<String>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .add_album(
             &id,
             album_uri,
@@ -221,7 +222,7 @@ pub(super) async fn playlist_reorder(
     range_length: u32,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .edit(
             provider_from(&state)?.as_ref(),
             Edit::Reorder {
@@ -242,7 +243,7 @@ pub(super) async fn playlist_remove(
     indices: Vec<u32>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .edit(
             provider_from(&state)?.as_ref(),
             Edit::Remove {
@@ -259,7 +260,7 @@ pub(super) async fn discover_shadow_playlists(
     app: tauri::AppHandle,
 ) -> Result<Vec<crate::shadow_playlists::Candidate>, String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .discover::<crate::shadow_playlists::Reader>()
         .await
 }
@@ -272,7 +273,7 @@ pub(super) async fn shadow_playlist(
     progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .shadow::<crate::shadow_playlists::Reader>(id, account, move |update| {
             let _ = progress.send(update);
         })
@@ -285,7 +286,7 @@ pub(super) async fn stop_shadowing_playlist(
     id: String,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state).stop_shadowing(id).await
+    lifecycle(&app, state.inner()).stop_shadowing(id).await
 }
 
 #[tauri::command]
@@ -296,7 +297,7 @@ pub(super) async fn refresh_shadow_playlists(
     progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    lifecycle(&app, &state)
+    lifecycle(&app, state.inner())
         .refresh::<crate::shadow_playlists::Reader>(id, force, crate::unix_now, move |update| {
             let _ = progress.send(update);
         })

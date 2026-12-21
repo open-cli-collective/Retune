@@ -187,13 +187,14 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         operation: PlaylistOperation,
         next: PlaylistCache,
     ) -> Result<PlaylistOperation, String> {
-        self.commit_guarded(operation, next, None).await
+        self.commit_guarded(operation, next, None, || Ok(())).await
     }
     pub(crate) async fn commit_guarded(
         &self,
         mut operation: PlaylistOperation,
         next: PlaylistCache,
         session: Option<OwnedMutexGuard<()>>,
+        changed: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<PlaylistOperation, String> {
         self.restore_mutations.ensure_allowed()?;
         let store = self.store.clone();
@@ -214,7 +215,9 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
                     .invalidate();
             }
             operation.remote_resolved();
-            result.map(|()| operation)
+            result?;
+            changed()?;
+            Ok(operation)
         })
         .await
         .map_err(|e| e.to_string())?

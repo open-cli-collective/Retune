@@ -117,7 +117,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         Ok(snapshot)
     }
 }
-impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
+impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + Send + 'static>
     PlaylistLifecycle<'_, S, P, F>
 {
     pub async fn discover<R: ShadowReader>(&self) -> Result<Vec<Candidate>, String> {
@@ -166,11 +166,26 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
         self.save(operation, cache, Some(revision)).await
     }
     pub async fn stop_shadowing(&self, id: String) -> Result<(), String> {
+        let revision = self.session.revision();
         playlists::validate_playlist_id(&id)?;
 
         let (operation, mut cache) = self.state.begin_mutation().await?;
-        cache.playlists.retain(|p| p.id != id || p.shadow.is_none());
-        self.save(operation, cache, None).await
+        let guard = self.session.commit_revision(revision).await?;
+        let credentials = shadow_credentials(self.session).await?;
+        let index = cache
+            .playlists
+            .iter()
+            .position(|p| {
+                p.id == id
+                    && p.shadow
+                        .as_ref()
+                        .is_some_and(|s| s.account == credentials.username)
+            })
+            .ok_or_else(|| {
+                "This shadow is unavailable for the current Spotify account.".to_string()
+            })?;
+        cache.playlists.remove(index);
+        self.publish(operation, cache, Some(guard)).await
     }
     pub async fn refresh<R: ShadowReader>(
         &self,

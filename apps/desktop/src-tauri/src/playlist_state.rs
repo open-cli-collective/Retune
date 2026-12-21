@@ -164,19 +164,29 @@ mod tests {
         let control = store.clone();
         let state = Arc::new(PlaylistState::new(
             PlaylistCache {
-                playlists: vec![playlist("before")],
+                playlists: vec![playlist("before"), playlist("after")],
             },
             store,
         ));
         let hook = crate::store::SaveHook::new(false);
         control.arm_save(Arc::clone(&hook));
 
+        let notified = Arc::new(AtomicBool::new(false));
         let commit = {
+            let notified = notified.clone();
             let state = Arc::clone(&state);
             tokio::spawn(async move {
-                let (operation, mut next) = state.begin_mutation().await.unwrap();
-                next.playlists[0].name = "after".into();
-                state.commit(operation, next).await
+                let session = retune_app::spotify_session::SpotifySession::default();
+                retune_app::playlist_lifecycle::PlaylistLifecycle {
+                    state: &state,
+                    session: &session,
+                    changed: move || {
+                        notified.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                }
+                .reorder_sidebar(&["after".into(), "before".into()])
+                .await
             })
         };
         hook.wait_until_reached();
@@ -186,10 +196,7 @@ mod tests {
 
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
-                if state
-                    .snapshot()
-                    .is_ok_and(|cache| cache.playlists[0].name == "after")
-                {
+                if notified.load(Ordering::Acquire) {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -197,6 +204,7 @@ mod tests {
         })
         .await
         .unwrap();
+        assert_eq!(state.snapshot().unwrap().playlists[0].id, "after");
         assert_eq!(control.load().unwrap(), state.snapshot().unwrap());
     }
 
