@@ -321,12 +321,14 @@ pub(super) async fn merge_library_tracks(
     })
     .await
     .map_err(|error| error.to_string())??;
-    for original in merged_ids.into_iter().filter(|original| *original != id) {
-        app.state::<AppState>()
-            .playback
-            .exclude_track(original)
-            .await;
-    }
+    let excluded = merged_ids
+        .into_iter()
+        .filter(|original| *original != id)
+        .collect::<Vec<_>>();
+    app.state::<AppState>()
+        .playback
+        .exclude_tracks(&excluded)
+        .await;
     crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
     Ok(id)
 }
@@ -360,9 +362,10 @@ pub(super) async fn remove_retune_tracks(
     })
     .await
     .map_err(|error| error.to_string())??;
-    for id in removed_ids {
-        app.state::<AppState>().playback.exclude_track(id).await;
-    }
+    app.state::<AppState>()
+        .playback
+        .exclude_tracks(&removed_ids)
+        .await;
     crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
 }
 

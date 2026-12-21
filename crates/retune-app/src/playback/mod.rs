@@ -344,11 +344,16 @@ impl Snapshot {
         self.index + 1 < self.len()
     }
 
+    #[cfg(test)]
     fn exclude(&mut self, id: u64) -> bool {
+        self.exclude_matching(&|candidate| candidate == id)
+    }
+
+    fn exclude_matching(&mut self, excluded: &impl Fn(u64) -> bool) -> bool {
         let current = self.order[self.index];
         if !self
             .order
-            .remove_matching(|index| index != current && self.tracks.identity(index).0 == id)
+            .remove_matching(|index| index != current && excluded(self.tracks.identity(index).0))
         {
             return false;
         }
@@ -747,6 +752,14 @@ impl Playback {
     }
 
     pub async fn exclude_track(&self, id: u64) {
+        self.exclude_tracks(&[id]).await;
+    }
+
+    pub async fn exclude_tracks(&self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let excluded = excluded_ids(ids);
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
         if let Some(snapshot) = self
@@ -756,12 +769,12 @@ impl Playback {
             .as_mut()
             .and_then(pending::Pending::snapshot_mut)
         {
-            snapshot.exclude(id);
+            snapshot.exclude_matching(&excluded);
         }
         if !state
             .reducer
             .snapshot_mut()
-            .is_some_and(|snapshot| snapshot.exclude(id))
+            .is_some_and(|snapshot| snapshot.exclude_matching(&excluded))
         {
             return;
         }
@@ -1878,6 +1891,18 @@ fn step_index(index: usize, len: usize, direction: i8, wrap: bool) -> Option<usi
     }
 }
 
+fn excluded_ids(ids: &[u64]) -> impl Fn(u64) -> bool + '_ {
+    let set = (ids.len() > 8).then(|| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+    });
+    move |id| match &set {
+        Some(set) => set.contains(&id),
+        None => ids.contains(&id),
+    }
+}
+
 fn preload_uri(snapshot: &Snapshot, repeat: RepeatMode) -> Option<&str> {
     let wrap = match repeat {
         RepeatMode::Off => false,
@@ -2063,9 +2088,7 @@ mod tests {
         for _ in 0..11 {
             let mut snapshot = original.clone();
             let start = std::time::Instant::now();
-            for &id in &ids {
-                assert!(snapshot.exclude(id));
-            }
+            assert!(snapshot.exclude_matching(&excluded_ids(&ids)));
             times.push(start.elapsed());
             assert_eq!(snapshot.order.len(), 49500);
         }
@@ -2253,6 +2276,24 @@ mod tests {
             .collect::<Vec<_>>();
         ids.sort_unstable();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn batch_exclusion_matches_individual_edits_with_duplicates_and_shuffle() {
+        let mut tracks = file_tracks(32);
+        tracks.extend(file_tracks(15));
+        let mut batch = Snapshot::new(tracks, 5);
+        batch.set_shuffle_with(true, |suffix| suffix.reverse());
+        let mut singles = batch.clone();
+        let ids = [1, 3, 4, 5, 6, 7, 9, 10, 11, 12, 12, 99];
+        for id in ids {
+            singles.exclude(id);
+        }
+        assert!(batch.exclude_matching(&excluded_ids(&ids)));
+        assert_eq!(&*singles.order, &*batch.order);
+        assert_eq!(batch.index, singles.index);
+        assert_eq!(batch.current().id, 6);
+        assert!(!batch.exclude_matching(&excluded_ids(&ids)));
     }
 
     #[test]
