@@ -154,6 +154,15 @@ No catalog lock is held while rows are assembled. Search and album requests chec
 the provider revision before projecting a response. Only a network search can
 clear the quota cooldown.
 
+## Explicit library changes
+
+`retune_app::spotify_actions` sequences saves, history preservation, remote
+removals and local reconciliation. The desktop supplies the membership store,
+typed cooldown errors, playback exclusion and window events. Interactive edits
+pin the provider revision before locking membership. Importers that already
+own the membership gate call the same locked save paths. The gate travels with
+each blocking publication so cancelling a caller cannot expose a partial write.
+
 ## Sync and caching
 
 The desktop starts the application service and translates progress into window

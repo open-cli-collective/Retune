@@ -1,15 +1,9 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
-use retune_core::model::{Library, NewTrack, TrackRecord};
-use retune_spotify::client::{Album, SpotifyClient, Transport};
+use retune_spotify::client::{SpotifyClient, Transport};
 
 use crate::{
     library_state::LibraryOwner,
-    provider,
-    provider::{saved_album_record, AlbumContentError},
     store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState},
 };
 
@@ -59,82 +53,14 @@ fn save_membership_candidate(
     }
 }
 
-pub(super) fn album_track_uris(album: &Album) -> Vec<String> {
-    album
-        .tracks
-        .as_ref()
-        .into_iter()
-        .flat_map(|page| &page.items)
-        .map(|track| track.uri.clone())
-        .collect()
-}
-
-pub(crate) fn preserve_track_before_removal(library: &mut Library, uri: &str) {
-    // Keep history durable before the remote write. If later local persistence
-    // fails, a complete sync must not prune this still-visible entry.
-    let existing = library.get_by_uri(uri).map(|track| NewTrack {
-        uri: track.uri.clone(),
-        source: track.source,
-        ..NewTrack::default()
-    });
-    if let Some(track) = existing {
-        library.add_retune_track(track);
-    }
-}
-
-/// Reconcile an explicit unsave after Spotify membership has been persisted.
-/// A retry is safe even when the previous call finished the remote write only.
-pub(crate) fn apply_track_removal(
-    library: &mut Library,
-    membership: &SpotifyLibraryState,
-    uri: &str,
-) -> Result<Option<u64>, String> {
-    let Some(track) = library.get_by_uri(uri) else {
-        return Ok(None);
-    };
-    let id = track.id;
-    let canonical = track.uri.clone();
-    let referenced = membership
-        .saved_tracks
-        .keys()
-        .chain(
-            membership
-                .saved_albums
-                .values()
-                .flat_map(|album| &album.track_uris),
-        )
-        .any(|uri| library.canonical_uri(uri) == canonical);
-    if referenced {
-        library
-            .set_track_enabled(id, false)
-            .map_err(|error| error.to_string())?;
-    } else {
-        library.remove_tracks(&[id])?;
-    }
-    Ok(Some(id.0))
-}
-
-pub(crate) fn spotify_track_match<'a>(
-    library: &'a Library,
-    incoming: &NewTrack,
-) -> Option<&'a TrackRecord> {
-    if let Some(track) = library.get_by_uri(&incoming.uri) {
-        return Some(track);
-    }
-    let incoming_identity = spotify_new_track_identity(incoming);
-    library
-        .known_tracks()
-        .find(|existing| {
-            existing.uri == incoming.uri
-                || spotify_track_identity(existing)
-                    .is_some_and(|identity| Some(&identity) == incoming_identity.as_ref())
-        })
-        .map(|track| library.get_by_uri(&track.uri).unwrap_or(track))
-}
-
-pub(crate) use retune_app::spotify_sync::{
-    spotify_new_track_identity, spotify_track_identity, PublishedMembership,
+#[cfg(test)]
+pub(crate) use retune_app::spotify_actions::{
+    apply_track_removal, preserve_track_before_removal, remove_from_library,
 };
+pub(crate) use retune_app::spotify_actions::{
+    save_album_locked, save_tracks_locked, AlbumSaveResult,
+};
+pub(crate) use retune_app::spotify_sync::PublishedMembership;
 #[derive(Clone)]
 pub(crate) struct SpotifyMembership {
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -447,20 +373,26 @@ pub(crate) fn spotify_action_error(
     spotify_action_failure(cooldown_store, error, crate::unix_now())
 }
 
-pub(crate) async fn remove_from_library<T: Transport>(
-    provider: &SpotifyClient<T>,
-    cooldown_store: &FsCooldownStore,
-    uris: &[String],
-    now: u64,
-) -> Result<(), SpotifyActionFailure> {
-    provider
-        .remove_from_library(uris)
-        .await
-        .map_err(|error| spotify_action_failure(cooldown_store, error, now))
+impl retune_app::spotify_actions::ActionGuard for SpotifyMembershipGuard {
+    type Error = SpotifyActionFailure;
+    type Gate = tokio::sync::OwnedMutexGuard<()>;
+    async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), Self::Error> {
+        self.replace(next).await.map_err(Into::into)
+    }
+    fn take_gate(&mut self) -> Self::Gate {
+        self.take_gate()
+    }
+    fn restore_gate(&mut self, gate: Self::Gate) {
+        self.restore_gate(gate)
+    }
 }
-
-pub(crate) struct AlbumSaveResult {
-    pub(crate) album_uri: String,
+impl retune_app::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCooldownStore {
+    fn spotify_error(&self, error: retune_spotify::Error) -> SpotifyActionFailure {
+        spotify_action_error(self, error)
+    }
+    fn removal_error(&self, error: retune_spotify::Error, now: u64) -> SpotifyActionFailure {
+        spotify_action_failure(self, error, now)
+    }
 }
 
 // This boundary coordinates independent API, membership, library, cooldown, and metadata inputs.
@@ -489,70 +421,6 @@ pub(crate) async fn save_album<T: Transport>(
     .await
 }
 
-// The locked variant preserves those explicit dependencies for its single caller.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn save_album_locked<T: Transport>(
-    provider: &SpotifyClient<T>,
-    membership: &mut SpotifyMembershipGuard,
-    library_owner: &LibraryOwner,
-    cooldown_store: &FsCooldownStore,
-    uri: &str,
-    name: &str,
-    artist: &str,
-    added_at: u64,
-) -> Result<AlbumSaveResult, SpotifyActionFailure> {
-    crate::album_id(uri)
-        .ok_or_else(|| SpotifyActionFailure::other("Expected a Spotify album URI"))?;
-    let (album, mut tracks) = provider::album_content(provider, uri, Some(added_at))
-        .await
-        .map_err(|error| match error {
-            AlbumContentError::Spotify(error) => spotify_action_error(cooldown_store, error),
-            AlbumContentError::Other(message) => SpotifyActionFailure::other(message),
-        })?;
-    for track in &mut tracks {
-        if track.alb.is_empty() {
-            track.alb = name.to_owned();
-        }
-        if track.art.is_empty() {
-            track.art = artist.to_owned();
-        }
-    }
-    let track_uris = album_track_uris(&album);
-    let album_record = saved_album_record(&album, track_uris, Some(added_at));
-    let album_uris = vec![album.uri.clone()];
-    let current = membership.snapshot();
-    provider
-        .save_to_library(&album_uris)
-        .await
-        .map_err(|error| spotify_action_error(cooldown_store, error))?;
-    if current.is_exact() {
-        let mut next = current;
-        next.add_saved_album(album_record);
-        membership.replace(next).await?;
-    }
-    let gate = membership.take_gate();
-    let ((), gate) = library_owner
-        .mutate_async_owned(
-            move |library| {
-                for track in tracks {
-                    if spotify_track_match(library, &track)
-                        .is_none_or(|existing| existing.uri == track.uri)
-                    {
-                        library.upsert(track);
-                    }
-                }
-                Ok(())
-            },
-            gate,
-        )
-        .await
-        .map_err(SpotifyActionFailure::from)?;
-    membership.restore_gate(gate);
-    Ok(AlbumSaveResult {
-        album_uri: album.uri,
-    })
-}
-
 pub(crate) async fn save_tracks<T: Transport>(
     provider: &SpotifyClient<T>,
     membership: &SpotifyMembership,
@@ -573,115 +441,6 @@ pub(crate) async fn save_tracks<T: Transport>(
         added_at,
     )
     .await
-}
-
-pub(crate) async fn save_tracks_locked<T: Transport>(
-    provider: &SpotifyClient<T>,
-    membership: &mut SpotifyMembershipGuard,
-    library_owner: &LibraryOwner,
-    cooldown_store: &FsCooldownStore,
-    uris: Vec<String>,
-    cached_tracks: Vec<retune_core::model::NewTrack>,
-    added_at: u64,
-) -> Result<Vec<u64>, SpotifyActionFailure> {
-    let mut seen = HashSet::new();
-    let uris = uris
-        .into_iter()
-        .filter(|uri| seen.insert(uri.clone()))
-        .collect::<Vec<_>>();
-    if uris.iter().any(|uri| crate::track_id(uri).is_none()) {
-        return Err(SpotifyActionFailure::other("Expected Spotify track URIs"));
-    }
-    let requested_uris = uris.clone();
-    if requested_uris.is_empty() {
-        return Ok(vec![]);
-    }
-    let initially_present = library_owner.read(|library| {
-        let known = library
-            .known_tracks()
-            .map(|track| track.uri.as_str())
-            .collect::<HashSet<_>>();
-        requested_uris
-            .iter()
-            .filter(|uri| {
-                known.contains(uri.as_str()) || known.contains(library.canonical_uri(uri))
-            })
-            .cloned()
-            .collect::<HashSet<_>>()
-    })?;
-    let missing_uris = uris
-        .into_iter()
-        .filter(|uri| !initially_present.contains(uri))
-        .collect::<Vec<_>>();
-    let mut tracks = cached_tracks
-        .into_iter()
-        .map(|mut track| {
-            track.added_at = Some(added_at);
-            (track.uri.clone(), track)
-        })
-        .collect::<HashMap<_, _>>();
-    for uri in &missing_uris {
-        if let Some(track) = tracks.get_mut(uri) {
-            if track.cat == retune_core::UNCATEGORIZED {
-                if let Some(genre) = provider.cached_track_genre(uri) {
-                    track.cat = genre;
-                }
-            }
-            continue;
-        }
-        let track = provider
-            .track(crate::track_id(uri).expect("validated above"))
-            .await
-            .map_err(|error| spotify_action_error(cooldown_store, error))?;
-        let mut normalized = retune_spotify::normalize::track(&track, None, None);
-        if let Some(genre) = provider.cached_track_genre(uri) {
-            normalized.cat = genre;
-        }
-        normalized.added_at = Some(added_at);
-        tracks.insert(uri.clone(), normalized);
-    }
-    let current = membership.snapshot();
-    let next = if current.is_exact() {
-        let mut next = current;
-        for uri in &requested_uris {
-            next.add_saved_track(uri.clone(), Some(added_at));
-        }
-        Some(next)
-    } else {
-        None
-    };
-    provider
-        .save_to_library(&requested_uris)
-        .await
-        .map_err(|error| spotify_action_error(cooldown_store, error))?;
-    if let Some(next) = next {
-        membership.replace(next).await?;
-    }
-    let gate = membership.take_gate();
-    let result = library_owner
-        .mutate_async_owned(
-            move |library| {
-                requested_uris
-                    .iter()
-                    .map(|uri| {
-                        library.restore_track(uri);
-                        if let Some(track) = library.get_by_uri(uri) {
-                            return Ok(track.id.0);
-                        }
-                        let track = tracks.remove(uri).ok_or_else(|| {
-                            "The local library changed while Spotify tracks were being saved; retry the action."
-                                .to_string()
-                        })?;
-                        Ok(library.upsert(track).0)
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            },
-            gate,
-        )
-        .await
-        .map_err(SpotifyActionFailure::from)?;
-    membership.restore_gate(result.1);
-    Ok(result.0)
 }
 
 #[cfg(test)]
@@ -902,6 +661,69 @@ mod tests {
             Arc::clone(&state.restore_mutations),
         );
         store
+    }
+
+    #[tokio::test]
+    async fn unsave_retains_album_track_and_retries_without_a_second_remote_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::new();
+        let uri = "spotify:track:one".to_owned();
+        let id = library.upsert(NewTrack {
+            uri: uri.clone(),
+            name: "One".into(),
+            source: SourceId::Music,
+            ..Default::default()
+        });
+        let mut current = SpotifyLibraryState {
+            account_id: "account".into(),
+            complete: true,
+            ..Default::default()
+        };
+        current.add_saved_track(uri.clone(), Some(1));
+        current.add_saved_album(crate::store::SavedAlbumRecord {
+            uri: "spotify:album:one".into(),
+            name: "One".into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: None,
+            track_uris: vec![uri.clone()],
+        });
+        let mut state = crate::test_app_state(
+            directory.path(),
+            library,
+            current,
+            crate::lastfm::Service::new_for_test(directory.path(), true, false),
+            crate::lastfm_import::Service::new(directory.path()),
+        );
+        let _store = attach_library_store(&mut state, directory.path());
+        let client = fake_client(
+            [Response::json(204, serde_json::Value::Null)],
+            "user-library-modify",
+        );
+        for _ in 0..2 {
+            let mut guard = state.spotify_membership.lock().await;
+            let excluded = retune_app::spotify_actions::remove_track(
+                &client,
+                &mut guard,
+                &state.library.owner(),
+                &state.cooldown_store,
+                uri.clone(),
+                || 1000,
+            )
+            .await
+            .unwrap();
+            assert_eq!(excluded, Some(id.0));
+            assert!(!guard.snapshot().saved_tracks.contains_key(&uri));
+            assert!(
+                !state
+                    .library
+                    .read_snapshot()
+                    .get_by_uri(&uri)
+                    .unwrap()
+                    .enabled
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

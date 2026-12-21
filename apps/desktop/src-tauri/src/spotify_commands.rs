@@ -1,15 +1,15 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{
-    album_id, auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state,
-    main_events, playlist_commands,
+    auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state, main_events,
+    playlist_commands,
     provider::{self, artist_albums_page, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
     spotify_membership::{self, SpotifyActionFailure},
     store::{self, FsCooldownStore, SpotifyLibraryState},
-    stored_connection_state, sync, track_id, unix_now, AppState, ConnectionState, LoopbackListener,
-    OpenerExt, Pkce,
+    stored_connection_state, unix_now, AppState, ConnectionState, LoopbackListener, OpenerExt,
+    Pkce,
 };
 pub(super) use browse::mark_album_membership;
 #[cfg(test)]
@@ -25,16 +25,17 @@ pub(super) fn mark_track_membership(
     )
 }
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
+use retune_app::spotify_actions as actions;
 use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
-use retune_core::model::{Library, SourceId};
+use retune_core::model::Library;
 use retune_spotify::{
     client::{HttpTransport, SpotifyClient, Track as SpotifyTrack, Transport},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 #[cfg(test)]
 use retune_app::spotify_session::SpotifySession;
@@ -636,9 +637,8 @@ pub(super) fn album_page_view(
         album,
     )
 }
-fn album_library_uris(uri: &str) -> Vec<String> {
-    vec![uri.to_owned()]
-}
+#[cfg(test)]
+use retune_app::spotify_actions::album_library_uris;
 
 fn web_oauth_tokens(access: String, refresh: String, expires_at: u64, scopes: String) -> Tokens {
     Tokens {
@@ -1003,7 +1003,8 @@ pub(super) async fn spotify_follow_artist(
     artist_id: String,
     follow: bool,
 ) -> Result<(), String> {
-    browse::follow_artist(provider_from(&state)?.as_ref(), &artist_id, follow).await
+    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
+    browse::follow_artist(provider.as_ref(), &artist_id, follow).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1041,7 +1042,7 @@ pub(super) async fn add_spotify_album(
     artist: String,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
+    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
     let library_owner = state.library.owner();
     spotify_membership::save_album(
         provider.as_ref(),
@@ -1060,72 +1061,21 @@ pub(super) async fn add_spotify_album(
 
 #[tauri::command]
 pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    album_id(&uri).ok_or_else(|| "Expected a Spotify album URI".to_string())?;
     let state = app.state::<AppState>();
+    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
     let mut membership = state.spotify_membership.lock().await;
-    let provider = provider_from(&state)?;
-    let current = membership.snapshot();
-    if !current.is_exact() {
-        spotify_membership::remove_from_library(
-            provider.as_ref(),
-            &state.cooldown_store,
-            &album_library_uris(&uri),
-            unix_now(),
-        )
-        .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        return app
-            .emit_to("main", "library-changed", ())
-            .map_err(|error| error.to_string());
-    }
-    let (album, tracks) = provider::album_content(provider.as_ref(), &uri, None)
-        .await
-        .map_err(|error| match error {
-            provider::AlbumContentError::Spotify(error) => {
-                spotify_membership::spotify_action_error(&state.cooldown_store, error)
-            }
-            provider::AlbumContentError::Other(message) => SpotifyActionFailure::other(message),
-        })
-        .map_err(SpotifyActionFailure::into_message)?;
-    let uris = tracks
-        .iter()
-        .map(|track| track.uri.clone())
-        .collect::<Vec<_>>();
-    let aliases = {
-        let library = state.library.lock().expect("library mutex poisoned");
-        sync::spotify_track_aliases(&library, &tracks)
-    };
-    let album_uris = album_library_uris(&album.uri);
-    spotify_membership::remove_from_library(
+    actions::remove_album(
         provider.as_ref(),
+        &mut membership,
+        &state.library.owner(),
         &state.cooldown_store,
-        &album_uris,
-        unix_now(),
+        uri,
+        unix_now,
     )
     .await
     .map_err(SpotifyActionFailure::into_message)?;
-    let mut next = current;
-    next.saved_albums.remove(&album.uri);
-    membership
-        .replace(next.clone())
-        .await
-        .map_err(SpotifyActionFailure::from)
-        .map_err(SpotifyActionFailure::into_message)?;
-    let gate = membership.take_gate();
-    let ((), gate) = state
-        .library
-        .owner()
-        .mutate_async_owned(
-            move |library| {
-                sync::prune_unreferenced_spotify_tracks_with_aliases(
-                    library, &next, &uris, &aliases,
-                );
-                Ok(())
-            },
-            gate,
-        )
-        .await?;
-    membership.restore_gate(gate);
+    drop(membership);
+    drop(_grant);
     emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
 }
 
@@ -1141,7 +1091,7 @@ pub(super) async fn add_spotify_tracks(
 ) -> Result<Vec<u64>, String> {
     validate_spotify_track_uris(&uris)?;
     let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
+    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
     let library_owner = state.library.owner();
     let cached_tracks = state.playlists.cached_library_tracks(&uris);
     let ids = spotify_membership::save_tracks(
@@ -1159,95 +1109,25 @@ pub(super) async fn add_spotify_tracks(
     Ok(ids)
 }
 
-fn validate_spotify_track_uris(uris: &[String]) -> Result<(), String> {
-    if uris.len() > retune_spotify::client::MAX_LIBRARY_WRITE_URIS {
-        return Err(format!(
-            "Cannot add more than {} Spotify tracks at once.",
-            retune_spotify::client::MAX_LIBRARY_WRITE_URIS
-        ));
-    }
-    if uris.iter().any(|uri| track_id(uri).is_none()) {
-        return Err("Expected Spotify track URIs".into());
-    }
-    Ok(())
-}
+use retune_app::spotify_actions::validate_spotify_track_uris;
 
 #[tauri::command]
 pub(super) async fn remove_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    let id = track_id(&uri).ok_or_else(|| "Expected a Spotify track URI".to_string())?;
     let state = app.state::<AppState>();
+    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
     let mut membership = state.spotify_membership.lock().await;
-    let current = membership.snapshot();
-    if !current.is_exact() {
-        return Err("Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.".into());
-    }
-    let provider = provider_from(&state)?;
-    let needs_alias = {
-        let library = state.library.lock().expect("library mutex poisoned");
-        !library.known_tracks().any(|track| track.uri == uri)
-            && library.tracks().iter().any(|track| {
-                track.source == SourceId::Music && track.uri.starts_with("spotify:track:")
-            })
-    };
-    let aliases = if needs_alias {
-        let remote_track = provider
-            .track(id)
-            .await
-            .map_err(|error| spotify_membership::spotify_action_error(&state.cooldown_store, error))
-            .map_err(SpotifyActionFailure::into_message)?;
-        let candidate = retune_spotify::normalize::track(&remote_track, None, None);
-        let library = state.library.lock().expect("library mutex poisoned");
-        sync::spotify_track_aliases(&library, std::slice::from_ref(&candidate))
-    } else {
-        std::collections::HashMap::new()
-    };
-    let local_uri = aliases.get(&uri).unwrap_or(&uri).clone();
-    let gate = membership.take_gate();
-    let ((), gate) = state
-        .library
-        .owner()
-        .mutate_async_owned(
-            move |library| {
-                spotify_membership::preserve_track_before_removal(library, &local_uri);
-                Ok(())
-            },
-            gate,
-        )
-        .await?;
-    membership.restore_gate(gate);
-    let mut next = current;
-    if next.saved_tracks.remove(&uri).is_some() {
-        spotify_membership::remove_from_library(
-            provider.as_ref(),
-            &state.cooldown_store,
-            std::slice::from_ref(&uri),
-            unix_now(),
-        )
-        .await
-        .map_err(SpotifyActionFailure::into_message)?;
-        membership
-            .replace(next.clone())
-            .await
-            .map_err(SpotifyActionFailure::from)
-            .map_err(SpotifyActionFailure::into_message)?;
-    }
-    let gate = membership.take_gate();
-    let (excluded, gate) = state
-        .library
-        .owner()
-        .mutate_async_owned(
-            move |library| {
-                spotify_membership::apply_track_removal(
-                    library,
-                    &next,
-                    aliases.get(&uri).unwrap_or(&uri),
-                )
-            },
-            gate,
-        )
-        .await?;
-    membership.restore_gate(gate);
+    let excluded = actions::remove_track(
+        provider.as_ref(),
+        &mut membership,
+        &state.library.owner(),
+        &state.cooldown_store,
+        uri,
+        unix_now,
+    )
+    .await
+    .map_err(SpotifyActionFailure::into_message)?;
     drop(membership);
+    drop(_grant);
     if let Some(id) = excluded {
         state.playback.exclude_track(id).await;
     }

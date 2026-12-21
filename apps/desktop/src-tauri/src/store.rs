@@ -173,7 +173,9 @@ pub struct FsSpotifyCatalogStore {
     path: PathBuf,
 }
 
-pub use retune_app::spotify_sync::{SavedAlbumRecord, SpotifyLibraryState};
+#[cfg(test)]
+pub use retune_app::spotify_sync::SavedAlbumRecord;
+pub use retune_app::spotify_sync::SpotifyLibraryState;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CooldownKind {

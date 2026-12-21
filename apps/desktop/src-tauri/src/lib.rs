@@ -27,6 +27,7 @@ mod spotify_commands;
 mod spotify_membership;
 mod spotify_sync_commit;
 mod store;
+#[cfg(test)]
 mod sync;
 
 use std::{
@@ -476,9 +477,8 @@ fn track_id(uri: &str) -> Option<&str> {
     provider::spotify_id(uri, "track").ok()
 }
 
-fn album_id(uri: &str) -> Option<&str> {
-    provider::spotify_id(uri, "album").ok()
-}
+#[cfg(test)]
+use retune_app::spotify_actions::album_id;
 
 async fn resolve_track_artwork<T: Transport>(
     client: Option<&SpotifyClient<T>>,
