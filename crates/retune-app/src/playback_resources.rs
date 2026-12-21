@@ -220,7 +220,7 @@ fn first_matches<'a, T>(
     matches
 }
 
-pub async fn resolve_resources<T: Transport>(
+pub(crate) async fn resolve_resources<T: Transport>(
     resources: Vec<PlaybackResource>,
     start_index: Option<usize>,
     library: crate::library::BrowseSnapshot,
@@ -242,7 +242,7 @@ pub async fn resolve_resources<T: Transport>(
     finish_resources(prepared, start_index, client).await
 }
 
-pub async fn finish_resources<T: Transport>(
+pub(crate) async fn finish_resources<T: Transport>(
     prepared: PreparedRows,
     start_index: Option<usize>,
     client: Option<&SpotifyClient<T>>,

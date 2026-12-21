@@ -30,8 +30,11 @@ audio, and listening bookkeeping continue normally.
 The `retune_app::playback` module owns the controller and three execution
 paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 
-The host authorizes playlist access and supplies pinned snapshots to
-`retune_app::playback_resources`. Queue resolution checks the playlist generation
+`PlaybackRequests` owns request admission, queue resolution, transport steps,
+retry validation, execution and outcome publication. Hosts implement
+`PlaybackSources` for library and playlist snapshots and named playlist
+access checks. The app pins display handles before dispatching blocking work
+to Tokio. Both hosts receive the same ordered playback effects. Queue resolution checks the playlist generation
 and catalog revision, then applies display order and current enabled flags.
 The shared resource resolver fills missing track metadata through the Spotify client and checks the returned URI before playback. Repeated missing URIs share one validated response within a request while retaining each occurrence ID.
 

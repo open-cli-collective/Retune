@@ -1,3 +1,7 @@
+use retune_app::{
+    library::BrowseSnapshot,
+    playlists::{PlaylistCache, PlaylistSnapshot},
+};
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -5,9 +9,9 @@ use crate::{
     media_keys::MediaControl,
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackEffect,
-        PlaylistRevision, QueueRequest, RepeatMode,
+        PlaybackRequests, PlaybackSources, QueueRequest, RepeatMode,
     },
-    playback_resources::{self, finish_resources, resolve_resources, PlaybackResource},
+    playback_resources::{self, PlaybackResource},
     provider_from,
     settings_commands::emit_settings_changed,
     AppState,
@@ -116,17 +120,42 @@ pub(super) async fn play_tracks(
         (None, None, Some(rows)) => QueueRequest::Resources(rows),
         _ => return Err("Expected one playback queue.".into()),
     };
-    let Some((request, intent)) = app.state::<AppState>().playback.begin_request(
-        PlayRequest {
-            queue,
-            start: start_index,
-        },
-        disconnected_target.as_deref(),
-    )?
-    else {
-        return Ok(PlayOutcome::Connect);
-    };
-    play_request(&app, request, intent).await
+    requests(&app)
+        .start(
+            PlayRequest {
+                queue,
+                start: start_index,
+            },
+            disconnected_target.as_deref(),
+            |effect| execute_effect(&app, effect),
+        )
+        .await
+}
+
+impl PlaybackSources for AppState {
+    fn library(&self) -> BrowseSnapshot {
+        self.library.browse_snapshot(None)
+    }
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+        self.playlists.read_snapshot()
+    }
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+        crate::playlist_commands::authorized_playlist(self, id).await
+    }
+}
+
+fn requests(app: &tauri::AppHandle) -> PlaybackRequests<'_, AppState> {
+    let state = app.state::<AppState>().inner();
+    PlaybackRequests {
+        application: &app
+            .state::<crate::library_commands::BrowseRevision>()
+            .inner()
+            .application,
+        player: &state.playback,
+        session: &state.spotify_session,
+        sources: state,
+        catalog: &state.spotify_catalog,
+    }
 }
 
 #[tauri::command]
@@ -142,133 +171,12 @@ pub(super) fn pending_playback(
 }
 
 pub(super) async fn resume_pending(app: &tauri::AppHandle, claim: Option<PendingRetry>) {
-    if let Err(error) = retry_playback(app, claim).await {
+    if let Err(error) = requests(app)
+        .resume(claim, |effect| execute_effect(app, effect))
+        .await
+    {
         crate::notify_error(app, error);
     }
-}
-
-async fn retry_playback(app: &tauri::AppHandle, claim: Option<PendingRetry>) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    match claim {
-        Some(PendingRetry::Connected(request, intent)) => {
-            play_request(app, request, intent).await?;
-        }
-        Some(PendingRetry::Authorized(retry)) => {
-            let checked = async {
-                if let Some(source) = retry.playlist() {
-                    let playlist =
-                        crate::playlist_commands::authorized_playlist(&state, &source.id).await?;
-                    source.validate(
-                        playlist.generation(),
-                        state.library.browse_snapshot(None).metadata,
-                    )?;
-                }
-                provider_from(&state)
-            }
-            .await;
-            let client = match checked {
-                Ok(client) => client,
-                Err(err) => {
-                    state.playback.discard_retry(retry);
-                    return Err(err);
-                }
-            };
-            let outcome = state.playback.resume_authorized(retry, client).await?;
-            state
-                .playback
-                .publish_outcome(&outcome, &state.spotify_session, |effect| {
-                    execute_effect(app, effect)
-                })
-                .await;
-        }
-        None => {}
-    }
-    Ok(())
-}
-
-async fn play_request(
-    app: &tauri::AppHandle,
-    request: PlayRequest,
-    intent: u64,
-) -> Result<PlayOutcome, String> {
-    let PlayRequest {
-        queue,
-        start: start_index,
-    } = request;
-    let state = app.state::<AppState>();
-    let client = provider_from(&state).ok();
-    let (snapshot, resolved_index) = match queue {
-        QueueRequest::Library(queue) => {
-            let view = state.library.browse_snapshot(None);
-            let resolve = app
-                .state::<crate::library_commands::BrowseRevision>()
-                .application
-                .pin_library_queue(view, queue, start_index)?;
-            tauri::async_runtime::spawn_blocking(resolve)
-                .await
-                .map_err(|error| error.to_string())??
-        }
-        QueueRequest::Playlist(queue) => {
-            let revision = PlaylistRevision {
-                id: queue.id.clone(),
-                generation: queue.generation,
-                metadata: queue.metadata,
-            };
-            let snapshot = crate::playlist_commands::authorized_playlist(&state, &queue.id).await?;
-            let view = state.library.browse_snapshot(None);
-            let catalog = Arc::clone(&state.spotify_catalog);
-            let prepared = tauri::async_runtime::spawn_blocking(move || {
-                playback_resources::resolve_playlist(
-                    &queue,
-                    &snapshot,
-                    &view,
-                    start_index,
-                    &catalog,
-                )
-            })
-            .await
-            .map_err(|error| error.to_string())??;
-            let (tracks, start) = match prepared {
-                playback_resources::PlaylistResolution::Indexed(queue, start) => (queue, start),
-                playback_resources::PlaylistResolution::Mixed(rows) => {
-                    let (tracks, start) =
-                        finish_resources(rows, start_index, client.as_deref()).await?;
-                    (tracks.into(), start)
-                }
-            };
-            (tracks.with_playlist_revision(revision), start)
-        }
-        QueueRequest::Resources(resources) => {
-            let library = state.library.browse_snapshot(None);
-            let playlists = state.playlists.read_snapshot()?;
-            let (tracks, start) = resolve_resources(
-                resources,
-                start_index,
-                library,
-                playlists,
-                Arc::clone(&state.spotify_catalog),
-                client.as_deref(),
-            )
-            .await?;
-            (tracks.into(), start)
-        }
-    };
-    let outcome = state
-        .playback
-        .play_for_intent(
-            client,
-            snapshot,
-            start_index.map(|_| resolved_index),
-            intent,
-        )
-        .await?;
-    state
-        .playback
-        .publish_outcome(&outcome, &state.spotify_session, |effect| {
-            execute_effect(app, effect)
-        })
-        .await;
-    Ok(outcome)
 }
 
 #[tauri::command]
@@ -284,20 +192,9 @@ pub(super) async fn player_next(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 pub(crate) async fn player_step(app: &tauri::AppHandle, direction: i8) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let client = provider_from(&state).ok();
-    let outcome = if direction < 0 {
-        state.playback.prev(client).await?
-    } else {
-        state.playback.next(client).await?
-    };
-    state
-        .playback
-        .publish_outcome(&outcome, &state.spotify_session, |effect| {
-            execute_effect(app, effect)
-        })
-        .await;
-    Ok(())
+    requests(app)
+        .step(direction, |effect| execute_effect(app, effect))
+        .await
 }
 
 #[tauri::command]
