@@ -635,6 +635,39 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn indexed_rollover_publishes_only_a_complete_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut original = indexed_fixture();
+        store.save(&original).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let history =
+            original.apply_play_increments(&[("track:250".into(), 4)].into(), &Default::default());
+        store.save_history(&original, &history).unwrap();
+        let mut changed = original.clone();
+        changed.record_play("track:501", 20);
+        for path in [store.slot(generation ^ 1), store.path.clone()] {
+            for stage in [
+                FailureStage::Create,
+                FailureStage::Write,
+                FailureStage::Sync,
+                FailureStage::Rename,
+                FailureStage::ParentSync,
+            ] {
+                fail_next_atomic_write(&path, stage);
+                assert!(store.save(&changed).is_err());
+                let reopened = FsOverlayStore::new(dir.path());
+                if path == store.path && stage == FailureStage::ParentSync {
+                    assert_eq!(check_startup(&reopened), changed);
+                } else {
+                    assert_eq!(reopened.generation().unwrap(), Some(generation));
+                    assert_eq!(check_startup(&reopened), original);
+                }
+            }
+        }
+    }
+
     fn decisions<'a>(
         library: &'a LibraryState,
         playback: &'a retune_app::playback::Playback,
