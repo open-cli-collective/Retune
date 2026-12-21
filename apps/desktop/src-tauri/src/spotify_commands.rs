@@ -1576,6 +1576,10 @@ mod tests {
         retained.release_date = Some("2024-02-03".into());
         retained.kind = Some("Spotify".into());
         retained.added_at = Some(42);
+        let mut hidden = retained.clone();
+        hidden.uri = "spotify:track:one".into();
+        let hidden = library.add(hidden);
+        library.remove_tracks(&[hidden]).unwrap();
         let id = library.add(retained);
         library.set_track_rating(id, Rating::new(4)).unwrap();
         library.add(metadata_track(
@@ -1594,6 +1598,10 @@ mod tests {
         );
 
         let mut album = spotify_album();
+        // Explicit removal wins over an identical active recording. A third
+        // URI with no user decision may still use the active alternate.
+        let original = album_page_view(&library, &SpotifyLibraryState::default(), album.clone());
+        assert_eq!(original.tracks[0].track_id, None);
         album.tracks.as_mut().unwrap().items[0].uri = "spotify:track:alternate".into();
         let page = album_page_view(&library, &SpotifyLibraryState::default(), album);
 

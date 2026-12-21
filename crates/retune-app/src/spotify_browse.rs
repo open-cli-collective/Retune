@@ -645,7 +645,8 @@ pub fn album_page_view(
         .map(|track| view.resolved_track(&track.uri))
         .collect::<Vec<_>>();
     // Only unresolved tracks need the alternate-release match. Preserve the
-    // first known record for each URI or complete Spotify identity.
+    // first active match for each complete Spotify identity. Exact URIs
+    // and persistent aliases were already resolved above.
     if matches.iter().any(Option::is_none) {
         let hidden = library
             .removed_tracks()
@@ -668,30 +669,34 @@ pub fn album_page_view(
             .map(|t| t.name.as_str())
             .collect::<std::collections::HashSet<_>>();
         let mut identities = HashMap::new();
-        let mut uris = HashMap::new();
         for (i, track) in candidates.iter().enumerate() {
-            if let Some(t) = track {
-                uris.entry(t.uri.as_str()).or_insert_with(Vec::new).push(i);
-                if let Some(key) = crate::spotify_sync::spotify_new_track_identity(t) {
-                    identities.entry(key).or_insert_with(Vec::new).push(i);
-                }
+            if let Some(key) = track
+                .as_ref()
+                .and_then(crate::spotify_sync::spotify_new_track_identity)
+            {
+                identities.entry(key).or_insert_with(Vec::new).push(i);
             }
         }
         for record in library.known_tracks() {
-            if hidden.contains(library.canonical_uri(&record.uri)) {
+            if identities.is_empty() {
+                break;
+            }
+            if !names.contains(record.name.as_str()) {
                 continue;
             }
-            let exact = uris.remove(record.uri.as_str());
-            let alias = if names.contains(record.name.as_str()) {
-                crate::spotify_sync::spotify_track_identity(record)
-                    .and_then(|key| identities.remove(&key))
-            } else {
-                None
+            let Some(key) = crate::spotify_sync::spotify_track_identity(record) else {
+                continue;
             };
-            for i in exact.into_iter().chain(alias).flatten() {
-                if matches[i].is_none() {
-                    matches[i] = view.resolved_track(&record.uri);
-                }
+            let std::collections::hash_map::Entry::Occupied(entry) = identities.entry(key) else {
+                continue;
+            };
+            // Archived metadata can identify an alternate edition, but only
+            // an active survivor may supply its ID, rating and enabled state.
+            let Some(active) = view.resolved_track(&record.uri) else {
+                continue;
+            };
+            for i in entry.remove() {
+                matches[i] = Some(active);
             }
         }
     }
