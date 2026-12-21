@@ -23,6 +23,7 @@ struct SpotifySessionState {
     revision: u64,
     active_invalidations: u32,
     active_oauth: Option<Arc<AtomicBool>>,
+    retiring_listener: std::sync::Weak<AtomicBool>,
 }
 
 pub struct SpotifyOAuthAttempt<'a> {
@@ -145,7 +146,10 @@ impl SpotifySession {
 
     pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, String> {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
-        if state.active_invalidations != 0 || state.active_oauth.is_some() {
+        if state.active_invalidations != 0
+            || state.active_oauth.is_some()
+            || state.retiring_listener.upgrade().is_some()
+        {
             return Err("Spotify authorization is already in progress.".into());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -214,6 +218,8 @@ impl Drop for Invalidation<'_> {
 }
 
 impl SpotifyOAuthAttempt<'_> {
+    /// Move this flag into the blocking listener and release it when the
+    /// socket closes. A detached listener keeps the fixed port reserved.
     pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancelled)
     }
@@ -246,6 +252,7 @@ impl SpotifyOAuthAttempt<'_> {
 
 impl Drop for SpotifyOAuthAttempt<'_> {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
         let mut state = self
             .owner
             .state
@@ -256,6 +263,7 @@ impl Drop for SpotifyOAuthAttempt<'_> {
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &self.cancelled))
         {
+            state.retiring_listener = Arc::downgrade(&self.cancelled);
             state.active_oauth = None;
             self.owner.changed.notify_waiters();
         }
@@ -322,6 +330,19 @@ mod tests {
             )
             .is_err());
         assert!(session.provider().is_err());
+    }
+
+    #[test]
+    fn detached_callback_is_cancelled_and_holds_admission_until_it_exits() {
+        let session = SpotifySession::default();
+        let attempt = session.begin_oauth("first".into()).unwrap();
+        let listener = attempt.cancellation_flag();
+        assert!(!listener.load(Ordering::Acquire));
+        drop(attempt);
+        assert!(listener.load(Ordering::Acquire));
+        assert!(session.begin_oauth("next".into()).is_err());
+        drop(listener);
+        assert!(session.begin_oauth("next".into()).is_ok());
     }
 
     #[test]
