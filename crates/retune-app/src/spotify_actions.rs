@@ -5,7 +5,7 @@ use crate::{
     spotify_session::SpotifySession,
     spotify_sync::{
         self as sync, spotify_new_track_identity, spotify_track_identity, MembershipEdit,
-        MembershipGuard, SpotifyLibraryState,
+        MembershipGuard, PublishedMembership,
     },
 };
 use retune_core::model::{Library, NewTrack, SourceId, TrackRecord};
@@ -121,7 +121,7 @@ pub fn preserve_track_before_removal(library: &mut Library, uri: &str) {
 /// A retry is safe even when the previous call finished the remote write only.
 pub fn apply_track_removal(
     library: &mut Library,
-    membership: &SpotifyLibraryState,
+    membership: &PublishedMembership,
     uri: &str,
 ) -> Result<Option<u64>, String> {
     let Some(track) = library.get_by_uri(uri) else {
@@ -129,16 +129,16 @@ pub fn apply_track_removal(
     };
     let id = track.id;
     let canonical = track.uri.clone();
-    let referenced = membership
-        .saved_tracks
-        .keys()
-        .chain(
-            membership
-                .saved_albums
-                .values()
-                .flat_map(|album| &album.track_uris),
-        )
-        .any(|uri| library.canonical_uri(uri) == canonical);
+    // The alias map already resolves merged sources directly to their survivor.
+    let saved = |source: &str| {
+        membership.state().saved_tracks.contains_key(source)
+            || membership.albums_for_track(source).next().is_some()
+    };
+    let referenced = saved(&canonical)
+        || library
+            .track_aliases()
+            .iter()
+            .any(|(source, target)| target == &canonical && saved(source));
     if referenced {
         library
             .set_track_enabled(id, false)
@@ -564,11 +564,7 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
     let (excluded, gate) = library_owner
         .mutate_async_owned(
             move |library| {
-                apply_track_removal(
-                    library,
-                    published.state(),
-                    aliases.get(&uri).unwrap_or(&uri),
-                )
+                apply_track_removal(library, &published, aliases.get(&uri).unwrap_or(&uri))
             },
             gate,
         )
