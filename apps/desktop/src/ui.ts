@@ -332,6 +332,41 @@ export const dialogTabTarget = (current: number, count: number, backward: boolea
   return null
 }
 
+// Catalog lists are immutable for a metadata revision. Check ordering once
+// because locale-sorted genres and Unicode case mappings can differ from Rust.
+const orderedSuggestions = new WeakMap<readonly string[], boolean>()
+export function prepareCompletion(values: readonly string[]) {
+  if (values.length < 128 || orderedSuggestions.has(values)) return
+  let previous = ''
+  for (const value of values) {
+    const key = value.toLowerCase()
+    if (key < previous) {
+      orderedSuggestions.set(values, false)
+      return
+    }
+    previous = key
+  }
+  orderedSuggestions.set(values, true)
+}
+
+export function completePrefix(values: readonly string[], typed: string) {
+  const prefix = typed.toLowerCase()
+  if (!orderedSuggestions.get(values)) {
+    return values.find((value) => value.length > typed.length && value.toLowerCase().startsWith(prefix))
+  }
+  let low = 0
+  let high = values.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (values[middle].toLowerCase() < prefix) low = middle + 1
+    else high = middle
+  }
+  for (let i = low; i < values.length; i++) {
+    if (!values[i].toLowerCase().startsWith(prefix)) break
+    if (values[i].length > typed.length) return values[i]
+  }
+}
+
 export const overlayEditTargets = (tracks: readonly { id: number | null; uri: string }[]) => ({
   ids: [...new Set(tracks.flatMap((track) => track.id === null ? [] : [track.id]))],
   missingUris: [...new Set(tracks.filter((track) => track.id === null).map((track) => track.uri))],

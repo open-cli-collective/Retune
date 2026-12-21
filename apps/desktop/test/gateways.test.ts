@@ -741,7 +741,7 @@ test('library gateway preserves command names and argument shapes', async () => 
   await library.browse('music', { cat: ['Rock'] }, null)
   await library.browse('podcasts', { art: ['Host'], alb: ['Series'] }, 'needle')
   await library.metadataValues()
-  await library.genreValues()
+  assert.deepEqual(await library.genreValues(), [])
   await library.getTrack(41)
   await library.mergePreview([41, 42])
   await library.mergeTracks([41, 42], 'spotify:track:one', { name: 'Song', art: 'Artist', alb: 'Album', cat: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, 'revision')

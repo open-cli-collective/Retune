@@ -3373,7 +3373,7 @@ describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
   })
   it('profiles main Get Info autocomplete with 20000 artist suggestions', async () => {
     invokeMock.mockImplementation(async (command) => command === 'metadata_values'
-      ? { arts: Array.from({ length: 20000 }, (_, index) => `Artist ${index}`), albs: [], cats: [] } : null)
+      ? { arts: Array.from({ length: 20000 }, (_, index) => `Artist ${index}`).sort(), albs: [], cats: [] } : null)
     const durations: number[] = []
     const view = await render(<Profiler id="info" onRender={(_, __, duration) => durations.push(duration)}><GetInfo
       track={info({ ...track(1, 'Track'), art: '', alb: '', cat: '' })}
@@ -3625,6 +3625,18 @@ async function selectValue(select: HTMLSelectElement, value: string) {
 }
 
 describe('library track decisions', () => {
+  it('completes a late artist and selects only the suffix in Get Info', async () => {
+    const arts = [...Array.from({ length: 200 }, (_, i) => 'Artist ' + i).sort(), 'Zebra']
+    invokeMock.mockImplementation(async () => ({ revision: 1, arts, albs: [], cats: ['ROCK'], sourceGenres: { music: ['Rock'] } }))
+    const view = await render(<GetInfo track={info(track(1, 'Song'))} onCancel={vi.fn()} onSaved={vi.fn()} onError={vi.fn()} />)
+    const field = (label: string) => [...view.querySelectorAll('label')].find((node) => node.textContent === label)!.querySelector('input')!
+    const artist = field('Artist')
+    await typeInput(artist, 'ze')
+    expect([artist.value, artist.selectionStart, artist.selectionEnd]).toEqual(['Zebra', 2, 5])
+    await typeInput(field('Genre'), 'ro')
+    expect(field('Genre').value).toBe('Rock')
+  })
+
   it('reports an uncertain metadata save after adding missing tracks succeeds', async () => {
     invokeMock.mockImplementation(async (command) => {
       if (command === 'metadata_values') return { arts: [], albs: [], cats: [] }

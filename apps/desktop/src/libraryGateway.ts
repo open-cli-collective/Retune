@@ -299,7 +299,7 @@ export function createLibraryGateway(invoke: Invoker) {
       if (request === suggestionRequest) suggestions = values
       return values
     },
-    genreValues: () => invoke<string[]>('genre_values'),
+    genreValues: async () => (await invoke<string[] | null>('genre_values')) ?? [],
     getTrack: (id: number) => invoke<TrackInfo>('get_track', { id }),
     mergePreview: (ids: number[], targetUri?: string) => invoke<TrackMergePreview>('get_track_merge', { ids, targetUri: targetUri ?? null }),
     mergeTracks: (ids: number[], targetUri: string, edit: TrackMergeEdit, expectedRevision: string) => invoke<number>('merge_library_tracks', { ids, targetUri, edit, expectedRevision }),
