@@ -5,6 +5,8 @@ mod file;
 mod local;
 mod pending;
 pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
+#[cfg(test)]
+mod preload;
 mod queue;
 mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};

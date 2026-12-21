@@ -138,3 +138,59 @@ async fn patch_reports_effects_after_publication_and_preserves_older_readers() {
         .1;
     assert!(Arc::ptr_eq(&unchanged, &result.settings));
 }
+
+#[tokio::test]
+#[ignore = "release repeat preference timings with an in-memory store"]
+async fn audit_transport_preferences() {
+    use retune_app::playback::{Playback, RepeatMode};
+    use std::time::Instant;
+    for count in [0, 250] {
+        let mut prefs = Settings::default();
+        for i in 0..count {
+            prefs
+                .playlist_column_orders
+                .insert(format!("list{i}"), vec!["artist".into()]);
+        }
+        prefs.normalize();
+        prefs.validate().unwrap();
+        assert_eq!(prefs.playlist_column_orders.len(), count);
+        let settings: SettingsSession<Store, Policy> = SettingsSession::new(
+            prefs,
+            Store {
+                disk: Mutex::default(),
+                outcome: Outcome::Success,
+            },
+        );
+        let player = Playback::default();
+        for changed in [false, true] {
+            let mut times = Vec::new();
+            for i in 0..26 {
+                let mode = if changed && i % 2 == 0 {
+                    RepeatMode::All
+                } else {
+                    RepeatMode::Off
+                };
+                let start = Instant::now();
+                settings
+                    .mutate(
+                        |s| {
+                            s.repeat = mode;
+                            Ok(())
+                        },
+                        |_, _| Ok(()),
+                    )
+                    .await
+                    .unwrap();
+                player.set_repeat(None, mode).await.unwrap();
+                if i > 0 {
+                    times.push(start.elapsed());
+                }
+            }
+            times.sort();
+            eprintln!(
+                "layouts={count} changed={changed} median={:?} p95={:?}",
+                times[12], times[23]
+            );
+        }
+    }
+}
