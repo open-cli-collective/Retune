@@ -104,7 +104,12 @@ pub struct SpotifyTrackIdentity {
 }
 
 impl SpotifyTrackIdentity {
-    pub fn refreshed(&self, track: &NewTrack) -> Self {
+    pub(super) fn matches_slot(&self, track: &NewTrack) -> bool {
+        self.disc_no == track.disc_no
+            && self.track_no == track.track_no
+            && self.release_date == track.release_date
+    }
+    pub(super) fn refreshed(&self, track: &NewTrack) -> Self {
         Self {
             disc_no: track.disc_no,
             track_no: track.track_no,

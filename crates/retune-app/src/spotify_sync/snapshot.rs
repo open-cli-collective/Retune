@@ -144,10 +144,11 @@ pub struct SnapshotOutcome {
     pub spotify_library: Option<SpotifyLibraryState>,
 }
 
+use std::sync::Arc;
 struct SpotifyTrackIndex {
     uris: HashMap<String, usize>,
-    identities: HashMap<SpotifyTrackIdentity, BTreeSet<usize>>,
-    by_index: Vec<(String, Option<SpotifyTrackIdentity>)>,
+    identities: HashMap<Arc<SpotifyTrackIdentity>, BTreeSet<usize>>,
+    by_index: Vec<(String, Option<Arc<SpotifyTrackIdentity>>)>,
 }
 
 impl SpotifyTrackIndex {
@@ -187,6 +188,7 @@ impl SpotifyTrackIndex {
     }
 
     fn insert(&mut self, uri: String, identity: Option<SpotifyTrackIdentity>) {
+        let identity = identity.map(Arc::new);
         let index = self.by_index.len();
         self.uris.entry(uri.clone()).or_insert(index);
         if let Some(identity) = &identity {
@@ -202,13 +204,16 @@ impl SpotifyTrackIndex {
         let Some(old) = self.by_index[index].1.clone() else {
             return;
         };
+        if old.matches_slot(track) {
+            return;
+        }
         if let Some(indexes) = self.identities.get_mut(&old) {
             indexes.remove(&index);
             if indexes.is_empty() {
                 self.identities.remove(&old);
             }
         }
-        let refreshed = old.refreshed(track);
+        let refreshed = Arc::new(old.refreshed(track));
         self.identities
             .entry(refreshed.clone())
             .or_default()
@@ -314,7 +319,7 @@ pub fn prune_unreferenced_spotify_music_with_aliases(
         .filter(|track| {
             track.source == retune_core::model::SourceId::Music
                 && track.uri.starts_with("spotify:track:")
-                && !referenced.contains(&track.uri)
+                && !referenced.contains(track.uri.as_str())
                 && !library.is_retained(&track.uri)
         })
         .map(|track| track.uri.clone())
@@ -359,21 +364,19 @@ pub fn spotify_track_aliases(
         .collect()
 }
 
-fn referenced_local_uris(
-    spotify_library: &SpotifyLibraryState,
-    aliases: &HashMap<String, String>,
-) -> HashSet<String> {
-    let remote_uris = spotify_library.saved_tracks.keys().cloned().chain(
-        spotify_library
-            .saved_albums
-            .values()
-            .flat_map(|album| album.track_uris.iter().cloned()),
-    );
-    let mut referenced = HashSet::new();
-    for remote_uri in remote_uris {
-        referenced.insert(remote_uri.clone());
-        if let Some(local_uri) = aliases.get(&remote_uri) {
-            referenced.insert(local_uri.clone());
+fn referenced_local_uris<'a>(
+    state: &'a SpotifyLibraryState,
+    aliases: &'a HashMap<String, String>,
+) -> HashSet<&'a str> {
+    let mut referenced = HashSet::with_capacity(state.saved_tracks.len());
+    for uri in state
+        .saved_tracks
+        .keys()
+        .chain(state.saved_albums.values().flat_map(|a| &a.track_uris))
+    {
+        referenced.insert(uri.as_str());
+        if let Some(local) = aliases.get(uri) {
+            referenced.insert(local.as_str());
         }
     }
     referenced
@@ -383,36 +386,34 @@ pub fn apply_in_memory_with_aliases(
     library: &mut Library,
     incoming: Vec<retune_core::model::NewTrack>,
 ) -> HashMap<String, String> {
-    let mut aliases = HashMap::new();
+    let mut aliases = HashMap::with_capacity(incoming.len());
     let mut index = SpotifyTrackIndex::new(library);
     let mut accepted = Vec::with_capacity(incoming.len());
-    let provider_genres = library
-        .tracks()
-        .iter()
-        .map(|track| {
-            (
-                track.uri.clone(),
-                track.orig_cat.clone().unwrap_or_else(|| track.cat.clone()),
-            )
-        })
-        .collect::<HashMap<_, _>>();
+    let provider_genres = std::cell::OnceCell::new();
     for mut track in incoming {
         if track.cat == retune_spotify::normalize::UNCATEGORIZED {
-            if let Some(existing) = provider_genres
-                .get(&track.uri)
+            let genres = provider_genres.get_or_init(|| {
+                library
+                    .tracks()
+                    .iter()
+                    .map(|t| (t.uri.as_str(), t.orig_cat.as_ref().unwrap_or(&t.cat)))
+                    .collect::<HashMap<_, _>>()
+            });
+            if let Some(existing) = genres
+                .get(track.uri.as_str())
                 .filter(|genre| genre.as_str() != retune_spotify::normalize::UNCATEGORIZED)
             {
                 track.cat.clone_from(existing);
             }
         }
-        let incoming_uri = track.uri.clone();
+        let incoming_uri = &track.uri;
         let existing = index.matching_index(&track);
-        let existing_uri = existing.map(|existing| index.uri(existing).to_owned());
+        let existing_uri = existing.map(|existing| index.uri(existing));
         aliases.insert(
             incoming_uri.clone(),
-            existing_uri.clone().unwrap_or_else(|| incoming_uri.clone()),
+            existing_uri.unwrap_or(incoming_uri).to_owned(),
         );
-        if existing_uri.is_none_or(|uri| uri == incoming_uri) {
+        if existing_uri.is_none_or(|uri| uri == incoming_uri.as_str()) {
             if let Some(existing) = existing {
                 index.refresh(existing, &track);
             } else {
