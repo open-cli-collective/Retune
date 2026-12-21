@@ -109,7 +109,8 @@ The `retune-app` membership session owns saved-album and saved-track writes,
 the serialized async gate, published snapshot and failure reconciliation.
 The desktop supplies the `spotify-library.json` store and restore policy. A
 blocking worker retains the gate and any account guard through persistence.
-After a provider action,
+The action layer supplies a local track or album edit after provider success.
+For exact membership,
 remote success is persisted there before the local materialized library is
 committed. Ordinary callers use operations that acquire the gate internally.
 The Last.fm apply path passes an owner-issued guard so its account recheck and

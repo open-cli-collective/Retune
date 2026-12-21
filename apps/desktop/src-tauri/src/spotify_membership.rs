@@ -287,18 +287,17 @@ mod tests {
             for op in 0..5 {
                 let held = (op == 4).then(|| owner.published());
                 let start = Instant::now();
-                let mut next = guard.snapshot();
-                match op {
-                    0 | 4 => next.add_saved_track(uri.clone(), Some(5)),
-                    1 => {
-                        next.saved_tracks.remove(&uri);
-                    }
-                    2 => next.add_saved_album(extra.clone()),
-                    _ => {
-                        next.saved_albums.remove(&extra.uri);
-                    }
-                }
-                guard.replace(next).await.unwrap();
+                use retune_app::spotify_sync::MembershipEdit::*;
+                let edit = match op {
+                    0 | 4 => SaveTracks {
+                        uris: vec![uri.clone()],
+                        added_at: 5,
+                    },
+                    1 => RemoveTrack(uri.clone()),
+                    2 => SaveAlbum(extra.clone()),
+                    _ => RemoveAlbum(extra.uri.clone()),
+                };
+                guard.edit(edit).await.unwrap();
                 times[op].push(start.elapsed().as_nanos());
                 drop(held);
                 let start = Instant::now();
@@ -307,9 +306,7 @@ mod tests {
                     times[5].push(start.elapsed().as_nanos());
                 }
                 if op == 4 {
-                    let mut next = guard.snapshot();
-                    next.saved_tracks.remove(&uri);
-                    guard.replace(next).await.unwrap();
+                    guard.edit(RemoveTrack(uri.clone())).await.unwrap();
                     assert!(owner.published().album_contains(&probe));
                 }
             }

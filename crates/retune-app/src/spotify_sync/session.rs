@@ -1,5 +1,7 @@
 //! Serializes membership writes and publishes only durable or reconciled snapshots.
-use super::{Membership, MembershipGuard, PublishedMembership, SpotifyLibraryState};
+use super::{
+    Membership, MembershipEdit, MembershipGuard, PublishedMembership, SpotifyLibraryState,
+};
 use crate::{persistence::WritePolicy, spotify_actions::ActionGuard};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedMutexGuard;
@@ -152,6 +154,10 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
         assert!(self.gate.is_some(), "membership guard is active");
         self.session.install(next);
     }
+    pub async fn edit(&mut self, edit: MembershipEdit) -> Result<(), S::Error> {
+        let next = edit.candidate(self.published().state());
+        self.replace(next).await
+    }
     pub async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), S::Error> {
         self.replace_owned(next, ()).await
     }
@@ -181,8 +187,8 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
 impl<S: MembershipStore, P: WritePolicy> ActionGuard for MembershipWriter<S, P> {
     type Error = S::ActionError;
     type Gate = OwnedMutexGuard<()>;
-    async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), Self::Error> {
-        self.replace(next).await.map_err(Into::into)
+    async fn edit(&mut self, edit: MembershipEdit) -> Result<(), Self::Error> {
+        self.edit(edit).await.map_err(Into::into)
     }
     fn take_gate(&mut self) -> Self::Gate {
         self.gate.take().expect("membership guard is active")

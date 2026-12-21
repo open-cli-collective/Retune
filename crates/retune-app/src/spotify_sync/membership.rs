@@ -27,6 +27,39 @@ pub struct SavedAlbumRecord {
     pub track_uris: Vec<String>,
 }
 
+/// Local record of a provider-confirmed action. Replay never contacts Spotify.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum MembershipEdit {
+    SaveTracks { uris: Vec<String>, added_at: u64 },
+    RemoveTrack(String),
+    SaveAlbum(SavedAlbumRecord),
+    RemoveAlbum(String),
+}
+
+impl MembershipEdit {
+    pub fn apply(self, state: &mut SpotifyLibraryState) {
+        match self {
+            Self::SaveTracks { uris, added_at } => {
+                for uri in uris {
+                    state.add_saved_track(uri, Some(added_at));
+                }
+            }
+            Self::RemoveTrack(uri) => {
+                state.saved_tracks.remove(&uri);
+            }
+            Self::SaveAlbum(album) => state.add_saved_album(album),
+            Self::RemoveAlbum(uri) => {
+                state.saved_albums.remove(&uri);
+            }
+        }
+    }
+    pub fn candidate(&self, before: &SpotifyLibraryState) -> SpotifyLibraryState {
+        let mut next = before.clone();
+        self.clone().apply(&mut next);
+        next
+    }
+}
+
 impl SpotifyLibraryState {
     pub fn is_exact(&self) -> bool {
         self.complete && !self.account_id.is_empty()
