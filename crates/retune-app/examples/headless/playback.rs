@@ -37,14 +37,14 @@ pub async fn exercise(
     let start = Instant::now();
     configure("offline");
     let first = session.provider()?;
-    let revision = session.revision();
+    let revision = session.revision_for(&first)?;
     let attempt = session.begin_oauth("replacement".into())?;
     let commit = attempt.commit_replacement("replacement").await?;
     configure("replacement");
     drop(commit);
     drop(attempt);
     let client = session.provider()?;
-    if Arc::ptr_eq(&client, &first) || session.commit_revision(revision).await.is_ok() {
+    if session.revision_for(&first).is_ok() || session.commit_revision(revision).await.is_ok() {
         return Err("Stale Spotify client or revision".into());
     }
     println!("configure + replace {:?}", start.elapsed());

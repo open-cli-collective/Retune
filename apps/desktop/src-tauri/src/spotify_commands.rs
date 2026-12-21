@@ -520,7 +520,7 @@ impl SpotifySyncApplication<'_> {
         on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
         before_commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<SpotifySyncResult, String> {
-        let session_revision = self.session.revision();
+        let session_revision = self.session.revision_for(provider)?;
         let baseline_membership = self.membership.snapshot();
         if !provider
             .load_tokens()

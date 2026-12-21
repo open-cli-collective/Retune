@@ -13,13 +13,13 @@ use std::sync::{
 #[derive(Default)]
 pub struct SpotifySession {
     state: Mutex<SpotifySessionState>,
-    provider: Mutex<Option<Arc<SpotifyClient<HttpTransport>>>>,
     commit_gate: Arc<tokio::sync::Mutex<()>>,
     changed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
 struct SpotifySessionState {
+    provider: Option<Arc<SpotifyClient<HttpTransport>>>,
     revision: u64,
     active_invalidations: u32,
     active_oauth: Option<Arc<AtomicBool>>,
@@ -50,17 +50,37 @@ impl SpotifySession {
                 catalog,
             ))
         });
-        *self.provider.lock().expect("spotify mutex poisoned") = provider;
+        let previous = {
+            let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+            // Also fence operations started after replacement authorization
+            // but before the new client was published.
+            state.revision = state.revision.wrapping_add(1);
+            std::mem::replace(&mut state.provider, provider)
+        };
+        drop(previous);
     }
 
     pub fn provider(&self) -> Result<Arc<SpotifyClient<HttpTransport>>, String> {
-        self.provider
+        self.state
             .lock()
-            .expect("spotify mutex poisoned")
+            .expect("Spotify session mutex poisoned")
+            .provider
             .clone()
             .ok_or_else(|| {
                 "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
             })
+    }
+
+    /// Bind work to the actual client the host captured. A delayed task
+    /// must not borrow a replacement client's current revision.
+    pub fn revision_for(&self, client: &SpotifyClient<HttpTransport>) -> Result<u64, String> {
+        let state = self.state.lock().expect("Spotify session mutex poisoned");
+        state
+            .provider
+            .as_deref()
+            .filter(|current| std::ptr::eq(*current, client))
+            .map(|_| state.revision)
+            .ok_or_else(|| "The Spotify connection changed. Try again.".into())
     }
 
     pub fn revision(&self) -> u64 {
@@ -218,6 +238,29 @@ mod tests {
         assert!(session.begin_oauth("new".into()).is_err());
         drop(attempt);
         assert!(session.begin_oauth("new".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stale_client_cannot_borrow_a_replacement_revision() {
+        use retune_spotify::tokens::InMemoryTokenStore;
+        let session = SpotifySession::default();
+        let configure = || {
+            session.configure(
+                "client",
+                Arc::new(CachedTokenStore::new(Box::new(
+                    InMemoryTokenStore::default(),
+                ))),
+                Arc::default(),
+            )
+        };
+        configure();
+        let old = session.provider().unwrap();
+        let revision = session.revision_for(&old).unwrap();
+        configure();
+        assert!(session.revision_for(&old).is_err());
+        assert!(session.commit_revision(revision).await.is_err());
+        let current = session.provider().unwrap();
+        assert_eq!(session.revision_for(&current), Ok(session.revision()));
     }
 
     #[test]
