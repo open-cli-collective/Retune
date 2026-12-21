@@ -24,6 +24,7 @@ pub mod spotify_actions;
 pub mod spotify_browse;
 pub mod spotify_session;
 pub mod spotify_sync;
+pub mod suggestions;
 pub mod track_edits;
 pub mod track_selection;
 pub mod transaction;

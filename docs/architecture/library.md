@@ -56,6 +56,11 @@ same text merges their Retune album group.
   A single lookup follows merged identities. Batches require active IDs.
   The desktop emits a library invalidation even on an error if reconciliation
   published the edit. Rating-only changes preserve the metadata revision.
+- Get Info details do not scan for completions. The application supplies
+  distinct artists, albums, genres and per-source genre spelling from one
+  browse snapshot. A client can offer its cached metadata revision. A match
+  confirms reuse without scanning or returning lists. The importer can request
+  genres alone without materializing artists or albums.
 - Restoring replaces the library after validating the imported envelope.
 
 For live plays, star clicks, and enabled toggles the owner prepares a small

@@ -1,5 +1,5 @@
 import { projectTracks, type LibraryData } from './libraryData.ts'
-import { createTrackSelection, positionOf } from './trackSelection.ts'
+import { createTrackSelection, infoSelection, positionOf } from './trackSelection.ts'
 import { createOrderCache, createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
@@ -351,7 +351,7 @@ function App() {
   const openInfo = (id?: number) => {
     cancelTrackInfoLoad(infoGeneration)
     const { ids } = trackSelection.getSnapshot()
-    const selectedTracks = projection.getSnapshot().filter((track) => ids.has(track.id))
+    const selectedTracks = infoSelection(projection.getSnapshot(), ids, id)
     if (selectedTracks.length > 1) {
       dispatch({ type: 'info', info: { kind: 'multiple', tracks: selectedTracks } })
       return
@@ -892,7 +892,7 @@ function App() {
                 cancelTrackInfoLoad(infoGeneration)
                 dispatch({ type: 'info', info: { kind: 'multiple', tracks } })
               }
-              else openInfo(tracks[0]?.id)
+              else if (tracks[0]) openSingleInfo(tracks[0].id)
             }}
             onReorder={(columnOrder) => updateSettings({
               playlistColumnOrders: playlistOverride(state.settings.playlistColumnOrders, selectedPlaylist.id, columnOrder, PLAYLIST_DEFAULT_COLUMN_ORDER),

@@ -237,7 +237,6 @@ export type TrackInfo = {
   origCat: string | null
   rating: RatingView | null
   inheritedRating: number | null
-  genres: string[]
   enabled: boolean
   playCount: number
   addedAt: number | null
@@ -275,7 +274,7 @@ export type MergePlayCount = { mode: 'highest' | 'sum' } | { mode: 'custom'; val
 export type TrackMergePreview = { tracks: DecisionTrack[]; target: DecisionTrack | null; revision: string }
 export type TrackMergeEdit = Pick<DecisionTrack, 'name' | 'art' | 'alb' | 'cat' | 'rating'> & { playCount: MergePlayCount }
 
-export type MetadataValues = { arts: string[]; albs: string[]; cats: string[] }
+export type MetadataValues = { arts: string[]; albs: string[]; cats: string[]; sourceGenres?: Partial<Record<Source, string[]>> }
 
 export type InfoDialog =
   | { kind: 'single'; track: TrackInfo }
