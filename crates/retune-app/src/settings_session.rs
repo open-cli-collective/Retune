@@ -1,5 +1,5 @@
 //! Settings writes serialize through durable publication. The host owns the
-//! backing store, recovery policy and any UI or playback effects.
+//! backing store, recovery policy and UI notifications.
 use crate::settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -91,28 +91,10 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
         update: impl FnOnce(&mut Settings) -> Result<T, String>,
         committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
     ) -> Result<(T, Arc<Settings>), String> {
-        let transaction = self.begin_transaction().await?;
-        let previous = self.shared();
-        let mut next = previous.as_ref().clone();
-        let value = update(&mut next)?;
-        next.normalize();
-        next.validate()?;
-        if next == *previous {
-            return Ok((value, previous));
-        }
-        // The job owns the gate through publication even if its caller is
-        // cancelled. Return it to keep the follow-up in the same transaction.
-        let (_transaction, previous, next) = tokio::task::spawn_blocking(move || {
-            let next = Arc::new(next);
-            transaction.save(&previous, &next)?;
-            Ok::<_, String>((transaction, previous, next))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        committed(&previous, &next).map_err(|error| {
-            format!("Settings were saved, but a follow-up action failed: {error}")
-        })?;
-        Ok((value, next))
+        self.begin_transaction()
+            .await?
+            .mutate(update, committed)
+            .await
     }
 
     pub async fn patch(
@@ -158,6 +140,35 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
 }
 
 impl<S: SettingsStore, P: WritePolicy> SettingsTransaction<S, P> {
+    pub(crate) async fn mutate<T>(
+        self,
+        update: impl FnOnce(&mut Settings) -> Result<T, String>,
+        committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
+    ) -> Result<(T, Arc<Settings>), String> {
+        let previous = self.session.shared();
+        let transaction = self;
+        let mut next = previous.as_ref().clone();
+        let value = update(&mut next)?;
+        next.normalize();
+        next.validate()?;
+        if next == *previous {
+            return Ok((value, previous));
+        }
+        // The job owns the gate through publication even if its caller is
+        // cancelled. Return it to keep the follow-up in the same transaction.
+        let (_transaction, previous, next) = tokio::task::spawn_blocking(move || {
+            let next = Arc::new(next);
+            transaction.save(&previous, &next)?;
+            Ok::<_, String>((transaction, previous, next))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        committed(&previous, &next).map_err(|error| {
+            format!("Settings were saved, but a follow-up action failed: {error}")
+        })?;
+        Ok((value, next))
+    }
+
     pub fn snapshot(&self) -> Settings {
         self.session.snapshot()
     }

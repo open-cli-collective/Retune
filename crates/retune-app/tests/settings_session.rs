@@ -1,8 +1,10 @@
 //! Exercise the settings port without a filesystem, Tauri or a window.
 use retune_app::{
     persistence::WritePolicy,
+    playback::{Playback, RepeatMode, TransportPreference},
     settings::{Settings, SettingsPatch},
     settings_session::{SettingsSession, SettingsStore},
+    spotify_session::SpotifySession,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -137,4 +139,167 @@ async fn patch_reports_effects_after_publication_and_preserves_older_readers() {
         .unwrap()
         .1;
     assert!(Arc::ptr_eq(&unchanged, &result.settings));
+}
+
+#[tokio::test]
+#[ignore = "release repeat preference timings with an in-memory store"]
+async fn audit_transport_preferences() {
+    use std::time::Instant;
+    for count in [0, 250] {
+        let mut prefs = Settings::default();
+        for i in 0..count {
+            prefs
+                .playlist_column_orders
+                .insert(format!("list{i}"), vec!["artist".into()]);
+        }
+        prefs.normalize();
+        prefs.validate().unwrap();
+        assert_eq!(prefs.playlist_column_orders.len(), count);
+        let settings: SettingsSession<Store, Policy> = SettingsSession::new(
+            prefs,
+            Store {
+                disk: Mutex::default(),
+                outcome: Outcome::Success,
+            },
+        );
+        let player = Playback::default();
+        let spotify = SpotifySession::default();
+        for changed in [false, true] {
+            let mut times = Vec::new();
+            for i in 0..26 {
+                let mode = if changed && i % 2 == 0 {
+                    RepeatMode::All
+                } else {
+                    RepeatMode::Off
+                };
+                let start = Instant::now();
+                player
+                    .set_preference(
+                        &settings,
+                        &spotify,
+                        TransportPreference::Repeat(mode),
+                        |_, _| Ok(()),
+                        |_| panic!("unexpected event"),
+                    )
+                    .await
+                    .unwrap();
+                if i > 0 {
+                    times.push(start.elapsed());
+                }
+            }
+            times.sort();
+            eprintln!(
+                "layouts={count} changed={changed} median={:?} p95={:?}",
+                times[12], times[23]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transport_saves_before_application_and_reports_live_failure() {
+    let prefs = session(Outcome::Success);
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(27),
+            |_, current| {
+                assert_eq!(current.volume, 27);
+                assert_eq!(prefs.shared().volume, 27);
+                Ok(())
+            },
+            |_| panic!("unexpected event"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Volume was saved, but could not be applied:"));
+    assert_eq!(prefs.shared().volume, 27);
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Shuffle(true),
+            |_, _| Ok(()),
+            |event| {
+                assert!(event.shuffle && prefs.shared().shuffle);
+                Err("window gone".into())
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Shuffle was saved, but the player view could not be updated:"));
+}
+
+#[tokio::test]
+async fn transport_save_failure_never_publishes_or_applies() {
+    let prefs = session(Outcome::Before);
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Shuffle(true),
+            |_, _| panic!("failed commit published"),
+            |_| panic!("failed commit applied"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error, "save failed");
+    assert!(!prefs.shared().shuffle);
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(101),
+            |_, _| panic!("invalid commit published"),
+            |_| panic!("invalid commit applied"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("between 0 and 100"));
+}
+
+#[tokio::test]
+async fn unchanged_transport_retries_device_without_saving_and_obeys_recovery() {
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let prefs = session(Outcome::Before);
+    let before = prefs.shared();
+    let retry = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(before.volume),
+            |_, _| panic!("unchanged preference published"),
+            |_| panic!("volume published shuffle"),
+        )
+        .await;
+    assert!(retry
+        .unwrap_err()
+        .starts_with("Volume was saved, but could not be applied:"));
+    assert!(Arc::ptr_eq(&before, &prefs.shared()));
+    let policy = Arc::new(Policy::default());
+    policy.mark_recovery_required();
+    let blocked = SettingsSession::new_with_restore_state(
+        Settings::default(),
+        Store {
+            disk: Mutex::default(),
+            outcome: Outcome::Success,
+        },
+        policy,
+    );
+    let result = player
+        .set_preference(
+            &blocked,
+            &spotify,
+            TransportPreference::Shuffle(false),
+            |_, _| panic!("blocked write"),
+            |_| panic!("blocked player"),
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), "recovery required");
 }

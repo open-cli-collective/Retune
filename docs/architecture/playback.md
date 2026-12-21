@@ -162,8 +162,15 @@ all, and one are controller policies shared by every backend.
 The persisted and IPC boundaries use closed lowercase `RepeatMode`
 (`off`/`all`/`one`) and `PlaybackBackend` (`connect`/`local`) enums. The
 controller passes repeat by value through reducer, routing, preload, and backend
-translation; its internal runtime-backend state remains separate. Repeat changes
-apply to the live backend before settings persistence.
+translation. The runtime backend can differ from the saved preference.
+
+`Playback::set_preference` persists volume, repeat and shuffle through the
+settings session before applying them to the player. Hosts supply settings
+and shuffle notifications. Save failures stop live application. If the live
+device fails, the preference stays saved and the caller receives an error
+that distinguishes this from a persistence failure. Reapplying a saved value
+checks the recovery policy and writer gate, skips the settings copy and
+write, then retries the live operation after releasing the gate.
 
 Ordinary queues omit overlay tracks disabled by the user. Explicitly starting a
 disabled track includes that track for the run while later advancement still skips
@@ -342,12 +349,16 @@ gapless transitions keep the same queue limit.
 
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
-Playlist hints check the original playlist position and URI against the cached
-playlist, including shadow ownership. They resolve merged tracks through the
-current library and also work for tracks outside it.
+The host sends a typed `PreloadRequest` to the application. Inactive players
+skip all source access. Playlist hints use the same account-authorized snapshot
+as playback and check the original position and URI. Merged tracks resolve
+through the current library. A warm URI index avoids scanning, while a cold
+hint never builds one. Playlist-only tracks remain eligible.
 The Next and Previous controls also hint on primary press. The controller
 checks the displayed track ID and resolves the destination from active queue
-order, including shuffle and repeat. Single selection and hover do not fetch media. A canceled double-click can
+order, including shuffle and repeat. Predictive and automatic targets read
+identities without populating lazy queue metadata. Single selection and hover
+do not fetch media. A canceled double-click can
 still fetch audio, but only the normal play command can start it. Busy
 controllers drop hints. The player has one preload slot, so a current
 automatic preload suggestion reserves it until the next actual load.
