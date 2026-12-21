@@ -13,10 +13,19 @@ struct CachedBlock {
     digest: [u8; 32],
 }
 
+#[derive(Default)]
+struct CachedHeader {
+    decisions: Weak<super::TrackDecisions>,
+    ratings: Weak<std::collections::BTreeMap<super::AlbumKey, super::Rating>>,
+    next_id: u64,
+    digest: [u8; 32],
+}
+
 /// A disposable optimization. Copy-on-write disassociates weak references on
 /// every page mutation, even when the writer has the last strong reference.
 #[derive(Default)]
 pub struct LibraryFingerprint {
+    header: CachedHeader,
     blocks: Vec<CachedBlock>,
 }
 
@@ -26,9 +35,26 @@ impl LibraryFingerprint {
         root.update(b"retune-library-v1");
         // Include all non-track state, including removed tracks, merge history,
         // next ID and album ratings. The ordinary wire format uses ordered maps.
-        let mut header = library.clone();
-        header.tracks = Default::default();
-        root.update(Sha256::digest(serde_json::to_vec(&header)?));
+        if self.header.next_id != library.next_id
+            || !std::ptr::eq(
+                self.header.decisions.as_ptr(),
+                Arc::as_ptr(&library.decisions),
+            )
+            || !std::ptr::eq(
+                self.header.ratings.as_ptr(),
+                Arc::as_ptr(&library.album_ratings),
+            )
+        {
+            let mut header = library.clone();
+            header.tracks = Default::default();
+            self.header = CachedHeader {
+                decisions: Arc::downgrade(&library.decisions),
+                ratings: Arc::downgrade(&library.album_ratings),
+                next_id: library.next_id,
+                digest: Sha256::digest(serde_json::to_vec(&header)?).into(),
+            };
+        }
+        root.update(self.header.digest);
         let tracks = library.tracks();
         root.update((tracks.len() as u64).to_le_bytes());
         self.blocks
@@ -78,6 +104,10 @@ fn stable_after_repacking_and_sensitive_to_unrelated_and_hidden_edits() {
     let removed = [lib.tracks()[1].id, lib.tracks()[175].id];
     lib.remove_tracks(&removed).unwrap();
     let sparse = cache.digest(&lib).unwrap();
+    let mut added = lib.clone();
+    added.next_id += 1;
+    assert_ne!(cache.digest(&added).unwrap(), sparse);
+    assert_eq!(cache.digest(&lib).unwrap(), sparse);
     let packed: Library = serde_json::from_slice(&serde_json::to_vec(&lib).unwrap()).unwrap();
     assert_eq!(
         sparse,

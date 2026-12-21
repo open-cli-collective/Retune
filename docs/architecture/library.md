@@ -421,7 +421,7 @@ journal is persisted before the atomic library write and records checkpoint,
 backlog, and receipt effects. Recovery applies the before state, finalizes the
 after state, or exposes a typed conflict. The core can identify a logical
 library using a versioned SHA-256 digest over the non-track fields and ordered
-128-record blocks. Weak page references allow reuse without retaining old
+128-record blocks. Weak references to pages, decisions and album ratings allow reuse without retaining old
 catalogs. Sparse and packed copies of the same library have the same identity.
 The application stages mapped plays on a blocking worker and publishes one
 statistics revision with the affected active positions after durable commit.
