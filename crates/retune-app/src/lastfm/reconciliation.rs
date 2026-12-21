@@ -127,16 +127,18 @@ pub fn reconcile_history<'a>(
         receipts,
         mappings,
         |uri| {
-            catalog.position_at_uri(uri).is_some()
+            let canonical = catalog.library().canonical_uri(uri);
+            catalog.position_at_uri(canonical).is_some()
                 || archived
                     .get_or_init(|| {
                         catalog
                             .library()
-                            .archived_tracks()
+                            .removed_tracks()
+                            .iter()
                             .map(|t| t.uri.as_str())
                             .collect::<std::collections::HashSet<_>>()
                     })
-                    .contains(uri)
+                    .contains(canonical)
         },
         0,
         u64::MAX,
@@ -152,7 +154,7 @@ pub fn reconcile_visible(
         backlog,
         &[],
         mappings,
-        |uri| catalog.position_at_uri(uri).is_some(),
+        |uri| catalog.resolved_track(uri).is_some(),
         0,
         u64::MAX,
     )
@@ -984,5 +986,62 @@ fn only_downloaded_history_recognizes_archived_targets() {
     assert_eq!(
         reconcile_visible(&events, &mappings, &snapshot).unresolved,
         events
+    );
+}
+
+#[test]
+fn mapped_alias_sweeps_visible_plays_and_downloads_continue_after_removal() {
+    use retune_core::model::{MergePlayCount, NewTrack, TrackMergeOptions, TrackMergeTarget};
+    let mut library = Library::new();
+    let ids = ["keeper", "alias", "final"].map(|uri| {
+        library.add(NewTrack {
+            uri: uri.into(),
+            ..Default::default()
+        })
+    });
+    for pair in [[ids[0], ids[1]], [ids[2], ids[0]]] {
+        library
+            .merge_tracks(
+                &pair,
+                TrackMergeTarget::Existing(pair[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+    }
+    let mut mappings = LastFmMappings::default();
+    mappings
+        .track_mappings
+        .insert(source_id("Artist", "", "Song"), "alias".into());
+    let events = [7, 9, 8].map(|timestamp| ExternalScrobble {
+        artist: "Artist".into(),
+        album: String::new(),
+        track: "Song".into(),
+        timestamp,
+        submitted: None,
+    });
+    let snapshot = |library: &Library| {
+        crate::library::LibrarySession::new(library.clone()).browse_snapshot(None)
+    };
+    let view = snapshot(&library);
+    let result = reconcile_visible(&events, &mappings, &view);
+    assert!(result.unresolved.is_empty());
+    assert_eq!(result.increments["alias"], 3);
+    apply_incremental_updates(&mut library, &result.increments, &result.latest);
+    assert_eq!(library.get(ids[2]).unwrap().play_count, 3);
+    assert_eq!(library.get(ids[2]).unwrap().last_played_at, Some(9));
+    library.remove_tracks(&[ids[2]]).unwrap();
+    let hidden = snapshot(&library);
+    assert_eq!(
+        reconcile_visible(&events, &mappings, &hidden).unresolved,
+        events
+    );
+    assert_eq!(
+        reconcile_history(&events, &[], &mappings, &hidden).increments["alias"],
+        3
     );
 }
