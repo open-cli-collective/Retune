@@ -104,6 +104,7 @@ export const defaultSettings: Settings = {
   streamingBitrate: 320,
   normalizeVolume: false,
   gapless: true,
+  audioCacheGb: 2,
   playThresholdPercent: 100,
   lastfmScrobbling: true,
 }

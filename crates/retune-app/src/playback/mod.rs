@@ -1,3 +1,4 @@
+mod audio_cache;
 mod connect;
 mod effects;
 pub use effects::{PlaybackDurableEffect, PlaybackEffects, PlaybackWorker};
@@ -218,6 +219,8 @@ pub struct AudioSettings {
     pub bitrate: u16,
     pub normalize: bool,
     pub gapless: bool,
+    /// Size limit of the built-in player's audio cache.
+    pub cache_gb: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -649,6 +652,7 @@ impl Default for Playback {
                 bitrate: 320,
                 normalize: false,
                 gapless: true,
+                cache_gb: 2,
             },
             None,
         )
@@ -741,6 +745,57 @@ impl Playback {
 
     pub fn set_audio(&self, audio: AudioSettings) {
         *self.audio.lock().expect("audio settings mutex poisoned") = audio;
+    }
+
+    pub async fn audio_cache_usage(&self) -> Result<u64, String> {
+        self.with_audio_cache(audio_cache::usage)
+            .await
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("Could not measure the audio cache: {error}"))
+    }
+
+    /// Clears the cache without interrupting playback and returns what remains.
+    pub async fn clear_audio_cache(&self) -> Result<u64, String> {
+        let live = match &*self.backend.lock().await {
+            PlayerBackend::Local(local) => local.audio_cache(),
+            PlayerBackend::Connect(_) => None,
+        };
+        self.with_audio_cache(move |dir| {
+            audio_cache::clear(dir, live.as_ref())?;
+            audio_cache::usage(dir)
+        })
+        .await
+        .map(Option::unwrap_or_default)
+        .map_err(|error| format!("Could not clear the audio cache: {error}"))
+    }
+
+    /// Applies the current limit now, even when no built-in session is active.
+    pub async fn trim_audio_cache(&self) -> Result<(), String> {
+        let limit_gb = self
+            .audio
+            .lock()
+            .expect("audio settings mutex poisoned")
+            .cache_gb;
+        self.with_audio_cache(move |dir| {
+            audio_cache::open(dir, limit_gb);
+            Ok(())
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Could not trim the audio cache: {error}"))
+    }
+
+    async fn with_audio_cache<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&std::path::Path) -> std::io::Result<T> + Send + 'static,
+    ) -> std::io::Result<Option<T>> {
+        let Some(dir) = self.cache_dir.clone() else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || work(&dir))
+            .await
+            .map_err(std::io::Error::other)?
+            .map(Some)
     }
 
     pub async fn set_play_threshold_percent(&self, percent: u8) {

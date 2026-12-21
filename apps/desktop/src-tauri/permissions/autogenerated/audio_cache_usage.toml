@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audio-cache-usage"
+description = "Enables the audio_cache_usage command without any pre-configured scope."
+commands.allow = ["audio_cache_usage"]
+
+[[permission]]
+identifier = "deny-audio-cache-usage"
+description = "Denies the audio_cache_usage command without any pre-configured scope."
+commands.deny = ["audio_cache_usage"]

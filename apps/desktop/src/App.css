@@ -405,7 +405,10 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--accent); outlin
 .preference-choice input[type="checkbox"]::before { content: "✓"; font-size: 10px; font-weight: 700; line-height: 1; transform: scale(0); }
 .preference-choice input:checked::before { transform: scale(1); }
 .preference-choice input:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
-.browser-checks.dimmed { opacity: .5; }
+.audio-cache-sizes { column-gap: 10px; }
+.audio-cache-other { display: flex; align-items: center; gap: 5px; }
+.preferences .audio-cache-other .preference-text { width: 40px; height: 18px; padding: 0 5px; }
+.browser-checks.dimmed, .audio-cache-sizes.dimmed { opacity: .5; }
 .lastfm-status-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--border); }
 .lastfm-status-dot.connected { background: #28c840; box-shadow: 0 0 0 2px rgb(40 200 64 / .2); }
 .lastfm-status-dot.pending { background: var(--dim); }

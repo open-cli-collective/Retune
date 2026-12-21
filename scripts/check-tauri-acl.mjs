@@ -109,7 +109,7 @@ for (const command of importerCommands) {
 }
 
 const preferencesCommands = [
-  "get_settings", "update_settings", "lastfm_state", "connect_lastfm", "finish_lastfm",
+  "get_settings", "update_settings", "audio_cache_usage", "clear_audio_cache", "lastfm_state", "connect_lastfm", "finish_lastfm",
   "disconnect_lastfm", "lastfm_import_state", "sync_lastfm_plays", "open_lastfm_importer",
   "removed_retune_tracks", "restore_retune_track", "load_diagnostics", "email_diagnostics",
   "open_external_destination",

@@ -34,6 +34,7 @@ export type Settings = {
   streamingBitrate: number
   normalizeVolume: boolean
   gapless: boolean
+  audioCacheGb: number
   playThresholdPercent: PlayThresholdPercent
   lastfmScrobbling: boolean
 }

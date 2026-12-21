@@ -66,6 +66,8 @@ pub struct Settings {
     pub normalize_volume: bool,
     #[serde(default = "default_true")]
     pub gapless: bool,
+    #[serde(default = "default_audio_cache_gb")]
+    pub audio_cache_gb: u16,
     #[serde(default = "default_play_threshold_percent")]
     pub play_threshold_percent: u8,
     #[serde(default = "default_true")]
@@ -102,6 +104,7 @@ pub struct SettingsView<'a> {
     pub streaming_bitrate: u16,
     pub normalize_volume: bool,
     pub gapless: bool,
+    pub audio_cache_gb: u16,
     pub play_threshold_percent: u8,
     pub lastfm_scrobbling: bool,
 }
@@ -134,6 +137,7 @@ impl<'a> From<&'a Settings> for SettingsView<'a> {
             streaming_bitrate: settings.streaming_bitrate,
             normalize_volume: settings.normalize_volume,
             gapless: settings.gapless,
+            audio_cache_gb: settings.audio_cache_gb,
             play_threshold_percent: settings.play_threshold_percent,
             lastfm_scrobbling: settings.lastfm_scrobbling,
         }
@@ -166,6 +170,7 @@ pub struct SettingsPatch {
     pub streaming_bitrate: Option<u16>,
     pub normalize_volume: Option<bool>,
     pub gapless: Option<bool>,
+    pub audio_cache_gb: Option<u16>,
     pub play_threshold_percent: Option<u8>,
     pub lastfm_scrobbling: Option<bool>,
 }
@@ -263,6 +268,7 @@ impl SettingsPatch {
             streaming_bitrate,
             normalize_volume,
             gapless,
+            audio_cache_gb,
             play_threshold_percent,
             lastfm_scrobbling,
         );
@@ -296,6 +302,10 @@ fn default_volume() -> u8 {
 
 fn default_streaming_bitrate() -> u16 {
     320
+}
+
+fn default_audio_cache_gb() -> u16 {
+    2
 }
 
 fn default_play_threshold_percent() -> u8 {
@@ -341,6 +351,7 @@ impl Default for Settings {
             streaming_bitrate: default_streaming_bitrate(),
             normalize_volume: false,
             gapless: true,
+            audio_cache_gb: default_audio_cache_gb(),
             play_threshold_percent: default_play_threshold_percent(),
             lastfm_scrobbling: true,
             lastfm_scrobbling_profile: None,
@@ -527,6 +538,9 @@ impl Settings {
         }
         if !matches!(self.streaming_bitrate, 96 | 160 | 320) {
             return Err("settings streamingBitrate must be 96, 160, or 320");
+        }
+        if !(1..=500).contains(&self.audio_cache_gb) {
+            return Err("settings audioCacheGb must be between 1 and 500");
         }
         if self
             .lastfm_scrobbling_profile

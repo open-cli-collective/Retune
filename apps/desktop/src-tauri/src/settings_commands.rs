@@ -77,6 +77,16 @@ pub(crate) fn emit_settings_changed(
 }
 
 #[tauri::command]
+pub(super) async fn audio_cache_usage(state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    state.playback.audio_cache_usage().await
+}
+
+#[tauri::command]
+pub(super) async fn clear_audio_cache(state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    state.playback.clear_audio_cache().await
+}
+
+#[tauri::command]
 pub(super) async fn update_settings(
     app: tauri::AppHandle,
     patch: SettingsPatch,
@@ -130,6 +140,7 @@ pub(super) async fn update_settings(
             bitrate: settings.streaming_bitrate,
             normalize: settings.normalize_volume,
             gapless: settings.gapless,
+            cache_gb: settings.audio_cache_gb,
         });
         if state.playback.is_local_active().await {
             state.playback.invalidate_local().await;
@@ -138,6 +149,10 @@ pub(super) async fn update_settings(
                     log::warn!("Audio settings applied; session recreation deferred: {error}");
                 }
             }
+        }
+        // After any old session is gone, so it cannot refill past the new limit.
+        if let Err(error) = state.playback.trim_audio_cache().await {
+            log::warn!("{error}");
         }
     }
     if client_id_changed {

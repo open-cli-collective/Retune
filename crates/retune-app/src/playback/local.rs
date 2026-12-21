@@ -19,7 +19,8 @@ use librespot_protocol::authentication::AuthenticationType;
 use tokio::sync::mpsc;
 
 use super::{
-    AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason, PlaybackError, Snapshot,
+    audio_cache, AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason,
+    PlaybackError, Snapshot,
 };
 
 struct Runtime {
@@ -79,7 +80,7 @@ impl LocalBackend {
             read_ahead_during_playback: Duration::from_secs(30),
             ..AudioFetchParams::default()
         });
-        let cache = cache_dir.and_then(audio_cache);
+        let cache = cache_dir.and_then(|dir| audio_cache::open(dir, audio.cache_gb));
         // Reuse only server-cacheable track metadata within this playback
         // session. Reconnects inherit the policy, never the cached responses.
         let config = SessionConfig {
@@ -134,6 +135,12 @@ impl LocalBackend {
             playing: false,
             volume,
         })
+    }
+
+    /// The live session's cache, whose clones share eviction state.
+    pub(super) fn audio_cache(&self) -> Option<Cache> {
+        let runtime = self.runtime.as_ref()?;
+        runtime.session.cache().map(|cache| cache.as_ref().clone())
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -375,22 +382,6 @@ async fn session_error(client: &LiveClient, error: LibrespotError) -> PlaybackEr
         Err(load_error) => PlaybackError::message(format!(
             "Spotify playback authorization was rejected and could not be cleared: {load_error}"
         )),
-    }
-}
-
-fn audio_cache(app_data_dir: &Path) -> Option<Cache> {
-    let audio_path = app_data_dir.join("audio-cache");
-    match Cache::new(
-        None::<&Path>,
-        None::<&Path>,
-        Some(audio_path.as_path()),
-        Some(2 * 1024 * 1024 * 1024),
-    ) {
-        Ok(cache) => Some(cache),
-        Err(error) => {
-            log::warn!("Audio cache unavailable: {error}");
-            None
-        }
     }
 }
 

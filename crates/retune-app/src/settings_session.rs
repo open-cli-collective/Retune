@@ -113,7 +113,14 @@ impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
                         .as_ref()
                         .is_some_and(|id| *id != settings.spotify_client_id);
                     let previous_backend = settings.playback_backend;
-                    let audio = |s: &Settings| (s.streaming_bitrate, s.normalize_volume, s.gapless);
+                    let audio = |s: &Settings| {
+                        (
+                            s.streaming_bitrate,
+                            s.normalize_volume,
+                            s.gapless,
+                            s.audio_cache_gb,
+                        )
+                    };
                     let previous_audio = audio(settings);
                     patch.apply(settings);
                     if settings.lastfm_scrobbling {

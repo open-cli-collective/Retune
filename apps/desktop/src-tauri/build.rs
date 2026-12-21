@@ -19,6 +19,8 @@ const APP_COMMANDS: &[&str] = &[
     "unsubscribe_main_events",
     "get_settings",
     "open_preferences",
+    "audio_cache_usage",
+    "clear_audio_cache",
     "get_appearance",
     "update_settings",
     "connection_state",

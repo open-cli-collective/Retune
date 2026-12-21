@@ -156,7 +156,7 @@ separate `artwork-cache` directory capped at 512 MiB. It stores raw image bytes
 keyed by the local track URI and source-file length/modification time; the data
 URL is rebuilt when an image is requested. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
-2 GiB limit.
+limit. That limit is the `audioCacheGb` setting, 1–500 GiB with a default of 2.
 
 The single desktop cache owner shares a byte estimate across clones. It
 recounts on the first write, after invalidation, a failed write or a directory
