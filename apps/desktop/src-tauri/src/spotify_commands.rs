@@ -1080,11 +1080,10 @@ pub(super) async fn add_spotify_tracks(
 ) -> Result<Vec<u64>, String> {
     validate_spotify_track_uris(&uris)?;
     let state = app.state::<AppState>();
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
     let library_owner = state.library.owner();
     let cached_tracks = state.playlists.cached_library_tracks(&uris);
-    let ids = spotify_membership::save_tracks(
-        provider.as_ref(),
+    let ids = actions::save_tracks(
+        &state.spotify_session,
         &state.spotify_membership,
         &library_owner,
         &state.cooldown_store,

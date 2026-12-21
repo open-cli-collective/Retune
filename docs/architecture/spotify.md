@@ -158,8 +158,10 @@ clear the quota cooldown. The application checks and records artist release\ncoo
 
 `retune_app::spotify_actions` sequences saves, history preservation, remote
 removals and local reconciliation. The desktop supplies the membership store,
-typed cooldown errors, playback exclusion and window events. Interactive edits
-pin the provider revision before locking membership. Importers that already
+typed cooldown errors, playback exclusion and window events. Bulk saves watch the
+provider revision while waiting for membership and fetching metadata. Before
+writing they claim a nonblocking session read lease or abort on replacement.
+Other interactive edits pin the provider before locking membership. Importers that already
 own the membership gate call the same locked save paths. The gate travels with
 each blocking publication so cancelling a caller cannot expose a partial write.
 

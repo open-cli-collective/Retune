@@ -427,6 +427,7 @@ pub(crate) async fn save_album<T: Transport>(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn save_tracks<T: Transport>(
     provider: &SpotifyClient<T>,
     membership: &SpotifyMembership,

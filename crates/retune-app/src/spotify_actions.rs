@@ -225,6 +225,49 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
     })
 }
 
+struct PreparedTracks {
+    requested_uris: Vec<String>,
+    tracks: HashMap<String, NewTrack>,
+    added_at: u64,
+}
+
+/// Interactive saves can be cancelled during both gate acquisition and metadata reads.
+pub async fn save_tracks<G: ActionGuard>(
+    session: &SpotifySession,
+    membership: &impl sync::Membership<Guard = G>,
+    library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
+    cooldown_store: &(impl ActionErrors<G::Error> + Sync),
+    uris: Vec<String>,
+    cached_tracks: Vec<NewTrack>,
+    added_at: u64,
+) -> Result<Vec<u64>, G::Error> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let ((mut guard, prepared), _grant) = session
+        .prepare_edit(revision, async {
+            let guard = membership.lock().await;
+            let prepared = prepare_tracks(
+                provider.as_ref(),
+                library_owner,
+                cooldown_store,
+                uris,
+                cached_tracks,
+                added_at,
+            )
+            .await?;
+            Ok::<_, G::Error>((guard, prepared))
+        })
+        .await?;
+    commit_tracks(
+        provider.as_ref(),
+        &mut guard,
+        library_owner,
+        cooldown_store,
+        prepared,
+    )
+    .await
+}
+
 pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     provider: &SpotifyClient<T>,
     membership: &mut G,
@@ -234,6 +277,33 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     cached_tracks: Vec<retune_core::model::NewTrack>,
     added_at: u64,
 ) -> Result<Vec<u64>, G::Error> {
+    let prepared = prepare_tracks(
+        provider,
+        library_owner,
+        cooldown_store,
+        uris,
+        cached_tracks,
+        added_at,
+    )
+    .await?;
+    commit_tracks(
+        provider,
+        membership,
+        library_owner,
+        cooldown_store,
+        prepared,
+    )
+    .await
+}
+
+async fn prepare_tracks<T: Transport, E: From<String>>(
+    provider: &SpotifyClient<T>,
+    library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
+    cooldown_store: &(impl ActionErrors<E> + Sync),
+    uris: Vec<String>,
+    cached_tracks: Vec<retune_core::model::NewTrack>,
+    added_at: u64,
+) -> Result<PreparedTracks, E> {
     let mut seen = HashSet::new();
     let uris = uris
         .into_iter()
@@ -244,7 +314,11 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     }
     let requested_uris = uris.clone();
     if requested_uris.is_empty() {
-        return Ok(vec![]);
+        return Ok(PreparedTracks {
+            requested_uris,
+            tracks: HashMap::new(),
+            added_at,
+        });
     }
     let initially_present = library_owner.read(|library| {
         let known = library
@@ -292,6 +366,28 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
         }
         normalized.added_at = Some(added_at);
         tracks.insert(uri.clone(), normalized);
+    }
+    Ok(PreparedTracks {
+        requested_uris,
+        tracks,
+        added_at,
+    })
+}
+
+async fn commit_tracks<T: Transport, G: ActionGuard>(
+    provider: &SpotifyClient<T>,
+    membership: &mut G,
+    library_owner: &LibraryOwner<impl OverlayStore, impl WritePolicy>,
+    cooldown_store: &(impl ActionErrors<G::Error> + Sync),
+    prepared: PreparedTracks,
+) -> Result<Vec<u64>, G::Error> {
+    let PreparedTracks {
+        requested_uris,
+        mut tracks,
+        added_at,
+    } = prepared;
+    if requested_uris.is_empty() {
+        return Ok(vec![]);
     }
     let current = membership.published();
     let next = if current.state.is_exact() {
