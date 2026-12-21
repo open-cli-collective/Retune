@@ -1,6 +1,6 @@
 use retune_core::model::NewTrack;
 use retune_spotify::{
-    client::{endpoint_family, Album, Artist, Image, Page, SearchSource, SpotifyClient, Transport},
+    client::{endpoint_family, Album, Artist, SpotifyClient, Transport},
     normalize,
 };
 use std::{
@@ -11,71 +11,16 @@ use std::{
     },
 };
 
-use crate::store::{
-    Cooldown, CooldownKind, FsArtistGenresStore, FsCooldownStore, SavedAlbumRecord,
-};
+use crate::store::{Cooldown, CooldownKind, FsArtistGenresStore, FsCooldownStore};
 use crate::unix_now;
 
 const PAGE_SIZE: u32 = 50;
-const SEARCH_PAGE_SIZE: u32 = 10;
 const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
 #[cfg(not(test))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
+pub use retune_app::spotify_browse::*;
 pub use retune_app::spotify_sync::LibraryKind;
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchArtist {
-    pub id: String,
-    pub name: String,
-    pub descriptor: String,
-    pub image_url: Option<String>,
-}
-
-pub use retune_app::SearchAlbum;
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtistAlbumsPage {
-    pub albums: Vec<SearchAlbum>,
-    pub next_offset: Option<u32>,
-    pub total: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchTrack {
-    pub uri: String,
-    pub name: String,
-    pub artist: String,
-    pub alb: String,
-    pub duration_secs: u64,
-    pub image_url: Option<String>,
-    pub album_uri: Option<String>,
-    pub in_library: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchGroup<T> {
-    pub items: Vec<T>,
-    pub total: u32,
-    pub next_offset: Option<u32>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResults {
-    pub artists: SearchGroup<SearchArtist>,
-    pub albums: SearchGroup<SearchAlbum>,
-    pub tracks: SearchGroup<SearchTrack>,
-}
-
-pub struct SearchResultsWithSource {
-    pub results: SearchResults,
-    pub source: SearchSource,
-}
-
 pub use retune_app::spotify_sync::{MediaProvider, SectionProgress, Snapshot, SyncBatch};
 pub struct SpotifySyncProvider<'a, T> {
     client: &'a SpotifyClient<T>,
@@ -245,94 +190,6 @@ impl SyncRun<'_> {
                 .lock()
                 .expect("pending music mutex poisoned"),
         )
-    }
-}
-
-fn compact_count(count: u64) -> String {
-    if count >= 1_000_000 {
-        let value = count as f64 / 1_000_000.0;
-        if count % 1_000_000 < 100_000 {
-            format!("{value:.0}M")
-        } else {
-            format!("{value:.1}M")
-        }
-    } else if count >= 1_000 {
-        format!("{}K", count / 1_000)
-    } else {
-        count.to_string()
-    }
-}
-
-pub(crate) fn title_case(value: &str) -> String {
-    value
-        .split_whitespace()
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<String>>()
-        .join(" ")
-}
-
-pub(crate) fn artist_descriptor(artist: &Artist) -> String {
-    let mut parts = vec![];
-    if let Some(genre) = artist.genres.first() {
-        parts.push(title_case(genre));
-    }
-    if let Some(followers) = &artist.followers {
-        parts.push(format!("{} followers", compact_count(followers.total)));
-    }
-    if parts.is_empty() {
-        "Artist".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
-pub(crate) fn image_url(images: &[Image]) -> Option<String> {
-    image_url_at_least(images, 64)
-}
-
-pub(crate) fn image_url_at_least(images: &[Image], min_width: u32) -> Option<String> {
-    images
-        .iter()
-        .filter(|image| image.width.is_some_and(|width| width >= min_width))
-        .min_by_key(|image| image.width)
-        .or_else(|| images.iter().max_by_key(|image| image.width))
-        .map(|image| image.url.clone())
-}
-
-fn album_track_count(album: &Album) -> u32 {
-    album.total_tracks.max(
-        album
-            .tracks
-            .as_ref()
-            .map(|tracks| tracks.total)
-            .unwrap_or_default(),
-    )
-}
-
-fn search_album(album: Album) -> SearchAlbum {
-    SearchAlbum {
-        artist: album
-            .artists
-            .first()
-            .map(|artist| artist.name.clone())
-            .unwrap_or_default(),
-        year: album
-            .release_date
-            .as_deref()
-            .and_then(|date| date.get(..4))
-            .map(str::to_owned),
-        image_url: image_url(&album.images),
-        album_type: album.album_type.as_deref().map(title_case),
-        track_count: album_track_count(&album),
-        in_library: false,
-        uri: album.uri,
-        name: album.name,
     }
 }
 
@@ -663,26 +520,6 @@ async fn normalized_album_tracks<T: Transport>(
     }
 }
 
-pub(crate) fn saved_album_record(
-    album: &Album,
-    track_uris: Vec<String>,
-    added_at: Option<u64>,
-) -> SavedAlbumRecord {
-    SavedAlbumRecord {
-        uri: album.uri.clone(),
-        name: album.name.clone(),
-        artists: album
-            .artists
-            .iter()
-            .map(|artist| artist.name.clone())
-            .collect(),
-        release_date: album.release_date.clone(),
-        album_type: album.album_type.clone(),
-        added_at,
-        track_uris,
-    }
-}
-
 async fn spotify_library_snapshot<'a, T: Transport>(
     client: &'a SpotifyClient<T>,
     kind: LibraryKind,
@@ -976,217 +813,6 @@ async fn spotify_library_snapshots<'a, T: Transport>(
     Ok(snapshots)
 }
 
-fn search_group<T, U>(page: Page<T>, offset: u32, map: impl FnMut(T) -> U) -> SearchGroup<U> {
-    let count = (page.items.len() + page.skipped) as u32;
-    SearchGroup {
-        items: page.items.into_iter().map(map).collect(),
-        total: page.total,
-        next_offset: (page.next.is_some() && count > 0).then_some(offset + count),
-    }
-}
-
-pub async fn search_with_source<T: Transport>(
-    client: &SpotifyClient<T>,
-    query: &str,
-    offset: u32,
-) -> Result<SearchResultsWithSource, String> {
-    let response = SpotifyClient::search_with_types_with_source(
-        client,
-        query,
-        "artist,album,track",
-        offset,
-        SEARCH_PAGE_SIZE,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    let results = response.results;
-    Ok(SearchResultsWithSource {
-        results: SearchResults {
-            artists: search_group(results.artists, offset, |artist| SearchArtist {
-                id: artist.id.clone(),
-                descriptor: artist_descriptor(&artist),
-                image_url: image_url(&artist.images),
-                name: artist.name,
-            }),
-            albums: search_group(results.albums, offset, search_album),
-            tracks: search_group(results.tracks, offset, |track| SearchTrack {
-                uri: track.uri,
-                name: track.name,
-                artist: track
-                    .artists
-                    .first()
-                    .map(|artist| artist.name.clone())
-                    .unwrap_or_default(),
-                alb: track
-                    .album
-                    .as_ref()
-                    .map(|album| album.name.clone())
-                    .unwrap_or_default(),
-                duration_secs: track.duration_ms.unwrap_or_default() / 1_000,
-                image_url: track
-                    .album
-                    .as_ref()
-                    .and_then(|album| image_url(&album.images)),
-                album_uri: track.album.map(|album| album.uri),
-                in_library: false,
-            }),
-        },
-        source: response.source,
-    })
-}
-
-#[cfg(test)]
-pub async fn search<T: Transport>(
-    client: &SpotifyClient<T>,
-    query: &str,
-    offset: u32,
-) -> Result<SearchResults, String> {
-    search_with_source(client, query, offset)
-        .await
-        .map(|response| response.results)
-}
-
-pub async fn search_albums_with_source<T: Transport>(
-    client: &SpotifyClient<T>,
-    query: &str,
-) -> Result<(SearchGroup<SearchAlbum>, SearchSource), String> {
-    let response =
-        SpotifyClient::search_with_types_with_source(client, query, "album", 0, SEARCH_PAGE_SIZE)
-            .await
-            .map_err(|error| error.to_string())?;
-    Ok((
-        search_group(response.results.albums, 0, search_album),
-        response.source,
-    ))
-}
-
-#[cfg(test)]
-pub async fn search_albums<T: Transport>(
-    client: &SpotifyClient<T>,
-    query: &str,
-) -> Result<SearchGroup<SearchAlbum>, String> {
-    search_albums_with_source(client, query)
-        .await
-        .map(|(results, _)| results)
-}
-
-pub async fn search_tracks_with_source<T: Transport>(
-    client: &SpotifyClient<T>,
-    query: &str,
-) -> Result<(SearchGroup<SearchTrack>, SearchSource), String> {
-    let response =
-        SpotifyClient::search_with_types_with_source(client, query, "track", 0, SEARCH_PAGE_SIZE)
-            .await
-            .map_err(|error| error.to_string())?;
-    Ok((
-        search_group(response.results.tracks, 0, |track| SearchTrack {
-            uri: track.uri,
-            name: track.name,
-            artist: track
-                .artists
-                .first()
-                .map(|artist| artist.name.clone())
-                .unwrap_or_default(),
-            alb: track
-                .album
-                .as_ref()
-                .map(|album| album.name.clone())
-                .unwrap_or_default(),
-            duration_secs: track.duration_ms.unwrap_or_default() / 1_000,
-            image_url: track
-                .album
-                .as_ref()
-                .and_then(|album| image_url(&album.images)),
-            album_uri: track.album.map(|album| album.uri),
-            in_library: false,
-        }),
-        response.source,
-    ))
-}
-
-pub async fn album_tracks<T: Transport>(
-    client: &SpotifyClient<T>,
-    album: &str,
-) -> Result<Vec<NewTrack>, String> {
-    album_content(client, album, None)
-        .await
-        .map(|(_, tracks)| tracks)
-        .map_err(|error| error.to_string())
-}
-
-#[derive(Debug)]
-pub enum AlbumContentError {
-    Spotify(retune_spotify::Error),
-    Other(String),
-}
-
-impl std::fmt::Display for AlbumContentError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Spotify(error) => error.fmt(formatter),
-            Self::Other(message) => formatter.write_str(message),
-        }
-    }
-}
-
-pub async fn album_content<T: Transport>(
-    client: &SpotifyClient<T>,
-    album: &str,
-    added_at: Option<u64>,
-) -> Result<(Album, Vec<NewTrack>), AlbumContentError> {
-    let album = SpotifyClient::album(
-        client,
-        spotify_id(album, "album").map_err(AlbumContentError::Other)?,
-    )
-    .await
-    .map_err(AlbumContentError::Spotify)?;
-    if album.tracks.as_ref().is_some_and(|page| page.skipped > 0) {
-        return Err(AlbumContentError::Other(
-            "Spotify returned incomplete album tracks; try again later.".into(),
-        ));
-    }
-    let normalized: Vec<PendingTrack> = album
-        .tracks
-        .as_ref()
-        .map(|page| {
-            page.items
-                .iter()
-                .map(|track| normalized_track(track, Some(&album), added_at))
-                .collect()
-        })
-        .unwrap_or_default();
-    let tracks = normalized
-        .into_iter()
-        .map(|mut pending| {
-            if let Some(genre) = client.cached_track_genre(&pending.track.uri) {
-                pending.track.cat = genre;
-            }
-            pending.track
-        })
-        .collect();
-    Ok((album, tracks))
-}
-
-pub async fn artist_albums_page<T: Transport>(
-    client: &SpotifyClient<T>,
-    artist: &str,
-    offset: u32,
-) -> retune_spotify::Result<ArtistAlbumsPage> {
-    let page = client
-        .artist_albums(
-            spotify_id(artist, "artist").map_err(retune_spotify::Error::InvalidRequest)?,
-            offset,
-            SEARCH_PAGE_SIZE,
-        )
-        .await?;
-    let count = (page.items.len() + page.skipped) as u32;
-    Ok(ArtistAlbumsPage {
-        albums: page.items.into_iter().map(search_album).collect(),
-        next_offset: (page.next.is_some() && count > 0).then_some(offset + count),
-        total: page.total,
-    })
-}
-
 impl<T: Transport> MediaProvider for SpotifySyncProvider<'_, T> {
     async fn complete_snapshot(
         &self,
@@ -1267,7 +893,29 @@ impl MediaProvider for FakeProvider {
 }
 
 #[cfg(test)]
+pub async fn search<T: Transport>(
+    client: &SpotifyClient<T>,
+    query: &str,
+    offset: u32,
+) -> Result<SearchResults, String> {
+    search_with_source(client, query, offset)
+        .await
+        .map(|response| response.results)
+}
+
+#[cfg(test)]
+pub async fn search_albums<T: Transport>(
+    client: &SpotifyClient<T>,
+    query: &str,
+) -> Result<SearchGroup<SearchAlbum>, String> {
+    search_albums_with_source(client, query)
+        .await
+        .map(|(results, _)| results)
+}
+
+#[cfg(test)]
 mod tests {
+    use retune_spotify::client::Image;
     use std::sync::Arc;
 
     use retune_core::model::SourceId;

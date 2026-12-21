@@ -15,6 +15,7 @@ pub struct SpotifySession {
     state: Mutex<SpotifySessionState>,
     commit_gate: Arc<tokio::sync::RwLock<()>>,
     changed: tokio::sync::Notify,
+    cancel_preparation: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -96,6 +97,7 @@ impl SpotifySession {
             // Also fence operations started after replacement authorization
             // but before the new client was published.
             state.revision = state.revision.wrapping_add(1);
+            self.cancel_preparation.notify_waiters();
             std::mem::replace(&mut state.provider, provider)
         };
         drop(previous);
@@ -135,6 +137,35 @@ impl SpotifySession {
         (self.revision() == revision)
             .then_some(())
             .ok_or_else(|| "The Spotify connection changed. Try again.".into())
+    }
+
+    /// A credential replacement can be waiting on the membership gate held
+    /// by preparation. Never wait for its write lease while holding that gate.
+    pub(crate) async fn prepare_edit<T, E: From<String>>(
+        &self,
+        revision: u64,
+        preparation: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<(T, tokio::sync::OwnedRwLockReadGuard<()>), E> {
+        let changed = self.cancel_preparation.notified();
+        // Do not start new work behind a queued account change.
+        drop(
+            self.commit_gate
+                .try_read()
+                .map_err(|_| "The Spotify connection is changing. Try again.".to_string())?,
+        );
+        self.ensure_revision(revision)?;
+        let prepared = tokio::select! {
+            biased;
+            _=changed=>return Err("The Spotify connection changed. Try again.".to_string().into()),
+            result=preparation=>result?,
+        };
+        let grant = self
+            .commit_gate
+            .clone()
+            .try_read_owned()
+            .map_err(|_| "The Spotify connection is changing. Try again.".to_string())?;
+        self.ensure_revision(revision)?;
+        Ok((prepared, grant))
     }
 
     pub async fn commit_revision(
@@ -207,11 +238,13 @@ impl SpotifySession {
             cancelled.store(true, Ordering::Release);
         }
         state.revision = state.revision.wrapping_add(1);
+        self.cancel_preparation.notify_waiters();
     }
 
     fn bump_revision(&self) {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         state.revision = state.revision.wrapping_add(1);
+        self.cancel_preparation.notify_waiters();
     }
 
     fn oauth_active(&self) -> bool {
@@ -226,8 +259,25 @@ impl SpotifySession {
         self.invalidate_with(|| {}).await;
     }
 
+    async fn exclusive(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        // Queue the writer first. This closes admission to new preparations
+        // before waking existing ones, even if a sync still holds a read lease.
+        let writer = self.commit_gate.clone().write_owned();
+        tokio::pin!(writer);
+        tokio::select! {
+            biased;
+            guard = &mut writer => {
+                self.cancel_preparation.notify_waiters();
+                return guard;
+            },
+            _ = std::future::ready(()) => {}
+        }
+        self.cancel_preparation.notify_waiters();
+        writer.await
+    }
+
     async fn invalidate_with(&self, publish: impl FnOnce()) {
-        let commit = Arc::clone(&self.commit_gate).write_owned().await;
+        let commit = self.exclusive().await;
         self.invalidate_state();
         // Waiting for a browser callback can be cancelled by the host.
         // Release this waiter's block even when the future is dropped.
@@ -298,7 +348,7 @@ impl SpotifyOAuthAttempt<'_> {
         &self,
         identity: &str,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
-        let guard = Arc::clone(&self.owner.commit_gate).write_owned().await;
+        let guard = self.owner.exclusive().await;
         self.ensure_current(identity)?;
         Ok(guard)
     }
@@ -358,6 +408,51 @@ mod tests {
         assert!(session.begin_oauth("new".into()).is_err());
         drop(attempt);
         assert!(session.begin_oauth("new".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn disconnect_interrupts_preparation_but_waits_for_publication() {
+        let session = SpotifySession::default();
+        let edit = session.prepare_edit(
+            session.revision(),
+            std::future::pending::<Result<(), String>>(),
+        );
+        tokio::pin!(edit);
+        tokio::select! {
+            biased;
+            _ = &mut edit => panic!("pending lookup completed"),
+            _ = std::future::ready(()) => {}
+        }
+        // A sync can already hold a read lease while waiting for the same membership.
+        let reader = session.commit_revision(session.revision()).await.unwrap();
+        let invalidate = session.invalidate();
+        tokio::pin!(invalidate);
+        tokio::select! {
+            biased;
+            _ = &mut invalidate => panic!("invalidated a committed reader"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), edit)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        drop(reader);
+        invalidate.await;
+        let ((), grant) = session
+            .prepare_edit(session.revision(), async { Ok::<(), String>(()) })
+            .await
+            .unwrap();
+        let disconnect = session.invalidate();
+        tokio::pin!(disconnect);
+        tokio::select! {
+            biased;
+            _ = &mut disconnect => panic!("disconnected during a write"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(grant);
+        disconnect.await;
     }
 
     #[tokio::test]

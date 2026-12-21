@@ -20,6 +20,8 @@ pub mod playlist_view;
 pub mod playlists;
 pub mod settings;
 pub mod settings_session;
+pub mod spotify_actions;
+pub mod spotify_browse;
 pub mod spotify_session;
 pub mod spotify_sync;
 pub mod track_selection;

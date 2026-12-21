@@ -146,6 +146,29 @@ event. The event carries no status payload; the UI fetches the snapshot after an
 invalidation so status reads use one authoritative path without duplicating
 policy.
 
+## Spotify browsing
+
+`retune_app::spotify_browse` projects search results and album and artist pages.
+The desktop pins the latest library and membership snapshots after provider I/O.
+No catalog lock is held while rows are assembled. Search, artist and album requests check
+the provider revision before projecting a response. Only a network search can
+clear the quota cooldown. The application checks and records artist release
+cooldowns through a host store and accepts a local deadline formatter. Desktop
+cooldown reads and writes on these paths run on the blocking pool.
+
+## Explicit library changes
+
+`retune_app::spotify_actions` sequences saves, history preservation, remote
+removals and local reconciliation. The desktop supplies the membership store,
+typed cooldown errors, playback exclusion and window events. Bulk saves watch the
+provider revision while waiting for membership and fetching metadata. Before
+writing they claim a nonblocking session read lease or abort on replacement.
+Album edits and track removals also wait for membership before claiming their
+lease. Queuing a credential writer cancels outstanding preparations even if
+a sync is already waiting for membership. Importers that already
+own the membership gate call the same locked save paths. The gate travels with
+each blocking publication so cancelling a caller cannot expose a partial write.
+
 ## Sync and caching
 
 The desktop starts the application service and translates progress into window

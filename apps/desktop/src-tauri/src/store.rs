@@ -16,7 +16,6 @@ use retune_core::model::Library;
 use retune_spotify::catalog::SpotifyCatalog;
 use retune_spotify::client::{endpoint_family, SearchSource};
 use retune_spotify::tokens::{TokenStore, Tokens};
-use serde::{Deserialize, Serialize};
 
 use crate::{
     persistence::{atomic_write, durable_remove, read_limited, read_limited_file},
@@ -124,9 +123,10 @@ pub(crate) type SettingsState = retune_app::settings_session::SettingsSession<
     crate::restore_latch::RestoreMutationState,
 >;
 
+#[derive(Clone)]
 pub struct FsCooldownStore {
     path: PathBuf,
-    state: Mutex<CooldownState>,
+    state: Arc<Mutex<CooldownState>>,
 }
 
 #[derive(Default)]
@@ -173,20 +173,10 @@ pub struct FsSpotifyCatalogStore {
     path: PathBuf,
 }
 
-pub use retune_app::spotify_sync::{SavedAlbumRecord, SpotifyLibraryState};
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CooldownKind {
-    Transient,
-    Quota,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Cooldown {
-    pub kind: CooldownKind,
-    pub deadline: u64,
-}
+pub use retune_app::spotify_browse::{Cooldown, CooldownKind};
+#[cfg(test)]
+pub use retune_app::spotify_sync::SavedAlbumRecord;
+pub use retune_app::spotify_sync::SpotifyLibraryState;
 
 impl FsPlaylistStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
@@ -300,7 +290,7 @@ impl FsCooldownStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("cooldowns.json"),
-            state: Mutex::new(CooldownState::default()),
+            state: Arc::default(),
         }
     }
 
