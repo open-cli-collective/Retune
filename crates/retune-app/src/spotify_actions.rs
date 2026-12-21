@@ -136,8 +136,9 @@ fn spotify_track_match<'a>(library: &'a Library, incoming: &NewTrack) -> Option<
         .known_tracks()
         .find(|existing| {
             existing.uri == incoming.uri
-                || spotify_track_identity(existing)
-                    .is_some_and(|identity| Some(&identity) == incoming_identity.as_ref())
+                || (existing.name == incoming.name
+                    && incoming_identity.is_some()
+                    && spotify_track_identity(existing).as_ref() == incoming_identity.as_ref())
         })
         .map(|track| library.get_by_uri(&track.uri).unwrap_or(track))
 }
@@ -188,13 +189,13 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
     let track_uris = album_track_uris(&album);
     let album_record = saved_album_record(&album, track_uris, Some(added_at));
     let album_uris = vec![album.uri.clone()];
-    let current = membership.published().state.clone();
+    let current = membership.published();
     provider
         .save_to_library(&album_uris)
         .await
         .map_err(|error| cooldown_store.spotify_error(error))?;
-    if current.is_exact() {
-        let mut next = current;
+    if current.state.is_exact() {
+        let mut next = current.state.clone();
         next.add_saved_album(album_record);
         membership.replace(next).await?;
     }
@@ -286,9 +287,9 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
         normalized.added_at = Some(added_at);
         tracks.insert(uri.clone(), normalized);
     }
-    let current = membership.published().state.clone();
-    let next = if current.is_exact() {
-        let mut next = current;
+    let current = membership.published();
+    let next = if current.state.is_exact() {
+        let mut next = current.state.clone();
         for uri in &requested_uris {
             next.add_saved_track(uri.clone(), Some(added_at));
         }
@@ -339,8 +340,8 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
     unix_now: impl Fn() -> u64,
 ) -> Result<(), G::Error> {
     album_id(&uri).ok_or_else(|| "Expected a Spotify album URI".to_string())?;
-    let current = membership.published().state.clone();
-    if !current.is_exact() {
+    let current = membership.published();
+    if !current.state.is_exact() {
         remove_from_library(
             provider,
             cooldown_store,
@@ -363,15 +364,19 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
     let aliases = library_owner.read(|library| sync::spotify_track_aliases(library, &tracks))?;
     let album_uris = album_library_uris(&album.uri);
     remove_from_library(provider, cooldown_store, &album_uris, unix_now()).await?;
-    let mut next = current;
+    let mut next = current.state.clone();
     next.saved_albums.remove(&album.uri);
-    membership.replace(next.clone()).await?;
+    membership.replace(next).await?;
+    let published = membership.published();
     let gate = membership.take_gate();
     let ((), gate) = library_owner
         .mutate_async_owned(
             move |library| {
                 sync::prune_unreferenced_spotify_tracks_with_aliases(
-                    library, &next, &uris, &aliases,
+                    library,
+                    &published.state,
+                    &uris,
+                    &aliases,
                 );
                 Ok(())
             },
@@ -390,8 +395,8 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
     unix_now: impl Fn() -> u64,
 ) -> Result<Option<u64>, G::Error> {
     let id = track_id(&uri).ok_or_else(|| "Expected a Spotify track URI".to_string())?;
-    let current = membership.published().state.clone();
-    if !current.is_exact() {
+    let current = membership.published();
+    if !current.state.is_exact() {
         return Err("Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.".to_string().into());
     }
     let needs_alias = library_owner.read(|library| {
@@ -424,8 +429,9 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
         )
         .await?;
     membership.restore_gate(gate);
-    let mut next = current;
-    if next.saved_tracks.remove(&uri).is_some() {
+    if current.state.saved_tracks.contains_key(&uri) {
+        let mut next = current.state.clone();
+        next.saved_tracks.remove(&uri);
         remove_from_library(
             provider,
             cooldown_store,
@@ -433,12 +439,15 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
             unix_now(),
         )
         .await?;
-        membership.replace(next.clone()).await?;
+        membership.replace(next).await?;
     }
     let gate = membership.take_gate();
+    let published = membership.published();
     let (excluded, gate) = library_owner
         .mutate_async_owned(
-            move |library| apply_track_removal(library, &next, aliases.get(&uri).unwrap_or(&uri)),
+            move |library| {
+                apply_track_removal(library, &published.state, aliases.get(&uri).unwrap_or(&uri))
+            },
             gate,
         )
         .await?;

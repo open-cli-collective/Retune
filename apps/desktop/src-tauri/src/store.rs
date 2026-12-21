@@ -16,7 +16,6 @@ use retune_core::model::Library;
 use retune_spotify::catalog::SpotifyCatalog;
 use retune_spotify::client::{endpoint_family, SearchSource};
 use retune_spotify::tokens::{TokenStore, Tokens};
-use serde::{Deserialize, Serialize};
 
 use crate::{
     persistence::{atomic_write, durable_remove, read_limited, read_limited_file},
