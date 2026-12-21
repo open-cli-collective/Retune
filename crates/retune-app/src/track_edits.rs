@@ -31,7 +31,7 @@ pub fn validate_track_ids(ids: &[u64]) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySources {
     pub saved_track: Option<bool>,
@@ -47,6 +47,23 @@ pub fn library_sources(
     membership: &SpotifyLibraryState,
     uri: &str,
 ) -> LibrarySources {
+    let mut sources = base_sources(library, membership, uri);
+    for album in membership.saved_albums.values() {
+        if album.track_uris.iter().any(|t| t == uri) {
+            sources.add_album(album);
+        }
+    }
+    sources
+}
+
+impl LibrarySources {
+    fn add_album(&mut self, album: &crate::spotify_sync::SavedAlbumRecord) {
+        self.saved_albums.push(album.name.clone());
+        self.whole_album |= album.album_type.as_deref() == Some("album");
+    }
+}
+
+fn base_sources(library: &Library, membership: &SpotifyLibraryState, uri: &str) -> LibrarySources {
     let local_file = uri.starts_with("file:");
     LibrarySources {
         saved_track: if !uri.starts_with("spotify:track:") {
@@ -56,23 +73,15 @@ pub fn library_sources(
         } else {
             membership.is_exact().then_some(false)
         },
-        saved_albums: membership
-            .saved_albums
-            .values()
-            .filter(|album| album.track_uris.iter().any(|track| track == uri))
-            .map(|album| album.name.clone())
-            .collect(),
-        whole_album: membership.saved_albums.values().any(|album| {
-            album.album_type.as_deref() == Some("album")
-                && album.track_uris.iter().any(|track| track == uri)
-        }),
+        saved_albums: Vec::new(),
+        whole_album: false,
         membership_known: local_file || membership.is_exact(),
         retained: library.is_retained(uri),
         local_file,
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionTrack {
     pub id: Option<u64>,
@@ -96,6 +105,13 @@ impl DecisionTrack {
         membership: &SpotifyLibraryState,
         track: &TrackRecord,
     ) -> Self {
+        Self::with_sources(
+            library,
+            track,
+            library_sources(library, membership, &track.uri),
+        )
+    }
+    fn with_sources(library: &Library, track: &TrackRecord, sources: LibrarySources) -> Self {
         Self {
             id: Some(track.id.0),
             uri: track.uri.clone(),
@@ -111,7 +127,7 @@ impl DecisionTrack {
             last_played_at: track.last_played_at,
             duration_secs: track.duration.as_secs(),
             enabled: track.enabled,
-            sources: library_sources(library, membership, &track.uri),
+            sources,
         }
     }
 }
@@ -155,6 +171,46 @@ fn revision(library: &Library, tracks: &[&TrackRecord], target: Option<&TrackRec
     format!("{:016x}", hasher.finish())
 }
 
+// Active and removed rows each have distinct URIs. Keep iteration in saved
+// album order and credit each album only once, even with repeated tracks.
+fn decision_tracks<'a>(
+    library: &Library,
+    membership: &SpotifyLibraryState,
+    tracks: impl Iterator<Item = &'a TrackRecord>,
+) -> Vec<DecisionTrack> {
+    let mut views = tracks
+        .map(|t| DecisionTrack::with_sources(library, t, base_sources(library, membership, &t.uri)))
+        .collect::<Vec<_>>();
+    if views.is_empty() {
+        return views;
+    }
+    if views.len() <= 4 {
+        for album in membership.saved_albums.values() {
+            for row in &mut views {
+                if album.track_uris.contains(&row.uri) {
+                    row.sources.add_album(album);
+                }
+            }
+        }
+    } else {
+        let mut requested = views
+            .iter_mut()
+            .map(|row| (row.uri.as_str(), (&mut row.sources, None)))
+            .collect::<std::collections::HashMap<_, _>>();
+        for (index, album) in membership.saved_albums.values().enumerate() {
+            for uri in &album.track_uris {
+                if let Some((sources, last)) = requested.get_mut(uri.as_str()) {
+                    if *last != Some(index) {
+                        sources.add_album(album);
+                        *last = Some(index);
+                    }
+                }
+            }
+        }
+    }
+    views
+}
+
 pub fn preview(
     library: &Library,
     membership: &SpotifyLibraryState,
@@ -163,35 +219,38 @@ pub fn preview(
     external: Option<NewTrack>,
 ) -> Result<TrackMergePreview, String> {
     let tracks = selected_tracks(library, ids)?;
-    let mut temporary = Library::new();
-    let external_id = external.map(|track| temporary.add(track));
-    let target = if let Some(uri) = target_uri.as_deref() {
-        library
-            .get_by_uri(uri)
-            .or_else(|| external_id.and_then(|id| temporary.get(id)))
-    } else {
-        tracks.iter().copied().max_by_key(|track| {
-            (
-                library_sources(library, membership, &track.uri).whole_album,
-                track.play_count,
-            )
-        })
+    let views = decision_tracks(library, membership, tracks.iter().copied());
+    let selected = match target_uri.as_deref() {
+        Some(uri) => views
+            .iter()
+            .position(|t| t.uri == library.canonical_uri(uri)),
+        None => views
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, t)| (t.sources.whole_album, t.play_count))
+            .map(|(i, _)| i),
     };
-    let revision = revision(library, &tracks, target);
-    let target = target.map(|track| {
-        let mut view = DecisionTrack::from_track(library, membership, track);
-        if library.get_by_uri(&track.uri).is_none() {
-            view.id = None;
-        }
-        view
-    });
+    let mut temporary = Library::new();
+    let (target, view) = if let Some(i) = selected {
+        (tracks[i], views[i].clone())
+    } else if let Some(local) = target_uri
+        .as_deref()
+        .and_then(|uri| library.get_by_uri(uri))
+    {
+        (local, DecisionTrack::from_track(library, membership, local))
+    } else if let Some(external) = external {
+        let id = temporary.add(external);
+        let target = temporary.get(id).expect("new recording");
+        let mut view = DecisionTrack::from_track(library, membership, target);
+        view.id = None;
+        (target, view)
+    } else {
+        return Err("The chosen recording is no longer available.".into());
+    };
     Ok(TrackMergePreview {
-        tracks: tracks
-            .into_iter()
-            .map(|track| DecisionTrack::from_track(library, membership, track))
-            .collect(),
-        target,
-        revision,
+        tracks: views,
+        target: Some(view),
+        revision: revision(library, &tracks, Some(target)),
     })
 }
 
@@ -399,16 +458,48 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
 }
 
 fn removed_tracks(library: &Library, membership: &SpotifyLibraryState) -> Vec<DecisionTrack> {
-    library
-        .removed_tracks()
-        .iter()
-        .map(|track| DecisionTrack::from_track(library, membership, track))
-        .collect()
+    decision_tracks(library, membership, library.removed_tracks().iter())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::spotify_sync::SavedAlbumRecord;
+    #[test]
+    fn album_sources_agree_for_single_and_batched_views() {
+        let mut library = Library::new();
+        library.add_all((0..10).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            ..Default::default()
+        }));
+        let mut state = SpotifyLibraryState::default();
+        for (uri, kind) in [("a", "single"), ("b", "album")] {
+            state.add_saved_album(SavedAlbumRecord {
+                uri: uri.into(),
+                name: uri.into(),
+                artists: vec![],
+                release_date: None,
+                album_type: Some(kind.into()),
+                added_at: None,
+                track_uris: vec!["spotify:track:1".into(); 2],
+            });
+        }
+        for size in [2, 10] {
+            let rows = decision_tracks(&library, &state, library.tracks().iter().take(size));
+            assert_eq!(rows[1].sources.saved_albums, ["a", "b"]);
+            assert!(rows[1].sources.whole_album);
+            assert!(rows[0].sources.saved_albums.is_empty());
+        }
+        let ids = library.tracks().iter().map(|t| t.id.0).collect::<Vec<_>>();
+        assert_eq!(
+            preview(&library, &state, &ids, None, None)
+                .unwrap()
+                .target
+                .unwrap()
+                .id,
+            Some(ids[1])
+        );
+    }
+
     #[derive(Default)]
     struct Policy;
     impl WritePolicy for Policy {
