@@ -265,8 +265,10 @@ struct SyncCompletion {
     auto_resume: Option<u64>,
 }
 
+#[cfg(test)]
+pub(super) use retune_app::spotify_sync::record_sync_schedule;
 use retune_app::spotify_sync::schedule_next_sync;
-pub(super) use retune_app::spotify_sync::{record_sync_schedule, scheduled_sync_deadline};
+pub(super) use retune_app::spotify_sync::scheduled_sync_deadline;
 
 pub(super) fn effective_sync_deadline(
     next_sync: Option<u64>,
@@ -566,21 +568,46 @@ fn prepare_sync_library(
     retune_app::spotify_sync::prepare_sync_library(library, first, tracks, membership, unix_now)
 }
 
-// Keep both metadata probes off the executor. Missing or uncertain data
-// takes the full journal path, still under the original transaction guards.
-async fn sync_files_present(dir: PathBuf) -> bool {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::store::FsOverlayStore::new(&dir)
+use retune_app::spotify_sync::SyncCommitReceipt;
+#[derive(Clone)]
+struct DesktopSyncStore {
+    dir: PathBuf,
+    #[cfg(test)]
+    hook: Option<(usize, Arc<crate::store::SaveHook>)>,
+}
+impl retune_app::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState>
+    for DesktopSyncStore
+{
+    fn files_present(&self) -> bool {
+        crate::store::FsOverlayStore::new(&self.dir)
             .exists()
             .unwrap_or(false)
-            && crate::store::FsSpotifyLibraryStore::new(&dir)
+            && crate::store::FsSpotifyLibraryStore::new(&self.dir)
                 .exists()
                 .unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false)
+    }
+    fn commit(
+        self,
+        changes: retune_app::spotify_sync::Changes,
+        policy: &crate::restore_latch::RestoreMutationState,
+    ) -> Result<(SpotifyLibraryState, Library, store::Settings), String> {
+        use crate::spotify_sync_commit::{Journal, Store};
+        #[cfg(test)]
+        let store = if let Some((boundary, hook)) = self.hook {
+            Store::pausing_before(&self.dir, boundary, hook)
+        } else {
+            Store::new(&self.dir)
+        };
+        #[cfg(not(test))]
+        let store = Store::new(&self.dir);
+        store
+            .commit(
+                Journal::applying(changes.membership, changes.library, changes.settings),
+                policy,
+            )
+            .map(|c| (c.membership.after, c.library.after, c.settings.after))
+    }
 }
-
 #[allow(clippy::too_many_arguments)]
 async fn commit_sync_state(
     membership: crate::spotify_membership::SpotifyMembershipGuard,
@@ -597,86 +624,25 @@ async fn commit_sync_state(
     session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     #[cfg(test)] commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
 ) -> Result<SyncCommitReceipt, String> {
-    tauri::async_runtime::spawn(async move {
-        let mut settings_guard = settings.begin_transaction().await?;
-        let before_library = library.snapshot();
-        let library_changed = before_library != next_library;
-        let before_settings = settings_guard.snapshot();
-        let mut next_settings = before_settings.clone();
-        record_sync_schedule(&mut next_settings, partial, committed_at, cooldown_deadline);
-        if retune_app::spotify_sync::schedule_only(&before_settings, library_changed, || {
-            membership.inspect(|current| current == &next_membership)
-        }) && sync_files_present(app_data_dir.clone()).await
-        {
-            // No library publication follows this point. Edits can now persist
-            // independently while the existing settings owner syncs the schedule.
-            drop(library_transaction);
-            tauri::async_runtime::spawn_blocking(move || settings_guard.replace(next_settings))
-                .await
-                .map_err(|error| error.to_string())??;
-            return Ok(SyncCommitReceipt {
-                session_commit,
-                library_changed,
-            });
-        }
-        let before_membership = membership.snapshot();
-        let journal = crate::spotify_sync_commit::Journal::applying(
-            crate::spotify_sync_commit::Change {
-                before: before_membership,
-                after: next_membership,
-            },
-            crate::spotify_sync_commit::Change {
-                before: before_library,
-                after: next_library,
-            },
-            crate::spotify_sync_commit::Change {
-                before: before_settings,
-                after: next_settings,
-            },
-        );
-        let commit_dir = app_data_dir;
-        let policy = Arc::clone(&restore_mutations);
-        let (next_membership, next_library, next_settings) =
-            tauri::async_runtime::spawn_blocking(move || {
-                #[cfg(test)]
-                let store = if let Some((boundary, hook)) = commit_hook {
-                    crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
-                } else {
-                    crate::spotify_sync_commit::Store::new(&commit_dir)
-                };
-                #[cfg(not(test))]
-                let store = crate::spotify_sync_commit::Store::new(&commit_dir);
-                store.commit(journal, policy.as_ref()).map(|committed| {
-                    (
-                        committed.membership.after,
-                        committed.library.after,
-                        committed.settings.after,
-                    )
-                })
-            })
-            .await
-            .map_err(|error| {
-                restore_mutations.mark_recovery_required();
-                error.to_string()
-            })??;
-        membership.install(next_membership);
-        library.install_in_transaction(&library_transaction, next_library);
-        settings_guard.install(next_settings);
-        drop(settings_guard);
-        drop(library_transaction);
-        drop(membership);
-        Ok(SyncCommitReceipt {
-            session_commit,
-            library_changed,
-        })
-    })
+    retune_app::spotify_sync::commit_sync_state(
+        membership,
+        library,
+        settings,
+        restore_mutations,
+        DesktopSyncStore {
+            dir: app_data_dir,
+            #[cfg(test)]
+            hook: commit_hook,
+        },
+        library_transaction,
+        next_membership,
+        next_library,
+        partial,
+        committed_at,
+        cooldown_deadline,
+        session_commit,
+    )
     .await
-    .map_err(|error| error.to_string())?
-}
-
-struct SyncCommitReceipt {
-    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
-    library_changed: bool,
 }
 
 pub(super) use retune_app::spotify_sync::{
@@ -2223,20 +2189,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn repeat_sync_requires_both_persisted_data_files() {
+    #[test]
+    fn repeat_sync_requires_both_persisted_data_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        let present = || super::sync_files_present(path.into());
-        assert!(!present().await);
+        use retune_app::spotify_sync::SyncStore;
+        let present = || {
+            super::DesktopSyncStore {
+                dir: path.into(),
+                hook: None,
+            }
+            .files_present()
+        };
+        assert!(!present());
         FsOverlayStore::new(path).save(&Library::new()).unwrap();
-        assert!(!present().await);
+        assert!(!present());
         FsSpotifyLibraryStore::new(path)
             .save(&SpotifyLibraryState::default())
             .unwrap();
-        assert!(present().await);
+        assert!(present());
         std::fs::remove_file(path.join("library.json")).unwrap();
-        assert!(!present().await);
+        assert!(!present());
     }
 
     #[tokio::test(flavor = "multi_thread")]

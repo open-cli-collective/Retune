@@ -218,6 +218,10 @@ also fails, a shared in-process latch rejects later mutations of those four
 owners before they can persist a third value; restarting performs the existing
 startup recovery before constructing fresh mutation owners.
 
+`retune_app::spotify_sync` coordinates schedule-only and journaled publication.
+The host implements `SyncStore` for file probes and the durable three-file journal.
+The sync task owns the transaction guards until publication even if its caller is cancelled.
+
 The playlist mutation gate stays with the save job through publication even if the caller is cancelled. An uncertain disk replacement requires reconciliation before another edit.
 
 The playlist cache retains Spotify display metadata for every fetched track,

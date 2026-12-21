@@ -205,6 +205,17 @@ impl SpotifyMembership {
     }
 }
 
+impl retune_app::spotify_sync::MembershipGuard for SpotifyMembershipGuard {
+    fn published(&self) -> Arc<PublishedMembership> {
+        self.current
+            .lock()
+            .expect("Spotify library mutex poisoned")
+            .clone()
+    }
+    fn install(&self, state: SpotifyLibraryState) {
+        self.install(state)
+    }
+}
 impl SpotifyMembershipGuard {
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
