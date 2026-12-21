@@ -495,7 +495,7 @@ async fn resolve_track_artwork<T: Transport>(
     let local_uri = uri.to_owned();
     resolve_track_artwork_with(client, local_path, uri, min_width, move |path| {
         local_cache
-            .read(&local_uri, &path)
+            .read(&local_uri, &path, min_width)
             .and_then(|artwork| artwork.map(local_artwork_data_url).transpose())
     })
     .await

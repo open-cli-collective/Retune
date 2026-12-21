@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, FileTimes},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -94,10 +94,19 @@ impl CacheBudget {
     }
 }
 
+// Only the most recently requested preview is retained. Requests for another
+// track never wait on this cell, even if its decoder is still working.
+struct Preview {
+    uri: String,
+    stamp: SourceStamp,
+    result: OnceLock<Result<Option<Artwork>, String>>,
+}
+
 #[derive(Clone)]
 pub struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
+    preview: Arc<Mutex<Option<Arc<Preview>>>>,
     io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
 
@@ -110,14 +119,64 @@ impl LocalArtworkCache {
         Self {
             root: root.into(),
             max_bytes,
+            preview: Arc::default(),
             io_gate: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub fn read(&self, uri: &str, path: &Path) -> Result<Option<Artwork>, String> {
-        self.get_or_load(uri, path, |path| {
-            retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
-        })
+    pub fn read(&self, uri: &str, path: &Path, width: u32) -> Result<Option<Artwork>, String> {
+        let load = || {
+            self.get_or_load(uri, path, |path| {
+                retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
+            })
+        };
+        if width > 512 {
+            return load();
+        }
+        self.preview(uri, path, load)
+    }
+
+    fn preview(
+        &self,
+        uri: &str,
+        path: &Path,
+        load: impl FnOnce() -> Result<Option<Artwork>, String>,
+    ) -> Result<Option<Artwork>, String> {
+        let Ok(stamp) = SourceStamp::read(path) else {
+            return load();
+        };
+        let entry = {
+            let mut slot = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|entry| entry.uri != uri || entry.stamp != stamp)
+            {
+                *slot = None;
+            }
+            slot.get_or_insert_with(|| {
+                Arc::new(Preview {
+                    uri: uri.to_owned(),
+                    stamp,
+                    result: OnceLock::new(),
+                })
+            })
+            .clone()
+        };
+        let result = entry.result.get_or_init(load);
+        let changed = SourceStamp::read(path).ok() != Some(stamp);
+        if changed || result.is_err() {
+            let mut slot = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &entry))
+            {
+                *slot = None;
+            }
+        }
+        if changed {
+            return Err("Artwork source changed during read.".into());
+        }
+        result.clone()
     }
 
     fn get_or_load<F>(
@@ -673,6 +732,35 @@ mod tests {
         assert!(!entry
             .windows(b"data:image/test;base64".len())
             .any(|window| window == b"data:image/test;base64"));
+    }
+
+    #[test]
+    fn previews_share_success_and_absence_but_retry_errors_and_recheck_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = LocalArtworkCache::new(dir.path());
+        let path = source(dir.path(), "audio", b"1");
+        assert!(cache
+            .preview("a", &path, || Err("read error".into()))
+            .is_err());
+        assert_eq!(cache.preview("a", &path, || Ok(None)).unwrap(), None);
+        assert_eq!(
+            cache.clone().preview("a", &path, || panic!()).unwrap(),
+            None
+        );
+        fs::write(&path, b"12").unwrap();
+        assert!(cache
+            .preview("a", &path, || {
+                fs::write(&path, b"123").unwrap();
+                Ok(None)
+            })
+            .is_err());
+        let cover = Some(artwork(b"jpeg"));
+        assert_eq!(
+            cache.preview("a", &path, || Ok(cover.clone())).unwrap(),
+            cover
+        );
+        assert_eq!(cache.preview("a", &path, || panic!()).unwrap(), cover);
+        assert_eq!(cache.preview("b", &path, || Ok(None)).unwrap(), None);
     }
 
     #[test]

@@ -915,10 +915,12 @@ pub(super) async fn track_artwork(
     if let Some(path) = local_path {
         let cache = state.local_artwork_cache.clone();
         return tauri::async_runtime::spawn_blocking(move || {
-            cache.read(&uri, &path).map(|art| match art {
-                Some(image) => tauri::ipc::Response::new(image.bytes),
-                None => tauri::ipc::Response::new("null".to_owned()),
-            })
+            cache
+                .read(&uri, &path, min_width.unwrap_or(64))
+                .map(|art| match art {
+                    Some(image) => tauri::ipc::Response::new(image.bytes),
+                    None => tauri::ipc::Response::new("null".to_owned()),
+                })
         })
         .await
         .map_err(|error| error.to_string())?;

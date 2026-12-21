@@ -158,7 +158,9 @@ adapter needs a data URL. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 
-The frontend-independent retune-app artwork service checks library membership and owns the disk cache. The desktop host supplies its directory and schedules blocking reads. The single cache owner shares a byte estimate across clones. It
+The frontend-independent retune-app artwork service checks library membership and owns the disk cache. The desktop host supplies its directory and schedules blocking reads. The transport, sidebar and OS controls share one in-memory preview by URI and
+source stamp, including a successful lookup with no picture. Errors are retried.
+Requests above 512 pixels use the original directly. The single cache owner shares a byte estimate across clones. It
 recounts on the first write, after invalidation, a failed write or a directory
 timestamp change, and at least every 64 writes. When eviction requires a
 scan, it remembers the next 64 candidates in oldest-first order. Before removing a
