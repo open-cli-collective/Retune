@@ -79,9 +79,9 @@ impl Tracks {
 
     pub(super) fn push(&mut self, track: TrackRecord) {
         let new_page = self.pages.last().is_none_or(|p| p.len() == PAGE);
-        if self.layout.is_some() {
-            let len = self.len();
-            let layout = Arc::make_mut(self.layout.as_mut().unwrap());
+        let len = self.len();
+        if let Some(layout) = &mut self.layout {
+            let layout = Arc::make_mut(layout);
             if new_page {
                 layout.starts.push(len);
             }

@@ -222,8 +222,9 @@ impl Library {
     pub fn active_positions(&self, ids: &[TrackId]) -> Option<Vec<usize>> {
         let mut positions = Vec::with_capacity(ids.len());
         for id in ids {
-            let i = usize::try_from(id.0).ok()?;
-            if self.tracks.get(i).is_some_and(|t| t.id == *id) {
+            if let Ok(i) = usize::try_from(id.0)
+                && self.tracks.get(i).is_some_and(|t| t.id == *id)
+            {
                 positions.push(i);
             } else if ids.len() <= 8 {
                 positions.push(self.tracks.iter().position(|t| t.id == *id)?);
