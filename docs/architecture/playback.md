@@ -342,9 +342,11 @@ gapless transitions keep the same queue limit.
 
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
-Playlist hints check the original playlist position and URI against the cached
-playlist, including shadow ownership. They resolve merged tracks through the
-current library and also work for tracks outside it.
+The host sends a typed `PreloadRequest` to the application. Inactive players
+skip all source access. Playlist hints use the same account-authorized snapshot
+as playback and check the original position and URI. Merged tracks resolve
+through the current library. A warm URI index avoids scanning, while a cold
+hint never builds one. Playlist-only tracks remain eligible.
 The Next and Previous controls also hint on primary press. The controller
 checks the displayed track ID and resolves the destination from active queue
 order, including shuffle and repeat. Single selection and hover do not fetch media. A canceled double-click can

@@ -5,8 +5,8 @@ mod file;
 mod local;
 mod pending;
 pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
-#[cfg(test)]
 mod preload;
+pub use preload::PreloadRequest;
 mod queue;
 mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};
@@ -479,7 +479,7 @@ enum LoadCause {
     Automatic,
 }
 
-pub enum PreloadHint<'a> {
+enum PreloadHint<'a> {
     Track(&'a str),
     Step { current_id: u64, direction: i8 },
 }
@@ -1189,7 +1189,7 @@ impl Playback {
         }
     }
 
-    pub fn hint(&self, hint: PreloadHint<'_>) {
+    fn hint(&self, hint: PreloadHint<'_>) {
         // Drop a late hint instead of waiting behind a real playback command.
         let Ok(backend) = self.backend.try_lock() else {
             return;

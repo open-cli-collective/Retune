@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use retune_app::playlist_view::{
     playlist_list_views, playlist_track_views, PlaylistListView, PlaylistTracksReply,
 };
-use retune_core::model::Library;
 use retune_spotify::tokens::Tokens;
 use tauri::Manager;
 
@@ -167,137 +166,9 @@ pub(super) async fn playlist_tracks(
     }
 }
 
-#[tauri::command]
-pub(super) async fn preload_playlist_track(
-    app: tauri::AppHandle,
-    id: String,
-    index: usize,
-    uri: String,
-) {
-    let state = app.state::<AppState>();
-    let Ok(cache) = state.playlists.read_snapshot() else {
-        return;
-    };
-    let Some(playlist) = cache.playlists.iter().find(|p| p.id == id) else {
-        return;
-    };
-    let account = if playlist.shadow.is_some() {
-        shadow_credentials(&state).await.ok().map(|c| c.username)
-    } else {
-        None
-    };
-    let library = state.library.read_snapshot();
-    if let Some(target) = playlist_hint_target(playlist, index, &uri, account.as_deref(), &library)
-    {
-        state
-            .playback
-            .hint(crate::playback::PreloadHint::Track(target));
-    }
-}
-
-fn playlist_hint_target<'a>(
-    playlist: &'a playlists::CachedPlaylist,
-    index: usize,
-    expected: &str,
-    account: Option<&str>,
-    library: &'a Library,
-) -> Option<&'a str> {
-    // Sorting changes the visual index. Verify the upstream position in case
-    // an edit moved the row between display and the second press.
-    let uri = playlist.tracks.get(index)?.as_str();
-    if uri != expected
-        || !uri.starts_with("spotify:track:")
-        || playlist
-            .shadow
-            .as_ref()
-            .is_some_and(|s| Some(s.account.as_str()) != account)
-    {
-        return None;
-    }
-    match library.get_by_uri(uri) {
-        Some(track) if !track.enabled => None,
-        Some(track) => Some(&track.uri),
-        None => Some(uri),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-
-    use retune_core::model::NewTrack;
-
     use super::*;
-
-    #[test]
-    fn playlist_hint_checks_position_account_and_enabled_merge_target() {
-        use retune_core::model::{MergePlayCount, TrackEdit, TrackMergeOptions, TrackMergeTarget};
-        let source = "spotify:track:source";
-        let target = "spotify:track:target";
-        let playlist = playlists::CachedPlaylist {
-            id: "weekly".into(),
-            name: "Weekly".into(),
-            snapshot_id: "snapshot".into(),
-            owned: false,
-            owner: None,
-            track_count: 1,
-            tracks: vec![source.into()].into(),
-            shadow: Some(crate::shadow_playlists::Shadow {
-                account: "me".into(),
-                refreshed_at: 0,
-                attempted_at: 0,
-                error: None,
-            }),
-            track_metadata_version: playlists::TRACK_METADATA_VERSION,
-            spotify_tracks: Default::default(),
-        };
-        let mut library = Library::new();
-        let me = Some("me");
-        assert_eq!(
-            playlist_hint_target(&playlist, 0, source, me, &library),
-            Some(source)
-        );
-        assert_eq!(
-            playlist_hint_target(&playlist, 1, source, me, &library),
-            None
-        );
-        assert_eq!(
-            playlist_hint_target(&playlist, 0, target, me, &library),
-            None
-        );
-        for account in [None, Some("another")] {
-            assert_eq!(
-                playlist_hint_target(&playlist, 0, source, account, &library),
-                None
-            );
-        }
-        let ids = [source, target].map(|uri| {
-            library.add(NewTrack {
-                uri: uri.into(),
-                ..NewTrack::default()
-            })
-        });
-        library
-            .merge_tracks(
-                &ids,
-                TrackMergeTarget::Existing(ids[1]),
-                TrackMergeOptions {
-                    edit: TrackEdit::default(),
-                    rating: None,
-                    play_count: MergePlayCount::Highest,
-                    merged_at: 1,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            playlist_hint_target(&playlist, 0, source, me, &library),
-            Some(target)
-        );
-        library.set_track_enabled(ids[1], false).unwrap();
-        assert_eq!(
-            playlist_hint_target(&playlist, 0, source, me, &library),
-            None
-        );
-    }
 
     #[test]
     fn playlist_reconnect_hint_is_dispatched_once() {

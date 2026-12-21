@@ -9,7 +9,7 @@ use crate::{
     media_keys::MediaControl,
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackEffect,
-        PlaybackRequests, PlaybackSources, QueueRequest, RepeatMode,
+        PlaybackRequests, PlaybackSources, PreloadRequest, QueueRequest, RepeatMode,
     },
     playback_resources::{self, PlaybackResource},
     provider_from,
@@ -77,32 +77,42 @@ pub(crate) async fn handle_media_control(
 
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn preload_player_step(app: tauri::AppHandle, current_id: u64, direction: i8) {
-    if matches!(direction, -1 | 1) {
-        app.state::<AppState>()
-            .playback
-            .hint(crate::playback::PreloadHint::Step {
-                current_id,
-                direction,
-            });
-    }
+    preload(
+        &app,
+        PreloadRequest::Step {
+            current_id,
+            direction,
+        },
+    )
+    .await;
 }
 
-// Hints never authorize, activate a backend, or change the queue.
 #[tauri::command]
 pub(super) async fn preload_library_track(app: tauri::AppHandle, id: u64) {
+    preload(&app, PreloadRequest::Library(id)).await;
+}
+
+#[tauri::command]
+pub(super) async fn preload_playlist_track(
+    app: tauri::AppHandle,
+    id: String,
+    index: usize,
+    uri: String,
+) {
+    preload(
+        &app,
+        PreloadRequest::Playlist {
+            id: &id,
+            index,
+            uri: &uri,
+        },
+    )
+    .await;
+}
+
+async fn preload(app: &tauri::AppHandle, request: PreloadRequest<'_>) {
     let state = app.state::<AppState>();
-    if !state.playback.is_local_active().await {
-        return;
-    }
-    let library = state.library.read_snapshot();
-    let Some(track) = library.get(retune_core::model::TrackId(id)) else {
-        return;
-    };
-    if track.id.0 == id && track.enabled && track.uri.starts_with("spotify:track:") {
-        state
-            .playback
-            .hint(crate::playback::PreloadHint::Track(&track.uri));
-    }
+    state.playback.preload(state.inner(), request).await;
 }
 
 #[tauri::command(rename_all = "camelCase")]
