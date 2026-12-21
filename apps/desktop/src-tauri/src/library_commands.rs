@@ -698,6 +698,60 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "release benchmark on a temporary library"]
+    fn audit_get_info_saves() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        for count in [1, 100, 1000, 10000] {
+            let ids = state
+                .read_snapshot()
+                .tracks()
+                .iter()
+                .skip(25000)
+                .take(count)
+                .map(|t| t.id.0)
+                .collect::<Vec<_>>();
+            let mut times = Vec::new();
+            for i in 0..5 {
+                let edit = TrackEditDto {
+                    alb: Some(format!("Edited {count} {i}")),
+                    rating_change: Some(RatingChangeDto {
+                        stars: (i % 2 == 0).then_some(4),
+                    }),
+                    ..Default::default()
+                };
+                let start = std::time::Instant::now();
+                if count == 1 {
+                    state
+                        .edit_tracks(|lib| {
+                            apply_track_info(lib, ids[0], &edit, rating_change(&edit)?)
+                        })
+                        .unwrap();
+                } else {
+                    state
+                        .edit_tracks(|lib| apply_track_infos(lib, &ids, &edit))
+                        .unwrap();
+                }
+                times.push(start.elapsed());
+            }
+            times.sort();
+            eprintln!("INFO {count} {:?}", times[2]);
+            assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
+        }
+    }
+
+    #[test]
     fn local_import_claim_is_single_flight_and_releases_on_drop() {
         let active = Arc::new(AtomicBool::new(false));
         let claim = LocalImportClaim::acquire(Arc::clone(&active)).unwrap();
