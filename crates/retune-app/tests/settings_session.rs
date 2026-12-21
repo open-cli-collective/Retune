@@ -1,8 +1,10 @@
 //! Exercise the settings port without a filesystem, Tauri or a window.
 use retune_app::{
     persistence::WritePolicy,
+    playback::{Playback, RepeatMode, TransportPreference},
     settings::{Settings, SettingsPatch},
     settings_session::{SettingsSession, SettingsStore},
+    spotify_session::SpotifySession,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -142,7 +144,6 @@ async fn patch_reports_effects_after_publication_and_preserves_older_readers() {
 #[tokio::test]
 #[ignore = "release repeat preference timings with an in-memory store"]
 async fn audit_transport_preferences() {
-    use retune_app::playback::{Playback, RepeatMode};
     use std::time::Instant;
     for count in [0, 250] {
         let mut prefs = Settings::default();
@@ -162,6 +163,7 @@ async fn audit_transport_preferences() {
             },
         );
         let player = Playback::default();
+        let spotify = SpotifySession::default();
         for changed in [false, true] {
             let mut times = Vec::new();
             for i in 0..26 {
@@ -171,17 +173,16 @@ async fn audit_transport_preferences() {
                     RepeatMode::Off
                 };
                 let start = Instant::now();
-                settings
-                    .mutate(
-                        |s| {
-                            s.repeat = mode;
-                            Ok(())
-                        },
+                player
+                    .set_preference(
+                        &settings,
+                        &spotify,
+                        TransportPreference::Repeat(mode),
                         |_, _| Ok(()),
+                        |_| panic!("unexpected event"),
                     )
                     .await
                     .unwrap();
-                player.set_repeat(None, mode).await.unwrap();
                 if i > 0 {
                     times.push(start.elapsed());
                 }
@@ -193,4 +194,71 @@ async fn audit_transport_preferences() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn transport_saves_before_application_and_reports_live_failure() {
+    let prefs = session(Outcome::Success);
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(27),
+            |_, current| {
+                assert_eq!(current.volume, 27);
+                assert_eq!(prefs.shared().volume, 27);
+                Ok(())
+            },
+            |_| panic!("unexpected event"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Volume was saved, but could not be applied:"));
+    assert_eq!(prefs.shared().volume, 27);
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Shuffle(true),
+            |_, _| Ok(()),
+            |event| {
+                assert!(event.shuffle && prefs.shared().shuffle);
+                Err("window gone".into())
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Shuffle was saved, but the player view could not be updated:"));
+}
+
+#[tokio::test]
+async fn transport_save_failure_never_publishes_or_applies() {
+    let prefs = session(Outcome::Before);
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Shuffle(true),
+            |_, _| panic!("failed commit published"),
+            |_| panic!("failed commit applied"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error, "save failed");
+    assert!(!prefs.shared().shuffle);
+    let error = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(101),
+            |_, _| panic!("invalid commit published"),
+            |_| panic!("invalid commit applied"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("between 0 and 100"));
 }

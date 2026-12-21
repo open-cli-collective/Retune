@@ -1,5 +1,5 @@
 //! Settings writes serialize through durable publication. The host owns the
-//! backing store, recovery policy and any UI or playback effects.
+//! backing store, recovery policy and UI notifications.
 use crate::settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};

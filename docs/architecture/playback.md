@@ -162,8 +162,13 @@ all, and one are controller policies shared by every backend.
 The persisted and IPC boundaries use closed lowercase `RepeatMode`
 (`off`/`all`/`one`) and `PlaybackBackend` (`connect`/`local`) enums. The
 controller passes repeat by value through reducer, routing, preload, and backend
-translation; its internal runtime-backend state remains separate. Repeat changes
-apply to the live backend before settings persistence.
+translation. The runtime backend can differ from the saved preference.
+
+`Playback::set_preference` persists volume, repeat and shuffle through the
+settings session before applying them to the player. Hosts supply settings
+and shuffle notifications. Save failures stop live application. If the live
+device fails, the preference stays saved and the caller receives an error
+that distinguishes this from a persistence failure.
 
 Ordinary queues omit overlay tracks disabled by the user. Explicitly starting a
 disabled track includes that track for the run while later advancement still skips

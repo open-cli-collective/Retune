@@ -1,0 +1,56 @@
+//! Durable transport preferences shared by native and desktop hosts.
+use super::{Playback, PlayerStateEvent, RepeatMode};
+use crate::{
+    persistence::WritePolicy,
+    settings::Settings,
+    settings_session::{SettingsSession, SettingsStore},
+    spotify_session::SpotifySession,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportPreference {
+    Volume(u8),
+    Repeat(RepeatMode),
+    Shuffle(bool),
+}
+
+impl Playback {
+    /// Save and publish before applying to the live player. A disconnected
+    /// device must not roll back a user's preference.
+    pub async fn set_preference<S: SettingsStore, P: WritePolicy>(
+        &self,
+        settings: &SettingsSession<S, P>,
+        session: &SpotifySession,
+        preference: TransportPreference,
+        committed: impl FnOnce(&Settings, &Settings) -> Result<(), String>,
+        publish: impl FnOnce(PlayerStateEvent) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use TransportPreference::*;
+        settings
+            .mutate(
+                |s| {
+                    match preference {
+                        Volume(value) => s.volume = value,
+                        Repeat(value) => s.repeat = value,
+                        Shuffle(value) => s.shuffle = value,
+                    }
+                    Ok(())
+                },
+                committed,
+            )
+            .await?;
+        match preference {
+            Volume(value) => self
+                .set_volume(session.provider().ok().as_deref(), value)
+                .await
+                .map_err(|e| format!("Volume was saved, but could not be applied: {e}")),
+            Repeat(value) => self
+                .set_repeat(session.provider().ok().as_deref(), value)
+                .await
+                .map_err(|e| format!("Repeat mode was saved, but could not be applied: {e}")),
+            Shuffle(value) => publish(self.set_shuffle(value).await).map_err(|e| {
+                format!("Shuffle was saved, but the player view could not be updated: {e}")
+            }),
+        }
+    }
+}

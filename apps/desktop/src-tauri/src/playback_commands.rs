@@ -10,6 +10,7 @@ use crate::{
     playback::{
         PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackEffect,
         PlaybackRequests, PlaybackSources, PreloadRequest, QueueRequest, RepeatMode,
+        TransportPreference,
     },
     playback_resources::{self, PlaybackResource},
     provider_from,
@@ -221,63 +222,35 @@ pub(super) async fn player_seek(app: tauri::AppHandle, seconds: u64) -> Result<(
 
 #[tauri::command]
 pub(super) async fn player_set_volume(app: tauri::AppHandle, volume: u8) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    // Persist first: the volume preference must survive even when applying it
-    // live fails (disconnected, no active device).
-    state
-        .settings
-        .mutate(
-            |settings| {
-                settings.volume = volume;
-                Ok(())
-            },
-            |previous, current| emit_settings_changed(&app, previous, current),
-        )
-        .await?;
-    let client = provider_from(&state).ok();
-    state
-        .playback
-        .set_volume(client.as_deref(), volume)
-        .await
-        .map_err(|error| format!("Volume was saved, but could not be applied: {error}"))
+    set_preference(&app, TransportPreference::Volume(volume)).await
 }
 
 #[tauri::command]
 pub(super) async fn set_repeat(app: tauri::AppHandle, mode: RepeatMode) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    state
-        .settings
-        .mutate(
-            |settings| {
-                settings.repeat = mode;
-                Ok(())
-            },
-            |previous, current| emit_settings_changed(&app, previous, current),
-        )
-        .await?;
-    let client = provider_from(&state).ok();
-    state
-        .playback
-        .set_repeat(client.as_deref(), mode)
-        .await
-        .map_err(|error| format!("Repeat mode was saved, but could not be applied: {error}"))
+    set_preference(&app, TransportPreference::Repeat(mode)).await
 }
 
 #[tauri::command]
 pub(super) async fn set_shuffle(app: tauri::AppHandle, shuffle: bool) -> Result<(), String> {
+    set_preference(&app, TransportPreference::Shuffle(shuffle)).await
+}
+
+async fn set_preference(
+    app: &tauri::AppHandle,
+    preference: TransportPreference,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     state
-        .settings
-        .mutate(
-            |settings| {
-                settings.shuffle = shuffle;
-                Ok(())
+        .playback
+        .set_preference(
+            &state.settings,
+            &state.spotify_session,
+            preference,
+            |previous, current| emit_settings_changed(app, previous, current),
+            |event| {
+                crate::emit_main_event(app, crate::main_events::MainEvent::PlayerState(event))
+                    .map_err(|e| e.to_string())
             },
-            |previous, current| emit_settings_changed(&app, previous, current),
         )
-        .await?;
-    let event = state.playback.set_shuffle(shuffle).await;
-    crate::emit_main_event(&app, crate::main_events::MainEvent::PlayerState(event)).map_err(
-        |error| format!("Shuffle was saved, but the player view could not be updated: {error}"),
-    )
+        .await
 }

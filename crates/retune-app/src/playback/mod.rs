@@ -5,6 +5,8 @@ mod file;
 mod local;
 mod pending;
 pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
+mod preferences;
+pub use preferences::TransportPreference;
 mod preload;
 pub use preload::PreloadRequest;
 mod queue;
