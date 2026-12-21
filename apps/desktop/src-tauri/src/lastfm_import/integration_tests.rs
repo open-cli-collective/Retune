@@ -2366,7 +2366,13 @@ async fn audit_incremental_transaction() {
         let start = std::time::Instant::now();
         let files = crate::load_startup_files(directory.path().to_owned()).unwrap();
         let load = start.elapsed().as_nanos();
-        let (_, service, state) = test_app_state(directory.path(), files.library, &[]);
+        let (_, service, mut state) = test_app_state(directory.path(), Library::new(), &[]);
+        state.library = crate::library_state::LibraryState::from_checkpoint(
+            files.library,
+            store.clone(),
+            service.restore_mutations(),
+            files.fingerprints,
+        );
         assert_eq!(state.library.read_snapshot().tracks()[500].play_count, 1);
         eprintln!(
             "RESTART tracks={tracks} plays={plays} save_ns={save} load_ns={load} bytes={bytes}"

@@ -681,6 +681,9 @@ checkpoint. Checkpoints with at least 1,024 tracks can carry a final
 checksum over the emitted bytes through the separator before the checksum.
 The optional index is bounded to 4 MiB and omitted near the file size cap.
 A missing, unrecognized or mismatched index falls back to normal hashing.
+Startup verifies the index alongside deserialization, binds it to the new
+pages before replaying the active slot and transfers the cache into the
+application session. Recovery still computes its own independent digest.
 Portable exports and state slot formats stay unchanged. A Last.fm batch stores absolute play totals and last-played times
 in one checksummed frame. Replay validates every active or removed position
 and track ID before changing any row. A history append that encounters a torn
