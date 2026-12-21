@@ -261,6 +261,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_live_web_login_can_keep_a_deferred_request() {
+        let session = crate::spotify_session::SpotifySession::default();
+        let p = Playback::default();
+        let login = || session.begin_login("client".into(), &p);
+        let active = login().unwrap().unwrap();
+        let uri = "spotify:track:1";
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        assert!(login().unwrap().is_none());
+        assert!(p.take_retry(true, false).is_some());
+        let listener = active.cancellation_flag();
+        drop(active);
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        assert!(login().is_err());
+        drop(listener);
+        let _later = login().unwrap().unwrap();
+        assert!(p.take_retry(true, false).is_none());
+    }
+
+    #[test]
     fn duplicate_occurrence_and_shuffled_order_survive_without_reprojection() {
         let p = Playback::default();
         let intent = p.begin_play_intent();

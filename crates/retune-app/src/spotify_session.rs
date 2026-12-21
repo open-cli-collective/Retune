@@ -23,6 +23,7 @@ struct SpotifySessionState {
     revision: u64,
     active_invalidations: u32,
     active_oauth: Option<Arc<AtomicBool>>,
+    login_client: Option<String>,
     retiring_listener: std::sync::Weak<AtomicBool>,
 }
 
@@ -145,21 +146,53 @@ impl SpotifySession {
     }
 
     pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, String> {
+        self.admit_oauth(identity, None)?
+            .ok_or_else(|| "Spotify authorization is already in progress.".into())
+    }
+
+    /// Only another active web login for this client can service a new play
+    /// request. A retiring listener or playback grant cannot.
+    pub fn begin_login(
+        &self,
+        identity: String,
+        playback: &crate::playback::Playback,
+    ) -> Result<Option<SpotifyOAuthAttempt<'_>>, String> {
+        self.admit_oauth(identity, Some(playback))
+    }
+
+    fn admit_oauth(
+        &self,
+        identity: String,
+        login: Option<&crate::playback::Playback>,
+    ) -> Result<Option<SpotifyOAuthAttempt<'_>>, String> {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         if state.active_invalidations != 0
             || state.active_oauth.is_some()
             || state.retiring_listener.upgrade().is_some()
         {
+            if let Some(playback) = login {
+                if state.active_invalidations == 0
+                    && state.login_client.as_ref() == Some(&identity)
+                    && state
+                        .active_oauth
+                        .as_ref()
+                        .is_some_and(|flag| !flag.load(Ordering::Acquire))
+                {
+                    return Ok(None);
+                }
+                playback.login_failed();
+            }
             return Err("Spotify authorization is already in progress.".into());
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         state.active_oauth = Some(Arc::clone(&cancelled));
-        Ok(SpotifyOAuthAttempt {
+        state.login_client = login.map(|_| identity.clone());
+        Ok(Some(SpotifyOAuthAttempt {
             owner: self,
             revision: state.revision,
             identity,
             cancelled,
-        })
+        }))
     }
 
     fn invalidate_state(&self) {
@@ -265,6 +298,7 @@ impl Drop for SpotifyOAuthAttempt<'_> {
         {
             state.retiring_listener = Arc::downgrade(&self.cancelled);
             state.active_oauth = None;
+            state.login_client = None;
             self.owner.changed.notify_waiters();
         }
     }

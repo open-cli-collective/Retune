@@ -1196,7 +1196,12 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         return Err("Spotify Client ID is missing. Add it in Preferences, then try again.".into());
     }
     let app_state = app.state::<AppState>();
-    let attempt = app_state.spotify_session.begin_oauth(client_id.clone())?;
+    let Some(attempt) = app_state
+        .spotify_session
+        .begin_login(client_id.clone(), &app_state.playback)?
+    else {
+        return Ok(());
+    };
 
     let result = finish_connection(&app, &attempt, client_id).await;
     if result.is_err() {
