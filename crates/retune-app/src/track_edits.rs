@@ -970,6 +970,7 @@ mod tests {
             });
         }
         let published = crate::spotify_sync::PublishedMembership::new(state);
+        measure("snapshot-clone", || (), |_| published.state.clone());
         let hit = uri(25_000);
         let missing = uri(60_000);
         measure(
@@ -983,6 +984,7 @@ mod tests {
             |fresh| fresh.album_contains(&hit),
         );
         assert!(published.album_contains(&hit));
+        eprintln!("EDIT memory {}", published.index_storage());
         measure(
             "source-hit",
             || (),

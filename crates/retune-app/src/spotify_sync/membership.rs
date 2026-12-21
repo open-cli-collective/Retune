@@ -166,6 +166,13 @@ impl PublishedMembership {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn index_storage(&self) -> usize {
+        let index = self.album_tracks.get().unwrap();
+        index.capacity() * std::mem::size_of::<String>()
+            + index.iter().map(String::capacity).sum::<usize>()
+    }
+
     pub fn album_index_ready(&self) -> bool {
         self.album_tracks.get().is_some()
     }
