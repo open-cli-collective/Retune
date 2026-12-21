@@ -249,7 +249,10 @@ usable while signed out of Last.fm or Spotify.
   one interleaved PCM buffer across packets and clears its valid length on
   seek without discarding capacity. Portable Rust converts mono and stereo
   frames with contiguous writes and preserves decoder channel order for
-  multichannel output. Symphonia supplies all numeric conversions. Clean decoder exhaustion
+  multichannel output. Symphonia supplies all numeric conversions.
+  Metadata probes still validate the first decodable packet but skip PCM
+  interleaving. Only Opus headers needing channel repair require copying
+  the container codec parameters. Clean decoder exhaustion
   emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be

@@ -171,7 +171,7 @@ impl std::fmt::Debug for FileSource {
 impl FileSource {
     /// Opens an audio file and prepares its decoder.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AudioError> {
-        let (format, decoder, track_id, info, samples) = open(path.as_ref())?;
+        let (format, decoder, track_id, info, samples) = open(path.as_ref(), FirstPacket::Keep)?;
         Ok(Self {
             format,
             decoder,
@@ -297,7 +297,7 @@ impl Source for FileSource {
 
 /// Probes an audio file without opening an audio device.
 pub fn probe(path: impl AsRef<Path>) -> Result<AudioInfo, AudioError> {
-    open(path.as_ref()).map(|(_, _, _, info, _)| info)
+    open(path.as_ref(), FirstPacket::Inspect).map(|(_, _, _, info, _)| info)
 }
 
 /// Returns the iTunes-style kind for a codec/path pair.
@@ -710,7 +710,12 @@ fn read_tags_with_artwork(path: &Path, artwork: bool) -> Result<FileTags, AudioE
     Ok(tags)
 }
 
-fn open(path: &Path) -> Result<Opened, AudioError> {
+enum FirstPacket {
+    Keep,
+    Inspect,
+}
+
+fn open(path: &Path, first: FirstPacket) -> Result<Opened, AudioError> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -731,10 +736,11 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
         .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(|| AudioError::Unsupported("no audio track".to_owned()))?;
     let track_id = track.id;
-    let mut params = track.codec_params.clone();
+    let mut params = std::borrow::Cow::Borrowed(&track.codec_params);
     if params.codec == CODEC_TYPE_OPUS && params.channels.is_none() {
-        params.channels = params.extra_data.as_deref().and_then(opus_channels);
+        params.to_mut().channels = params.extra_data.as_deref().and_then(opus_channels);
     }
+    let codec = params.codec;
     let duration = params
         .time_base
         .zip(params.n_frames)
@@ -742,6 +748,7 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
     let mut decoder = codecs()
         .make(&params, &DecoderOptions::default())
         .map_err(map_decode_error)?;
+    drop(params);
     let (sample_rate, channels, samples) = loop {
         let packet = format.next_packet().map_err(map_probe_error)?;
         if packet.track_id() != track_id {
@@ -752,7 +759,9 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
                 let sample_rate = decoded.spec().rate;
                 let channels = decoded.spec().channels.count() as u16;
                 let mut buffer = Vec::new();
-                pcm::convert(decoded, &mut buffer);
+                if matches!(first, FirstPacket::Keep) {
+                    pcm::convert(decoded, &mut buffer);
+                }
                 break (sample_rate, channels, buffer);
             }
             Err(error) if decoder_error_is_recoverable(&error) => {
@@ -766,7 +775,7 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
         decoder,
         track_id,
         AudioInfo {
-            codec: params.codec,
+            codec,
             sample_rate,
             channels,
             duration,
