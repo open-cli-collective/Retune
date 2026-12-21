@@ -125,6 +125,9 @@ impl SpotifySession {
     pub async fn invalidate(&self) {
         let commit = Arc::clone(&self.commit_gate).lock_owned().await;
         self.invalidate_state();
+        // Waiting for a browser callback can be cancelled by the host.
+        // Release this waiter's block even when the future is dropped.
+        let _pending = Invalidation(self);
         drop(commit);
         loop {
             let changed = self.changed.notified();
@@ -135,8 +138,15 @@ impl SpotifySession {
             }
             changed.await;
         }
-        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
-        state.active_invalidations = state.active_invalidations.saturating_sub(1);
+    }
+}
+
+struct Invalidation<'a>(&'a SpotifySession);
+
+impl Drop for Invalidation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().expect("Spotify session mutex poisoned");
+        state.active_invalidations -= 1;
     }
 }
 
@@ -193,6 +203,23 @@ impl Drop for SpotifyOAuthAttempt<'_> {
 mod tests {
     use super::*;
     use std::{sync::atomic::AtomicUsize, time::Duration};
+    #[tokio::test]
+    async fn cancelling_invalidation_releases_only_its_own_admission_block() {
+        let session = Arc::new(SpotifySession::default());
+        let attempt = session.begin_oauth("old".into()).unwrap();
+        let pending = Arc::clone(&session);
+        let task = tokio::spawn(async move { pending.invalidate().await });
+        while !attempt.cancelled.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(attempt.commit("old").await.is_err());
+        assert!(session.begin_oauth("new".into()).is_err());
+        drop(attempt);
+        assert!(session.begin_oauth("new".into()).is_ok());
+    }
+
     #[test]
     fn oauth_is_single_flight() {
         let session = SpotifySession::default();
