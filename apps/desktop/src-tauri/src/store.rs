@@ -31,6 +31,7 @@ pub use retune_app::settings::{
 };
 
 mod catalog;
+mod fingerprints;
 mod membership;
 pub(crate) use catalog::UserEdit;
 
@@ -774,7 +775,7 @@ impl OverlayStore for FsOverlayStore {
 
     fn load(&self) -> StoreResult<Option<Library>> {
         match read_limited(&self.path, MAX_LIBRARY_BYTES) {
-            Ok(bytes) => self.load_catalog(&bytes).map(Some),
+            Ok(bytes) => self.load_catalog(&bytes, None).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }

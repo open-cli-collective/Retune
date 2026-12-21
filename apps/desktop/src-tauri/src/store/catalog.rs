@@ -289,7 +289,11 @@ impl FsOverlayStore {
         Ok(self.journal(generation)?.state)
     }
 
-    pub(super) fn load_catalog(&self, bytes: &[u8]) -> StoreResult<Library> {
+    pub(super) fn load_catalog(
+        &self,
+        bytes: &[u8],
+        seed: Option<&mut retune_core::model::LibraryFingerprint>,
+    ) -> StoreResult<Library> {
         #[derive(Deserialize)]
         struct Catalog {
             retune_state: Option<u64>,
@@ -300,11 +304,25 @@ impl FsOverlayStore {
             return Ok(import(bytes)?);
         }
         let generation = header(bytes)?;
+        let (decoded, blocks) = if seed.is_some()
+            && generation.is_some()
+            && bytes.ends_with(super::fingerprints::END)
+        {
+            std::thread::scope(|scope| {
+                let check = std::thread::Builder::new()
+                    .spawn_scoped(scope, || super::fingerprints::verified(bytes))
+                    .ok();
+                let decoded = serde_json::from_slice(bytes);
+                (decoded, check.and_then(|task| task.join().ok()).flatten())
+            })
+        } else {
+            (serde_json::from_slice(bytes), None)
+        };
         let Ok(Catalog {
             retune_state,
             version: 1..=SCHEMA_VERSION,
             mut library,
-        }) = serde_json::from_slice(bytes)
+        }) = decoded
         else {
             if generation.is_some() {
                 return Err(invalid("Invalid or unsupported library checkpoint").into());
@@ -315,6 +333,10 @@ impl FsOverlayStore {
             return Err(invalid("Unexpected catalog header").into());
         }
         if let Some(generation) = generation {
+            if let (Some(cache), Some(hashes)) = (seed, blocks) {
+                *cache =
+                    retune_core::model::LibraryFingerprint::from_verified_blocks(&library, hashes);
+            }
             let Journal {
                 state: edits,
                 ordered,
@@ -334,12 +356,6 @@ impl FsOverlayStore {
     }
 
     pub(super) fn checkpoint(&self, library: &Library) -> StoreResult<()> {
-        #[derive(Serialize)]
-        struct Catalog<'a> {
-            retune_state: u64,
-            version: u32,
-            library: &'a Library,
-        }
         let previous = self.generation()?;
         let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
         let empty = encode_base(&State {
@@ -353,11 +369,7 @@ impl FsOverlayStore {
         let bytes = std::thread::scope(|scope| -> StoreResult<_> {
             let write = std::thread::Builder::new()
                 .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
-            let result = serde_json::to_vec(&Catalog {
-                retune_state: generation,
-                version: SCHEMA_VERSION,
-                library,
-            });
+            let result = super::fingerprints::encode(library, generation, MAX_LIBRARY_BYTES);
             write
                 .join()
                 .map_err(|_| io::Error::other("User state writer panicked"))??;
