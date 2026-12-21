@@ -45,22 +45,41 @@ impl SpotifyLibraryState {
         self.saved_albums.insert(album.uri.clone(), album);
     }
 
-    pub fn merge_earliest_times(self, incoming: Self) -> Self {
+    pub fn merge_earliest_times(&self, incoming: Self) -> Self {
         if self.account_id != incoming.account_id {
             return incoming;
         }
         let mut merged = incoming;
-        for (uri, added_at) in self.saved_tracks {
-            if let Some(current) = merged.saved_tracks.get_mut(&uri) {
-                *current = earliest_added_at(*current, added_at);
-            }
-        }
-        for (uri, existing) in self.saved_albums {
-            if let Some(current) = merged.saved_albums.get_mut(&uri) {
-                current.added_at = earliest_added_at(existing.added_at, current.added_at);
-            }
-        }
+        merge_dates(
+            &self.saved_tracks,
+            &mut merged.saved_tracks,
+            |v| *v,
+            |v, date| *v = date,
+        );
+        merge_dates(
+            &self.saved_albums,
+            &mut merged.saved_albums,
+            |a| a.added_at,
+            |a, date| a.added_at = date,
+        );
         merged
+    }
+}
+
+fn merge_dates<V>(
+    current: &BTreeMap<String, V>,
+    incoming: &mut BTreeMap<String, V>,
+    date: impl Fn(&V) -> Option<u64>,
+    set: impl Fn(&mut V, Option<u64>),
+) {
+    let mut old = current.iter().peekable();
+    for (key, value) in incoming {
+        while old.peek().is_some_and(|(k, _)| *k < key) {
+            old.next();
+        }
+        if let Some((_, prior)) = old.next_if(|(k, _)| *k == key) {
+            set(value, earliest_added_at(date(value), date(prior)));
+        }
     }
 }
 
@@ -193,34 +212,68 @@ pub fn rebase_sync_membership(
     current: &SpotifyLibraryState,
     mut incoming: SpotifyLibraryState,
 ) -> SpotifyLibraryState {
-    if !baseline.is_exact()
-        || !current.is_exact()
-        || baseline.account_id != current.account_id
-        || current.account_id != incoming.account_id
+    if baseline.is_exact()
+        && current.is_exact()
+        && baseline.account_id == current.account_id
+        && current.account_id == incoming.account_id
+        && !std::ptr::eq(baseline, current)
     {
-        return current.clone().merge_earliest_times(incoming);
+        apply_edits(
+            &baseline.saved_tracks,
+            &current.saved_tracks,
+            &mut incoming.saved_tracks,
+        );
+        apply_edits(
+            &baseline.saved_albums,
+            &current.saved_albums,
+            &mut incoming.saved_albums,
+        );
     }
-    for uri in baseline.saved_tracks.keys() {
-        if !current.saved_tracks.contains_key(uri) {
-            incoming.saved_tracks.remove(uri);
+    current.merge_earliest_times(incoming)
+}
+
+// Walk the two sorted generations together. Only local edits need a tree lookup.
+fn apply_edits<V: Clone + PartialEq>(
+    baseline: &BTreeMap<String, V>,
+    current: &BTreeMap<String, V>,
+    incoming: &mut BTreeMap<String, V>,
+) {
+    let mut old = baseline.iter().peekable();
+    for (key, value) in current {
+        while let Some((removed, _)) = old.next_if(|(k, _)| *k < key) {
+            incoming.remove(removed);
+        }
+        if old
+            .next_if(|(k, _)| *k == key)
+            .is_none_or(|(_, prior)| prior != value)
+        {
+            incoming.insert(key.clone(), value.clone());
         }
     }
-    for (uri, added_at) in &current.saved_tracks {
-        if baseline.saved_tracks.get(uri) != Some(added_at) {
-            incoming.saved_tracks.insert(uri.clone(), *added_at);
-        }
+    for (removed, _) in old {
+        incoming.remove(removed);
     }
-    for uri in baseline.saved_albums.keys() {
-        if !current.saved_albums.contains_key(uri) {
-            incoming.saved_albums.remove(uri);
-        }
-    }
-    for (uri, album) in &current.saved_albums {
-        if baseline.saved_albums.get(uri) != Some(album) {
-            incoming.saved_albums.insert(uri.clone(), album.clone());
-        }
-    }
-    current.clone().merge_earliest_times(incoming)
+}
+
+#[cfg(test)]
+#[test]
+fn rebase_keeps_remote_changes_and_local_edits_in_key_order() {
+    let state = |entries: &[(&str, u64)]| SpotifyLibraryState {
+        account_id: "id".into(),
+        complete: true,
+        saved_tracks: entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), Some(*v)))
+            .collect(),
+        ..Default::default()
+    };
+    let old = state(&[("b", 2), ("d", 3), ("e", 4), ("g", 7), ("z", 9)]);
+    let now = state(&[("a", 1), ("d", 3), ("e", 6), ("g", 7)]);
+    let incoming = state(&[("b", 2), ("c", 4), ("d", 9), ("e", 5), ("z", 9)]);
+    assert_eq!(
+        rebase_sync_membership(&old, &now, incoming),
+        state(&[("a", 1), ("c", 4), ("d", 3), ("e", 6)])
+    );
 }
 
 pub fn normalize_sync_baseline(

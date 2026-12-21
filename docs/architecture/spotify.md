@@ -167,7 +167,7 @@ fallback cannot depend on `linked_from`, which Spotify no longer returns in
 Development Mode track responses.
 
 `retune_app::spotify_sync` owns membership records, account reconciliation,
-progress aggregation, candidate construction and pruning. The desktop supplies
+progress aggregation, candidate construction and pruning. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. The desktop supplies
 the provider and persists these records without a format change.
 `MediaProvider` exposes one complete snapshot run. The provider owns sequential
 section progress and explicitly finalizes buffered music after the section loop;
