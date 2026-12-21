@@ -120,12 +120,12 @@ Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic
 
 | Offline native host, 25 release runs | Median | p95 |
 | --- | ---: | ---: |
-| Defer and reclaim 10,000 playlist positions | 0.458 µs | 0.584 µs |
-| Play through missing authorization, 100 tracks | 45.96 µs | 91.46 µs |
+| Defer 10,000 positions, admit login and reclaim order | 2.333 µs | 2.750 µs |
+| Play through missing authorization, 100 tracks | 44.13 µs | 105.79 µs |
 | Check connection and claim authorized retry | 0.208 µs | 0.375 µs |
-| Retry through another missing authorization prompt | 9.17 µs | 12.96 µs |
+| Retry through another missing authorization prompt | 8.58 µs | 13.00 µs |
 
-The desktop interaction fixture counts commands after subscription. Each main window subscription also checks once for an existing prompt. The native host checks that the positions allocation survives login and exercises the real controller with empty credentials. The first prompt took 50.50 µs in #168 and 45.96 µs here, with p95 rising from 57.04 to 91.46 µs. No first-prompt speedup claimed. Retry uses the warmed controller. Timings exclude IPC, network, browser sign-in and audio startup.
+The desktop interaction fixture counts commands after subscription. Each main window subscription also checks once for an existing prompt. The native host checks that the positions allocation survives login and exercises the real controller with empty credentials. The first prompt took 50.50 µs in #168 and 44.13 µs here, with p95 rising from 57.04 to 105.79 µs. No first-prompt speedup claimed. Retry uses the warmed controller. Timings exclude IPC, network, browser sign-in and audio startup.
 
 ### [#168](https://github.com/open-cli-collective/Retune/pull/168) · Native playback and Spotify lifecycle
 
