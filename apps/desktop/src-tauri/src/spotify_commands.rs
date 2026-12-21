@@ -802,6 +802,21 @@ fn prepare_sync_library(
     Ok((candidate, spotify_library))
 }
 
+// Keep both metadata probes off the executor. Missing or uncertain data
+// takes the full journal path, still under the original transaction guards.
+async fn sync_files_present(dir: PathBuf) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::store::FsOverlayStore::new(&dir)
+            .exists()
+            .unwrap_or(false)
+            && crate::store::FsSpotifyLibraryStore::new(&dir)
+                .exists()
+                .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn commit_sync_state(
     membership: crate::spotify_membership::SpotifyMembershipGuard,
@@ -827,12 +842,7 @@ async fn commit_sync_state(
         record_sync_schedule(&mut next_settings, partial, committed_at, cooldown_deadline);
         if retune_app::spotify_sync::schedule_only(&before_settings, library_changed, || {
             membership.inspect(|current| current == &next_membership)
-        }) && crate::store::FsOverlayStore::new(&app_data_dir)
-            .exists()
-            .unwrap_or(false)
-            && crate::store::FsSpotifyLibraryStore::new(&app_data_dir)
-                .exists()
-                .unwrap_or(false)
+        }) && sync_files_present(app_data_dir.clone()).await
         {
             // No library publication follows this point. Edits can now persist
             // independently while the existing settings owner syncs the schedule.
@@ -2628,6 +2638,22 @@ mod tests {
         session.invalidate().await;
 
         assert!(session.commit_revision(playlist_revision).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn repeat_sync_requires_both_persisted_data_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let present = || super::sync_files_present(path.into());
+        assert!(!present().await);
+        FsOverlayStore::new(path).save(&Library::new()).unwrap();
+        assert!(!present().await);
+        FsSpotifyLibraryStore::new(path)
+            .save(&SpotifyLibraryState::default())
+            .unwrap();
+        assert!(present().await);
+        std::fs::remove_file(path.join("library.json")).unwrap();
+        assert!(!present().await);
     }
 
     #[tokio::test(flavor = "multi_thread")]
