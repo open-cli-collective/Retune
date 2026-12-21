@@ -123,13 +123,15 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
   const { ids, missingUris } = overlayEditTargets(tracks)
   const save = async (addMissing: boolean) => {
     setSaving(true)
+    let adding = addMissing
     try {
       const addedIds = addMissing ? await spotifyGateway.addTracks(missingUris) : []
+      adding = false
       const targetIds = [...new Set([...ids, ...addedIds])]
       if (targetIds.length) await libraryGateway.editTracks(targetIds, { ...draft, ...(rating === undefined ? {} : { ratingChange: { stars: rating } }) })
       onSaved()
     } catch {
-      onError(addMissing
+      onError(adding
         ? 'Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again.'
         : 'Couldn’t confirm this save. Check the selected tracks before trying again.')
     } finally {

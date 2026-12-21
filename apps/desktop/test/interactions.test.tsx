@@ -57,7 +57,7 @@ import { libraryGateway } from '../src/libraryGateway.ts'
 import { defaultSettings } from '../src/appState.ts'
 import { LastFmSync } from '../src/LastFmSync.tsx'
 import LastFmImporter, { ImportQueueFilter } from '../src/LastFmImporter.tsx'
-import { GetInfo, Preferences } from '../src/dialogViews.tsx'
+import { GetInfo, MultipleItemInformation, Preferences } from '../src/dialogViews.tsx'
 import PreferencesWindow from '../src/PreferencesWindow.tsx'
 import { filterImportQueue, type ImportQueueItem } from '../src/lastfmImportState.ts'
 import { TrackList } from '../src/libraryViews.tsx'
@@ -3625,6 +3625,25 @@ async function selectValue(select: HTMLSelectElement, value: string) {
 }
 
 describe('library track decisions', () => {
+  it('reports an uncertain metadata save after adding missing tracks succeeds', async () => {
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'metadata_values') return { arts: [], albs: [], cats: [] }
+      if (command === 'add_spotify_tracks') return [2]
+      if (command === 'set_track_infos') throw new Error('Sync failed')
+      return null
+    })
+    const onError = vi.fn()
+    const onSaved = vi.fn()
+    const tracks = [track(1, 'Existing'), { ...track(2, 'Missing'), id: null }]
+    const view = await render(<MultipleItemInformation tracks={tracks} onCancel={vi.fn()} onSaved={onSaved} onError={onError} />)
+    await clickText(view, 'Clear')
+    await clickText(view, 'Save Overlay')
+    await clickText(view, 'Yes')
+    expect(invokeMock).toHaveBeenCalledWith('set_track_infos', { ids: [1, 2], edit: { ratingChange: { stars: null } } })
+    expect(onError).toHaveBeenCalledWith('Couldn’t confirm this save. Check the selected tracks before trying again.')
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
   it('requires explicit conflict choices, validates custom totals, and retries and undoes a three-track merge', async () => {
     const fixture = mergeFixture()
     let attempts = 0

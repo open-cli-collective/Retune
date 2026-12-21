@@ -750,10 +750,17 @@ mod tests {
                 matches!(GetInfoTargets::Batch(ids.clone()).compact(),GetInfoTargets::Batch(actual) if actual==ids)
             );
         }
-        for (first, count) in [(0, 0), (u64::MAX, 2), (1, 10_001)] {
-            assert!(GetInfoTargets::Consecutive { first, count }
-                .apply(&mut Library::new(), &GetInfoEdit::default())
-                .is_err());
+        for (first, count, expected) in [
+            (0, 0, "Invalid Get Info range length"),
+            (u64::MAX, 2, "Invalid Get Info range"),
+            (1, 10_001, "Invalid Get Info range length"),
+        ] {
+            assert_eq!(
+                GetInfoTargets::Consecutive { first, count }
+                    .apply(&mut Library::new(), &GetInfoEdit::default())
+                    .unwrap_err(),
+                expected
+            );
         }
     }
 
