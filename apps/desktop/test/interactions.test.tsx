@@ -4006,6 +4006,7 @@ describe('native Preferences window', () => {
     await clickText(view, 'OK')
     expect(save).not.toHaveBeenCalled()
     expect(view.textContent).toContain('Enter a whole number from 1 to 500.')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Other audio cache size in GB')
 
     await clickText(view, 'Clear now')
     await waitFor(() => expect(view.textContent).toContain('Empty'))

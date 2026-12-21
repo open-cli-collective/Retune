@@ -628,6 +628,23 @@ struct ControllerState {
     load_intent: u64,
 }
 
+impl ControllerState {
+    /// What a recreated Spotify player should continue with. Files play in
+    /// their own engine, so the next command loads its track instead.
+    fn spotify_resume_point(&self) -> Option<(Snapshot, bool, u32, bool)> {
+        let snapshot = self.reducer.snapshot()?;
+        if is_file_uri(&snapshot.current().uri) {
+            return None;
+        }
+        Some((
+            snapshot.clone(),
+            self.reducer.state().is_playing,
+            self.reducer.position_ms(),
+            self.reducer.counted(),
+        ))
+    }
+}
+
 pub struct Playback {
     state: tokio::sync::Mutex<ControllerState>,
     backend: tokio::sync::Mutex<PlayerBackend>,
@@ -1215,17 +1232,15 @@ impl Playback {
 
     pub async fn switch_to_local(&self, client: &LiveClient, volume: u8) -> Result<(), String> {
         let intent = self.set_requested_backend(PlaybackBackend::Local);
-        self.switch_to_local_with(Some(client), intent, || async {
-            let audio = *self.audio.lock().expect("audio settings mutex poisoned");
-            let state = self.state.lock().await;
-            let generation = state.generation.wrapping_add(1);
-            drop(state);
+        self.switch_to_local_with(Some(client), intent, |audio, turn| async move {
+            let cache = turn.open(audio.cache_gb).await;
+            let generation = self.state.lock().await.generation.wrapping_add(1);
             LocalBackend::activate(
                 client,
                 self.events.clone(),
                 generation,
                 volume,
-                &self.audio_cache,
+                cache,
                 audio,
             )
             .await
@@ -1241,13 +1256,23 @@ impl Playback {
         mut prepare: F,
     ) -> Result<(), String>
     where
-        F: FnMut() -> Fut,
+        F: FnMut(AudioSettings, audio_cache::Turn) -> Fut,
         Fut: std::future::Future<Output = Result<LocalBackend, String>>,
     {
         // Prepared without the backend lock to keep other playback responsive.
         let (mut local, mut backend) = loop {
-            let revision = self.audio_revision.load(Ordering::Acquire);
-            let mut local = prepare().await?;
+            let (revision, audio, turn) = {
+                let backend = self.backend.lock().await;
+                if backend.is_local() || self.backend_intent.load(Ordering::Acquire) != intent {
+                    return Ok(());
+                }
+                let revision = self.audio_revision.load(Ordering::Acquire);
+                let audio = *self.audio.lock().expect("audio settings mutex poisoned");
+                // Reserved with the settings it will use, so an outdated limit
+                // never evicts files from a newer session's cache.
+                (revision, audio, self.audio_cache.reserve_turn().await)
+            };
+            let mut local = prepare(audio, turn.await).await?;
             let backend = self.backend.lock().await;
             if backend.is_local() {
                 // A play command started its own session in the meantime.
@@ -1259,9 +1284,6 @@ impl Playback {
             }
             drop(backend);
             local.teardown();
-            if self.backend_intent.load(Ordering::Acquire) != intent {
-                return Ok(());
-            }
         };
         let volume = local.volume();
         let state = self.state.lock().await;
@@ -1309,11 +1331,14 @@ impl Playback {
     pub async fn invalidate_local(&self) {
         if self.local_active.load(Ordering::Acquire) {
             let mut state = self.state.lock().await;
-            state.generation = state.generation.wrapping_add(1);
-            let generation = state.generation;
-            state.file.set_generation(generation);
-            // Keep the position for whichever command recreates the player.
-            state.reducer.recover(generation);
+            // A playing file does not use the Spotify player, so it goes on.
+            if !state.file.is_active() {
+                state.generation = state.generation.wrapping_add(1);
+                let generation = state.generation;
+                state.file.set_generation(generation);
+                // Keep the position for whichever command recreates the player.
+                state.reducer.recover(generation);
+            }
             drop(state);
             let mut backend = self.backend.lock().await;
             if let PlayerBackend::Local(local) = &mut *backend {
@@ -1357,9 +1382,14 @@ impl Playback {
     /// next command, so playback resumes on its own after a config change.
     pub async fn revalidate(&self, client: &LiveClient) -> Result<(), String> {
         let mut backend = self.backend.lock().await;
-        if !backend.is_local() || self.state.lock().await.reducer.snapshot().is_none() {
+        if !backend.is_local() {
             return Ok(());
         }
+        let state = self.state.lock().await;
+        if state.file.is_active() || state.reducer.snapshot().is_none() {
+            return Ok(());
+        }
+        drop(state);
         self.ensure_player(&mut backend, client)
             .await
             .map_err(PlaybackError::into_string)
@@ -1384,12 +1414,13 @@ impl Playback {
             )
         };
         let audio = *self.audio.lock().expect("audio settings mutex poisoned");
+        let cache = self.audio_cache.open(audio.cache_gb).await;
         let local = LocalBackend::activate(
             client,
             self.events.clone(),
             generation,
             volume,
-            &self.audio_cache,
+            cache,
             audio,
         )
         .await?;
@@ -1421,11 +1452,7 @@ impl Playback {
         log::info!("Recreating local playback player");
         let (previous_generation, generation, volume, restore) = {
             let state = self.state.lock().await;
-            let restore = state.reducer.snapshot().cloned().map(|snapshot| {
-                let playing = state.reducer.state().is_playing;
-                let position_ms = state.reducer.position_ms();
-                (snapshot, playing, position_ms, state.reducer.counted())
-            });
+            let restore = state.spotify_resume_point();
             (
                 state.generation,
                 state.generation.wrapping_add(1),
@@ -1434,12 +1461,13 @@ impl Playback {
             )
         };
         let audio = *self.audio.lock().expect("audio settings mutex poisoned");
+        let cache = self.audio_cache.open(audio.cache_gb).await;
         let mut local = LocalBackend::activate(
             client,
             self.events.clone(),
             generation,
             volume,
-            &self.audio_cache,
+            cache,
             audio,
         )
         .await?;
@@ -1747,6 +1775,12 @@ impl Playback {
         }
         let (actions, facts) = {
             let mut state = self.state.lock().await;
+            if matches!(event, NeutralEvent::Disconnected { .. }) && state.file.is_active() {
+                log::info!(
+                    "Spotify player stopped during file playback; will recreate on next use"
+                );
+                return;
+            }
             let actions = state.reducer.handle(event);
             let facts = state.reducer.take_listening_facts();
             (actions, facts)
@@ -2268,7 +2302,9 @@ mod tests {
             playback.events.clone(),
             1,
             0,
-            &audio_cache::AudioCacheStore::new(Some(cache.path().to_owned())),
+            audio_cache::AudioCacheStore::new(Some(cache.path().to_owned()))
+                .open(audio.cache_gb)
+                .await,
             audio,
         )
         .await
@@ -3126,6 +3162,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn audio_changes_leave_a_playing_file_alone() {
+        let playback = Arc::new(Playback::default());
+        let tracks = file_tracks(1);
+        let uri = tracks[0].uri.clone();
+        *playback.backend.lock().await = PlayerBackend::Local(
+            LocalBackend::with_snapshot_for_test(Snapshot::new(tracks.clone(), 0)),
+        );
+        playback.local_active.store(true, Ordering::Release);
+        let (generation, request_id) = {
+            let mut state = playback.state.lock().await;
+            state.reducer.set_snapshot(Some(Snapshot::new(tracks, 0)));
+            state.reducer.queue_load(&uri, true);
+            state.file.load(&uri, true, 0).unwrap();
+            let (generation, request_id) = (state.generation, state.file.request_id());
+            state.reducer.handle(NeutralEvent::RequestIdChanged {
+                generation,
+                request_id,
+            });
+            (generation, request_id)
+        };
+
+        playback.invalidate_local().await;
+        // Needs no Spotify credential, because nothing is recreated.
+        playback
+            .revalidate(&client_without_playback_credentials())
+            .await
+            .unwrap();
+        let provider: Arc<ProviderResolver> = Arc::new(|| Err("no provider".into()));
+        let effects: Arc<EffectSink> = Arc::new(|_| {});
+        playback
+            .handle_event(
+                NeutralEvent::Disconnected { generation },
+                &provider,
+                &effects,
+            )
+            .await;
+
+        let mut state = playback.state.lock().await;
+        assert!(state.file.is_active());
+        assert_eq!(state.generation, generation);
+        assert!(state.spotify_resume_point().is_none());
+        assert!(state
+            .reducer
+            .handle(NeutralEvent::EndOfTrack {
+                generation,
+                request_id,
+                uri,
+            })
+            .contains(&ReducerAction::Advance));
+    }
+
+    #[tokio::test]
     async fn invalidating_the_local_player_keeps_the_position() {
         let playback = Playback::default();
         let tracks = file_tracks(1);
@@ -3209,7 +3297,9 @@ mod tests {
         let playback = Playback::default();
         let intent = playback.set_requested_backend(PlaybackBackend::Local);
         let result = playback
-            .switch_to_local_with(None, intent, || async { Err("preflight failed".into()) })
+            .switch_to_local_with(None, intent, |_, _| async {
+                Err("preflight failed".into())
+            })
             .await;
         assert_eq!(result.unwrap_err(), "preflight failed");
         assert!(!playback.is_local_active().await);
@@ -3227,7 +3317,7 @@ mod tests {
             let release = Arc::clone(&release);
             async move {
                 playback
-                    .switch_to_local_with(None, intent, || async {
+                    .switch_to_local_with(None, intent, |_, _| async {
                         prepared.wait().await;
                         release.wait().await;
                         Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
@@ -3259,7 +3349,7 @@ mod tests {
         let mut attempts = 0;
 
         playback
-            .switch_to_local_with(None, intent, || {
+            .switch_to_local_with(None, intent, |_, _| {
                 attempts += 1;
                 let first = attempts == 1;
                 let playback = &playback;
@@ -3298,21 +3388,24 @@ mod tests {
             let prepared = Mutex::new(Vec::new());
 
             playback
-                .switch_to_local_with(None, intent, || async {
-                    let cache_gb = playback.audio.lock().unwrap().cache_gb;
-                    prepared.lock().unwrap().push(cache_gb);
-                    if prepared.lock().unwrap().len() == 1 {
-                        // Arrives after this attempt has read its settings.
-                        if clear {
-                            playback.clear_audio_cache().await.unwrap();
-                        } else {
-                            playback.set_audio(changed).await;
+                .switch_to_local_with(None, intent, |audio: AudioSettings, _| {
+                    let (playback, prepared) = (&playback, &prepared);
+                    async move {
+                        let cache_gb = audio.cache_gb;
+                        prepared.lock().unwrap().push(cache_gb);
+                        if prepared.lock().unwrap().len() == 1 {
+                            // Arrives after this attempt has read its settings.
+                            if clear {
+                                playback.clear_audio_cache().await.unwrap();
+                            } else {
+                                playback.set_audio(changed).await;
+                            }
                         }
+                        Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
+                            file_tracks(1),
+                            0,
+                        )))
                     }
-                    Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
-                        file_tracks(1),
-                        0,
-                    )))
                 })
                 .await
                 .unwrap();

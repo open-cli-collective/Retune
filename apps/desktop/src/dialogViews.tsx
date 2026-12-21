@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
@@ -345,7 +346,8 @@ function useAudioCacheUsage() {
   return { usage, clearing, error: clearError ?? measureError, measure, clear }
 }
 
-function AudioCachePreference({ cache, limit, draft, onDraft, bitrate, builtIn }: {
+function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate, builtIn }: {
+  inputRef: React.RefObject<HTMLInputElement | null>
   cache: ReturnType<typeof useAudioCacheUsage>
   /** The saved limit, which applies until OK. */
   limit: number
@@ -365,7 +367,7 @@ function AudioCachePreference({ cache, limit, draft, onDraft, bitrate, builtIn }
       {audioCacheSizes.map((gb) => <label className="preference-choice" key={gb}><input type="radio" name="audio-cache" checked={!draft.custom && draft.size === gb} onChange={() => onDraft({ ...draft, custom: false, size: gb })} /><span>{gb} GB</span></label>)}
       <span className="audio-cache-other">
         <label className="preference-choice"><input type="radio" name="audio-cache" checked={draft.custom} onChange={() => onDraft({ ...draft, custom: true })} /><span>Other:</span></label>
-        <input className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
+        <input ref={inputRef} className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
       </span>
     </div>
     {size === undefined ? <small className="error-text" role="alert">Enter a whole number from 1 to {maxAudioCacheGb}.</small> : <small>{hint}</small>}
@@ -406,6 +408,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
     ? { custom: false, size: settings.audioCacheGb, text: '50' }
     : { custom: true, size: 2, text: String(settings.audioCacheGb) })
   const cacheUsage = useAudioCacheUsage()
+  const cacheSizeInput = useRef<HTMLInputElement>(null)
   const [playThresholdPercent, setPlayThresholdPercent] = useState(settings.playThresholdPercent)
   const [lastfmScrobblingDraft, setLastfmScrobbling] = useState<boolean | null>(null)
   const lastfmScrobbling = lastfmScrobblingDraft ?? settings.lastfmScrobbling
@@ -422,7 +425,9 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const save = () => {
     const cacheGb = audioCacheGb(audioCache)
     if (cacheGb === undefined) {
-      setTab('audio')
+      // Mounts the field first, so that focusing it scrolls it into view.
+      flushSync(() => setTab('audio'))
+      cacheSizeInput.current?.focus()
       return
     }
     onSave({ theme, browserVisible, browserPanes, ignoreLeadingThe, autoAddSpotifyLibrary: autoAdd, autoConnect, spotifyClientId: clientId.trim(), playbackBackend, streamingBitrate, normalizeVolume, gapless, audioCacheGb: cacheGb, playThresholdPercent, lastfmScrobbling })
@@ -537,7 +542,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <AudioCachePreference cache={cacheUsage} limit={settings.audioCacheGb} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
+            <AudioCachePreference inputRef={cacheSizeInput} cache={cacheUsage} limit={settings.audioCacheGb} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
           </PreferenceSection>
         </>}
         {tab === 'bug' && <BugPreferences />}

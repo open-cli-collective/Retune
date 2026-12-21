@@ -29,15 +29,7 @@ impl AudioCacheStore {
     }
 
     pub(super) async fn open(&self, limit_gb: u16) -> Option<Cache> {
-        self.turn()
-            .await
-            .run(move |dir| Ok(open(dir, limit_gb)))
-            .await
-            .unwrap_or_else(|error| {
-                log::warn!("Audio cache unavailable: {error}");
-                None
-            })
-            .flatten()
+        self.turn().await.open(limit_gb).await
     }
 
     /// Measures without a turn, so a slow scan never delays other work.
@@ -84,6 +76,16 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    pub(super) async fn open(self, limit_gb: u16) -> Option<Cache> {
+        self.run(move |dir| Ok(open(dir, limit_gb)))
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("Audio cache unavailable: {error}");
+                None
+            })
+            .flatten()
+    }
+
     /// Returns `None` when there is no cache directory.
     pub(super) async fn run<T: Send + 'static>(
         self,

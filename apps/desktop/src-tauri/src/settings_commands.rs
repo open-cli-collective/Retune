@@ -130,11 +130,13 @@ pub(super) async fn update_settings(
         .playback
         .set_play_threshold_percent(settings.play_threshold_percent)
         .await;
-    if let Some(menu_checks) = &state.menu_checks {
-        menu_checks.sync(&settings).map_err(|error| {
+    // Reported last, so that the saved settings always take effect.
+    let menu_synced = match &state.menu_checks {
+        Some(menu_checks) => menu_checks.sync(&settings).map_err(|error| {
             format!("Settings were saved, but menu state could not be updated: {error}")
-        })?;
-    }
+        }),
+        None => Ok(()),
+    };
     if audio_changed {
         let cache_limit_lowered = state
             .playback
@@ -169,7 +171,7 @@ pub(super) async fn update_settings(
             )
             .await;
     }
-    Ok(())
+    menu_synced
 }
 
 pub(super) async fn set_lastfm_scrobbling(
