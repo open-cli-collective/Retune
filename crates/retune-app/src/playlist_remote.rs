@@ -74,6 +74,19 @@ pub async fn sync<T: Transport>(
     client: &SpotifyClient<T>,
     current: &PlaylistCache,
 ) -> retune_spotify::Result<PlaylistCache> {
+    sync_inner(client, current, false).await
+}
+pub(crate) async fn reconcile<T: Transport>(
+    client: &SpotifyClient<T>,
+    current: &PlaylistCache,
+) -> retune_spotify::Result<PlaylistCache> {
+    sync_inner(client, current, true).await
+}
+async fn sync_inner<T: Transport>(
+    client: &SpotifyClient<T>,
+    current: &PlaylistCache,
+    strict: bool,
+) -> retune_spotify::Result<PlaylistCache> {
     let user_id = client.me().await?.id;
     let index = by_id(current);
     let mut refreshed = HashMap::new();
@@ -84,6 +97,9 @@ pub async fn sync<T: Transport>(
         let page = client
             .playlists(offset, PLAYLIST_PAGE_SIZE, &user_id)
             .await?;
+        if strict && page.skipped > 0 {
+            return Err(Error::InvalidRequest("Spotify returned an incomplete playlist listing. Refresh playlists before editing.".into()));
+        }
         incomplete |= page.skipped > 0;
         let count = (page.items.len() + page.skipped) as u32;
         for summary in page.items {
