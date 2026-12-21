@@ -1,0 +1,207 @@
+//! Native playback orchestration shared by desktop and headless hosts.
+use super::{
+    LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
+    QueueRequest, QueueTracks,
+};
+use crate::{
+    library::BrowseSnapshot,
+    playback_resources::{self, finish_resources, resolve_resources},
+    playlists::{PlaylistCache, PlaylistSnapshot},
+    spotify_session::SpotifySession,
+    Application,
+};
+use retune_spotify::catalog::SpotifyCatalog;
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
+
+/// Hosts supply current snapshots and enforce account access to named playlists.
+pub trait PlaybackSources: Sync {
+    fn library(&self) -> BrowseSnapshot;
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, String>;
+    fn authorized_playlist(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<PlaylistSnapshot, String>> + Send;
+}
+
+pub struct PlaybackRequests<'a, S> {
+    pub application: &'a Application,
+    pub player: &'a Playback,
+    pub session: &'a SpotifySession,
+    pub sources: &'a S,
+    pub catalog: &'a Arc<Mutex<SpotifyCatalog>>,
+}
+
+impl<S: PlaybackSources> PlaybackRequests<'_, S> {
+    pub async fn start(
+        &self,
+        request: PlayRequest,
+        disconnected_target: Option<&str>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        let Some((request, intent)) = self.player.begin_request(request, disconnected_target)?
+        else {
+            return Ok(PlayOutcome::Connect);
+        };
+        self.execute(request, intent, emit).await
+    }
+
+    pub async fn resume(
+        &self,
+        claim: Option<PendingRetry>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<(), String> {
+        match claim {
+            Some(PendingRetry::Connected(request, intent)) => {
+                self.execute(request, intent, emit).await?;
+            }
+            Some(PendingRetry::Authorized(retry)) => {
+                let checked = async {
+                    if let Some(source) = retry.playlist() {
+                        let playlist = self.sources.authorized_playlist(&source.id).await?;
+                        source.validate(playlist.generation(), self.sources.library().metadata)?;
+                    }
+                    self.session.provider()
+                }
+                .await;
+                let client = match checked {
+                    Ok(client) => client,
+                    Err(error) => {
+                        // A newer click may have invalidated this claim during
+                        // the host's asynchronous playlist access check.
+                        return if self.player.discard_retry(retry) {
+                            Err(error)
+                        } else {
+                            Ok(())
+                        };
+                    }
+                };
+                let outcome = self.player.resume_authorized(retry, client).await?;
+                self.player
+                    .publish_outcome(&outcome, self.session, emit)
+                    .await;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    pub async fn step(
+        &self,
+        direction: i8,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        let outcome = if direction < 0 {
+            self.player.prev(client).await?
+        } else {
+            self.player.next(client).await?
+        };
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        request: PlayRequest,
+        intent: u64,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        if !self.player.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
+        let client = self.session.provider().ok();
+        let resolved = self.resolve(request, client.as_deref()).await;
+        if !self.player.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
+        let (tracks, index) = resolved?;
+        let outcome = self
+            .player
+            .play_for_intent(client, tracks, index, intent)
+            .await?;
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
+        Ok(outcome)
+    }
+
+    async fn resolve(
+        &self,
+        request: PlayRequest,
+        client: Option<&LiveClient>,
+    ) -> Result<(QueueTracks, Option<usize>), String> {
+        let PlayRequest {
+            queue,
+            start: start_index,
+        } = request;
+        let (snapshot, resolved_index) = match queue {
+            QueueRequest::Library(queue) => {
+                // Only explicit positions bound the work before resolution.
+                // Source and display handles can name the entire catalog.
+                const INLINE_ROWS: usize = 128;
+                let small = matches!(&queue.order, playback_resources::LibraryOrder::Positions(rows) if rows.len() <= INLINE_ROWS);
+                let view = self.sources.library();
+                let resolve = self
+                    .application
+                    .pin_library_queue(view, queue, start_index)?;
+                if small {
+                    resolve()?
+                } else {
+                    tokio::task::spawn_blocking(resolve)
+                        .await
+                        .map_err(|error| error.to_string())??
+                }
+            }
+            QueueRequest::Playlist(queue) => {
+                let revision = PlaylistRevision {
+                    id: queue.id.clone(),
+                    generation: queue.generation,
+                    metadata: queue.metadata,
+                };
+                let snapshot = self.sources.authorized_playlist(&queue.id).await?;
+                let view = self.sources.library();
+                let catalog = Arc::clone(self.catalog);
+                let prepared = tokio::task::spawn_blocking(move || {
+                    playback_resources::resolve_playlist(
+                        &queue,
+                        &snapshot,
+                        &view,
+                        start_index,
+                        &catalog,
+                    )
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                let (tracks, start) = match prepared {
+                    playback_resources::PlaylistResolution::Indexed(queue, start) => (queue, start),
+                    playback_resources::PlaylistResolution::Mixed(rows) => {
+                        let (tracks, start) = finish_resources(rows, start_index, client).await?;
+                        (tracks.into(), start)
+                    }
+                };
+                (tracks.with_playlist_revision(revision), start)
+            }
+            QueueRequest::Resources(resources) => {
+                let library = self.sources.library();
+                let playlists = self.sources.playlists()?;
+                let (tracks, start) = resolve_resources(
+                    resources,
+                    start_index,
+                    library,
+                    playlists,
+                    Arc::clone(self.catalog),
+                    client,
+                )
+                .await?;
+                (tracks.into(), start)
+            }
+        };
+
+        Ok((snapshot, start_index.map(|_| resolved_index)))
+    }
+}

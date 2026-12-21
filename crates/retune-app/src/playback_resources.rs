@@ -1,5 +1,6 @@
+use retune_spotify::client::{SpotifyClient, Transport};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use retune_core::{
     browse::BrowseIndex,
@@ -219,14 +220,89 @@ fn first_matches<'a, T>(
     matches
 }
 
+pub(crate) async fn resolve_resources<T: Transport>(
+    resources: Vec<PlaybackResource>,
+    start_index: Option<usize>,
+    library: crate::library::BrowseSnapshot,
+    playlists: Arc<crate::playlists::PlaylistCache>,
+    catalog: Arc<Mutex<SpotifyCatalog>>,
+    client: Option<&SpotifyClient<T>>,
+) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    let prepared = tokio::task::spawn_blocking(move || {
+        resolve_cached(
+            &resources,
+            start_index.unwrap_or(0),
+            &library,
+            &playlists,
+            &catalog,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    finish_resources(prepared, start_index, client).await
+}
+
+pub(crate) async fn finish_resources<T: Transport>(
+    prepared: PreparedRows,
+    start_index: Option<usize>,
+    client: Option<&SpotifyClient<T>>,
+) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    let PreparedRows {
+        tracks: mut resolved,
+        enabled,
+        missing,
+    } = prepared;
+    // Keep duplicate occurrences and caller IDs, but hydrate each exact URI once.
+    let mut fetched_rows = HashMap::<&str, usize>::new();
+    for (i, resource) in &missing {
+        if let Some(&first) = fetched_rows.get(resource.uri.as_str()) {
+            let mut track = resolved[first].clone().expect("validated response");
+            track.id = resource.id;
+            resolved[*i] = Some(track);
+            continue;
+        }
+        let id = retune_spotify::spotify_id(&resource.uri, "track")
+            .map_err(|_| "Spotify episode metadata is unavailable.".to_string())?;
+        let fetched = client
+            .ok_or_else(|| "Connect to Spotify to play this track.".to_string())?
+            .track(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if fetched.uri != resource.uri {
+            return Err("Spotify returned a different playback resource.".into());
+        }
+        resolved[*i] = Some(from_spotify(resource, &fetched));
+        if missing.len() > 1 {
+            fetched_rows.insert(&resource.uri, *i);
+        }
+    }
+    let tracks = resolved
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "Playback resource metadata is unavailable.".to_string())?;
+    finish(tracks, start_index, &enabled)
+}
+
 pub fn resolve_cached(
     resources: &[PlaybackResource],
     start_index: usize,
-    library: &Library,
+    view: &crate::library::BrowseSnapshot,
     playlists: &PlaylistCache,
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PreparedRows, String> {
     validate_request(resources, start_index)?;
+    let library = view.library();
+    // Single requests need no temporary maps. For multiple cold lookups
+    // keep the one-pass scan instead of walking the library once per row.
+    if resources.len() == 1 || view.has_uri_index() {
+        let rows = resources.iter().map(|resource| {
+            let track = view
+                .play_position(&resource.uri)
+                .map(|i| &library.tracks()[i]);
+            (resource.id, resource.uri.as_str(), track)
+        });
+        return prepare_rows(rows, playlists, catalog);
+    }
     let requested = resources
         .iter()
         .map(|resource| library.canonical_uri(&resource.uri))
@@ -531,6 +607,7 @@ mod tests {
     fn local_resources_require_exact_membership_and_use_canonical_metadata() {
         let mut library = Library::new();
         add(&mut library, "file:///music/song.flac", "canonical name");
+        let library = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let resolved = resolve_cached(
             &[resource(999, "file:///music/song.flac")],
             0,
@@ -583,6 +660,7 @@ mod tests {
     fn queue_validation_preserves_duplicates_and_rejects_bad_kinds_and_bounds() {
         let mut library = Library::new();
         add(&mut library, "spotify:track:abc123", "one");
+        let library = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let resources = vec![
             resource(1, "spotify:track:abc123"),
             resource(2, "spotify:track:abc123"),
@@ -753,6 +831,37 @@ mod tests {
     }
 
     #[test]
+    fn indexed_and_cold_requests_keep_duplicates_misses_and_explicit_ids() {
+        let mut library = Library::new();
+        add(&mut library, "spotify:track:a", "A");
+        let view = crate::library::LibrarySession::new(library).browse_snapshot(None);
+        let input = [
+            resource(7, "spotify:track:a"),
+            resource(8, "spotify:track:b"),
+            resource(9, "spotify:track:a"),
+        ];
+        let resolve = || {
+            resolve_cached(
+                &input,
+                2,
+                &view,
+                &PlaylistCache::default(),
+                &Mutex::default(),
+            )
+            .unwrap()
+        };
+        let cold = resolve();
+        assert!(!view.has_uri_index());
+        assert_eq!(view.position_at_uri("spotify:track:a"), Some(0));
+        for rows in [cold, resolve()] {
+            assert_eq!(rows.tracks[0].as_ref().unwrap().id, 7);
+            assert_eq!(rows.tracks[2].as_ref().unwrap().id, 9);
+            assert_eq!(rows.missing.len(), 1);
+            assert_eq!(rows.missing[0].0, 1);
+        }
+    }
+
+    #[test]
     fn cached_resolution_uses_the_first_playlist_match() {
         let playlist = |id: &str, name: &str| CachedPlaylist {
             id: id.into(),
@@ -783,7 +892,7 @@ mod tests {
         let resolved = resolve_cached(
             &[resource(1, "spotify:track:same")],
             0,
-            &Library::new(),
+            &crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
             &playlists,
             &Mutex::default(),
         )
@@ -862,7 +971,27 @@ mod tests {
             }],
         };
         let catalog = Mutex::default();
+        let session = crate::library::LibrarySession::new(library);
+        let view = session.browse_snapshot(None);
+        assert_eq!(
+            view.position_at_uri("spotify:track:library49999"),
+            Some(49999)
+        );
         let cases = [
+            (
+                "last-library",
+                vec![resource(1, "spotify:track:library49999")],
+            ),
+            (
+                "last-playlist",
+                vec![resource(2, "spotify:track:playlist49999")],
+            ),
+            (
+                "album-tail",
+                (49980..50000)
+                    .map(|i| resource(i, &format!("spotify:track:library{i}")))
+                    .collect(),
+            ),
             (
                 "one-library-large-caches",
                 vec![resource(0, "spotify:track:library0")],
@@ -889,7 +1018,7 @@ mod tests {
             let run = || {
                 let PreparedRows {
                     tracks, enabled, ..
-                } = resolve_cached(&resources, 0, &library, &playlists, &catalog).unwrap();
+                } = resolve_cached(&resources, 0, &view, &playlists, &catalog).unwrap();
                 let tracks = tracks.into_iter().collect::<Option<Vec<_>>>().unwrap();
                 finish(tracks, Some(0), &enabled).unwrap().0
             };
@@ -913,7 +1042,7 @@ mod tests {
             }
             samples.sort_by(f64::total_cmp);
             println!(
-                "PLAYBACK fixture=responsiveness-v1 case={name} samples=7 median_ms={:.3} min={:.3} max={:.3}",
+                "PLAYBACK fixture=responsiveness-v1 case={name} samples=7 median_ms={:.6} min={:.3} max={:.3}",
                 samples[3], samples[0], samples[6]
             );
         }
@@ -981,5 +1110,178 @@ mod tests {
         measure("reverse", 20, || {
             resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
         });
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use std::time::Duration;
+
+    use retune_core::model::{NewTrack, SourceId};
+    use retune_spotify::client::{fake_client, Response};
+
+    use super::*;
+    use crate::playlists::{CachedPlaylist, CachedTrack, PlaylistCache, TRACK_METADATA_VERSION};
+
+    fn resource(id: u64, uri: &str) -> PlaybackResource {
+        PlaybackResource {
+            id,
+            uri: uri.into(),
+        }
+    }
+
+    fn playlist_track(uri: &str, name: &str) -> PlaylistCache {
+        PlaylistCache {
+            playlists: vec![CachedPlaylist {
+                id: "playlist".into(),
+                name: "Playlist".into(),
+                snapshot_id: "snapshot".into(),
+                owned: true,
+                owner: None,
+                track_count: 1,
+                tracks: vec![uri.into()].into(),
+                shadow: None,
+                track_metadata_version: TRACK_METADATA_VERSION,
+                spotify_tracks: vec![CachedTrack {
+                    uri: uri.into(),
+                    name: name.into(),
+                    art: "Artist".into(),
+                    alb: "Album".into(),
+                    duration: 42_000,
+                    disc_no: None,
+                    track_no: None,
+                    release_date: None,
+                }]
+                .into(),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_fills_only_playlist_misses_and_preserves_duplicate_entries() {
+        let mut catalog = SpotifyCatalog::default();
+        for uri in ["spotify:track:a", "spotify:track:b"] {
+            catalog.observe_track(&retune_spotify::client::Track {
+                uri: uri.into(),
+                name: "Catalog".into(),
+                duration_ms: Some(10000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                album: None,
+                artists: vec![],
+            });
+        }
+        let client = fake_client(Vec::<Response>::new(), "");
+        let (tracks, _) = resolve_resources(
+            vec![
+                resource(1, "spotify:track:b"),
+                resource(2, "spotify:track:a"),
+                resource(3, "spotify:track:b"),
+            ],
+            Some(0),
+            crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
+            playlist_track("spotify:track:a", "Playlist").into(),
+            Arc::new(Mutex::new(catalog)),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| (t.id, t.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "Catalog"), (2, "Playlist"), (3, "Catalog")]
+        );
+        assert!(client.transport().requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolver_hydrates_episode_and_track_from_playlist_metadata() {
+        let client = fake_client(Vec::<Response>::new(), "");
+        for (uri, name) in [
+            ("spotify:episode:episode1", "Episode"),
+            ("spotify:track:track1", "Playlist Track"),
+        ] {
+            let (tracks, index) = resolve_resources(
+                vec![resource(7, uri)],
+                Some(0),
+                crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
+                playlist_track(uri, name).into(),
+                Default::default(),
+                Some(&client),
+            )
+            .await
+            .unwrap();
+            assert_eq!((tracks[0].id, tracks[0].name.as_str(), index), (7, name, 0));
+        }
+        assert!(client.transport().requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolver_hydrates_an_uncached_spotify_track_from_the_provider() {
+        let client = fake_client(
+            [Response::json(
+                200,
+                serde_json::json!({
+                    "uri": "spotify:track:track2",
+                    "name": "Remote Track",
+                    "duration_ms": 42000,
+                    "artists": [{"id": "artist1", "name": "Artist"}],
+                    "album": {"id": "album1", "uri": "spotify:album:album1", "name": "Album"}
+                }),
+            )],
+            "",
+        );
+        let (tracks, index) = resolve_resources(
+            vec![
+                resource(8, "spotify:track:track2"),
+                resource(9, "spotify:track:track2"),
+            ],
+            Some(1),
+            crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
+            PlaylistCache::default().into(),
+            Default::default(),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!((tracks[0].id, tracks[0].name.as_str()), (8, "Remote Track"));
+        assert_eq!(index, 1);
+        assert_eq!((tracks[1].id, tracks[1].name.as_str()), (9, "Remote Track"));
+        assert_eq!(client.transport().requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resolver_preserves_a_mixed_local_and_spotify_queue() {
+        let mut library = Library::new();
+        library.add(NewTrack {
+            uri: "file:///music/local.flac".into(),
+            source: SourceId::Music,
+            name: "Local".into(),
+            duration: Duration::from_secs(10),
+            ..NewTrack::default()
+        });
+        let client = fake_client(Vec::<Response>::new(), "");
+        let resources = [
+            resource(999, "file:///music/local.flac"),
+            resource(9, "spotify:track:track3"),
+        ];
+        let (tracks, index) = resolve_resources(
+            resources.to_vec(),
+            Some(1),
+            crate::library::LibrarySession::new(library).browse_snapshot(None),
+            playlist_track("spotify:track:track3", "Spotify").into(),
+            Default::default(),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tracks.iter().map(|track| track.id).collect::<Vec<_>>(),
+            vec![999, 9]
+        );
+        assert_eq!(index, 1);
+        assert!(client.transport().requests().is_empty());
     }
 }

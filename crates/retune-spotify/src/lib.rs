@@ -8,6 +8,21 @@ pub mod tokens;
 
 use thiserror::Error;
 
+pub fn spotify_id<'a>(value: &'a str, kind: &str) -> std::result::Result<&'a str, String> {
+    let id = if value.starts_with("spotify:") {
+        value
+            .strip_prefix(&format!("spotify:{kind}:"))
+            .filter(|id| !id.contains(':'))
+            .ok_or_else(|| format!("Invalid Spotify {kind} URI."))?
+    } else {
+        value
+    };
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(format!("Invalid Spotify {kind} ID."));
+    }
+    Ok(id)
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
