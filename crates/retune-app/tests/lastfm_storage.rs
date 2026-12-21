@@ -216,3 +216,44 @@ fn measure_suspended_refresh() {
         );
     }
 }
+
+#[test]
+fn parked_refresh_skips_inactive_imports_but_requires_an_eligible_checkpoint() {
+    use retune_app::lastfm::{
+        backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let files = ImportStorage::new(root.path());
+    // No checkpoint on disk. An attempted reload must fail.
+    let sync = LastFmSyncState::default();
+    for phase in [
+        ImportPhase::Suspended,
+        ImportPhase::Downloading,
+        ImportPhase::Aggregating,
+        ImportPhase::Review,
+        ImportPhase::Done,
+    ] {
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.phase = phase;
+        let mut parked = SessionResidency::<()>::resident(Some(session));
+        drop(parked.park(&files.sessions, || &sync).unwrap());
+        let slot = tokio::sync::Mutex::new(parked);
+        let result = BacklogReconciler {
+            slot: &slot,
+            store: &files.sessions,
+            clusters: &Default::default(),
+        }
+        .reconcile(&sync, "user", Some("spotify"), 42, false, || {
+            panic!("unexpected write failure")
+        });
+        if matches!(phase, ImportPhase::Review | ImportPhase::Done) {
+            assert!(result.unwrap_err().contains("missing from disk"));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(
+            slot.blocking_lock().reload_owner().unwrap().unwrap().phase,
+            phase
+        );
+    }
+}

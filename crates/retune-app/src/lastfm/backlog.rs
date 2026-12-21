@@ -98,6 +98,13 @@ impl<L> BacklogReconciler<'_, L> {
         let exact_owner = sync.owns_backlog(username, spotify_account_id);
         let (parked, summary) = {
             let slot = self.slot.blocking_lock();
+            // The parked owner retains the phase. As in apply(), only a
+            // review or completed import can consume backlog changes.
+            if matches!(&*slot, SessionResidency::Parked { owner, .. }
+                if !review_phase_allowed(owner.phase))
+            {
+                return Ok(());
+            }
             let summary = match &*slot {
                 SessionResidency::Parked {
                     owner,
