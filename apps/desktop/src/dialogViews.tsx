@@ -320,7 +320,10 @@ function useAudioCacheUsage() {
       setUsage(bytes)
       setMeasureError(undefined)
     } catch {
-      if (request === latest.current) setMeasureError('Couldn’t measure the audio cache.')
+      if (request !== latest.current) return
+      // An old value could wrongly say “Empty” and disable clearing.
+      setUsage(undefined)
+      setMeasureError('Couldn’t measure the audio cache.')
     }
   }, [])
   const clear = async () => {

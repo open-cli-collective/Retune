@@ -773,19 +773,20 @@ impl Playback {
                 PlayerBackend::Local(local) => local.audio_cache(),
                 PlayerBackend::Connect(_) => None,
             };
-            // Taken before the backend is released, so that a session starting
+            // Reserved before the backend is released, so that a session starting
             // next opens the cache after it has been cleared.
-            let turn = self.audio_cache.turn().await;
+            let turn = self.audio_cache.reserve_turn().await;
             self.audio_revision.fetch_add(1, Ordering::AcqRel);
             (live, turn)
         };
-        turn.run(move |dir| {
-            audio_cache::clear(dir, live.as_ref())?;
-            audio_cache::usage(dir)
-        })
-        .await
-        .map(Option::unwrap_or_default)
-        .map_err(|error| format!("Could not clear the audio cache: {error}"))
+        turn.await
+            .run(move |dir| {
+                audio_cache::clear(dir, live.as_ref())?;
+                audio_cache::usage(dir)
+            })
+            .await
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("Could not clear the audio cache: {error}"))
     }
 
     /// Applies a lowered limit when no session has already done so by opening
@@ -795,14 +796,18 @@ impl Playback {
         if matches!(&*backend, PlayerBackend::Local(local) if local.audio_cache().is_some()) {
             return;
         }
-        let turn = self.audio_cache.turn().await;
+        let turn = self.audio_cache.reserve_turn().await;
         drop(backend);
+        let turn = turn.await;
         let limit_gb = self
             .audio
             .lock()
             .expect("audio settings mutex poisoned")
             .cache_gb;
-        if let Err(error) = turn.run(move |dir| audio_cache::trim(dir, limit_gb)).await {
+        if let Err(error) = turn
+            .run(move |dir| Ok(audio_cache::open(dir, limit_gb)))
+            .await
+        {
             log::warn!("Could not trim the audio cache: {error}");
         }
     }
@@ -1445,7 +1450,7 @@ impl Playback {
         if let Some((snapshot, playing, position_ms, counted)) = restore {
             state
                 .reducer
-                .queue_resume(&snapshot.current().uri, playing, counted);
+                .queue_resume(&snapshot.current().uri, playing, position_ms, counted);
             local.play(snapshot, playing, position_ms, LoadCause::Automatic)?;
         }
         *backend = PlayerBackend::Local(local);
@@ -3100,12 +3105,20 @@ mod tests {
             .await
             .is_err());
 
-        // Still waiting for its turn, the clear keeps a session from starting.
-        assert!(playback.backend.try_lock().is_err());
+        // Playback controls stay available while the clear waits.
+        assert!(playback.backend.try_lock().is_ok());
+        let mut open = Box::pin(playback.audio_cache.open(1));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut open)
+            .await
+            .is_err());
         drop(earlier);
+        // The next turn belongs to the clear, which is not being polled.
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut open)
+            .await
+            .is_err());
 
         assert_eq!(clear.await, Ok(0));
-        assert!(playback.backend.try_lock().is_ok());
+        assert!(open.await.is_some());
     }
 
     #[tokio::test]

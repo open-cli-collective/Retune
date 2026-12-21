@@ -1,8 +1,11 @@
 //! The on-disk cache of encoded audio kept by the built-in player.
 use std::{
-    fs, io,
+    fs,
+    future::{poll_fn, Future},
+    io,
     path::{Path, PathBuf},
     sync::Arc,
+    task::Poll,
 };
 
 use librespot_core::{cache::Cache, FileId};
@@ -47,11 +50,30 @@ impl AudioCacheStore {
             .map_err(io::Error::other)?
     }
 
-    /// Waits for running work and holds off later work until the turn ends.
+    /// Waits for earlier work and holds off later work until the turn ends.
     pub(super) async fn turn(&self) -> Turn {
-        Turn {
-            app_data_dir: self.app_data_dir.clone(),
-            guard: Arc::clone(&self.gate).lock_owned().await,
+        self.reserve_turn().await.await
+    }
+
+    /// Joins the queue without waiting for earlier work. The returned future
+    /// resolves when the turn starts.
+    pub(super) async fn reserve_turn(&self) -> impl Future<Output = Turn> {
+        let app_data_dir = self.app_data_dir.clone();
+        // The first poll joins the mutex's fair queue. Unconstrained, because an
+        // exhausted task budget would return before joining it.
+        let mut lock = Box::pin(tokio::task::unconstrained(
+            Arc::clone(&self.gate).lock_owned(),
+        ));
+        let first = poll_fn(|context| Poll::Ready(lock.as_mut().poll(context))).await;
+        async move {
+            let guard = match first {
+                Poll::Ready(guard) => guard,
+                Poll::Pending => lock.await,
+            };
+            Turn {
+                app_data_dir,
+                guard,
+            }
         }
     }
 }
@@ -82,13 +104,25 @@ impl Turn {
 }
 
 /// Opens the cache. librespot evicts least recently used files down to the
-/// limit here and after every later save, but cannot change a live limit.
-fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
+/// limit here and after every later save, but cannot change a live limit. It
+/// follows symlinks to do so, so a cache holding any is not used.
+pub(super) fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
     open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)
 }
 
 fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
     let audio_path = app_data_dir.join(DIRECTORY);
+    match contains_symlink(&audio_path) {
+        Ok(false) => {}
+        Ok(true) => {
+            log::warn!("Audio cache unavailable: it contains a symlink");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("Audio cache unavailable: {error}");
+            return None;
+        }
+    }
     match Cache::new(
         None::<&Path>,
         None::<&Path>,
@@ -140,21 +174,6 @@ pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()>
             _ => Ok(()),
         }
     })
-}
-
-/// Applies a limit while no session has the cache open. librespot follows
-/// symlinks when it evicts, so a cache holding any is left alone.
-pub(super) fn trim(app_data_dir: &Path, limit_gb: u16) -> io::Result<()> {
-    trim_to(app_data_dir, u64::from(limit_gb) * GIB)
-}
-
-fn trim_to(app_data_dir: &Path, limit: u64) -> io::Result<()> {
-    let root = app_data_dir.join(DIRECTORY);
-    if contains_symlink(&root)? {
-        return Err(io::Error::other("the cache contains a symlink"));
-    }
-    open_with_limit(app_data_dir, limit);
-    Ok(())
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -278,7 +297,7 @@ mod tests {
             .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
             .unwrap();
 
-        trim_to(dir.path(), 500).unwrap();
+        open_with_limit(dir.path(), 500).unwrap();
 
         assert!(recent.exists());
         assert!(!stale.exists());
@@ -314,7 +333,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn trimming_leaves_files_behind_symlinks_alone() {
+    fn opening_leaves_files_behind_symlinks_alone() {
         for nested in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let outside = tempfile::tempdir().unwrap();
@@ -328,7 +347,7 @@ mod tests {
             }
             std::os::unix::fs::symlink(outside.path(), link).unwrap();
 
-            assert!(trim_to(dir.path(), 1).is_err());
+            assert!(open_with_limit(dir.path(), 1).is_none());
 
             assert!(kept.exists());
         }

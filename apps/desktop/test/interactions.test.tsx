@@ -4056,13 +4056,20 @@ describe('native Preferences window', () => {
     let measurements = 0
     invokeMock.mockImplementation(async (command) => {
       if (command !== 'audio_cache_usage') return null
-      if (!measurements++) throw new Error('busy')
-      return 2 * 1024 ** 3
+      if (++measurements % 2) return measurements === 1 ? 0 : 2 * 1024 ** 3
+      throw new Error('busy')
     })
     const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
     const view = await render(<Preferences settings={defaultSettings} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
     const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
     await openTab('audio')
+    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear now')!
+    expect(view.textContent).toContain('Empty')
+    expect(clear().disabled).toBe(true)
+    await openTab('library')
+    await openTab('audio')
+    expect(view.textContent).not.toContain('Empty')
+    expect(clear().disabled).toBe(false)
     expect(view.textContent).toContain('Couldn’t measure the audio cache.')
     await openTab('library')
     await openTab('audio')
