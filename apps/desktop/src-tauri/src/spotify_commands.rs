@@ -760,13 +760,24 @@ fn prepare_sync_library(
     tracks: Vec<retune_core::model::NewTrack>,
     spotify_library: Option<SpotifyLibraryState>,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    let aliases = sync::spotify_track_aliases(current_library, &tracks);
+    // The candidate builder resolves its own aliases, including new tracks.
+    // Only missing album dates need a second index of the pre-sync catalog.
+    let needs_dates = spotify_library.as_ref().is_some_and(|state| {
+        state
+            .saved_albums
+            .values()
+            .any(|album| album.added_at.is_none())
+    });
+    let aliases = needs_dates.then(|| sync::spotify_track_aliases(current_library, &tracks));
     let candidate = sync::candidate_from_snapshot(
         current_library,
         first_sync,
         tracks,
         spotify_library.as_ref(),
     )?;
+    let Some(aliases) = aliases else {
+        return Ok((candidate, spotify_library));
+    };
     let spotify_library = spotify_library.map(|mut merged| {
         let added_times = candidate
             .tracks()
@@ -2371,6 +2382,31 @@ mod tests {
         assert!(
             validate_spotify_track_uris(&[format!("spotify:track:{}", "x".repeat(65))]).is_err()
         );
+    }
+
+    #[test]
+    fn sync_fills_missing_album_dates_through_aliases_and_keeps_known_dates() {
+        let mut original = metadata_track("spotify:track:original", "Genre", "Artist", "Album");
+        original.added_at = Some(42);
+        let mut library = Library::new();
+        library.add(original.clone());
+        let mut alias = original;
+        alias.uri = "spotify:track:alias".into();
+        for date in [Some(1), None] {
+            let mut album = saved_album("spotify:album:release");
+            album.track_uris.push(alias.uri.clone());
+            album.added_at = date;
+            let state = SpotifyLibraryState {
+                saved_albums: BTreeMap::from([(album.uri.clone(), album)]),
+                ..Default::default()
+            };
+            let (_, result) =
+                prepare_sync_library(&library, false, vec![alias.clone()], Some(state)).unwrap();
+            assert_eq!(
+                result.unwrap().saved_albums["spotify:album:release"].added_at,
+                date.or(Some(42))
+            );
+        }
     }
 
     fn saved_album(uri: &str) -> SavedAlbumRecord {
