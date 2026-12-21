@@ -1819,6 +1819,38 @@ describe('mounted native interaction boundaries', () => {
     expect(row.querySelector('[aria-label="Get info for Second"]')).not.toBeNull()
   })
 
+  it('keeps playlist Get Info independent of a multi-track library selection', async () => {
+    const tracks = [track(1, 'A'), track(2, 'B'), track(3, 'Playlist Song')]
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: 1 }]
+      if (command === 'playlist_tracks') return { revision: 'fixture', rows: [tracks[2]] }
+      if (command === 'browse') return {
+        tracks, facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] },
+        albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+        counts: { tracks: 3, totalSecs: 540, perSource: { music: 3, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'get_track') return info(tracks[2])
+      if (command === 'metadata_values') return { revision: 0, arts: [], albs: [], cats: [] }
+      return null
+    })
+    const view = await render(<App />)
+    await waitFor(() => expect(view.querySelector('[data-track-id="1"]')).not.toBeNull())
+    await act(async () => view.querySelector<HTMLElement>('[data-track-id="1"]')!.click())
+    await act(async () => view.querySelector('[data-track-id="2"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+    expect(view.querySelectorAll('.track-row.selected')).toHaveLength(2)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    await act(async () => view.querySelector('.playlist-track-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    await clickText(document.body, 'Get Info')
+    expect(invokeMock).toHaveBeenCalledWith('get_track', { id: 3 })
+    const name = [...view.querySelectorAll('.get-info label')].find((label) => label.textContent === 'Name')
+    expect(name?.querySelector('input')?.value).toBe('Playlist Song')
+  })
+
   it('rates a playlist track without capturing the star click for reordering', async () => {
     let song = track(1, 'Man of Stone')
     invokeMock.mockImplementation(async (command, args) => {
