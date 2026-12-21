@@ -10,5 +10,6 @@ file_globs:
   - "apps/desktop/src/*.css"
   - "apps/desktop/src/**/*.css"
 applies_when:
+  - Select alongside view-state for changes to data-dependent rendering or interaction in lists, tables, playlists and import queues. Small labels, tooltips and accessibility changes can add work per row or render. Route by the affected path even when the PR describes only a user-facing feature.
   - A feature, fix or refactor changes what the WebView requests, retains, renders or schedules during startup, library or playlist use, playback, sync or Last.fm review.
   - Skip purely cosmetic changes and changes with no plausible effect on work per interaction or idle activity.
