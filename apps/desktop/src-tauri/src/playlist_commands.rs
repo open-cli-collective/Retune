@@ -1,15 +1,29 @@
+use retune_app::playlist_lifecycle::{Edit, PlaylistLifecycle};
 use retune_app::playlists::{PlaylistSnapshot, RowPlan};
-use std::sync::atomic::{AtomicBool, Ordering};
+fn lifecycle<'a>(
+    app: &tauri::AppHandle,
+    state: &'a AppState,
+) -> PlaylistLifecycle<
+    'a,
+    crate::store::FsPlaylistStore,
+    crate::restore_latch::RestoreMutationState,
+    impl Fn() -> Result<(), String> + Clone + Send + 'static,
+> {
+    let app = app.clone();
+    PlaylistLifecycle {
+        state: &state.playlists,
+        session: &state.spotify_session,
+        changed: move || crate::emit_main(&app, "playlists-changed", ()).map_err(|e| e.to_string()),
+    }
+}
 
-use retune_app::playlist_view::{
-    playlist_list_views, playlist_track_views, PlaylistListView, PlaylistTracksReply,
-};
-use retune_spotify::tokens::Tokens;
+use retune_app::playlist_view::{playlist_track_views, PlaylistListView, PlaylistTracksReply};
+
 use tauri::Manager;
 
 use crate::{
     library_commands::BrowseRevision,
-    notify_error, playlists, provider, provider_from,
+    notify_error, playlists, provider_from,
     spotify_commands::{
         spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
         SpotifyOpenTarget,
@@ -22,17 +36,10 @@ pub(super) async fn playlists_list(
     state: tauri::State<'_, AppState>,
     uris: Option<Vec<String>>,
 ) -> Result<Vec<PlaylistListView>, String> {
-    let uris = uris.unwrap_or_default();
-    playlists::validate_playlist_uris(&uris)?;
-    let cache = state.playlists.read_snapshot()?;
-    let account = shadow_credentials(&state).await.ok().map(|c| c.username);
-    let mut views = playlist_list_views(&cache, &uris);
-    views.retain(|p| {
-        p.shadow
-            .as_ref()
-            .is_none_or(|s| Some(&s.account) == account.as_ref())
-    });
-    Ok(views)
+    state
+        .playlists
+        .list(&state.spotify_session, uris.as_deref().unwrap_or_default())
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -64,47 +71,27 @@ pub(super) async fn reorder_playlists(
     app: tauri::AppHandle,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_ids(&ids)?;
     let state = app.state::<AppState>();
-    let (operation, mut cache) = state.playlists.begin_mutation().await?;
-    playlists::reorder_playlists(&mut cache, &ids)?;
-    save_playlists(&app, operation, cache, false).await
+    lifecycle(&app, state.inner()).reorder_sidebar(&ids).await
 }
 
 #[tauri::command]
 pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let client = provider_from(&state)?;
-    let (mut operation, mut cache) = state.playlists.begin_mutation().await?;
-    operation.remote_started();
-    if let Err(error) = playlists::unfollow(client.as_ref(), &mut cache, &id).await {
-        return Err(
-            reconcile_playlist_mutation(&app, client.as_ref(), operation, &cache, error).await,
-        );
-    }
-    operation.remote_resolved();
-    save_playlists(&app, operation, cache, true).await
+    lifecycle(&app, state.inner())
+        .edit(provider_from(&state)?.as_ref(), Edit::Unfollow(&id))
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn authorized_playlist(
     state: &AppState,
     id: &str,
 ) -> Result<PlaylistSnapshot, String> {
-    playlists::validate_playlist_id(id)?;
-    let snapshot = state.playlists.versioned_snapshot()?;
-    let playlist = snapshot
-        .cache()
+    state
         .playlists
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("Unknown playlist {id}"))?;
-    if let Some(shadow) = &playlist.shadow {
-        if shadow_credentials(state).await?.username != shadow.account {
-            return Err("This shadow belongs to another Spotify account.".into());
-        }
-    }
-    Ok(snapshot)
+        .authorized_playlist(&state.spotify_session, id)
+        .await
 }
 
 #[tauri::command]
@@ -166,184 +153,14 @@ pub(super) async fn playlist_tracks(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn playlist_reconnect_hint_is_dispatched_once() {
-        let notified = AtomicBool::new(false);
-        let mut messages = vec![];
-        let legacy = Tokens {
-            access: String::new(),
-            refresh: String::new(),
-            expires_at: 0,
-            scopes: "user-library-read".into(),
-            playback_credentials: None,
-        };
-        let forbidden = || retune_spotify::Error::Http {
-            endpoint: "/playlists/id/tracks".into(),
-            status: 403,
-            body: "Insufficient client scope".into(),
-        };
-
-        assert_eq!(
-            dispatch_playlist_error(&notified, forbidden(), Some(&legacy), |message| {
-                messages.push(message)
-            }),
-            None
-        );
-        assert_eq!(
-            dispatch_playlist_error(&notified, forbidden(), Some(&legacy), |message| {
-                messages.push(message)
-            }),
-            None
-        );
-        assert_eq!(messages, [playlists::RECONNECT_HINT]);
-        let unrelated = retune_spotify::Error::Http {
-            endpoint: "/playlists/id/tracks".into(),
-            status: 500,
-            body: playlists::RECONNECT_HINT.into(),
-        };
-        let expected = unrelated.to_string();
-        assert_eq!(
-            dispatch_playlist_error(&notified, unrelated, Some(&legacy), |_| panic!()),
-            Some(expected)
-        );
-    }
-}
-
 pub(super) async fn sync_playlists(
     app: &tauri::AppHandle,
     client: &SpotifyProvider,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let session_revision = state.spotify_session.revision_for(client)?;
-    let (operation, current) = state.playlists.begin_sync().await?;
-    let sync_result = playlists::sync(client, &current).await;
-    let _session_commit = state
-        .spotify_session
-        .commit_revision(session_revision)
-        .await?;
-    let synced = match sync_result {
-        Ok(synced) => synced,
-        Err(error) => {
-            let tokens = client.load_tokens().await.ok().flatten();
-            if let Some(error) = dispatch_playlist_error(
-                &state.playlist_reauth_notified,
-                error,
-                tokens.as_ref(),
-                |error| notify_error(app, error),
-            ) {
-                return Err(error);
-            }
-            return Ok(());
-        }
-    };
-    save_playlists(app, operation, synced, false).await
-}
-
-async fn playlist_error<T: retune_spotify::client::Transport>(
-    client: &retune_spotify::client::SpotifyClient<T>,
-    error: retune_spotify::Error,
-) -> String {
-    let tokens = client.load_tokens().await.ok().flatten();
-    match playlists::classify_error(error, tokens.as_ref()) {
-        playlists::PlaylistFailure::ReconnectRequired => playlists::RECONNECT_HINT.into(),
-        playlists::PlaylistFailure::Spotify(error) => error.to_string(),
-    }
-}
-
-async fn reconcile_playlist_mutation<T: retune_spotify::client::Transport>(
-    app: &tauri::AppHandle,
-    client: &retune_spotify::client::SpotifyClient<T>,
-    mut operation: crate::playlist_state::PlaylistOperation,
-    cache: &playlists::PlaylistCache,
-    error: retune_spotify::Error,
-) -> String {
-    let ambiguous = matches!(&error, retune_spotify::Error::AmbiguousMutation { .. });
-    let message = playlist_error(client, error).await;
-    if ambiguous {
-        match playlists::sync(client, cache).await {
-            Ok(reconciled) => {
-                if let Err(error) = save_playlists(app, operation, reconciled, true).await {
-                    return format!("{message} Reconciliation failed: {error}");
-                }
-            }
-            Err(error) => return format!("{message} Reconciliation failed: {error}"),
-        }
-    } else {
-        operation.remote_resolved();
-    }
-    message
-}
-
-async fn playlist_add_inner(
-    app: &tauri::AppHandle,
-    id: String,
-    uris: Vec<String>,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (mut operation, mut cache) = state.playlists.begin_mutation().await?;
-    let library = state
-        .library
-        .lock()
-        .expect("library mutex poisoned")
-        .clone();
-    let client = provider_from(&state)?;
-    operation.remote_started();
-    if let Err(error) = playlists::add(client.as_ref(), &mut cache, &library, &id, uris).await {
-        return Err(match error {
-            playlists::PlaylistAddError::Local(message) => {
-                operation.remote_resolved();
-                message
-            }
-            playlists::PlaylistAddError::Unknown(id) => {
-                operation.remote_resolved();
-                format!("Unknown playlist {id}")
-            }
-            playlists::PlaylistAddError::ReadOnly => {
-                operation.remote_resolved();
-                "Only your playlists can be changed.".into()
-            }
-            playlists::PlaylistAddError::Spotify(error) => {
-                reconcile_playlist_mutation(app, client.as_ref(), operation, &cache, error).await
-            }
-        });
-    }
-    operation.remote_resolved();
-    save_playlists(app, operation, cache, true).await
-}
-
-async fn save_playlists(
-    app: &tauri::AppHandle,
-    operation: crate::playlist_state::PlaylistOperation,
-    cache: playlists::PlaylistCache,
-    invalidate_on_failure: bool,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let _operation = state
-        .playlists
-        .commit(operation, cache, invalidate_on_failure)
-        .await?;
-    crate::emit_main(app, "playlists-changed", ()).map_err(|error| error.to_string())
-}
-
-fn dispatch_playlist_error(
-    notified: &AtomicBool,
-    error: retune_spotify::Error,
-    tokens: Option<&Tokens>,
-    notify: impl FnOnce(String),
-) -> Option<String> {
-    match playlists::classify_error(error, tokens) {
-        playlists::PlaylistFailure::Spotify(error) => Some(error.to_string()),
-        playlists::PlaylistFailure::ReconnectRequired => {
-            if !notified.swap(true, Ordering::Relaxed) {
-                notify(playlists::RECONNECT_HINT.into());
-            }
-            None
-        }
-    }
+    lifecycle(app, state.inner())
+        .sync(client, |e| notify_error(app, e))
+        .await
 }
 
 #[tauri::command]
@@ -351,26 +168,11 @@ pub(super) async fn playlist_create(
     app: tauri::AppHandle,
     name: String,
 ) -> Result<PlaylistListView, String> {
-    playlists::validate_playlist_name(&name)?;
     let state = app.state::<AppState>();
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Playlist name is required.".into());
-    }
-    let (mut operation, mut cache) = state.playlists.begin_mutation().await?;
-    let client = provider_from(&state)?;
-    operation.remote_started();
-    if let Err(error) = playlists::create(client.as_ref(), &mut cache, name).await {
-        return Err(
-            reconcile_playlist_mutation(&app, client.as_ref(), operation, &cache, error).await,
-        );
-    }
-    operation.remote_resolved();
-    let created = playlist_list_views(&cache, &[])
-        .pop()
-        .expect("create inserted playlist");
-    save_playlists(&app, operation, cache, true).await?;
-    Ok(created)
+    lifecycle(&app, state.inner())
+        .edit(provider_from(&state)?.as_ref(), Edit::Create(&name))
+        .await?
+        .ok_or_else(|| "Playlist was not created.".into())
 }
 
 #[tauri::command]
@@ -379,9 +181,18 @@ pub(super) async fn playlist_add(
     id: String,
     uris: Vec<String>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
-    playlists::validate_playlist_uris(&uris)?;
-    playlist_add_inner(&app, id, uris).await
+    let state = app.state::<AppState>();
+    lifecycle(&app, state.inner())
+        .edit(
+            provider_from(&state)?.as_ref(),
+            Edit::Add {
+                id: &id,
+                uris,
+                library: &state.library.read_snapshot(),
+            },
+        )
+        .await
+        .map(|_| ())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -391,13 +202,15 @@ pub(super) async fn playlist_add_album(
     album_uri: String,
     album_label: Option<String>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
-    playlists::validate_playlist_uris(std::slice::from_ref(&album_uri))?;
-    playlists::reject_local_uris(std::slice::from_ref(&album_uri), |_| album_label.clone())?;
-    let provider = provider_from(&app.state::<AppState>())?;
-    let tracks = provider::album_tracks(provider.as_ref(), &album_uri).await?;
-    let uris = tracks.into_iter().map(|track| track.uri).collect();
-    playlist_add_inner(&app, id, uris).await
+    let state = app.state::<AppState>();
+    lifecycle(&app, state.inner())
+        .add_album(
+            &id,
+            album_uri,
+            album_label.as_deref(),
+            &state.library.read_snapshot(),
+        )
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -408,49 +221,19 @@ pub(super) async fn playlist_reorder(
     insert_before: u32,
     range_length: u32,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let client = provider_from(&state)?;
-    let (mut operation, mut cache) = state.playlists.begin_mutation().await?;
-    operation.remote_started();
-    let result = playlists::reorder(
-        client.as_ref(),
-        &mut cache,
-        &id,
-        range_start,
-        insert_before,
-        range_length,
-    )
-    .await;
-    finish_playlist_mutation(&app, client.as_ref(), operation, cache, result).await
-}
-
-async fn finish_playlist_mutation<T: retune_spotify::client::Transport>(
-    app: &tauri::AppHandle,
-    client: &retune_spotify::client::SpotifyClient<T>,
-    mut operation: crate::playlist_state::PlaylistOperation,
-    cache: playlists::PlaylistCache,
-    result: Result<(), playlists::PlaylistMutationError>,
-) -> Result<(), String> {
-    match result {
-        Ok(()) => {
-            operation.remote_resolved();
-            save_playlists(app, operation, cache, true).await
-        }
-        Err(playlists::PlaylistMutationError::Reloaded) => {
-            operation.remote_resolved();
-            save_playlists(app, operation, cache, true).await?;
-            Err(playlists::STALE_PLAYLIST.into())
-        }
-        Err(playlists::PlaylistMutationError::Spotify(error)) => {
-            operation.remote_resolved();
-            Err(playlist_error(client, error).await)
-        }
-        Err(playlists::PlaylistMutationError::Other(error)) => {
-            operation.remote_resolved();
-            Err(error)
-        }
-    }
+    lifecycle(&app, state.inner())
+        .edit(
+            provider_from(&state)?.as_ref(),
+            Edit::Reorder {
+                id: &id,
+                range_start,
+                insert_before,
+                range_length,
+            },
+        )
+        .await
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -459,22 +242,17 @@ pub(super) async fn playlist_remove(
     id: String,
     indices: Vec<u32>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
-    playlists::validate_playlist_indices(&indices)?;
     let state = app.state::<AppState>();
-    let client = provider_from(&state)?;
-    let (mut operation, mut cache) = state.playlists.begin_mutation().await?;
-    operation.remote_started();
-    let result = playlists::remove(client.as_ref(), &mut cache, &id, &indices).await;
-    finish_playlist_mutation(&app, client.as_ref(), operation, cache, result).await
-}
-
-async fn shadow_credentials(
-    state: &AppState,
-) -> Result<retune_spotify::tokens::PlaybackCredentials, String> {
-    provider_from(state)?.load_tokens().await.map_err(|e| e.to_string())?
-        .and_then(|t| t.playback_credentials)
-        .ok_or_else(|| "Connect to Spotify and authorize built-in playback in File → Account to shadow playlists.".into())
+    lifecycle(&app, state.inner())
+        .edit(
+            provider_from(&state)?.as_ref(),
+            Edit::Remove {
+                id: &id,
+                indices: &indices,
+            },
+        )
+        .await
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -482,17 +260,9 @@ pub(super) async fn discover_shadow_playlists(
     app: tauri::AppHandle,
 ) -> Result<Vec<crate::shadow_playlists::Candidate>, String> {
     let state = app.state::<AppState>();
-    let revision = state.spotify_session.revision();
-    let credentials = shadow_credentials(&state).await?;
-    let reader = crate::shadow_playlists::Reader::connect(&credentials).await?;
-    let candidates = tokio::time::timeout(
-        std::time::Duration::from_secs(90),
-        reader.discover(&credentials.username),
-    )
-    .await
-    .map_err(|_| "Playlist discovery timed out. Try again.".to_string())??;
-    let _commit = state.spotify_session.commit_revision(revision).await?;
-    Ok(candidates)
+    lifecycle(&app, state.inner())
+        .discover::<crate::shadow_playlists::Reader>()
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -502,34 +272,12 @@ pub(super) async fn shadow_playlist(
     account: Option<String>,
     progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let revision = state.spotify_session.revision();
-    let (operation, mut cache) = state.playlists.begin_mutation().await?;
-    let credentials = shadow_credentials(&state).await?;
-    if account.as_ref().is_some_and(|a| a != &credentials.username) {
-        return Err("Spotify account changed. Discover playlists again.".into());
-    }
-    let previous = cache.playlists.iter().find(|p| p.id == id);
-    if previous.is_some_and(|p| p.owned) {
-        return Err("Your own playlists already sync with Retune.".into());
-    }
-    let reader = crate::shadow_playlists::Reader::connect(&credentials).await?;
-    let fetched = tokio::time::timeout(
-        std::time::Duration::from_secs(180),
-        reader.fetch(&id, &credentials.username, previous, |update| {
+    lifecycle(&app, state.inner())
+        .shadow::<crate::shadow_playlists::Reader>(id, account, move |update| {
             let _ = progress.send(update);
-        }),
-    )
-    .await
-    .map_err(|_| "Shadowing timed out. Existing tracks are unchanged.".to_string())??;
-    if let Some(previous) = cache.playlists.iter_mut().find(|p| p.id == id) {
-        *previous = fetched;
-    } else {
-        cache.playlists.push(fetched);
-    }
-    let _commit = state.spotify_session.commit_revision(revision).await?;
-    save_playlists(&app, operation, cache, false).await
+        })
+        .await
 }
 
 #[tauri::command]
@@ -537,11 +285,8 @@ pub(super) async fn stop_shadowing_playlist(
     app: tauri::AppHandle,
     id: String,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
     let state = app.state::<AppState>();
-    let (operation, mut cache) = state.playlists.begin_mutation().await?;
-    cache.playlists.retain(|p| p.id != id || p.shadow.is_none());
-    save_playlists(&app, operation, cache, false).await
+    lifecycle(&app, state.inner()).stop_shadowing(id).await
 }
 
 #[tauri::command]
@@ -551,59 +296,10 @@ pub(super) async fn refresh_shadow_playlists(
     force: bool,
     progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
 ) -> Result<(), String> {
-    if let Some(id) = &id {
-        playlists::validate_playlist_id(id)?;
-    }
     let state = app.state::<AppState>();
-    let revision = state.spotify_session.revision();
-    let (operation, mut cache) = state.playlists.begin_mutation().await?;
-    let credentials = shadow_credentials(&state).await?;
-    let now = crate::unix_now();
-    let indices = cache
-        .playlists
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| {
-            id.as_ref().is_none_or(|id| id == &p.id)
-                && p.shadow
-                    .as_ref()
-                    .is_some_and(|s| s.account == credentials.username && (force || s.due(now)))
+    lifecycle(&app, state.inner())
+        .refresh::<crate::shadow_playlists::Reader>(id, force, crate::unix_now, move |update| {
+            let _ = progress.send(update);
         })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if indices.is_empty() {
-        return Ok(());
-    }
-    let reader = crate::shadow_playlists::Reader::connect(&credentials).await;
-    let mut failure = None;
-    for index in indices {
-        let previous = &cache.playlists[index];
-        let fetched = match &reader {
-            Ok(reader) => tokio::time::timeout(
-                std::time::Duration::from_secs(180),
-                reader.fetch(
-                    &previous.id,
-                    &credentials.username,
-                    Some(previous),
-                    |update| {
-                        let _ = progress.send(update);
-                    },
-                ),
-            )
-            .await
-            .map_err(|_| "Playlist refresh timed out.".to_string())
-            .and_then(|r| r),
-            Err(error) => Err(error.clone()),
-        };
-        if let Err(error) = crate::shadow_playlists::apply_refresh(
-            &mut cache.playlists[index],
-            fetched,
-            crate::unix_now(),
-        ) {
-            failure = Some(error);
-        }
-    }
-    let _commit = state.spotify_session.commit_revision(revision).await?;
-    save_playlists(&app, operation, cache, false).await?;
-    failure.map_or(Ok(()), Err)
+        .await
 }

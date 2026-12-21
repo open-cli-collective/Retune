@@ -175,7 +175,6 @@ struct AppState {
     spotify_session: retune_app::spotify_session::SpotifySession,
     sync_orchestrator: SyncOrchestrator,
     catalog_flush_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    playlist_reauth_notified: AtomicBool,
     local_import_active: Arc<AtomicBool>,
     restore_mutations: Arc<restore_latch::RestoreMutationState>,
     shutdown_state: AtomicU8,
@@ -234,7 +233,6 @@ pub(crate) fn test_app_state(
         spotify_session: retune_app::spotify_session::SpotifySession::default(),
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
-        playlist_reauth_notified: AtomicBool::new(false),
         local_import_active: Arc::new(AtomicBool::new(false)),
         restore_mutations,
         shutdown_state: AtomicU8::new(0),
@@ -1091,7 +1089,6 @@ fn finish_startup(
         spotify_session,
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
-        playlist_reauth_notified: AtomicBool::new(false),
         local_import_active: Arc::new(AtomicBool::new(false)),
         restore_mutations,
         shutdown_state: AtomicU8::new(0),
@@ -2095,12 +2092,12 @@ mod tests {
                 created.id = "created".into();
                 created.name = "Created".into();
                 next.playlists.push(created);
-                state.commit(operation, next, true).await.unwrap();
+                state.commit(operation, next).await.unwrap();
             })
         };
 
         mutation_waiting.await.unwrap();
-        state.commit(sync_guard, synced, false).await.unwrap();
+        state.commit(sync_guard, synced).await.unwrap();
         mutation.await.unwrap();
 
         let final_cache = state.snapshot().unwrap();
@@ -2129,7 +2126,7 @@ mod tests {
         next.playlists[0].name = "Changed".into();
 
         let (operation, _) = state.begin_mutation().await.unwrap();
-        let failed = state.commit(operation, next, true);
+        let failed = state.commit(operation, next);
         let release = std::thread::spawn(move || {
             hook.wait_until_reached();
             hook.release();
@@ -2139,7 +2136,7 @@ mod tests {
         assert!(state.snapshot().is_err());
         assert!(state.begin_mutation().await.is_err());
         let (_guard, refresh_base) = state.begin_sync().await.unwrap();
-        assert_eq!(refresh_base, playlists::PlaylistCache::default());
+        assert_eq!(*refresh_base, playlists::PlaylistCache::default());
         assert_eq!(
             FsPlaylistStore::new(directory.path()).load().unwrap(),
             before

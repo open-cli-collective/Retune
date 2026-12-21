@@ -51,22 +51,26 @@ pub fn playlist_list_views(
     cache
         .playlists
         .iter()
-        .map(|playlist| PlaylistListView {
-            id: playlist.id.clone(),
-            name: playlist.name.clone(),
-            owned: playlist.owned,
-            owner: playlist.owner.clone(),
-            shadow: playlist.shadow.clone(),
-            contains: !uris.is_empty()
-                && uris
-                    .iter()
-                    .all(|uri| playlist.tracks.iter().any(|item| item == uri)),
-            track_count: playlist.track_count,
-            items_available: playlist.owned
-                || playlist.track_count == 0
-                || !playlist.tracks.is_empty(),
-        })
+        .map(|playlist| playlist_list_view(playlist, uris))
         .collect()
+}
+pub fn playlist_list_view(
+    playlist: &playlists::CachedPlaylist,
+    uris: &[String],
+) -> PlaylistListView {
+    PlaylistListView {
+        id: playlist.id.clone(),
+        name: playlist.name.clone(),
+        owned: playlist.owned,
+        owner: playlist.owner.clone(),
+        shadow: playlist.shadow.clone(),
+        contains: !uris.is_empty()
+            && uris
+                .iter()
+                .all(|uri| playlist.tracks.iter().any(|item| item == uri)),
+        track_count: playlist.track_count,
+        items_available: playlist.owned || playlist.track_count == 0 || !playlist.tracks.is_empty(),
+    }
 }
 
 #[derive(Clone, Serialize)]

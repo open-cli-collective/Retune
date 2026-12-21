@@ -110,7 +110,17 @@ impl<T: Transport> SpotifyClient<T> {
         body: Vec<u8>,
     ) -> Result<R> {
         let response = self.api_request(method, path, body).await?;
-        decode(path, &response.body)
+        decode(path, &response.body).map_err(|error| {
+            if method == Method::Get {
+                return error;
+            }
+            Error::AmbiguousMutation {
+                endpoint: path.into(),
+                status: Some(response.status),
+                detail: "Spotify accepted a write but its response could not be decoded.".into(),
+                source: Some(Box::new(error)),
+            }
+        })
     }
 
     pub(super) async fn empty(&self, method: Method, path: &str, body: Vec<u8>) -> Result<()> {

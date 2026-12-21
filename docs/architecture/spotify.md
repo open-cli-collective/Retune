@@ -2,13 +2,16 @@
 
 `retune-spotify` owns authentication, Web API transport, retry policy,
 normalization, and the install-local Spotify music catalog. The desktop
-provider composes it into sync, search, follows, library membership, playlists,
-and playback activation.
+provider composes it into sync, search, follows, library membership and
+playback activation. `retune_app::playlist_remote` owns playlist validation,
+Web API requests through the shared client, and cache reconciliation.
+`playlist_lifecycle` sequences edits and sync, checks the Spotify session before publication, and signals changes after durable saves. Failed reads after writes invalidate the cache until sync. Album adds require complete ordered track lists and consume just the URIs. An owned save emits the change notification even after caller cancellation. Remote edits hold a shared session lease across requests. Library and playlist commits have separate write gates and can progress concurrently. Account replacement and invalidation require exclusive session access. Recovery requires a complete listing, and undecodable successful mutation responses require reconciliation. The shared client reports failures after a successful batch as ambiguous for the overall edit so the application can reconcile without replaying earlier batches. Recovery retains same-account local shadows.
+`playlist_shadow` controls discovery timeouts, account visibility, refresh eligibility and partial failure handling. The desktop implements `ShadowReader` with librespot and forwards progress to the requesting window.
 
 `retune_app::playlists::PlaylistSession` publishes immutable cache generations.
 Uncertain writes block fresh reads until a confirmed publication. Recovery can
-still inspect the local candidate. The desktop host owns account checks, mutation
-serialization and persistence. Readers pin the cache before scanning tracks.
+still inspect the local candidate. The application serializes mutations and coordinates restore through
+`playlist_state::PlaylistStore`. The desktop supplies filesystem I/O. Sync pins the cache and indexes IDs once per refresh. Sidebar moves validate the complete permutation before applying it in place.
 `retune_app::playlist_view` projects playlist membership and ordered rows,
 supplements catalog metadata, and offers a preview callback for large lists.
 Row tokens include process-local identities for both the playlist owner and

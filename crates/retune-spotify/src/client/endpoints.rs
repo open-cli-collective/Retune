@@ -1,5 +1,24 @@
 use super::*;
 
+// Once one batch succeeds a rejection only describes the last request.
+// Let the application reconcile the whole edit without replaying any writes.
+fn playlist_batch_error(id: &str, completed: usize, error: Error) -> Error {
+    if completed == 0 || error.ambiguous_outcome() {
+        return error;
+    }
+    Error::AmbiguousMutation {
+        endpoint: format!("/playlists/{id}/items"),
+        status: match &error {
+            Error::Http { status, .. } => Some(*status),
+            _ => None,
+        },
+        detail: format!(
+            "Spotify accepted {completed} playlist batch(es) before a later request failed."
+        ),
+        source: Some(Box::new(error)),
+    }
+}
+
 impl<T: Transport> SpotifyClient<T> {
     pub async fn saved_tracks(&self, offset: u32, limit: u32) -> Result<Page<SavedTrack>> {
         let page: Page<SavedTrack> = self.get(&paged("/me/tracks", offset, limit)).await?;
@@ -138,7 +157,8 @@ impl<T: Transport> SpotifyClient<T> {
                     })
                     .expect("playlist add body serializes"),
                 )
-                .await?;
+                .await
+                .map_err(|e| playlist_batch_error(playlist_id, chunk_index, e))?;
             snapshot_id = response.snapshot_id;
         }
         Ok(snapshot_id)
@@ -182,7 +202,7 @@ impl<T: Transport> SpotifyClient<T> {
             ));
         }
         let mut snapshot_id = snapshot_id.to_owned();
-        for chunk in uris.chunks(100) {
+        for (chunk_index, chunk) in uris.chunks(100).enumerate() {
             snapshot_id = self
                 .json::<SnapshotResponse>(
                     Method::Delete,
@@ -193,7 +213,8 @@ impl<T: Transport> SpotifyClient<T> {
                     })
                     .expect("playlist remove body serializes"),
                 )
-                .await?
+                .await
+                .map_err(|e| playlist_batch_error(playlist_id, chunk_index, e))?
                 .snapshot_id;
         }
         Ok(snapshot_id)

@@ -1753,6 +1753,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playlist_remove_distinguishes_rejection_from_a_partial_write() {
+        for partial in [false, true] {
+            let mut responses = Vec::new();
+            if partial {
+                responses.push(Response::json(
+                    200,
+                    serde_json::json!({"snapshot_id":"first"}),
+                ));
+            }
+            responses.push(Response::json(403, serde_json::json!({})));
+            let client = SpotifyClient::new("client", FakeTransport::new(responses), tokens());
+            let uris = (0..101)
+                .map(|i| format!("spotify:track:{i}"))
+                .collect::<Vec<_>>();
+            let error = client
+                .remove_playlist_tracks("playlist", &uris, "initial")
+                .await
+                .unwrap_err();
+            assert_eq!(error.ambiguous_outcome(), partial);
+            assert_eq!(
+                client.transport().requests().len(),
+                1 + usize::from(partial)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn playlist_remove_chunks_one_hundred_and_chains_snapshot() {
         let transport = FakeTransport::new([
             Response::json(200, serde_json::json!({"snapshot_id": "first"})),
