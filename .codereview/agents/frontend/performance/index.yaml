@@ -1,0 +1,14 @@
+name: performance
+description: Reviews Retune interactions for extra work before visible feedback, broad subscriptions, redundant IPC, and idle WebView activity.
+model_tier: medium
+effort: medium
+file_globs:
+  - "apps/desktop/src/*.ts"
+  - "apps/desktop/src/**/*.ts"
+  - "apps/desktop/src/*.tsx"
+  - "apps/desktop/src/**/*.tsx"
+  - "apps/desktop/src/*.css"
+  - "apps/desktop/src/**/*.css"
+applies_when:
+  - A feature, fix or refactor changes what the WebView requests, retains, renders or schedules during startup, library or playlist use, playback, sync or Last.fm review.
+  - Skip purely cosmetic changes and changes with no plausible effect on work per interaction or idle activity.

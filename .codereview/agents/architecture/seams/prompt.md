@@ -15,12 +15,15 @@ Reconstruct the responsibility graph before reviewing:
 - retune-core is deterministic and has no filesystem, network, async, UI, or
   Tauri concerns. It owns the Library, overlay records, and pure browse
   projections.
-- The desktop shell owns orchestration, live application state, commands, and
-  persistence. Persistent app files use atomic replacement.
+- retune-app owns portable application sessions, playback orchestration and
+  transaction policy. The desktop shell supplies runtime, IPC, provider and
+  storage adapters. Check each store's documented durability contract.
 - retune-spotify owns OAuth, Web API transport, normalization, retry/rate
   limits, and the shared client/request gate. Do not create a direct HTTP path.
-- React owns view selection, navigation, dialog state, and transient gestures;
-  a projection or alternate view must not become a second canonical library.
+- React renders session projections and handles immediate gestures, focus
+  and dialogs. Respect the documented split between local feedback and
+  retune-app navigation, ordering, selection and review sessions. A projection
+  must not become a second canonical library.
 - The playback controller/reducer owns the canonical queue, order, position,
   repeat/shuffle policy, generation, and UI-visible playback state. Backends
   emit neutral events and do not advance queues or own UI state.
