@@ -190,7 +190,9 @@ Development Mode track responses.
 progress aggregation, candidate construction and pruning. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. `SpotifySyncApplication` pins a baseline, checks the account and session,
 runs the provider, validates account identity independently of partial or exact membership, rebases concurrent edits and coordinates durable publication.
 The desktop supplies the provider, clock, Last.fm migration callback, event
-sink and file adapters. The persisted formats are unchanged.
+sink and file adapters. Membership snapshots share immutable saved-album records, including their
+track URI lists. Changing an album date detaches only that record.
+The persisted formats are unchanged.
 `MediaProvider` exposes one complete snapshot run. The provider owns sequential
 section progress and explicitly finalizes buffered music after the section loop;
 section order and the last section kind are not finalization signals.

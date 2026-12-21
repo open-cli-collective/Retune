@@ -371,7 +371,8 @@ mod tests {
                 album_type: Some("album".into()),
                 added_at: None,
                 track_uris: vec!["spotify:track:two".into()],
-            },
+            }
+            .into(),
         );
         let incoming = vec![NewTrack {
             uri: "spotify:track:two".into(),

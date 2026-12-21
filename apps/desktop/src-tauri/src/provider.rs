@@ -621,7 +621,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                     batch.extend(tracks);
                     saved_albums.insert(
                         saved.album.uri.clone(),
-                        saved_album_record(&saved.album, track_uris, membership_at),
+                        saved_album_record(&saved.album, track_uris, membership_at).into(),
                     );
                     done += 1;
                 }

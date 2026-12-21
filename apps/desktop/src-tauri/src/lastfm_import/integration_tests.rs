@@ -9502,7 +9502,8 @@ async fn cached_collection_rerank_only_trusts_complete_spotify_membership() {
                     album_type: Some("album".into()),
                     added_at: None,
                     track_uris: vec!["spotify:track:on-album".into()],
-                },
+                }
+                .into(),
             )]),
         },
         lastfm,
@@ -15939,7 +15940,8 @@ fn audit_collection_membership_lookup() {
                         track_uris: (0..10)
                             .map(|j| format!("spotify:track:{:022}", 75000 + 10 * i + j))
                             .collect(),
-                    },
+                    }
+                    .into(),
                 )
             })
             .collect(),
@@ -16019,7 +16021,8 @@ fn membership_snapshots_pin_aliases_and_album_indexes_until_replaced() {
                         track_uris: (0..10)
                             .map(|j| format!("spotify:track:{:022}", 75000 + 10 * i + j))
                             .collect(),
-                    },
+                    }
+                    .into(),
                 )
             })
             .collect(),

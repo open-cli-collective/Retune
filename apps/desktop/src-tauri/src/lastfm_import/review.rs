@@ -391,7 +391,8 @@ mod tests {
                 album_type: None,
                 added_at: None,
                 track_uris: album.track_uris.clone(),
-            },
+            }
+            .into(),
         );
         project_library_matches(&mut page, &library, &spotify);
         assert!(page.library_matches[&album.uri].in_library);

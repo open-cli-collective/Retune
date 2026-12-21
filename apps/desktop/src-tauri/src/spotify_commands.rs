@@ -1689,7 +1689,7 @@ mod tests {
             album.track_uris.push(alias.uri.clone());
             album.added_at = date;
             let state = SpotifyLibraryState {
-                saved_albums: BTreeMap::from([(album.uri.clone(), album)]),
+                saved_albums: BTreeMap::from([(album.uri.clone(), album.into())]),
                 ..Default::default()
             };
             let (_, result) =
@@ -1726,11 +1726,11 @@ mod tests {
                 saved_albums: BTreeMap::from([
                     (
                         "spotify:album:kept".into(),
-                        saved_album("spotify:album:kept"),
+                        saved_album("spotify:album:kept").into(),
                     ),
                     (
                         "spotify:album:removed".into(),
-                        saved_album("spotify:album:removed"),
+                        saved_album("spotify:album:removed").into(),
                     ),
                 ]),
             },
@@ -1746,7 +1746,7 @@ mod tests {
         current.saved_albums.remove("spotify:album:removed");
         current.saved_albums.insert(
             "spotify:album:added".into(),
-            saved_album("spotify:album:added"),
+            saved_album("spotify:album:added").into(),
         );
         let mut incoming = baseline.clone();
         incoming
@@ -1754,7 +1754,7 @@ mod tests {
             .insert("spotify:track:remote".into(), Some(3));
         incoming.saved_albums.insert(
             "spotify:album:remote".into(),
-            saved_album("spotify:album:remote"),
+            saved_album("spotify:album:remote").into(),
         );
 
         let rebased = rebase_sync_membership(&baseline, &current, incoming);

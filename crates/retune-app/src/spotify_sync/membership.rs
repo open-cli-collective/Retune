@@ -12,7 +12,7 @@ pub struct SpotifyLibraryState {
     #[serde(default)]
     pub saved_tracks: BTreeMap<String, Option<u64>>,
     #[serde(default)]
-    pub saved_albums: BTreeMap<String, SavedAlbumRecord>,
+    pub saved_albums: BTreeMap<String, Arc<SavedAlbumRecord>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -42,7 +42,7 @@ impl SpotifyLibraryState {
         if let Some(existing) = self.saved_albums.get(&album.uri) {
             album.added_at = earliest_added_at(existing.added_at, album.added_at);
         }
-        self.saved_albums.insert(album.uri.clone(), album);
+        self.saved_albums.insert(album.uri.clone(), Arc::new(album));
     }
 
     pub fn merge_earliest_times(&self, incoming: Self) -> Self {
@@ -60,7 +60,11 @@ impl SpotifyLibraryState {
             &self.saved_albums,
             &mut merged.saved_albums,
             |a| a.added_at,
-            |a, date| a.added_at = date,
+            |a, date| {
+                if a.added_at != date {
+                    Arc::make_mut(a).added_at = date;
+                }
+            },
         );
         merged
     }
@@ -149,6 +153,37 @@ pub fn spotify_new_track_identity(track: &NewTrack) -> Option<SpotifyTrackIdenti
             duration: track.duration,
             release_date: track.release_date.clone(),
         })
+}
+
+#[test]
+fn shared_album_dates_detach_only_on_change() {
+    let mut original = SpotifyLibraryState::default();
+    for key in ["a", "b"] {
+        original.add_saved_album(SavedAlbumRecord {
+            uri: key.into(),
+            name: key.into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: Some(5),
+            track_uris: vec!["one".into()],
+        });
+    }
+    let mut old = original.clone();
+    Arc::make_mut(old.saved_albums.get_mut("a").unwrap()).added_at = Some(1);
+    let merged = old.merge_earliest_times(original.clone());
+    assert_eq!(original.saved_albums["a"].added_at, Some(5));
+    assert_eq!(merged.saved_albums["a"].added_at, Some(1));
+    assert!(Arc::ptr_eq(
+        &original.saved_albums["b"],
+        &merged.saved_albums["b"]
+    ));
+    let json = serde_json::to_value(&merged).unwrap();
+    assert_eq!(json["saved_albums"]["a"]["track_uris"][0], "one");
+    assert_eq!(
+        serde_json::from_value::<SpotifyLibraryState>(json).unwrap(),
+        merged
+    );
 }
 
 /// Saved album tracks are indexed once per published provider snapshot.
