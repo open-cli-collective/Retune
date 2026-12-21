@@ -25,16 +25,21 @@ use {
 #[cfg(test)]
 use {retune_core::search::SearchIndex, std::sync::OnceLock};
 
-use retune_core::model::{AlbumKey, Library, Rating, SourceId, TrackEdit, TrackId, TrackRecord};
+use retune_core::model::{AlbumKey, Library, Rating, SourceId, TrackId, TrackRecord};
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::{localfiles, notify_error, AppState};
 
-use retune_app::track_edits::{validate_metadata, validate_track_ids};
 #[cfg(test)]
-use retune_app::track_edits::{MAX_LIBRARY_BATCH_IDS, MAX_LIBRARY_METADATA_BYTES};
+use retune_app::track_edits::{
+    apply_track_infos, RatingChange as RatingChangeDto, MAX_LIBRARY_BATCH_IDS,
+    MAX_LIBRARY_METADATA_BYTES,
+};
+use retune_app::track_edits::{validate_metadata, GetInfoEdit as TrackEditDto, GetInfoTargets};
+#[cfg(test)]
+use retune_core::model::TrackEdit;
 const MAX_LIBRARY_SELECTION_ITEMS: usize = 1024;
 
 pub(super) fn project_library<T>(
@@ -171,37 +176,6 @@ impl TrackInfoView {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TrackEditDto {
-    name: Option<String>,
-    art: Option<String>,
-    alb: Option<String>,
-    cat: Option<String>,
-    /// Present = set (`stars: n`) or clear (`stars: null`) the explicit
-    /// track rating in the same transaction; absent = leave it untouched.
-    rating_change: Option<RatingChangeDto>,
-}
-
-#[derive(Deserialize)]
-struct RatingChangeDto {
-    stars: Option<u8>,
-}
-
-fn validate_track_edit(edit: &TrackEditDto) -> Result<(), String> {
-    for (label, value) in [
-        ("Track name", edit.name.as_deref()),
-        ("Artist", edit.art.as_deref()),
-        ("Album", edit.alb.as_deref()),
-        ("Genre", edit.cat.as_deref()),
-    ] {
-        if let Some(value) = value {
-            validate_metadata(label, value)?;
-        }
-    }
-    Ok(())
-}
-
 fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), String> {
     for (label, values) in [
         ("Genre selection", sel.cat.as_slice()),
@@ -259,72 +233,6 @@ fn collect_genre_values(library: &Library) -> Vec<String> {
         .collect::<Vec<_>>();
     cats.sort_by_key(|value| value.to_lowercase());
     cats
-}
-
-fn rating_change(edit: &TrackEditDto) -> Result<Option<Option<Rating>>, String> {
-    edit.rating_change
-        .as_ref()
-        .map(|change| {
-            change
-                .stars
-                .map(|stars| {
-                    Rating::new(stars).ok_or_else(|| format!("invalid star rating {stars}"))
-                })
-                .transpose()
-        })
-        .transpose()
-}
-
-fn apply_track_info(
-    library: &mut Library,
-    id: u64,
-    edit: &TrackEditDto,
-    rating_change: Option<Option<Rating>>,
-) -> Result<(), String> {
-    validate_track_edit(edit)?;
-    library
-        .edit(
-            TrackId(id),
-            TrackEdit {
-                name: edit.name.clone(),
-                art: edit.art.clone(),
-                alb: edit.alb.clone(),
-                cat: edit.cat.clone(),
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    if let Some(rating) = rating_change {
-        library
-            .set_track_rating(TrackId(id), rating)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-fn apply_track_infos(
-    library: &mut Library,
-    ids: &[u64],
-    edit: &TrackEditDto,
-) -> Result<(), String> {
-    validate_track_ids(ids)?;
-    validate_track_edit(edit)?;
-    if ids.is_empty() {
-        return Err("at least one track id is required".into());
-    }
-    let rating_change = rating_change(edit)?;
-    let ids = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
-    library
-        .edit_all(
-            &ids,
-            &TrackEdit {
-                name: edit.name.clone(),
-                art: edit.art.clone(),
-                alb: edit.alb.clone(),
-                cat: edit.cat.clone(),
-            },
-            rating_change,
-        )
-        .map_err(|error| error.to_string())
 }
 
 fn run_local_import(
@@ -652,15 +560,31 @@ pub(super) async fn edit_track(
     id: u64,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    validate_track_edit(&edit)?;
-    let rating_change = rating_change(&edit)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .library
-            .edit_tracks(|library| apply_track_info(library, id, &edit, rating_change))
-    })
+    save_info(&app, GetInfoTargets::One(id), edit).await
+}
+
+async fn save_info(
+    app: &tauri::AppHandle,
+    targets: GetInfoTargets,
+    edit: TrackEditDto,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let writer = app.clone();
+    crate::library_track_commands::notify_edit(
+        &state.library,
+        async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                writer
+                    .state::<AppState>()
+                    .library
+                    .save_get_info(targets, edit)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        },
+        || crate::emit_main(app, "library-changed", ()).map_err(|error| error.to_string()),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -669,18 +593,7 @@ pub(super) async fn set_track_infos(
     ids: Vec<u64>,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    validate_track_ids(&ids)?;
-    validate_track_edit(&edit)?;
-    let mutation_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        mutation_app
-            .state::<AppState>()
-            .library
-            .edit_tracks(|library| apply_track_infos(library, &ids, &edit))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    save_info(&app, GetInfoTargets::Batch(ids), edit).await
 }
 
 #[cfg(test)]
@@ -696,6 +609,56 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    #[ignore = "release benchmark on a temporary library"]
+    fn audit_get_info_saves() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        for count in [1, 100, 1000, 10000] {
+            let ids = state
+                .read_snapshot()
+                .tracks()
+                .iter()
+                .skip(25000)
+                .take(count)
+                .map(|t| t.id.0)
+                .collect::<Vec<_>>();
+            let mut times = Vec::new();
+            for i in 0..5 {
+                let edit = TrackEditDto {
+                    alb: Some(format!("Edited {count} {i}")),
+                    rating_change: Some(RatingChangeDto {
+                        stars: (i % 2 == 0).then_some(4),
+                    }),
+                    ..Default::default()
+                };
+                let start = std::time::Instant::now();
+                let targets = if count == 1 {
+                    GetInfoTargets::One(ids[0])
+                } else {
+                    GetInfoTargets::Batch(ids.clone())
+                };
+                state.save_get_info(targets, edit).unwrap();
+                times.push(start.elapsed());
+            }
+            eprintln!("SAMPLES {count} {times:?}");
+            times.sort();
+            eprintln!("INFO {count} {:?}", times[2]);
+            assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
+        }
+    }
 
     #[test]
     fn local_import_claim_is_single_flight_and_releases_on_drop() {
@@ -1037,23 +1000,17 @@ mod tests {
             rating_change: Some(RatingChangeDto { stars: None }),
         };
         state
-            .edit_tracks(|lib| {
-                apply_track_infos(
-                    lib,
-                    &[id.0, other.0],
-                    &TrackEditDto {
-                        name: None,
-                        art: None,
-                        alb: None,
-                        cat: None,
-                        rating_change: Some(RatingChangeDto { stars: Some(5) }),
-                    },
-                )
-            })
+            .save_get_info(
+                GetInfoTargets::Batch(vec![id.0, other.0]),
+                TrackEditDto {
+                    rating_change: Some(RatingChangeDto { stars: Some(5) }),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(browse(2, "ella")["overlay"]["overlayEdits"], 2);
         state
-            .edit_tracks(|lib| apply_track_info(lib, id.0, &edit, rating_change(&edit)?))
+            .save_get_info(GetInfoTargets::One(id.0), edit.clone())
             .unwrap();
         assert_eq!(
             browse(3, "ella")["overlay"]["tracks"],
@@ -1065,7 +1022,7 @@ mod tests {
         ));
         edit.art = Some("Ella".into());
         state
-            .edit_tracks(|lib| apply_track_info(lib, id.0, &edit, rating_change(&edit)?))
+            .save_get_info(GetInfoTargets::One(id.0), edit.clone())
             .unwrap();
         let changed = browse(4, "ella");
         assert_ne!(changed["revision"], 1);

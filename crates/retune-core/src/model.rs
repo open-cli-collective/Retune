@@ -630,23 +630,14 @@ impl Library {
         Ok(())
     }
 
-    /// Atomically edits a batch of known tracks using one transient ID index.
+    /// Validate every active ID before modifying the first row.
     pub fn edit_all(
         &mut self,
         ids: &[TrackId],
         edit: &TrackEdit,
         rating_change: Option<Option<Rating>>,
     ) -> Result<(), UnknownTrack> {
-        let indexes = self
-            .tracks
-            .iter()
-            .enumerate()
-            .map(|(index, track)| (track.id, index))
-            .collect::<HashMap<_, _>>();
-        let targets = ids
-            .iter()
-            .map(|id| indexes.get(id).copied().ok_or(UnknownTrack(*id)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let targets = self.resolve_active_positions(ids)?;
         for index in targets {
             let track = &mut self.tracks[index];
             Self::apply_edit(track, edit);
