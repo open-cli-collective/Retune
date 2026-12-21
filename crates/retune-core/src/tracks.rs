@@ -68,6 +68,14 @@ impl Tracks {
         Some((page, i - layout.starts[page]))
     }
 
+    // Fingerprint blocks have fixed logical boundaries even after sparse
+    // deletions. Only borrow page identities, never retain a catalog.
+    pub(super) fn block_pages(&self, start: usize, end: usize) -> (&[Page], usize) {
+        let (first, offset) = self.locate(start).unwrap();
+        let (last, _) = self.locate(end - 1).unwrap();
+        (&self.pages[first..=last], offset)
+    }
+
     pub fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
         self.into_iter()
     }

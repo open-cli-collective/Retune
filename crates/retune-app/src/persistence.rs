@@ -19,6 +19,14 @@ pub trait OverlayStore: Send + Sync + 'static {
     fn load(&self) -> Result<Option<Library>, Self::Error>;
     fn save(&self, library: &Library) -> Result<(), Self::Error>;
 
+    fn save_history(
+        &self,
+        next: &Library,
+        _batch: &retune_core::model::PlayBatch,
+    ) -> Result<(), Self::Error> {
+        self.save(next)
+    }
+
     fn save_edit(&self, before: &Library, edit: &UserEdit) -> Result<(), Self::Error> {
         self.save(&edit.candidate(before))
     }
@@ -35,6 +43,7 @@ pub trait OverlayStore: Send + Sync + 'static {
 
 pub struct LibraryState<S, P> {
     current: Arc<Mutex<LibrarySession>>,
+    pub(crate) fingerprints: Arc<Mutex<retune_core::model::LibraryFingerprint>>,
     store: Arc<S>,
     write_gate: Arc<Mutex<()>>,
     transaction: Arc<LibraryTransactionState>,
@@ -45,6 +54,7 @@ impl<S, P> Clone for LibraryState<S, P> {
     fn clone(&self) -> Self {
         Self {
             current: Arc::clone(&self.current),
+            fingerprints: Arc::clone(&self.fingerprints),
             store: Arc::clone(&self.store),
             write_gate: Arc::clone(&self.write_gate),
             transaction: Arc::clone(&self.transaction),
@@ -123,6 +133,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
     pub fn new_with_restore_state(current: Library, store: S, restore_mutations: Arc<P>) -> Self {
         Self {
             current: Arc::new(Mutex::new(LibrarySession::new(current))),
+            fingerprints: Arc::default(),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),
@@ -297,6 +308,42 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         tokio::task::spawn_blocking(move || writer.mutate_recorded(mutation, |_, _| None))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    pub(crate) async fn persist_history_in_transaction(
+        &self,
+        transaction: LibraryTransactionGuard,
+        next: Library,
+        batch: retune_core::model::PlayBatch,
+    ) -> Result<LibraryTransactionGuard, String> {
+        assert!(
+            Arc::ptr_eq(&transaction.state, &self.transaction),
+            "foreign library transaction"
+        );
+        let owner = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _gate = owner
+                .write_gate
+                .lock()
+                .expect("library write gate poisoned");
+            owner.restore_mutations.ensure_allowed()?;
+            commit(
+                owner.store.as_ref(),
+                &owner.current,
+                owner.restore_mutations.as_ref(),
+                || owner.store.save_history(&next, &batch),
+                || next.clone(),
+            )?;
+            let change = RowChange::Plays(batch.visible_positions(&next).into());
+            owner
+                .current
+                .lock()
+                .expect("library mutex poisoned")
+                .publish_change(next, change);
+            Ok(transaction)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub async fn replace_in_transaction<T: Send + 'static>(

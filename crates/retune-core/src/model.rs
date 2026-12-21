@@ -6,10 +6,16 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 #[path = "track_decisions.rs"]
 mod decisions;
+#[path = "fingerprint.rs"]
+mod fingerprint;
+#[path = "plays.rs"]
+mod plays;
+pub use plays::PlayBatch;
 #[path = "tracks.rs"]
 mod tracks;
 use decisions::TrackDecisions;
 pub use decisions::{MergePlayCount, MergeRecord, TrackMergeOptions, TrackMergeTarget};
+pub use fingerprint::LibraryFingerprint;
 pub use tracks::Tracks;
 
 /// Sentinel genre for tracks whose provider metadata carries no genre.
@@ -777,17 +783,7 @@ impl Library {
     /// Distinct aliases can contribute independent plays. Apply every change,
     /// including repeated targets, without ever touching archived merge inputs.
     pub fn apply_history(&mut self, changes: &[HistoryChange<'_>]) {
-        let positions = self.uri_positions(changes.iter().map(|update| update.uri), true);
-        let active = self.tracks.len();
-        for (change, position) in changes.iter().zip(positions) {
-            let Some(i) = position else { continue };
-            let track = if i < active {
-                &mut self.tracks[i]
-            } else {
-                &mut Arc::make_mut(&mut self.decisions).removed[i - active]
-            };
-            change.apply(track);
-        }
+        self.apply_positioned_history(changes);
     }
 
     fn history_track_mut(&mut self, uri: &str) -> Option<&mut TrackRecord> {
