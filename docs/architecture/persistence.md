@@ -668,7 +668,7 @@ rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
 replay idempotent. Above 512 KiB the store folds those values into a new
-checkpoint. After the first structural record, every later record replays
+checkpoint. A Last.fm batch stores absolute play totals and last-played times in one checksummed frame. Replay validates every active or removed position and track ID before changing any row. Torn or oversized journals roll over through a full checkpoint. Older builds may reject history frames. After the first structural or history record, every later record replays
 in order against the resulting track positions. Compaction or torn-tail repair
 across this boundary writes a complete checkpoint through the inactive slot.
 The 65th structural operation also checkpoints to bound sparse catalog scans

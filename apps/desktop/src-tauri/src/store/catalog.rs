@@ -77,6 +77,7 @@ const MAX_EXPANDED: u64 = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
 enum Entry {
+    History(retune_core::model::PlayBatch),
     Structural(Box<StructuralEdit>),
     Track(Row),
     Album(AlbumKey, Option<Rating>),
@@ -117,6 +118,7 @@ impl Entry {
         match self {
             Self::Album(key, rating) => library.set_album_rating(key, rating),
             Self::Track(row) => row.apply(library)?,
+            Self::History(batch) => batch.replay(library).map_err(invalid)?,
             Self::Structural(edit) => edit.replay(library).map_err(invalid)?,
         }
         Ok(())
@@ -124,7 +126,9 @@ impl Entry {
 
     fn merge(self, state: &mut State) {
         match self {
-            Self::Structural(_) => unreachable!("structural records require ordered replay"),
+            Self::History(_) | Self::Structural(_) => {
+                unreachable!("position-sensitive records require ordered replay")
+            }
             Self::Album(key, rating) => {
                 if let Some((_, value)) = state.albums.iter_mut().find(|(k, _)| *k == key) {
                     *value = rating;
@@ -208,7 +212,7 @@ impl Journal {
                     return Err(invalid("Too many structural records").into());
                 }
             }
-            if structural == 0 {
+            if ordered.is_empty() && !matches!(entry, Entry::Structural(_) | Entry::History(_)) {
                 entry.merge(&mut state);
             } else {
                 ordered.push(entry);
@@ -377,6 +381,14 @@ impl FsOverlayStore {
         self.persist_entry(entry, || self.checkpoint(&edit.candidate(before)))
     }
 
+    pub(super) fn persist_history(
+        &self,
+        next: &Library,
+        batch: &retune_core::model::PlayBatch,
+    ) -> StoreResult<()> {
+        self.persist_entry(Entry::History(batch.clone()), || self.checkpoint(next))
+    }
+
     pub(super) fn persist_structural(
         &self,
         next: &Library,
@@ -415,7 +427,9 @@ impl FsOverlayStore {
             || (journal.size + size) as u64 > MAX_STATE_BYTES
         {
             // A full checkpoint is the only safe compaction across position changes.
-            if !journal.ordered.is_empty() || matches!(entry, Entry::Structural(_)) {
+            if !journal.ordered.is_empty()
+                || matches!(entry, Entry::Structural(_) | Entry::History(_))
+            {
                 return checkpoint();
             }
             entry.merge(&mut journal.state);
@@ -462,6 +476,38 @@ mod tests {
     };
     use retune_core::io::export_json;
     use std::fs;
+
+    #[test]
+    fn history_frame_is_atomic_and_preserves_subsequent_local_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let prior = fixture::library();
+        store.save(&prior).unwrap();
+        let slot = store.slot(store.generation().unwrap().unwrap());
+        let prefix = fs::read(&slot).unwrap();
+        let mut next = prior.clone();
+        let first = prior.tracks()[0].uri.clone();
+        let batch = next.apply_play_increments(
+            &[(first.clone(), 3), (prior.tracks()[1].uri.clone(), 7)].into(),
+            &Default::default(),
+        );
+        store.save_history(&next, &batch).unwrap();
+        let mut full = fs::read(&slot).unwrap();
+        assert!(full.len() > prefix.len());
+        for end in prefix.len()..full.len() {
+            fs::write(&slot, &full[..end]).unwrap();
+            assert_eq!(store.load().unwrap().unwrap(), prior);
+        }
+        full[prefix.len()] ^= 1;
+        fs::write(&slot, &full).unwrap();
+        assert!(store.load().is_err());
+        full[prefix.len()] ^= 1;
+        fs::write(&slot, &full).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), next);
+        let owner = LibraryState::new(next, store.clone());
+        owner.record_play(&first, 100).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
 
     fn decisions<'a>(
         library: &'a LibraryState,

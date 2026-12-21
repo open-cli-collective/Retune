@@ -19,6 +19,14 @@ pub trait OverlayStore: Send + Sync + 'static {
     fn load(&self) -> Result<Option<Library>, Self::Error>;
     fn save(&self, library: &Library) -> Result<(), Self::Error>;
 
+    fn save_history(
+        &self,
+        next: &Library,
+        _batch: &retune_core::model::PlayBatch,
+    ) -> Result<(), Self::Error> {
+        self.save(next)
+    }
+
     fn save_edit(&self, before: &Library, edit: &UserEdit) -> Result<(), Self::Error> {
         self.save(&edit.candidate(before))
     }

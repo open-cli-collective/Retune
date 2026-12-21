@@ -788,6 +788,18 @@ impl OverlayStore for FsOverlayStore {
         self.checkpoint(library)
     }
 
+    fn save_history(
+        &self,
+        next: &Library,
+        batch: &retune_core::model::PlayBatch,
+    ) -> StoreResult<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.lock().unwrap().take() {
+            hook.pause()?;
+        }
+        self.persist_history(next, batch)
+    }
+
     fn save_structural(
         &self,
         next: &Library,
