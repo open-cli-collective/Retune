@@ -354,17 +354,25 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         validate_track_ids(ids)?;
         let Some(uri) = uri else { return Ok(None) };
         validate_uri(uri)?;
-        {
-            let view = self.library.browse_snapshot(None);
+        let view = self.library.browse_snapshot(None);
+        let requested = uri.to_owned();
+        let local = tokio::task::spawn_blocking(move || {
+            let uri = requested.as_str();
             let library = view.library();
             if view.track_at_uri(library.canonical_uri(uri)).is_some() {
-                return Ok(None);
+                return Ok::<_, String>(true);
             }
             if library.archived_tracks().any(|track| track.uri == uri) {
                 return Err(
                     "Restore this recording to Retune before choosing it for a merge.".into(),
                 );
             }
+            Ok(false)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if local {
+            return Ok(None);
         }
         let id = retune_spotify::spotify_id(uri, "track")
             .map_err(|_| "Choose an existing library entry or a Spotify track.")?;
