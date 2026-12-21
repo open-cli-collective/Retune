@@ -168,7 +168,8 @@ The Last.fm apply plan in retune-app prepares local metadata and history edits.
 The host runs them in its library transaction. Metadata edits deduplicate active
 survivors while absolute history replay preserves the highest count. Batched
 history resolves only requested URIs, preserving distinct plays that share a
-survivor. Manual backlog sweeps require an active target. Downloaded history
+survivor. Review album totals count those survivors once while coverage checks
+all provider URIs. Manual backlog sweeps require an active target. Downloaded history
 also follows removed survivors, without restoring them.
 
 Undo reverses the latest merge of an active target. Original entries return;

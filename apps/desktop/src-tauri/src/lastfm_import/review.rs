@@ -65,9 +65,7 @@ impl CollectionSnapshot {
 impl CollectionLookup for CollectionSnapshot {
     fn contains(&self, uri: &str) -> bool {
         let spotify = self.spotify.state();
-        self.catalog
-            .track_at_uri(self.catalog.library().canonical_uri(uri))
-            .is_some()
+        self.catalog.resolved_track(uri).is_some()
             || (spotify.is_exact()
                 && (spotify.saved_tracks.contains_key(uri) || self.spotify.album_contains(uri)))
     }
@@ -375,6 +373,30 @@ mod tests {
         project_library_matches(&mut page, &library, &spotify);
         assert_eq!(page.suggested_genre.as_deref(), Some("Christmas"));
         assert_eq!(page.library_matches[&album.uri].play_count, Some(57));
+        {
+            use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+            let mut merged = library.clone();
+            merged
+                .merge_tracks(
+                    &[first, second],
+                    TrackMergeTarget::Existing(first),
+                    TrackMergeOptions {
+                        edit: Default::default(),
+                        rating: None,
+                        play_count: MergePlayCount::Sum,
+                        merged_at: 1,
+                    },
+                )
+                .unwrap();
+            project_library_matches(&mut page, &merged, &Default::default());
+            assert!(page.library_matches[&album.uri].in_library);
+            assert_eq!(page.library_matches[&album.uri].play_count, Some(57));
+            assert_eq!(
+                page.library_matches[&album.track_uris[1]].play_count,
+                Some(57)
+            );
+            project_library_matches(&mut page, &library, &spotify);
+        }
         assert_eq!(page.library_matches[&album.uri].rating, Some(4));
         assert!(!page.library_matches[&album.uri].in_library);
         assert!(page.library_matches[&album.track_uris[0]].in_library);
