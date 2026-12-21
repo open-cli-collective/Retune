@@ -760,9 +760,8 @@ impl Playback {
 
     pub async fn audio_cache_usage(&self) -> Result<u64, String> {
         self.audio_cache
-            .run(audio_cache::usage)
+            .usage()
             .await
-            .map(Option::unwrap_or_default)
             .map_err(|error| format!("Could not measure the audio cache: {error}"))
     }
 
@@ -1241,6 +1240,11 @@ impl Playback {
             let revision = self.audio_revision.load(Ordering::Acquire);
             let mut local = prepare().await?;
             let backend = self.backend.lock().await;
+            if backend.is_local() {
+                // A play command started its own session in the meantime.
+                local.teardown();
+                return Ok(());
+            }
             if self.audio_revision.load(Ordering::Acquire) == revision {
                 break (local, backend);
             }
@@ -3229,6 +3233,40 @@ mod tests {
             PlayerBackend::Connect(_)
         ));
         assert_eq!(playback.state.lock().await.generation, connect_generation);
+    }
+
+    #[tokio::test]
+    async fn startup_keeps_a_session_that_a_play_command_installed() {
+        let playback = Playback::default();
+        let intent = playback.set_requested_backend(PlaybackBackend::Local);
+        let mut attempts = 0;
+
+        playback
+            .switch_to_local_with(None, intent, || {
+                attempts += 1;
+                let first = attempts == 1;
+                let playback = &playback;
+                async move {
+                    if first {
+                        let mut playing =
+                            LocalBackend::with_snapshot_for_test(Snapshot::new(file_tracks(2), 1));
+                        playing.set_volume_for_test(17);
+                        *playback.backend.lock().await = PlayerBackend::Local(playing);
+                        playback.local_active.store(true, Ordering::Release);
+                        playback.clear_audio_cache().await.unwrap();
+                    }
+                    Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
+                        file_tracks(1),
+                        0,
+                    )))
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(attempts, 1);
+        let backend = playback.backend.lock().await;
+        assert!(matches!(&*backend, PlayerBackend::Local(local) if local.volume() == 17));
     }
 
     #[tokio::test]

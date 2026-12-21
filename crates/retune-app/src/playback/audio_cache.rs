@@ -26,7 +26,9 @@ impl AudioCacheStore {
     }
 
     pub(super) async fn open(&self, limit_gb: u16) -> Option<Cache> {
-        self.run(move |dir| Ok(open(dir, limit_gb)))
+        self.turn()
+            .await
+            .run(move |dir| Ok(open(dir, limit_gb)))
             .await
             .unwrap_or_else(|error| {
                 log::warn!("Audio cache unavailable: {error}");
@@ -35,12 +37,14 @@ impl AudioCacheStore {
             .flatten()
     }
 
-    /// Returns `None` when there is no cache directory.
-    pub(super) async fn run<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
-    ) -> io::Result<Option<T>> {
-        self.turn().await.run(work).await
+    /// Measures without a turn, so a slow scan never delays other work.
+    pub(super) async fn usage(&self) -> io::Result<u64> {
+        let Some(dir) = self.app_data_dir.clone() else {
+            return Ok(0);
+        };
+        tokio::task::spawn_blocking(move || usage(&dir))
+            .await
+            .map_err(io::Error::other)?
     }
 
     /// Waits for running work and holds off later work until the turn ends.
@@ -58,6 +62,7 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// Returns `None` when there is no cache directory.
     pub(super) async fn run<T: Send + 'static>(
         self,
         work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
@@ -285,7 +290,7 @@ mod tests {
         let store = AudioCacheStore::new(Some(dir.path().to_owned()));
         let (started, running) = tokio::sync::oneshot::channel();
         let (finish, finished) = std::sync::mpsc::channel::<()>();
-        let mut work = Box::pin(store.run(move |_| {
+        let mut work = Box::pin(store.turn().await.run(move |_| {
             started.send(()).unwrap();
             finished.recv().unwrap();
             Ok(())
@@ -294,6 +299,7 @@ mod tests {
             _ = &mut work => panic!("work should still be running"),
             started = running => started.unwrap(),
         }
+        assert_eq!(store.usage().await.unwrap(), 0);
         // A caller that goes away must not let a session in early.
         drop(work);
         let mut open = Box::pin(store.open(1));

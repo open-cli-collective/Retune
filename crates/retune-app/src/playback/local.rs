@@ -62,6 +62,11 @@ impl LocalBackend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_volume_for_test(&mut self, volume: u8) {
+        self.volume = volume;
+    }
+
+    #[cfg(test)]
     pub(super) fn has_snapshot(&self) -> bool {
         self.snapshot.is_some()
     }
