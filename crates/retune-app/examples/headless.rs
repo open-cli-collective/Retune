@@ -2,15 +2,57 @@
 use retune_app::lastfm::storage::ImportSessionStore;
 use std::{env, fs, path::Path, time::Instant};
 
-fn checkpoint(path: &Path) -> Result<(), String> {
+fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
     // Even loading can quarantine a bad checkpoint. Only ever touch a sandbox.
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let copy = dir.path().join("lastfm-import.json");
-    fs::copy(path, &copy).map_err(|e| e.to_string())?;
+    use std::io::{self, Read};
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Expected a regular file".into());
+    }
+    let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
+    let mut output = fs::File::create(&copy).map_err(|e| e.to_string())?;
+    if io::copy(&mut file.take(limit + 1), &mut output).map_err(|e| e.to_string())? > limit {
+        return Err("Checkpoint exceeds size limit".into());
+    }
+    drop(output);
     let store = ImportSessionStore::new(dir.path());
     let start = Instant::now();
     let session = store.load()?.ok_or("No valid standalone checkpoint")?;
     println!("load {:?}", start.elapsed());
+    if let Some(query) = query {
+        // Simulate the original owner only inside the disposable offline copy.
+        let mut session = session;
+        session.resume_history(&session.lastfm_username.clone())?;
+        if !retune_app::lastfm::review::review_phase_allowed(session.phase) {
+            return Err("Expected a completed download for review".into());
+        }
+        use retune_app::lastfm::review::{QueueRequest, QueueRowHints, QueueSort, ReviewSession};
+        let start = Instant::now();
+        let page = QueueRowHints::default().all(&session, &[])?;
+        let mut review = ReviewSession::default();
+        let sort = QueueSort::Plays;
+        let window = review.open(&session, page.items, sort, "", false, None);
+        println!("review open {:?}", start.elapsed());
+        let start = Instant::now();
+        let result = review.read(
+            &session,
+            QueueRequest::Filter {
+                selected: None,
+                sort,
+                archived: false,
+                revision: window.revision,
+                query,
+            },
+        )?;
+        println!(
+            "filter {:?}, hits {:?}",
+            start.elapsed(),
+            result.matches.map(|ids| ids.len())
+        );
+        return Ok(());
+    }
     for _ in 0..5 {
         let start = Instant::now();
         store.save(&session)?;
@@ -78,6 +120,11 @@ fn player() -> Result<(), String> {
     if order.len() != 100 {
         return Err("Unexpected search results".into());
     }
+    let mut stale = matches;
+    stale.revision += 1;
+    if source.matching_rows(&stale).is_some() {
+        return Err("Accepted stale hits".into());
+    }
     let mut selected = TrackSelection::default();
     selected.select(&order, order[7], false, false);
     let clicked = selected.anchor.ok_or("Selection lost")?;
@@ -108,7 +155,7 @@ fn player() -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     match env::args_os().nth(1) {
-        Some(path) => checkpoint(Path::new(&path)),
+        Some(path) => checkpoint(Path::new(&path), env::args().nth(2)),
         None => player(),
     }
 }
