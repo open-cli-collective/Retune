@@ -525,3 +525,60 @@ fn audit_sync_progress() {
     samples.sort();
     eprintln!("PROGRESS median={:?}", samples[10]);
 }
+
+#[test]
+#[ignore = "release sync projection timings"]
+fn audit_alias_sync() {
+    use super::SavedAlbumRecord;
+    let mut library = Library::new();
+    let song = |i| retune_core::model::NewTrack {
+        uri: format!("spotify:track:{i:022}"),
+        name: format!("Song {i}"),
+        art: "Artist".into(),
+        alb: "Album".into(),
+        added_at: Some(5),
+        ..Default::default()
+    };
+    library.add_all((0..10_000).map(song));
+    let tracks = (0..10_000).map(song).collect::<Vec<_>>();
+    let mut state = SpotifyLibraryState {
+        account_id: "account".into(),
+        complete: true,
+        ..Default::default()
+    };
+    for (i, batch) in tracks.chunks(10).enumerate() {
+        state.add_saved_album(SavedAlbumRecord {
+            uri: format!("spotify:album:{i}"),
+            name: "Album".into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: None,
+            track_uris: batch.iter().map(|t| t.uri.clone()).collect(),
+        });
+    }
+    for known in [false, true] {
+        if known {
+            for album in state.saved_albums.values_mut() {
+                Arc::make_mut(album).added_at = Some(5);
+            }
+        }
+        let mut samples = vec![];
+        for _ in 0..7 {
+            let incoming = tracks.clone();
+            let saved = state.clone();
+            let start = std::time::Instant::now();
+            let (next, membership) =
+                prepare_sync_library(&library, false, incoming, Some(saved), || 99).unwrap();
+            samples.push(start.elapsed().as_nanos());
+            assert_eq!(next.tracks().len(), 10_000);
+            assert!(membership
+                .unwrap()
+                .saved_albums
+                .values()
+                .all(|album| album.added_at == Some(5)));
+        }
+        samples.sort_unstable();
+        eprintln!("ALIAS known{known} {}", samples[3]);
+    }
+}
