@@ -174,8 +174,19 @@ impl SpotifyTrackIndex {
         index
     }
 
-    fn matching_index(&self, track: &retune_core::model::NewTrack) -> Option<usize> {
+    fn matching_index(
+        &self,
+        library: &Library,
+        track: &retune_core::model::NewTrack,
+    ) -> Option<usize> {
         let uri = self.uris.get(&track.uri).copied();
+        // A user merge or explicit restoration takes precedence over a
+        // coincidental metadata match earlier in the provider order.
+        if let Some(position) = uri {
+            if self.uri(position) != track.uri || library.is_retained(&track.uri) {
+                return Some(position);
+            }
+        }
         let identity = spotify_new_track_identity(track).and_then(|identity| {
             self.identities
                 .get(&identity)
@@ -317,7 +328,7 @@ pub fn prune_unreferenced_spotify_music_with_aliases(
     if !spotify_library.is_exact() {
         return 0;
     }
-    let referenced = referenced_local_uris(spotify_library, aliases);
+    let referenced = referenced_local_uris(library, spotify_library, aliases);
     let uris = library
         .tracks()
         .iter()
@@ -341,7 +352,7 @@ pub fn prune_unreferenced_spotify_tracks_with_aliases(
     if !spotify_library.is_exact() {
         return 0;
     }
-    let referenced = referenced_local_uris(spotify_library, aliases);
+    let referenced = referenced_local_uris(library, spotify_library, aliases);
     let mut seen = HashSet::new();
     let uris = candidates
         .iter()
@@ -363,13 +374,14 @@ pub fn spotify_track_aliases(
         .iter()
         .filter_map(|track| {
             index
-                .matching_index(track)
+                .matching_index(library, track)
                 .map(|existing| (track.uri.clone(), index.uri(existing).to_owned()))
         })
         .collect()
 }
 
 fn referenced_local_uris<'a>(
+    library: &'a Library,
     state: &'a SpotifyLibraryState,
     aliases: &'a HashMap<String, String>,
 ) -> HashSet<&'a str> {
@@ -379,9 +391,9 @@ fn referenced_local_uris<'a>(
         .keys()
         .chain(state.saved_albums.values().flat_map(|a| &a.track_uris))
     {
-        referenced.insert(uri.as_str());
+        referenced.insert(library.canonical_uri(uri));
         if let Some(local) = aliases.get(uri) {
-            referenced.insert(local.as_str());
+            referenced.insert(library.canonical_uri(local));
         }
     }
     referenced
@@ -412,7 +424,7 @@ pub fn apply_in_memory_with_aliases(
             }
         }
         let incoming_uri = &track.uri;
-        let existing = index.matching_index(&track);
+        let existing = index.matching_index(library, &track);
         let existing_uri = existing.map(|existing| index.uri(existing));
         aliases.insert(
             incoming_uri.clone(),
