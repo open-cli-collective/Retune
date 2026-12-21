@@ -513,7 +513,9 @@ normal reload.
 
 The portable `retune-app::lastfm` journal checks checkpoint and backlog
 identity and decides whether to replay a library update. Recovery checks the
-saved transaction and account identities again before clearing it. The host
+saved transaction and account identities again before clearing it. Even an
+already visible after-image gets a fresh durable checkpoint during recovery.
+A failed file sync can leave readable bytes in the operating system cache. The host
 moves a saved sync snapshot directly into memory under the mutation gate.
 Journaled library replacement and snapshot cleanup execute on the blocking pool;
 the library transaction remains owned until the atomic write and memory

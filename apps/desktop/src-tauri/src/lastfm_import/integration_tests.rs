@@ -13883,6 +13883,21 @@ async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage
             retune_app::lastfm::LibraryTransition::Incremental { .. }
         ));
         assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
+        if failure == Some(crate::persistence::FailureStage::Sync) {
+            crate::persistence::fail_next_atomic_write(
+                &directory.path().join("library.json"),
+                crate::persistence::FailureStage::Rename,
+            );
+            assert!(recover_pending_incremental_journal(
+                &state.library,
+                &state.lastfm,
+                &state.spotify_membership,
+                &service
+            )
+            .await
+            .is_err());
+            assert!(service.incremental_store.load().unwrap().journal.is_some());
+        }
         for _ in 0..2 {
             recover_pending_incremental_journal(
                 &state.library,

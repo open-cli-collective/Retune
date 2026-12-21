@@ -298,7 +298,6 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     .await
     .map_err(|e| e.to_string())??;
     let library_transaction = match (outcome, &journal.library) {
-        (JournalRecovery::AlreadyApplied, _) => library_transaction,
         (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => {
             library
                 .persist_history_in_transaction(
@@ -308,7 +307,9 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
                 )
                 .await?
         }
-        (JournalRecovery::AppliedBefore, LibraryTransition::Full { .. }) => {
+        // The after image may be readable after a failed fsync. Establish
+        // durability again before retiring the only recovery record.
+        (JournalRecovery::AlreadyApplied, _) | (_, LibraryTransition::Full { .. }) => {
             library
                 .replace_in_transaction(library_transaction, recovered, ())
                 .await?
