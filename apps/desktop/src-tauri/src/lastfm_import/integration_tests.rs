@@ -17955,6 +17955,7 @@ async fn cold_release_open_and_manual_search_keep_the_chosen_edition_after_resta
         1,
         &rows[0].stable_id,
         "artist release alternate",
+        |_| {},
     )
     .await
     .unwrap();

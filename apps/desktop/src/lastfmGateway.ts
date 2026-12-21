@@ -1,6 +1,6 @@
-import { tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
+import { createProgressChannel, tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
 import type { ReviewState, CountMode, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
-import type { LastFmImportDefaults, LastFmImportState, LastFmState } from './types.ts'
+import type { LastFmImportDefaults, LastFmImportState, LastFmState, SearchAlbum } from './types.ts'
 
 export type AlbumCandidate = { uri: string; name: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null; trackUris: string[]; trackNames: string[]; trackArtists: string[]; trackAlbums: string[]; imageUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number; trackNumbers?: (number | null)[]; trackDurations?: number[] }
 export type CollectionAlbumCoverage = { uri: string; matched: number; uniqueCoverage: number }
@@ -54,7 +54,8 @@ export function createLastFmGateway(invoke: Invoker) {
     collectionRemoveAlbum: (batchId: number, artist: string, uri: string) => invoke<PageView | null>('lastfm_import_collection_remove_album', { batchId, artist, uri }),
     collectionSetAlbumImport: (batchId: number, artist: string, uri: string, enabled: boolean) => invoke<PageView | null>('lastfm_import_collection_set_album_import', { batchId, artist, uri, enabled }),
     changeTrack: (batchId: number, id: string, query: string) => invoke<PageView | null>('lastfm_import_change_track', { batchId, id, query }),
-    changeAlbum: (batchId: number, id: string, query: string) => invoke<PageView | null>('lastfm_import_change_album', { batchId, id, query }),
+    changeAlbum: (batchId: number, id: string, query: string, preview?: (albums: SearchAlbum[]) => void) =>
+      invoke<PageView | null>('lastfm_import_change_album', { batchId, id, query, ...(preview && { preview: createProgressChannel(preview) }) }),
     selectMatch: (batchId: number, id: string, uri: string) => invoke<PageView | null>('lastfm_import_select_match', { batchId, id, uri }),
     selectMatches: (batchId: number, selections: Array<{ id: string; uri: string }>) => invoke<PageView | null>('lastfm_import_select_matches', { batchId, selections }),
     start: (defaults: LastFmImportDefaults) => invoke<LastFmImportState>('start_lastfm_import', { defaults }),

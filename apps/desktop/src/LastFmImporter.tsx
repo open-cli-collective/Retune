@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import { AutocompleteInput } from './dialogViews.tsx'
 import { SpotifyAlbumPresentation, type SpotifyAlbumPresentationData } from './spotifyViews.tsx'
 import { ErrorNotice, ModalDialog } from './viewShared.tsx'
-import type { Appearance, LastFmImportDefaults, LastFmImportState } from './types.ts'
+import type { Appearance, LastFmImportDefaults, LastFmImportState, SearchAlbum } from './types.ts'
 import { libraryGateway } from './libraryGateway.ts'
 import { createDraftWrites, lastfmEvents, lastfmGateway, type AlbumCandidate, type CollectionMatchView, type ImporterPlayback, type LibraryMatchInfo, type MatchResult, type PageItem, type PageView, type ReviewAction, type ReviewReceipt } from './lastfmGateway.ts'
 import { openExternalDestination, subscribeThenSnapshot, subscriptionsThenSnapshot } from './ipc.ts'
@@ -235,18 +235,34 @@ function DownloadPane({ state, defaults, busy, onDefaults, onStart }: { state: I
   </section>
 }
 
-function MatchPickerDialog({ kind, targetCount, query: initialQuery, candidates, selectedAlbums, selectedUri, selectedConfidence, busy, onCancel, onSearch, onChoose }: { kind: PickerKind; targetCount: number; query: string; candidates: AlbumCandidate[]; selectedAlbums: AlbumCandidate[]; selectedUri: string | null; selectedConfidence: MatchResult['confidence']; busy: boolean; onCancel: () => void; onSearch: (query: string) => void; onChoose: (uri: string) => void }) {
+function MatchPickerDialog({ kind, targetCount, query: initialQuery, candidates, selectedAlbums, selectedUri, selectedConfidence, busy, onCancel, onSearch, onChoose }: { kind: PickerKind; targetCount: number; query: string; candidates: AlbumCandidate[]; selectedAlbums: AlbumCandidate[]; selectedUri: string | null; selectedConfidence: MatchResult['confidence']; busy: boolean; onCancel: () => void; onSearch: (query: string, preview: (albums: SearchAlbum[]) => void) => Promise<void>; onChoose: (uri: string) => void }) {
   const [query, setQuery] = useState(initialQuery)
   const [choice, setChoice] = useState(selectedUri ?? '')
+  const [preview, setPreview] = useState<SearchAlbum[] | null>(null)
+  const search = async () => {
+    let pending = true
+    try {
+      await onSearch(query, albums => { if (pending) setPreview(albums) })
+    } finally {
+      pending = false
+      setPreview(null)
+    }
+  }
   useEffect(() => { setQuery(initialQuery) }, [initialQuery])
   useEffect(() => { setChoice(selectedUri ?? '') }, [selectedUri])
-  return <ModalDialog className="import-picker-dialog" labelledBy="import-picker-title" onCancel={onCancel} onSubmit={() => { if (choice) void onChoose(choice) }}>
+  const canChoose = !busy && !preview && !!choice && (kind === 'track' || candidates.slice(0, 10).some(candidate => candidate.uri === choice))
+  return <ModalDialog className="import-picker-dialog" labelledBy="import-picker-title" onCancel={onCancel} onSubmit={() => { if (canChoose) void onChoose(choice) }}>
     <header><p className="eyebrow">{kind === 'album' ? 'CHANGE ALBUM' : targetCount > 1 ? 'MAP SELECTED ROWS' : 'CHANGE TRACK'}</p><h2 id="import-picker-title">{kind === 'album' ? 'Choose a Spotify release' : targetCount > 1 ? `Choose one Spotify track for ${targetCount} Last.fm rows` : 'Choose a Spotify track'}</h2></header>
     {kind === 'track' && selectedAlbums.length > 0 && <label className="import-picker-album-tracks">Tracks from selected album matches<select autoFocus value={selectedAlbums.some((album) => album.trackUris.includes(choice)) ? choice : ''} disabled={busy} onChange={(event) => setChoice(event.target.value)}><option value="">Choose a track…</option>{selectedAlbums.map((album) => <optgroup key={album.uri} label={`${album.name} — ${album.artist}`}>{album.trackUris.map((uri, index) => <option key={`${album.uri}:${uri}`} value={uri}>{index + 1}. {album.trackNames[index] || `Track ${index + 1}`}</option>)}</optgroup>)}</select></label>}
-    <div className="import-picker-search"><label htmlFor="import-picker-query">{kind === 'track' ? 'Search all Spotify' : 'Search Spotify or paste a share link'}</label><div><input id="import-picker-query" autoFocus={kind === 'album' || selectedAlbums.length === 0} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !busy && query.trim()) { event.preventDefault(); onSearch(query) } }} /><button type="button" disabled={busy || !query.trim()} onClick={() => onSearch(query)}>Search</button></div></div>
-    <div className="import-picker-results" aria-live="polite">{candidates.length ? candidates.slice(0, 10).map((candidate) => <label className={`import-picker-option${kind === 'track' ? ' import-picker-track' : ''}`} key={candidate.uri}><input type="radio" name="import-picker-choice" checked={choice === candidate.uri} onChange={() => setChoice(candidate.uri)} /><span><strong>{candidate.name}</strong><small>{candidate.artist}{kind === 'album' ? ` · ${candidate.trackUris.length} tracks` : candidate.trackAlbums[0] ? ` · ${candidate.trackAlbums[0]}` : ''}</small></span><em>{kind === 'album' ? relationLabel(candidate.relation) : confidenceLabel(candidate.uri === selectedUri && selectedConfidence ? selectedConfidence : candidate.relation === 'best-match' ? 'exact' : candidate.relation ? 'likely' : 'low')}</em>{kind === 'track' && <time aria-label={candidate.trackDurations?.[0] ? `Duration ${formatTime(candidate.trackDurations[0])}` : 'Duration unavailable'}>{candidate.trackDurations?.[0] ? formatTime(candidate.trackDurations[0]) : '—'}</time>}</label>) : <p className="muted">Search to load up to 10 real Spotify candidates.</p>}</div>
+    <div className="import-picker-search"><label htmlFor="import-picker-query">{kind === 'track' ? 'Search all Spotify' : 'Search Spotify or paste a share link'}</label><div><input id="import-picker-query" autoFocus={kind === 'album' || selectedAlbums.length === 0} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !busy && query.trim()) { event.preventDefault(); void search() } }} /><button type="button" disabled={busy || !query.trim()} onClick={() => void search()}>Search</button></div></div>
+    <div className="import-picker-results" aria-live="polite">{preview ? preview.map(album =>
+      <div className="import-picker-option import-picker-preview" key={album.uri}>
+        <span><strong>{album.name}</strong><small>{album.artist}{album.year && ' · ' + album.year} · {album.trackCount} {album.trackCount === 1 ? 'track' : 'tracks'}</small></span>
+        <em>Checking tracks…</em>
+      </div>
+    ) : candidates.length ? candidates.slice(0, 10).map((candidate) => <label className={`import-picker-option${kind === 'track' ? ' import-picker-track' : ''}`} key={candidate.uri}><input type="radio" name="import-picker-choice" checked={choice === candidate.uri} onChange={() => setChoice(candidate.uri)} /><span><strong>{candidate.name}</strong><small>{candidate.artist}{kind === 'album' ? ` · ${candidate.trackUris.length} tracks` : candidate.trackAlbums[0] ? ` · ${candidate.trackAlbums[0]}` : ''}</small></span><em>{kind === 'album' ? relationLabel(candidate.relation) : confidenceLabel(candidate.uri === selectedUri && selectedConfidence ? selectedConfidence : candidate.relation === 'best-match' ? 'exact' : candidate.relation ? 'likely' : 'low')}</em>{kind === 'track' && <time aria-label={candidate.trackDurations?.[0] ? `Duration ${formatTime(candidate.trackDurations[0])}` : 'Duration unavailable'}>{candidate.trackDurations?.[0] ? formatTime(candidate.trackDurations[0]) : '—'}</time>}</label>) : <p className="muted">Search to load up to 10 real Spotify candidates.</p>}</div>
     {kind === 'album' && <p className="import-picker-note">Counts follow the tracks you keep. Choosing a release remaps this page together.</p>}
-    <footer><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={busy || !choice}>Use This {kind === 'album' ? 'Album' : 'Track'}</button></footer>
+    <footer><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={!canChoose}>Use This {kind === 'album' ? 'Album' : 'Track'}</button></footer>
   </ModalDialog>
 }
 
@@ -619,12 +635,12 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       if (next) onCollectionPage(next)
     } catch (error) { onError(error) } finally { onMutation(false); setBusy(false) }
   }
-  const searchPicker = async (query: string) => {
+  const searchPicker = async (query: string, preview: (albums: SearchAlbum[]) => void) => {
     if (!picker) return
     const activePicker = picker
     if (activePicker.kind === 'track') await runPageMutation(() => lastfmGateway.changeTrack(page.batchId, activePicker.sourceId, query))
-    else await runPageMutation(() => lastfmGateway.changeAlbum(page.batchId, activePicker.sourceId, query))
-    setPicker((current) => current && current.kind === activePicker.kind && current.sourceId === activePicker.sourceId ? { ...current, query } : current)
+    else await runPageMutation(() => lastfmGateway.changeAlbum(page.batchId, activePicker.sourceId, query, preview))
+    setPicker((current) => current === activePicker ? { ...current, query } : current)
   }
   const choosePicker = async (uri: string) => {
     if (!picker) return

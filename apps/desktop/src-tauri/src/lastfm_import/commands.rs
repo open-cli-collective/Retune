@@ -605,10 +605,17 @@ pub(crate) async fn lastfm_import_change_album(
     batch_id: u32,
     id: String,
     query: String,
+    webview: tauri::Webview,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<ImportPageView>, String> {
     let state = app.state::<crate::AppState>();
+    let preview = preview.map(|id| id.channel_on(webview));
     let (page, network_search) = use_cases(&state)
-        .change_album(batch_id, &id, &query)
+        .change_album(batch_id, &id, &query, |items| {
+            if let Some(channel) = preview {
+                let _ = channel.send(items.to_vec());
+            }
+        })
         .await?;
     if network_search {
         crate::spotify_commands::emit_spotify_sync_status(&app)?;

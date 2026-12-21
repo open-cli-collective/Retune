@@ -552,6 +552,13 @@ account suspends the session.
 the host's provider callback and classifies each release once against the
 source rows. The host retains search provenance and the shared request gate.
 
+For a manual text search, the application offers up to ten read-only release
+summaries once if track retrieval is still pending after 60 ms. This deadline
+spans all listings. The same in-flight request continues, and the first error
+still ends retrieval. A preview never changes the review or enables selection.
+The picker discards it when the request settles. Automatic matching and direct
+album links skip previews.
+
 Release search hydrates track lists only for summaries in the strongest
 album-title tier. Known advertised track counts are ranked by proximity to the
 source-row count, but a smaller release remains eligible because multiple source
