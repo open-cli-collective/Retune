@@ -27,31 +27,13 @@ pub async fn working_snapshot<P: MediaProvider>(
     progress: impl FnMut(&str) + Send,
     on_batch: &(dyn Fn(&SyncBatch) + Send + Sync),
 ) -> Result<(Library, SnapshotOutcome), String> {
-    let candidate = std::sync::Mutex::new(if first_sync {
-        without_fixtures(current)?
-    } else {
-        current.clone()
-    });
-    let aliases = std::sync::Mutex::new(HashMap::new());
-    let outcome = snapshot(provider, progress, &|batch| {
-        on_batch(&batch);
-        let batch_aliases = apply_in_memory_with_aliases(
-            &mut candidate.lock().expect("sync candidate mutex poisoned"),
-            batch.tracks,
-        );
-        aliases
-            .lock()
-            .expect("sync aliases mutex poisoned")
-            .extend(batch_aliases);
-    })
-    .await?;
-    let mut candidate = candidate
-        .into_inner()
-        .expect("sync candidate mutex poisoned");
-    let aliases = aliases.into_inner().expect("sync aliases mutex poisoned");
-    if let Some(spotify_library) = outcome.spotify_library.as_ref() {
-        prune_unreferenced_spotify_music_with_aliases(&mut candidate, spotify_library, &aliases);
-    }
+    let mut outcome = snapshot(provider, progress, &|batch| on_batch(&batch)).await?;
+    let candidate = candidate_from_snapshot(
+        current,
+        first_sync,
+        std::mem::take(&mut outcome.tracks),
+        outcome.spotify_library.as_ref(),
+    )?;
     Ok((candidate, outcome))
 }
 
@@ -197,10 +179,10 @@ mod tests {
         ) -> Result<Vec<crate::provider::Snapshot>, String> {
             on_section(LibraryKind::Tracks);
             on_batch(SyncBatch {
-                tracks: vec![track("spotify:track:uncommitted", "Uncommitted")],
+                track_count: 1,
                 done: 1,
                 total: Some(2),
-                section: LibraryKind::Tracks.label(),
+                section: LibraryKind::Tracks,
             });
             self.entered.wait().await;
             self.release.wait().await;

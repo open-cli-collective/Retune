@@ -153,7 +153,7 @@ into window events. It owns timers, membership presentation, artist cooldown
 outcomes and Spotify navigation commands.
 
 Saved tracks, albums, shows, episodes, and audiobooks are fetched sequentially.
-The provider normalizes each batch and reports progress while collecting the snapshot. Core upsert preserves local overlay edits and merges `added_at`
+The provider normalizes each batch and reports progress while collecting the snapshot. Progress events carry section and count data only. Track metadata stays with the provider until finalization. Core upsert preserves local overlay edits and merges `added_at`
 using the earliest credible value. Spotify may return
 alternate track URIs for the same album slot. The application collapses matches with
 the same artist, album, disc, track, title, duration, and release date during

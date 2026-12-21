@@ -65,10 +65,10 @@ pub struct SectionProgress {
 }
 
 pub struct SyncBatch {
-    pub tracks: Vec<NewTrack>,
+    pub track_count: usize,
     pub done: u32,
     pub total: Option<u32>,
-    pub section: &'static str,
+    pub section: LibraryKind,
 }
 
 pub trait MediaProvider: Send + Sync {
@@ -100,10 +100,10 @@ pub struct SyncProgressState {
 
 impl SyncProgressState {
     pub fn update(&mut self, batch: &SyncBatch) -> SyncProgressCount {
-        self.tracks += batch.tracks.len() as u64;
+        self.tracks += batch.track_count as u64;
         let index = LibraryKind::ALL
             .iter()
-            .position(|kind| kind.label() == batch.section)
+            .position(|kind| *kind == batch.section)
             .expect("unknown sync section");
         self.sections[index] = (batch.done, batch.total);
         let fraction = self
@@ -506,10 +506,10 @@ fn audit_sync_progress() {
         let start = Instant::now();
         for (i, batch) in tracks.chunks(50).enumerate() {
             let count = progress.update(&black_box(SyncBatch {
-                tracks: batch.to_vec(),
+                track_count: batch.len(),
                 done: ((i + 1) * 50) as u32,
                 total: Some(10000),
-                section: "tracks",
+                section: LibraryKind::Tracks,
             }));
             black_box(count);
         }

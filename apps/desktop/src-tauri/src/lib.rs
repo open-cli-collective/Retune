@@ -2801,19 +2801,16 @@ mod tests {
     fn sync_progress_is_section_weighted_and_never_moves_backwards() {
         let mut progress = SyncProgressState::default();
         let first = progress.update(&SyncBatch {
-            tracks: vec![
-                metadata_track("one", "rock", "Artist", "Album"),
-                metadata_track("two", "rock", "Artist", "Album"),
-            ],
+            track_count: 2,
             done: 1,
             total: Some(2),
-            section: "albums",
+            section: provider::LibraryKind::Albums,
         });
         let second = progress.update(&SyncBatch {
-            tracks: vec![],
+            track_count: 0,
             done: 0,
             total: None,
-            section: "albums",
+            section: provider::LibraryKind::Albums,
         });
 
         assert_eq!(first.tracks, 2);

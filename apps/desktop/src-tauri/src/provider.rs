@@ -748,10 +748,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                     .collect::<Vec<_>>();
                 done += count;
                 on_batch(SyncBatch {
-                    tracks: batch.iter().map(|pending| pending.track.clone()).collect(),
+                    track_count: batch.len(),
                     done,
                     total,
-                    section: label,
+                    section: kind,
                 });
                 music_batches.push(batch);
                 (vec![], count, page.next.is_some())
@@ -789,10 +789,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                     done += 1;
                 }
                 on_batch(SyncBatch {
-                    tracks: batch.iter().map(|pending| pending.track.clone()).collect(),
+                    track_count: batch.len(),
                     done,
                     total,
-                    section: label,
+                    section: kind,
                 });
                 music_batches.push(batch);
                 (vec![], count, page.next.is_some() && !interrupted)
@@ -911,10 +911,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
         };
         if !matches!(kind, LibraryKind::Tracks | LibraryKind::Albums) {
             on_batch(SyncBatch {
-                tracks: batch.clone(),
+                track_count: batch.len(),
                 done,
                 total,
-                section: label,
+                section: kind,
             });
             batches.push(batch);
         }
@@ -1240,10 +1240,10 @@ impl MediaProvider for FakeProvider {
             let total = batches.len() as u32;
             for (index, tracks) in batches.iter().enumerate() {
                 on_batch(SyncBatch {
-                    tracks: tracks.clone(),
+                    track_count: tracks.len(),
                     done: index as u32 + 1,
                     total: Some(total),
-                    section: kind.label(),
+                    section: kind,
                 });
             }
             snapshots.push(Snapshot {
@@ -1353,9 +1353,10 @@ mod tests {
         assert_eq!(batches[0][0].alb, "Album");
         assert_eq!(batches[0][0].added_at, Some(1_704_164_645));
         assert_eq!(tapped.len(), 2);
-        assert_eq!(tapped[0].tracks[0].uri, "spotify:track:1");
+        assert_eq!(tapped[0].track_count, 1);
+        assert_eq!(batches[0][0].uri, "spotify:track:1");
         assert_eq!(tapped[0].done, 1);
-        assert_eq!(tapped[0].section, "tracks");
+        assert_eq!(tapped[0].section, LibraryKind::Tracks);
         assert!(client.transport().requests()[1]
             .url
             .ends_with("offset=1&limit=50"));
