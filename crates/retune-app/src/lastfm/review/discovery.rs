@@ -323,6 +323,26 @@ mod tests {
         assert!(Arc::ptr_eq(list(0), list(2)));
         assert!(!Arc::ptr_eq(list(0), list(1)));
         assert_eq!(bytes, serde_json::to_vec(&restored).unwrap());
+        let mut page = QueueRowHints::default()
+            .detail_page(&restored, &[], 1, "Artist", "Release")
+            .unwrap();
+        page.rows.sort_by_key(|item| item.source.stable_id.clone());
+        let wire = serde_json::to_value(&page).unwrap();
+        let rows = &wire["rows"];
+        assert_eq!(
+            rows[0]["matchResult"]["candidates"][0]["trackNames"][0],
+            "Song 0"
+        );
+        assert_eq!(
+            rows[1]["matchResult"]["candidates"][0]["trackNames"][0],
+            "Correction"
+        );
+        assert_eq!(rows[2]["candidatesFrom"], 0);
+        assert!(rows[2]["matchResult"]["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(rows[2]["matchResult"]["sourceId"], "row-2");
     }
 
     #[test]

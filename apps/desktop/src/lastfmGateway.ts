@@ -31,33 +31,53 @@ export const lastfmEvents = {
   applyFinished: 'lastfm-import-apply-finished',
 } as const
 
+type WirePage = Omit<PageView, 'rows'> & { rows: (PageItem & { candidatesFrom?: number })[] }
+
+// Resolve page-relative references before any view can sort or filter rows.
+// Each match keeps its own selection, confidence and track overrides.
+function resolvePage(page: WirePage | null): PageView | null {
+  if (!page?.rows.some(row => row.candidatesFrom !== undefined)) return page
+  const rows = page.rows.map((row, index) => {
+    if (row.candidatesFrom === undefined) return row
+    const { candidatesFrom, ...item } = row
+    const owner = page.rows[candidatesFrom]
+    if (candidatesFrom >= index || owner?.candidatesFrom !== undefined || !owner?.matchResult?.candidates.length || !item.matchResult) {
+      throw new Error('Invalid Last.fm candidate reference.')
+    }
+    return { ...item, matchResult: { ...item.matchResult, candidates: owner.matchResult.candidates } }
+  })
+  return { ...page, rows }
+}
+
 export function createLastFmGateway(invoke: Invoker) {
+  const requestPage = (command: string, args: Record<string, unknown>) => invoke<WirePage | null>(command, args).then(resolvePage)
   return {
     playback: () => invoke<ImporterPlayback>('lastfm_import_playback'),
     playTrack: (track: SpotifyPlayRequest) => invoke<void>('lastfm_import_play_track', { track }),
     state: () => invoke<LastFmImportState>('lastfm_import_state'),
     queueView: (view: QueueRequest) => invoke<QueueWindow | ImportQueuePage>('lastfm_import_queue', { cursor: 0, view }),
     queue: (cursor: number, limit: number) => invoke<ImportQueuePage>('lastfm_import_queue', { cursor, limit }),
-    page: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_page', { batchId, artist, album }),
+    page: ({ batchId, artist, album }: Batch) => requestPage('lastfm_import_page', { batchId, artist, album }),
     preparePage: ({ batchId, artist, album }: Batch) => invoke<null>('lastfm_import_page', { batchId, artist, album, prepareOnly: true }),
-    combineBatches: (batchIds: number[]) => invoke<PageView | null>('lastfm_import_combine_batches', { batchIds }),
+    combineBatches: (batchIds: number[]) => requestPage('lastfm_import_combine_batches', { batchIds }),
     renameBatch: ({ batchId, artist, album }: Batch, name: string) => invoke<void>('lastfm_import_rename_batch', { batchId, artist, album, name }),
     review: ({ batchId, action, artist, album }: Batch & { action: ReviewAction }) => invoke<LastFmImportState>('lastfm_import_review', { batchId, action, artist, album }),
     saveOptions: ({ batchId, artist, album }: Batch, options: ReviewState) => invoke<void>('lastfm_import_options', { batchId, artist, album, options }),
-    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch) => invoke<ReviewReceipt>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) }),
+    apply: ({ batchId, artist, album }: Batch, selectedIds: string[], archiveBatch: boolean, archiveRemainder: boolean, options: ReviewState, next?: Batch) => invoke<{ step: ReviewStep; prepared: WirePage | null }>('lastfm_import_apply', { batchId, artist, album, selectedIds, archiveBatch, archiveRemainder, options, ...(next && { next }) })
+      .then(receipt => receipt?.prepared ? { ...receipt, prepared: resolvePage(receipt.prepared) } : receipt),
     retryApply: (batchId: number) => invoke<void>('lastfm_import_retry_apply', { batchId }),
     countMode: (targetUri: string, mode: CountMode) => invoke<void>('lastfm_import_count_mode', { targetUri, mode }),
-    activateCollection: ({ batchId, artist, album }: Batch) => invoke<PageView | null>('lastfm_import_activate_collection', { batchId, artist, album }),
+    activateCollection: ({ batchId, artist, album }: Batch) => requestPage('lastfm_import_activate_collection', { batchId, artist, album }),
     collectionSearchAlbums: (batchId: number, artist: string, query: string) => invoke<AlbumCandidate[]>('lastfm_import_collection_search_albums', { batchId, artist, query }),
-    collectionPreviewAlbum: (batchId: number, artist: string, uri: string) => invoke<PageView | null>('lastfm_import_collection_preview_album', { batchId, artist, uri }),
-    collectionAddAlbum: (batchId: number, artist: string, uri: string) => invoke<PageView | null>('lastfm_import_collection_add_album', { batchId, artist, uri }),
-    collectionRemoveAlbum: (batchId: number, artist: string, uri: string) => invoke<PageView | null>('lastfm_import_collection_remove_album', { batchId, artist, uri }),
-    collectionSetAlbumImport: (batchId: number, artist: string, uri: string, enabled: boolean) => invoke<PageView | null>('lastfm_import_collection_set_album_import', { batchId, artist, uri, enabled }),
-    changeTrack: (batchId: number, id: string, query: string) => invoke<PageView | null>('lastfm_import_change_track', { batchId, id, query }),
+    collectionPreviewAlbum: (batchId: number, artist: string, uri: string) => requestPage('lastfm_import_collection_preview_album', { batchId, artist, uri }),
+    collectionAddAlbum: (batchId: number, artist: string, uri: string) => requestPage('lastfm_import_collection_add_album', { batchId, artist, uri }),
+    collectionRemoveAlbum: (batchId: number, artist: string, uri: string) => requestPage('lastfm_import_collection_remove_album', { batchId, artist, uri }),
+    collectionSetAlbumImport: (batchId: number, artist: string, uri: string, enabled: boolean) => requestPage('lastfm_import_collection_set_album_import', { batchId, artist, uri, enabled }),
+    changeTrack: (batchId: number, id: string, query: string) => requestPage('lastfm_import_change_track', { batchId, id, query }),
     changeAlbum: (batchId: number, id: string, query: string, preview?: (albums: SearchAlbum[]) => void) =>
-      invoke<PageView | null>('lastfm_import_change_album', { batchId, id, query, ...(preview && { preview: createProgressChannel(preview) }) }),
-    selectMatch: (batchId: number, id: string, uri: string) => invoke<PageView | null>('lastfm_import_select_match', { batchId, id, uri }),
-    selectMatches: (batchId: number, selections: Array<{ id: string; uri: string }>) => invoke<PageView | null>('lastfm_import_select_matches', { batchId, selections }),
+      requestPage('lastfm_import_change_album', { batchId, id, query, ...(preview && { preview: createProgressChannel(preview) }) }),
+    selectMatch: (batchId: number, id: string, uri: string) => requestPage('lastfm_import_select_match', { batchId, id, uri }),
+    selectMatches: (batchId: number, selections: Array<{ id: string; uri: string }>) => requestPage('lastfm_import_select_matches', { batchId, selections }),
     start: (defaults: LastFmImportDefaults) => invoke<LastFmImportState>('start_lastfm_import', { defaults }),
     acceptAll: () => invoke<LastFmImportState>('lastfm_import_accept_all'),
     prepareAcceptAll: () => invoke<{ albumEntities: number; trackEntities: number }>('lastfm_import_prepare_accept_all'),

@@ -27,6 +27,7 @@ pub struct ImportPageView {
     pub album_label_count: usize,
     pub page_number: usize,
     pub page_count: usize,
+    #[serde(serialize_with = "serialize_rows")]
     pub rows: Vec<ImportPageItem>,
     pub draft: ReviewDraft,
     #[serde(skip)]
@@ -40,6 +41,45 @@ pub struct ImportPageView {
     pub library_matches: BTreeMap<String, LibraryMatchInfo>,
     #[serde(skip)]
     pub suggested_genre: Option<String>,
+}
+
+/// Send each shared candidate list once. References are backward indices in
+/// this page's final row order. Stored matches remain self-contained.
+fn serialize_rows<S: serde::Serializer>(
+    rows: &[ImportPageItem],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    use std::sync::Arc;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LinkedRow {
+        #[serde(flatten)]
+        row: ImportPageItem,
+        candidates_from: usize,
+    }
+    let mut owners = HashMap::new();
+    let mut seq = serializer.serialize_seq(Some(rows.len()))?;
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(result) = &row.match_result {
+            if !result.candidates.is_empty() && Arc::strong_count(&result.candidates) > 1 {
+                let owner = *owners
+                    .entry(Arc::as_ptr(&result.candidates))
+                    .or_insert(index);
+                if owner != index {
+                    let mut row = row.clone();
+                    row.match_result.as_mut().unwrap().candidates = Default::default();
+                    seq.serialize_element(&LinkedRow {
+                        row,
+                        candidates_from: owner,
+                    })?;
+                    continue;
+                }
+            }
+        }
+        seq.serialize_element(row)?;
+    }
+    seq.end()
 }
 
 impl QueueRowHints {

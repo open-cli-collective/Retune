@@ -261,6 +261,25 @@ test('listener registration cleans up when hydration fails', async () => {
   assert.equal(stopped, true)
 })
 
+test('Last.fm pages and prepared receipts share listings while preserving row choices', async () => {
+  const batch = { batchId: 7, artist: 'Artist', album: 'Album' }
+  const page = { rows: [
+    { matchResult: { candidates: [{ uri: 'spotify:album:a' }], selectedUri: 'spotify:album:a' } },
+    { matchResult: { candidates: [], selectedUri: null }, candidatesFrom: 0 },
+  ] }
+  const gateway = createLastFmGateway(async <T>(command: string) =>
+    (command === 'lastfm_import_apply' ? { step: 'advance', prepared: page } : page) as T)
+  const receipt = await gateway.apply(batch, [], false, false, { scope: 'batch', importContent: true, includeHistoricalPlayCounts: false, wholeAlbum: true, genre: '', rating: 0 })
+  for (const result of [await gateway.page(batch), await gateway.selectMatch(7, 'row', 'uri'), receipt.prepared]) {
+    assert.ok(result)
+    assert.equal(result.rows[1].matchResult?.candidates, result.rows[0].matchResult?.candidates)
+    assert.equal(result.rows[1].matchResult?.selectedUri, null)
+  }
+  assert.equal(page.rows[1].matchResult.candidates.length, 0)
+  page.rows[1].candidatesFrom = 1
+  await assert.rejects(gateway.page(batch), /Invalid Last.fm candidate reference/)
+})
+
 test('Last.fm gateway preserves every command name and camel-case argument', async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
