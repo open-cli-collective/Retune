@@ -1265,6 +1265,7 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
     drop(membership);
     drop(commit);
     drop(attempt);
+    crate::playback_commands::resume_pending(&app, false).await;
     sync_spotify(&app).await
 }
 
@@ -1371,7 +1372,12 @@ pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<
             "The Spotify connection changed during playback authorization. Try again.".into(),
         );
     }
-    emit_connection_state_async(&app).await
+    emit_connection_state_async(&app).await?;
+    drop(_membership_guard);
+    drop(_commit);
+    drop(attempt);
+    crate::playback_commands::resume_pending(&app, true).await;
+    Ok(())
 }
 
 fn playback_credentials(

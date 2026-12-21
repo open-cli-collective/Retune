@@ -1383,6 +1383,7 @@ pub fn run() {
             playback_commands::preload_library_track,
             playlist_commands::preload_playlist_track,
             playback_commands::play_tracks,
+            playback_commands::pending_playback,
             playback_commands::player_toggle,
             playback_commands::player_next,
             playback_commands::player_prev,
