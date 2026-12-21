@@ -78,6 +78,26 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
             }
         }
     }
+    pub async fn add_album(
+        &self,
+        id: &str,
+        album_uri: String,
+        album_label: Option<&str>,
+        library: &Library,
+    ) -> Result<(), String> {
+        playlists::validate_playlist_id(id)?;
+        playlists::validate_playlist_uris(std::slice::from_ref(&album_uri))?;
+        playlists::reject_local_uris(std::slice::from_ref(&album_uri), |_| {
+            album_label.map(str::to_owned)
+        })?;
+        let client = self.session.provider()?;
+        let revision = self.session.revision_for(&client)?;
+        // Resolve before taking the playlist gate, then recheck the session in execute.
+        let uris = album_uris(&client, &album_uri).await?;
+        self.execute(&client, revision, Edit::Add { id, uris, library })
+            .await
+            .map(|_| ())
+    }
     pub async fn edit(
         &self,
         client: &SpotifyClient<HttpTransport>,
@@ -196,6 +216,27 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String>>
         }
     }
 }
+async fn album_uris<T: Transport>(
+    client: &SpotifyClient<T>,
+    uri: &str,
+) -> Result<Vec<String>, String> {
+    let album = client
+        .album(retune_spotify::spotify_id(uri, "album")?)
+        .await
+        .map_err(|e| e.to_string())?;
+    let tracks = album
+        .tracks
+        .filter(|page| {
+            page.next.is_none()
+                && page.skipped == 0
+                && !page.items.is_empty()
+                && page.items.len() == page.total as usize
+                && (album.total_tracks == 0 || album.total_tracks == page.total)
+        })
+        .ok_or_else(|| "Spotify returned incomplete album tracks. Try again later.".to_string())?;
+    Ok(tracks.items.into_iter().map(|t| t.uri).collect())
+}
+
 async fn playlist_error<T: retune_spotify::client::Transport>(
     client: &retune_spotify::client::SpotifyClient<T>,
     error: retune_spotify::Error,
@@ -432,6 +473,25 @@ mod tests {
         drop(operation);
         let (_guard, base) = state.begin_sync().await.unwrap();
         assert_eq!(base.playlists, [shadow]);
+    }
+    #[tokio::test]
+    async fn album_add_requires_a_complete_ordered_track_list() {
+        for total in [2, 3] {
+            let client = fake_client(
+                [Response::json(
+                    200,
+                    json!({"id":"abc","uri":"spotify:album:abc","name":"Album","tracks":{"next":null,"total":total,"items":[{"uri":"spotify:track:2","name":"Two"},{"uri":"spotify:track:1","name":"One"}]}}),
+                )],
+                &retune_spotify::auth::SCOPES,
+            );
+            let result = album_uris(&client, "spotify:album:abc").await;
+            if total == 2 {
+                assert_eq!(result.unwrap(), ["spotify:track:2", "spotify:track:1"]);
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(client.transport().requests().len(), 1);
+        }
     }
     #[tokio::test]
     async fn partial_batch_failure_cannot_publish_a_stale_playlist() {

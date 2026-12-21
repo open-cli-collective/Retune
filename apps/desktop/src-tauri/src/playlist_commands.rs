@@ -22,7 +22,7 @@ use tauri::Manager;
 
 use crate::{
     library_commands::BrowseRevision,
-    notify_error, playlists, provider, provider_from,
+    notify_error, playlists, provider_from,
     spotify_commands::{
         spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
         SpotifyOpenTarget,
@@ -201,24 +201,15 @@ pub(super) async fn playlist_add_album(
     album_uri: String,
     album_label: Option<String>,
 ) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
-    playlists::validate_playlist_uris(std::slice::from_ref(&album_uri))?;
-    playlists::reject_local_uris(std::slice::from_ref(&album_uri), |_| album_label.clone())?;
-    let provider = provider_from(&app.state::<AppState>())?;
-    let tracks = provider::album_tracks(provider.as_ref(), &album_uri).await?;
-    let uris = tracks.into_iter().map(|track| track.uri).collect();
     let state = app.state::<AppState>();
     lifecycle(&app, &state)
-        .edit(
-            provider.as_ref(),
-            Edit::Add {
-                id: &id,
-                uris,
-                library: &state.library.read_snapshot(),
-            },
+        .add_album(
+            &id,
+            album_uri,
+            album_label.as_deref(),
+            &state.library.read_snapshot(),
         )
         .await
-        .map(|_| ())
 }
 
 #[tauri::command(rename_all = "camelCase")]
