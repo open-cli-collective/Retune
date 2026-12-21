@@ -2085,9 +2085,9 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
-  it.each(['direct', 'advanced', 'superseded', 'replaced', 'cancel'])('guards sorted playlist authorization retries (%s)', async scenario => {
+  it.each(['direct', 'advanced', 'superseded', 'replaced', 'cancel', 'step', 'remount'])('guards sorted playlist authorization retries (%s)', async scenario => {
     const advanced = scenario !== 'direct'
-    const delayed = scenario === 'superseded' || scenario === 'replaced'
+    const delayed = scenario === 'superseded' || scenario === 'replaced' || scenario === 'step'
     const lookup = deferred<typeof prompt | null>()
     let reads = 0
     const queue = { id: 'list', generation: 3, metadata: 5 }
@@ -2105,17 +2105,32 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
       if (command === 'playlist_tracks') { ++reads; return { revision: 'r', rows, queue } }
-      if (command === 'pending_playback') return args?.cancel ? null : delayed ? lookup.promise : prompt
+      if (command === 'pending_playback') return args?.cancel || (!reads && scenario !== 'remount') ? null : delayed ? lookup.promise : prompt
       if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
       return null
     })
     const view = await render(<App />)
+    if (scenario === 'remount') {
+      await waitFor(() => expect(view.querySelector('.playback-authorization')).not.toBeNull())
+      expect(reads).toBe(0)
+      return
+    }
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
     await act(async () => view.querySelector('[data-upstream-index="2"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     if (advanced) await act(async () => channel.onmessage({ type: 'playbackAuthorizationRequired', payload: prompt }))
     if (delayed) {
       expect(reads).toBe(1)
+      if (scenario === 'step') {
+        const playing = (row: Track) => channel.onmessage({ type: 'playerState', payload: {
+          trackId: row.id, uri: row.uri, name: row.name, art: row.art, alb: row.alb,
+          elapsed: 0, durationSecs: 180, external: false, isPlaying: true, shuffle: false,
+        } })
+        await act(async () => playing(rows[0]))
+        await act(async () => view.querySelector<HTMLButtonElement>('button[aria-label="Next track"]')!.click())
+        expect(invokeMock.mock.calls.some(([command]) => command === 'player_next')).toBe(true)
+        await act(async () => playing(rows[1]))
+      }
       if (scenario === 'superseded') {
         await act(async () => view.querySelector('[data-upstream-index="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
       }

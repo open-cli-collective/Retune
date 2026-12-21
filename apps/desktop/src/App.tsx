@@ -166,8 +166,10 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
   const step = useCallback((direction: number) => {
     const current = playingRef.current
     if (!current || current.external) return
+    beginRequestGeneration(playGeneration)
+    dispatch({ type: 'playbackAuthorization', prompt: null })
     run(direction < 0 ? playbackGateway.previous : playbackGateway.next, `Couldn’t skip to the ${direction < 0 ? 'previous' : 'next'} track. Playback is unchanged. Try again.`)
-  }, [run])
+  }, [dispatch, run])
 
   const setVolume = useCallback((volume: number) => {
     window.clearTimeout(volumeTimer.current)
@@ -477,7 +479,8 @@ function App() {
   useEffect(() => subscribeMainEvents(
     handleMainEvent,
     reportInfrastructureError,
-  ), [reportInfrastructureError])
+    player.onAuthorizationRequired,
+  ), [player.onAuthorizationRequired, reportInfrastructureError])
 
   useTauriEvent('get-info', () => openInfo(), reportInfrastructureError)
   useTauriEvent(libraryEvents.changed, () => refreshRows.current(), reportInfrastructureError)

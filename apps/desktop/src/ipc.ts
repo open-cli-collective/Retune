@@ -49,12 +49,13 @@ export function createMainEventSubscription(
     operations = operations.catch(() => undefined).then(operation)
     return operations
   }
-  return (handler: (event: MainEvent) => void, onError: (error: unknown) => void) => {
+  return (handler: (event: MainEvent) => void, onError: (error: unknown) => void, onSubscribed?: () => void) => {
     const channel = createChannel(handler)
     let generation: number | undefined
     let stopped = false
     void enqueue(async () => {
       generation = await invoker<number>('subscribe_main_events', { channel })
+      if (!stopped) onSubscribed?.()
     }).catch(onError)
     return () => {
       if (stopped) return
