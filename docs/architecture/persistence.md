@@ -665,6 +665,9 @@ in order against the resulting track positions. Compaction or torn-tail repair
 across this boundary writes a complete checkpoint through the inactive slot.
 The 65th structural operation also checkpoints to bound sparse catalog scans
 on cold start. A single oversized operation checkpoints as one transaction.
+Older builds may reject a slot containing structural records. Make a portable
+backup before downgrading.
+
 Get Info metadata edits, backup restore and sync still use full checkpoints. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the
 timestamped quarantine and recovery notice.
