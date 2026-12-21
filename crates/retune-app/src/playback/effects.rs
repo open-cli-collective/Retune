@@ -4,6 +4,7 @@ use super::ListeningFact;
 use std::{future::Future, sync::Mutex};
 use tokio::sync::{mpsc, watch};
 
+#[derive(Clone, Debug)]
 pub enum PlaybackDurableEffect {
     RecordPlay(String),
     Listening(ListeningFact),

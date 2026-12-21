@@ -48,21 +48,8 @@ pub(crate) fn execute_effect(app: &tauri::AppHandle, effect: PlaybackEffect) {
                 crate::main_events::MainEvent::PlaybackAuthorizationRequired(prompt),
             );
         }
-        PlaybackEffect::TrackCompleted(uri) => {
-            if let Err(error) = app
-                .state::<AppState>()
-                .playback_effects
-                .submit(crate::PlaybackDurableEffect::RecordPlay(uri))
-            {
-                crate::notify_error(app, error);
-            }
-        }
-        PlaybackEffect::Listening(fact) => {
-            if let Err(error) = app
-                .state::<AppState>()
-                .playback_effects
-                .submit(crate::PlaybackDurableEffect::Listening(fact))
-            {
+        PlaybackEffect::Persist(effect) => {
+            if let Err(error) = app.state::<AppState>().playback_effects.submit(effect) {
                 crate::notify_error(app, error);
             }
         }
@@ -181,22 +168,18 @@ pub(super) async fn play_tracks(
     let outcome = state
         .playback
         .play_for_intent(
-            client.clone(),
+            client,
             snapshot,
             start_index.map(|_| resolved_index),
             intent,
         )
         .await?;
-    if let PlayOutcome::PlaybackAuthorizationRequired(prompt) = &outcome {
-        let client = provider_from(&state).ok();
-        for effect in state
-            .playback
-            .stop_for_authorization(client.as_deref(), prompt.clone())
-            .await
-        {
-            execute_effect(&app, effect);
-        }
-    }
+    state
+        .playback
+        .publish_outcome(&outcome, &state.spotify_session, |effect| {
+            execute_effect(&app, effect)
+        })
+        .await;
     Ok(outcome)
 }
 
@@ -273,16 +256,12 @@ pub(crate) async fn player_step(app: &tauri::AppHandle, direction: i8) -> Result
     } else {
         state.playback.next(client).await?
     };
-    if let PlayOutcome::PlaybackAuthorizationRequired(prompt) = outcome {
-        let client = provider_from(&state).ok();
-        for effect in state
-            .playback
-            .stop_for_authorization(client.as_deref(), prompt)
-            .await
-        {
-            execute_effect(app, effect);
-        }
-    }
+    state
+        .playback
+        .publish_outcome(&outcome, &state.spotify_session, |effect| {
+            execute_effect(app, effect)
+        })
+        .await;
     Ok(())
 }
 

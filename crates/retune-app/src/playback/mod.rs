@@ -92,8 +92,7 @@ pub enum PlaybackEffect {
     OperationRecovered,
     ConnectionRefresh,
     AuthorizationRequired(PlaybackAuthorizationPrompt),
-    TrackCompleted(String),
-    Listening(ListeningFact),
+    Persist(PlaybackDurableEffect),
 }
 
 #[derive(Debug)]
@@ -1018,6 +1017,25 @@ impl Playback {
         Ok(())
     }
 
+    /// Handle a synchronous command outcome using the same sink as the
+    /// event loop. Resolve the current provider only for an auth failure.
+    pub async fn publish_outcome(
+        &self,
+        outcome: &PlayOutcome,
+        session: &crate::spotify_session::SpotifySession,
+        mut emit: impl FnMut(PlaybackEffect),
+    ) {
+        if let PlayOutcome::PlaybackAuthorizationRequired(prompt) = outcome {
+            let client = session.provider().ok();
+            for effect in self
+                .stop_for_authorization(client.as_deref(), prompt.clone())
+                .await
+            {
+                emit(effect);
+            }
+        }
+    }
+
     pub async fn stop_for_authorization(
         &self,
         client: Option<&LiveClient>,
@@ -1541,7 +1559,9 @@ impl Playback {
             (actions, facts)
         };
         for fact in facts {
-            on_effect(PlaybackEffect::Listening(fact));
+            on_effect(PlaybackEffect::Persist(PlaybackDurableEffect::Listening(
+                fact,
+            )));
         }
         for action in actions {
             let action = match immediate_effect(action) {
@@ -1753,9 +1773,9 @@ fn immediate_effect(action: ReducerAction) -> ImmediateAction {
         ReducerAction::Error(error) => {
             ImmediateAction::Effect(PlaybackEffect::OperationError(error))
         }
-        ReducerAction::TrackCompleted(uri) => {
-            ImmediateAction::Effect(PlaybackEffect::TrackCompleted(uri))
-        }
+        ReducerAction::TrackCompleted(uri) => ImmediateAction::Effect(PlaybackEffect::Persist(
+            PlaybackDurableEffect::RecordPlay(uri),
+        )),
         action => ImmediateAction::Deferred(action),
     }
 }
@@ -1904,7 +1924,7 @@ mod tests {
         ));
         assert!(matches!(
             immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into())),
-            ImmediateAction::Effect(PlaybackEffect::TrackCompleted(uri)) if uri == "spotify:track:one"
+            ImmediateAction::Effect(PlaybackEffect::Persist(PlaybackDurableEffect::RecordPlay(uri))) if uri == "spotify:track:one"
         ));
         assert!(matches!(
             immediate_effect(ReducerAction::Advance),
