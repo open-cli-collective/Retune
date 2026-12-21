@@ -34,7 +34,7 @@ impl LibraryFingerprint {
     /// A future change in wire layout can always use ordinary serialization.
     pub fn append_indexed_json(
         library: &Library,
-        out: &mut Vec<u8>,
+        out: &mut impl std::io::Write,
         sha256: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Vec<[u8; 32]>, serde_json::Error> {
         let mut header = library.clone();
@@ -48,7 +48,8 @@ impl LibraryFingerprint {
             serde_json::to_writer(out, library)?;
             return Ok(Vec::new());
         };
-        out.extend_from_slice(PREFIX);
+        out.write_all(PREFIX).map_err(serde_json::Error::io)?;
+        let mut bytes = Vec::new();
         let mut hashes = Vec::with_capacity(library.tracks.len().div_ceil(BLOCK));
         let mut rows = library.tracks.iter();
         let mut block = Vec::with_capacity(BLOCK);
@@ -58,21 +59,19 @@ impl LibraryFingerprint {
             if block.is_empty() {
                 break;
             }
-            let start = out.len();
-            serde_json::to_writer(&mut *out, &block)?;
-            hashes.push(sha256(&out[start..]));
-            // Join [a,b] and [c,d] as [a,b,c,d] after hashing each
-            // self-contained array in the existing v1 format.
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &block)?;
+            hashes.push(sha256(&bytes));
+            // Emit a single flat sequence, retaining standalone array hashes.
             if hashes.len() > 1 {
-                out[start] = b',';
+                bytes[0] = b',';
             }
-            out.pop();
+            bytes.pop();
+            out.write_all(&bytes).map_err(serde_json::Error::io)?;
         }
-        if hashes.is_empty() {
-            out.push(b'[');
-        }
-        out.push(b']');
-        out.extend_from_slice(rest);
+        out.write_all(if hashes.is_empty() { b"[]" } else { b"]" })
+            .map_err(serde_json::Error::io)?;
+        out.write_all(rest).map_err(serde_json::Error::io)?;
         Ok(hashes)
     }
 

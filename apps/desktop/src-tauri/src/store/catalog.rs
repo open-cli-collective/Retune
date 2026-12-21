@@ -364,21 +364,27 @@ impl FsOverlayStore {
             albums: Vec::new(),
         })?;
         let slot = self.slot(generation);
-        // Sync the inactive slot while serializing the checkpoint. Joining
-        // before the catalog write preserves the durable commit order.
-        let bytes = std::thread::scope(|scope| -> StoreResult<_> {
+        // Only the temporary catalog may overlap the inactive slot write.
+        // The slot must be durable before the catalog can be renamed.
+        self.directory_synced.store(false, Ordering::Relaxed);
+        std::thread::scope(|scope| -> io::Result<()> {
             let write = std::thread::Builder::new()
                 .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
-            let result = super::fingerprints::encode(library, generation, MAX_LIBRARY_BYTES);
-            write
-                .join()
-                .map_err(|_| io::Error::other("User state writer panicked"))??;
-            Ok(result?)
+            crate::persistence::atomic_write_stream(&self.path, None, |file| {
+                let mut sink = io::BufWriter::with_capacity(128 * 1024, file);
+                super::fingerprints::write_checkpoint(
+                    library,
+                    generation,
+                    MAX_LIBRARY_BYTES,
+                    &mut sink,
+                )?;
+                sink.flush()?;
+                write
+                    .join()
+                    .map_err(|_| io::Error::other("User state writer panicked"))?
+            })
         })?;
-        if bytes.len() as u64 > MAX_LIBRARY_BYTES {
-            return Err(invalid("Library exceeds checkpoint size limit").into());
-        }
-        self.replace_active(&self.path, &bytes)?;
+        self.directory_synced.store(true, Ordering::Relaxed);
         if let Some(old) = previous {
             let _ = std::fs::remove_file(self.slot(old));
         }

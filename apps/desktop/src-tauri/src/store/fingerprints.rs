@@ -19,31 +19,71 @@ pub(super) const END: &[u8] = br#""}"#;
 const MAX_INDEX: usize = 4 * 1024 * 1024;
 const MIN_TRACKS: usize = 1024;
 
-pub(super) fn encode(
+use std::io::{self, Write};
+
+struct Checkpoint<W> {
+    sink: W,
+    remaining: u64,
+    hash: ring::digest::Context,
+}
+
+impl<W: Write> Write for Checkpoint<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Library exceeds checkpoint size limit",
+            ));
+        }
+        let n = self.sink.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.sink.flush()
+    }
+}
+
+pub(super) fn write_checkpoint(
     library: &Library,
     generation: u64,
     limit: u64,
-) -> serde_json::Result<Vec<u8>> {
-    let mut out = format!(r#"{{"retune_state":{generation},"version":{SCHEMA_VERSION},"library":"#)
-        .into_bytes();
+    sink: impl Write,
+) -> io::Result<()> {
+    let mut out = Checkpoint {
+        sink,
+        remaining: limit,
+        hash: ring::digest::Context::new(&ring::digest::SHA256),
+    };
+    write!(
+        out,
+        r#"{{"retune_state":{generation},"version":{SCHEMA_VERSION},"library":"#
+    )?;
     if library.tracks().len() < MIN_TRACKS {
         serde_json::to_writer(&mut out, library)?;
     } else {
         let hashes = LibraryFingerprint::append_indexed_json(library, &mut out, sha256)?;
         let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
         let overhead = FIELD.len() + size + 1 + 43 + END.len();
-        if !hashes.is_empty() && size <= MAX_INDEX && (out.len() + overhead) as u64 <= limit {
-            out.extend_from_slice(FIELD);
-            out.extend_from_slice(BASE64.encode(hashes.as_flattened()).as_bytes());
-            out.push(b'.');
-            let seal = sha256(&out);
-            out.extend_from_slice(BASE64.encode(seal).as_bytes());
-            out.extend_from_slice(END);
-            return Ok(out);
+        if !hashes.is_empty() && size <= MAX_INDEX && overhead as u64 <= out.remaining {
+            out.write_all(FIELD)?;
+            out.write_all(BASE64.encode(hashes.as_flattened()).as_bytes())?;
+            out.write_all(b".")?;
+            let seal = out.hash.finish();
+            out.sink
+                .write_all(BASE64.encode(seal.as_ref()).as_bytes())?;
+            return out.sink.write_all(END);
         }
     }
-    out.push(b'}');
-    Ok(out)
+    out.write_all(b"}")
+}
+
+#[cfg(test)]
+fn encode(library: &Library, generation: u64, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_checkpoint(library, generation, limit, &mut bytes)?;
+    Ok(bytes)
 }
 
 // Verify the complete emitted prefix including the index and its version.
@@ -76,7 +116,14 @@ fn hints_are_optional_and_bound_to_the_entire_envelope() {
         uri: i.to_string(),
         ..Default::default()
     }));
-    let ordinary = encode(&library, 1, 0).unwrap();
+    assert!(encode(&library, 1, 0).is_err());
+    let ordinary = encode(
+        &library,
+        1,
+        serde_json::to_vec(&library).unwrap().len() as u64 + 100,
+    )
+    .unwrap();
+    assert!(encode(&library, 1, ordinary.len() as u64 - 1).is_err());
     assert!(verified(&ordinary).is_none());
     let full = encode(&library, 1, u64::MAX).unwrap();
     assert_eq!(verified(&full).unwrap().len(), 9);
