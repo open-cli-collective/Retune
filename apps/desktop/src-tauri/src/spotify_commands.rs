@@ -1595,8 +1595,13 @@ mod tests {
                 });
                 rx.recv().unwrap();
                 let start = Instant::now();
-                let (candidate, next) =
-                    prepare_sync_library(&library.snapshot(), false, incoming, Some(next)).unwrap();
+                let current = library.snapshot();
+                let (candidate, next) = tokio::task::spawn_blocking(move || {
+                    prepare_sync_library(&current, false, incoming, Some(next))
+                })
+                .await
+                .unwrap()
+                .unwrap();
                 samples[0].push(start.elapsed());
                 let receipt = commit_sync_state(
                     guard,

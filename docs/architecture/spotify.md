@@ -172,7 +172,7 @@ sink and file adapters. The persisted formats are unchanged.
 section progress and explicitly finalizes buffered music after the section loop;
 section order and the last section kind are not finalization signals.
 
-The application builds the candidate against the latest library after fetching finishes. A
+After fetching finishes, a blocking worker owns the transaction guards while rebasing membership and building the candidate against the latest library. A
 partial-but-valid snapshot commits its collected tracks without exact-membership
 pruning and may resume later; a terminal provider or persistence error discards
 the working library. Successful complete or partial runs commit exact Spotify

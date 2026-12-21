@@ -125,8 +125,6 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         let membership = self.membership.lock().await;
         migrate(profile.id.clone(), account_id.clone()).await?;
         let current = membership.published();
-        let baseline = normalized_baseline(&baseline_membership.state, &profile.id, &account_id);
-        let reconciled = reconciled_account(&current.state, &profile)?.0;
         let SnapshotOutcome {
             account_id: _,
             tracks,
@@ -138,17 +136,34 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             request_counts,
             spotify_library,
         } = outcome;
-        let spotify_library = spotify_library
-            .map(|incoming| rebase_sync_membership(&baseline, &reconciled, incoming));
         let library_transaction = self.library.begin_transaction()?;
         let current_library = self.library.snapshot();
-        let (candidate, spotify_library) = prepare_sync_library(
-            &current_library,
-            first_sync,
-            tracks,
-            spotify_library,
-            &clock,
-        )?;
+        let fallback_time = clock();
+        // Keep all mutation owners with the worker even if the caller disappears.
+        let (candidate, next_membership, library_transaction, membership, session_commit) =
+            tokio::task::spawn_blocking(move || {
+                let baseline =
+                    normalized_baseline(&baseline_membership.state, &profile.id, &account_id);
+                let reconciled = reconciled_account(&current.state, &profile)?.0;
+                let spotify_library = spotify_library
+                    .map(|incoming| rebase_sync_membership(&baseline, &reconciled, incoming));
+                let (candidate, merged) = prepare_sync_library(
+                    &current_library,
+                    first_sync,
+                    tracks,
+                    spotify_library,
+                    || fallback_time,
+                )?;
+                Ok::<_, String>((
+                    candidate,
+                    merged.unwrap_or_else(|| reconciled.into_owned()),
+                    library_transaction,
+                    membership,
+                    session_commit,
+                ))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
         notify(SyncEvent::Count(SyncProgressCount {
             tracks: tracks_received,
             fraction: 1.0,
@@ -161,7 +176,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             Arc::clone(self.restore_mutations),
             self.store,
             library_transaction,
-            spotify_library.unwrap_or_else(|| reconciled.into_owned()),
+            next_membership,
             candidate,
             partial,
             clock(),
