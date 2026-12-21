@@ -26,6 +26,49 @@ impl MatchResult {
     }
 }
 
+/// A queued save reads the latest published values under the persistence
+/// gate. Combining incompatible overlays must include both kinds of edit.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionWrite {
+    Checkpoint,
+    Draft,
+    Matches(std::collections::BTreeSet<String>),
+}
+
+impl SessionWrite {
+    pub fn queue(self, pending: &mut Option<Self>) {
+        *pending = Some(match (pending.take(), self) {
+            (None, next) => next,
+            (Some(Self::Draft), Self::Draft) => Self::Draft,
+            (Some(Self::Matches(mut ids)), Self::Matches(more)) => {
+                ids.extend(more);
+                Self::Matches(ids)
+            }
+            _ => Self::Checkpoint,
+        });
+    }
+
+    pub fn persist(self, store: &ImportSessionStore, session: &Session) -> Result<(), String> {
+        match self {
+            Self::Draft => return store.save_drafts_or_checkpoint(session),
+            Self::Checkpoint => {}
+            Self::Matches(ids) => {
+                let mut updates = BTreeMap::new();
+                for id in ids {
+                    let Some(result) = session.matches.get(&id) else {
+                        return store.save(session);
+                    };
+                    updates.insert(id, result.clone());
+                }
+                if store.save_matches(session, &updates)? {
+                    return Ok(());
+                }
+            }
+        }
+        store.save(session)
+    }
+}
+
 pub struct SessionMutation(Change);
 
 enum Change {
@@ -261,4 +304,25 @@ fn reader_arriving_after_match_save_defers_the_copy_until_after_unlock() {
     assert!(reader.matches.is_empty());
     assert_eq!(next.matches["id"].search_term, "query");
     assert_eq!(store.load().unwrap().unwrap(), next);
+}
+
+#[test]
+fn queued_picker_writes_merge_sources_and_checkpoint_mixed_edits() {
+    use SessionWrite::*;
+    let change = |key: &str| Matches([key.to_owned()].into());
+    let mut pending = None;
+    change("a").queue(&mut pending);
+    change("b").queue(&mut pending);
+    change("a").queue(&mut pending);
+    assert_eq!(
+        pending,
+        Some(Matches(["a".to_owned(), "b".to_owned()].into()))
+    );
+    Draft.queue(&mut pending);
+    assert_eq!(pending, Some(Checkpoint));
+    change("c").queue(&mut pending);
+    assert_eq!(pending, Some(Checkpoint));
+    let mut draft = Some(Draft);
+    change("d").queue(&mut draft);
+    assert_eq!(draft, Some(Checkpoint));
 }

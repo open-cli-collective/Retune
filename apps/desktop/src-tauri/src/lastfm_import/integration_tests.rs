@@ -6495,6 +6495,7 @@ async fn chosen_track_shares_exact_variants_and_keeps_near_matches_as_local_sugg
         .select_match("user", "spotify", 1, &rows[0].stable_id, target)
         .await
         .unwrap();
+    service.wait_for_queued_writes().await;
     let selected = service.snapshot().await.unwrap();
     let automatic = &selected.matches[&rows[1].stable_id];
     assert_eq!(automatic.track_matches[&rows[1].stable_id], target);
@@ -17848,4 +17849,54 @@ async fn audit_manual_correction() {
         times.sort_unstable();
         eprintln!("CORRECT {stage} median_ns={}", times[4]);
     }
+}
+
+#[tokio::test]
+async fn manual_corrections_replay_on_restart_and_sync_failure_blocks_new_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = collection_edit_fixture(20);
+    let batch = session.batches.last().unwrap();
+    let id = &batch.source_ids[0];
+    let candidates = &session.matches[id].candidates;
+    service.save(session.clone()).await.unwrap();
+    let base = fs::read(service.store.path()).unwrap();
+    let choose = |index: usize| {
+        service.select_match("user", "spotify", batch.page, id, &candidates[index].uri)
+    };
+    choose(1).await.unwrap();
+    service.wait_for_queued_writes().await;
+    assert_eq!(fs::read(service.store.path()).unwrap(), base);
+    let restored = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert_eq!(
+        matched_track_uri(&restored.matches[id], id).as_ref(),
+        Some(&candidates[1].uri)
+    );
+    service.store.fail_next_overlay_parent_sync();
+    choose(2).await.unwrap();
+    service.wait_for_queued_writes().await;
+    assert!(choose(3).await.unwrap_err().contains("recovery"));
+}
+
+#[tokio::test]
+async fn manual_correction_rejects_an_already_accepted_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = apply_test_session();
+    service.save(session.clone()).await.unwrap();
+    service
+        .enqueue_apply_plan(apply_test_plan(&session), None)
+        .await
+        .unwrap();
+    let reason = service
+        .select_match(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "source",
+            "spotify:track:other",
+        )
+        .await
+        .unwrap_err();
+    assert!(reason.contains("pending or failed"), "{reason}");
 }
