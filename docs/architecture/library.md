@@ -413,13 +413,16 @@ individual rows. No target is silently added
 to the library: explicit reviewed content choices use the existing Spotify save
 operations.
 
-The Tauri shell’s pure reconciliation function receives remote events, accepted
+The pure reconciliation function in retune-app receives remote events, accepted
 receipts, mappings/ignore rules, and available library URIs. It returns additive
 increments, latest timestamps, unresolved events, and consumed receipts without
 filesystem, HTTP, async, Tauri, or Spotify concerns. A before/after application
 journal is persisted before the atomic library write and records checkpoint,
 backlog, and receipt effects. Recovery applies the before state, finalizes the
-after state, or exposes a typed conflict; it never guesses.
+after state, or exposes a typed conflict. The core can identify a logical
+library using a versioned SHA-256 digest over the non-track fields and ordered
+128-record blocks. Weak page references allow reuse without retaining old
+catalogs. Sparse and packed copies of the same library have the same identity.
 
 Review batches are stable 1-based `ImportBatch` pages that preserve complete
 source clusters without a row-count cap, and command arguments must identify

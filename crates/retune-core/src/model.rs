@@ -6,10 +6,13 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 #[path = "track_decisions.rs"]
 mod decisions;
+#[path = "fingerprint.rs"]
+mod fingerprint;
 #[path = "tracks.rs"]
 mod tracks;
 use decisions::TrackDecisions;
 pub use decisions::{MergePlayCount, MergeRecord, TrackMergeOptions, TrackMergeTarget};
+pub use fingerprint::LibraryFingerprint;
 pub use tracks::Tracks;
 
 /// Sentinel genre for tracks whose provider metadata carries no genre.
