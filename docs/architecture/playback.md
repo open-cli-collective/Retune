@@ -406,8 +406,9 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
 tags without materializing embedded pictures. Artwork is read on demand on a
-blocking worker and rejected above 8 MiB, so tag I/O and media key base64 encoding do not
-stall the async executor. The app artwork service uses a shared 512-pixel preview for small views
+blocking worker and rejected above 8 MiB, so tag I/O and media key base64
+encoding stay off the async executor. The app artwork service uses a shared
+512-pixel preview for small views
 and native media controls. On macOS, ImageIO downsamples single JPEGs over
 64 KiB with both sides at least 512 pixels, up to 8192 pixels per axis and
 24 megapixels. The adapter honors orientation and returns only smaller

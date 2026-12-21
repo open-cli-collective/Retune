@@ -902,6 +902,30 @@ pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), Stri
     .map_err(|error| error.to_string())
 }
 
+fn local_cover_response(art: Option<retune_audio::Artwork>) -> tauri::ipc::Response {
+    match art {
+        Some(image) => tauri::ipc::Response::new(image.bytes),
+        None => tauri::ipc::Response::new("null".to_owned()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn local_covers_use_raw_ipc_and_absence_is_json_null() {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let bytes = vec![0xff, 0xd8, 0xff, 0];
+    let art = retune_audio::Artwork {
+        bytes: bytes.clone(),
+        mime: None,
+    };
+    assert!(
+        matches!(local_cover_response(Some(art)).body().unwrap(),InvokeResponseBody::Raw(raw) if raw==bytes)
+    );
+    assert!(
+        matches!(local_cover_response(None).body().unwrap(),InvokeResponseBody::Json(json) if json=="null")
+    );
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn track_artwork(
     state: tauri::State<'_, AppState>,
@@ -917,10 +941,7 @@ pub(super) async fn track_artwork(
         return tauri::async_runtime::spawn_blocking(move || {
             cache
                 .read(&uri, &path, min_width.unwrap_or(64))
-                .map(|art| match art {
-                    Some(image) => tauri::ipc::Response::new(image.bytes),
-                    None => tauri::ipc::Response::new("null".to_owned()),
-                })
+                .map(local_cover_response)
         })
         .await
         .map_err(|error| error.to_string())?;

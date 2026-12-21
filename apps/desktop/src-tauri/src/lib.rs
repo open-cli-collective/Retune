@@ -542,7 +542,10 @@ fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, Stri
         .mime
         .as_deref()
         .unwrap_or("application/octet-stream");
-    let mut data_url = format!("data:{mime};base64,");
+    let mut data_url = String::with_capacity(13 + mime.len() + artwork.bytes.len().div_ceil(3) * 4);
+    data_url.push_str("data:");
+    data_url.push_str(mime);
+    data_url.push_str(";base64,");
     BASE64_STANDARD.encode_string(&artwork.bytes, &mut data_url);
     Ok(data_url)
 }
