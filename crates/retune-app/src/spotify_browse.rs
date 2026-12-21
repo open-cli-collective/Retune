@@ -613,7 +613,7 @@ pub fn mark_track_membership(
             spotify_library.saved_tracks.contains_key(&track.uri)
         } else {
             library
-                .track_at_uri(&track.uri)
+                .resolved_track(&track.uri)
                 .is_some_and(|candidate| candidate.source == SourceId::Music)
         };
     }

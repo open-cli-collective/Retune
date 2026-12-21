@@ -172,6 +172,11 @@ impl BrowseSnapshot {
         }
     }
 
+    /// Resolve library overlays without changing the provider URI stored by the caller.
+    pub(crate) fn resolved_track(&self, uri: &str) -> Option<&TrackRecord> {
+        self.track_at_uri(self.library.canonical_uri(uri))
+    }
+
     pub fn track_at_uri(&self, uri: &str) -> Option<&TrackRecord> {
         self.position_at_uri(uri).map(|i| &self.library.tracks()[i])
     }

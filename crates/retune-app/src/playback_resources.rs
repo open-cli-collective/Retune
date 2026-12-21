@@ -60,8 +60,8 @@ pub enum PlaylistResolution {
     Mixed(PreparedRows),
 }
 
-// Resolve aliases for playback, but keep each original row's identity
-// even when the displayed order changes.
+// Merged occurrences share the survivor's library identity. Positions
+// distinguish repeated entries even when the displayed order changes.
 pub fn resolve_playlist(
     request: &PlaylistQueue,
     snapshot: &PlaylistSnapshot,
@@ -88,16 +88,11 @@ pub fn resolve_playlist(
             for uri in playlist.tracks.iter() {
                 validate_uri(uri)?;
             }
-            // Aliases and playlist-only entries need per-occurrence identities.
+            // Only playlist-only entries require synthetic identities.
             Ok(playlist
                 .tracks
                 .iter()
-                .map(|uri| {
-                    if view.library().canonical_uri(uri) != uri {
-                        return None;
-                    }
-                    view.position_at_uri(uri)
-                })
+                .map(|uri| view.position_at_uri(view.library().canonical_uri(uri)))
                 .collect())
         })?;
     // Validate every supplied permutation and read enabled flags on every play.
@@ -113,14 +108,8 @@ pub fn resolve_playlist(
     }
     let rows = order.map(|i| {
         let uri = &playlist.tracks[i];
-        let canonical = view.library().canonical_uri(uri);
-        let track = view.track_at_uri(canonical);
-        let id = if canonical == uri {
-            track
-        } else {
-            view.track_at_uri(uri)
-        }
-        .map_or(SYNTHETIC_BASE + i as u64, |track| track.id.0);
+        let track = view.resolved_track(uri);
+        let id = track.map_or(SYNTHETIC_BASE + i as u64, |track| track.id.0);
         (id, uri.as_str(), track)
     });
     prepare_rows(rows, playlists, catalog).map(PlaylistResolution::Mixed)
