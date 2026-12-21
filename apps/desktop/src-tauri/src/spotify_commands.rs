@@ -1720,6 +1720,37 @@ mod tests {
     }
 
     #[test]
+    fn album_dates_use_the_survivor_discovered_in_this_sync() {
+        let mut song = metadata_track("spotify:track:first", "Genre", "Artist", "Album");
+        song.added_at = Some(42);
+        let mut second = song.clone();
+        second.uri = "spotify:track:second".into();
+        second.added_at = Some(48);
+        let mut album = saved_album("spotify:album:release");
+        album.track_uris.push(second.uri.clone());
+        album.added_at = None;
+        let state = SpotifyLibraryState {
+            account_id: "test".into(),
+            complete: true,
+            saved_albums: BTreeMap::from([(album.uri.clone(), album.into())]),
+            ..Default::default()
+        };
+        let (library, membership) = retune_app::spotify_sync::prepare_sync_library(
+            &Library::new(),
+            false,
+            vec![song, second],
+            Some(state),
+            || 99,
+        )
+        .unwrap();
+        assert_eq!(library.tracks().len(), 1);
+        assert_eq!(
+            membership.unwrap().saved_albums["spotify:album:release"].added_at,
+            Some(42)
+        );
+    }
+
+    #[test]
     fn sync_fills_missing_album_dates_through_aliases_and_keeps_known_dates() {
         let mut original = metadata_track("spotify:track:original", "Genre", "Artist", "Album");
         original.added_at = Some(42);

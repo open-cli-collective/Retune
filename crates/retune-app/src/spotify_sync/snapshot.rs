@@ -308,6 +308,15 @@ pub fn candidate_from_snapshot(
     incoming: Vec<retune_core::model::NewTrack>,
     spotify_library: Option<&SpotifyLibraryState>,
 ) -> Result<Library, String> {
+    build_candidate(current, first_sync, incoming, spotify_library).map(|(library, _)| library)
+}
+
+fn build_candidate(
+    current: &Library,
+    first_sync: bool,
+    incoming: Vec<retune_core::model::NewTrack>,
+    spotify_library: Option<&SpotifyLibraryState>,
+) -> Result<(Library, HashMap<String, String>), String> {
     let mut candidate = if first_sync {
         without_fixtures(current)?
     } else {
@@ -317,7 +326,7 @@ pub fn candidate_from_snapshot(
     if let Some(spotify_library) = spotify_library {
         prune_unreferenced_spotify_music_with_aliases(&mut candidate, spotify_library, &aliases);
     }
-    Ok(candidate)
+    Ok((candidate, aliases))
 }
 
 pub fn prune_unreferenced_spotify_music_with_aliases(
@@ -462,24 +471,21 @@ pub fn prepare_sync_library(
     spotify_library: Option<SpotifyLibraryState>,
     unix_now: impl Fn() -> u64,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    // The candidate builder resolves its own aliases, including new tracks.
-    // Only missing album dates need a second index of the pre-sync catalog.
     let needs_dates = spotify_library.as_ref().is_some_and(|state| {
         state
             .saved_albums
             .values()
             .any(|album| album.added_at.is_none())
     });
-    let aliases = needs_dates.then(|| spotify_track_aliases(current_library, &tracks));
-    let candidate = candidate_from_snapshot(
+    let (candidate, aliases) = build_candidate(
         current_library,
         first_sync,
         tracks,
         spotify_library.as_ref(),
     )?;
-    let Some(aliases) = aliases else {
+    if !needs_dates {
         return Ok((candidate, spotify_library));
-    };
+    }
     let spotify_library = spotify_library.map(|mut merged| {
         let added_times = candidate
             .tracks()
@@ -494,7 +500,10 @@ pub fn prepare_sync_library(
                     .iter()
                     .filter_map(|uri| {
                         let local_uri = aliases.get(uri).unwrap_or(uri);
-                        added_times.get(local_uri.as_str()).copied().flatten()
+                        added_times
+                            .get(candidate.canonical_uri(local_uri))
+                            .copied()
+                            .flatten()
                     })
                     .min()
                     .or_else(|| Some(unix_now()));

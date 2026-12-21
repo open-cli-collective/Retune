@@ -236,7 +236,7 @@ Complete reconciliation prunes only unreferenced Spotify music. Individually
 saved tracks, album references, and Retune's explicitly retained merge/restore
 targets keep their entries. Local removal decisions suppress re-materialization
 even while Spotify continues to supply the source recording. Persistent merge
-aliases and explicitly retained targets take precedence over inferred metadata matches. Local aliases never rewrite Spotify membership.
+aliases and explicitly retained targets take precedence over inferred metadata matches. Local aliases never rewrite Spotify membership. Missing album dates use the same resolved recordings as sync, including matches first discovered in that batch.
 Missing or incomplete exact state keeps the legacy local-presence fallback for
 search UI membership flags. Get Info instead distinguishes known positives from
 unknown membership and lists saved albums separately.
