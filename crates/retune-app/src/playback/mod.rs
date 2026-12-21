@@ -739,6 +739,15 @@ impl Playback {
     pub async fn exclude_track(&self, id: u64) {
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
+        if let Some(snapshot) = self
+            .pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(pending::Pending::snapshot_mut)
+        {
+            snapshot.exclude(id);
+        }
         if !state
             .reducer
             .snapshot_mut()
@@ -1021,6 +1030,17 @@ impl Playback {
     ) -> PlayerStateEvent {
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
+        if state.reducer.shuffle() != shuffle {
+            if let Some(snapshot) = self
+                .pending
+                .lock()
+                .unwrap()
+                .as_mut()
+                .and_then(pending::Pending::snapshot_mut)
+            {
+                snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
+            }
+        }
         state.reducer.set_shuffle_with(shuffle, permute);
         let snapshot = state.reducer.snapshot().cloned();
         let repeat = state.reducer.repeat();

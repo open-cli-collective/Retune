@@ -33,7 +33,17 @@ impl PlaylistRevision {
 pub(super) enum Pending {
     Login(PlayRequest),
     Staged(Snapshot),
+    Claimed(Snapshot),
     Prompt(Snapshot, PlaybackAuthorizationPrompt),
+}
+
+impl Pending {
+    pub(super) fn snapshot_mut(&mut self) -> Option<&mut Snapshot> {
+        match self {
+            Self::Login(_) => None,
+            Self::Staged(s) | Self::Prompt(s, _) | Self::Claimed(s) => Some(s),
+        }
+    }
 }
 
 pub enum PendingRetry {
@@ -42,16 +52,17 @@ pub enum PendingRetry {
 }
 
 pub struct AuthorizedRetry {
-    snapshot: Snapshot,
+    tracks: Arc<QueueTracks>,
+    occurrence: usize,
     intent: u64,
 }
 
 impl AuthorizedRetry {
     pub fn playlist(&self) -> Option<&PlaylistRevision> {
-        self.snapshot.tracks.playlist_revision()
+        self.tracks.playlist_revision()
     }
     pub fn target(&self) -> &SnapshotTrack {
-        self.snapshot.current()
+        self.tracks.at(self.occurrence)
     }
 }
 
@@ -146,18 +157,41 @@ impl Playback {
         }
         let intent = self.current_play_intent();
         match pending.as_ref()? {
-            Pending::Staged(_) => return None,
+            Pending::Staged(_) | Pending::Claimed(_) => return None,
             Pending::Prompt(_, _) if !authorized => return None,
             _ => {}
         }
         match pending.take()? {
             Pending::Login(request) => Some(PendingRetry::Connected(request, intent)),
-            Pending::Prompt(snapshot, _) => Some(PendingRetry::Authorized(AuthorizedRetry {
-                snapshot,
-                intent,
-            })),
-            Pending::Staged(_) => unreachable!(),
+            Pending::Prompt(snapshot, _) => {
+                let claim = AuthorizedRetry {
+                    tracks: Arc::clone(&snapshot.tracks),
+                    occurrence: snapshot.order[snapshot.index],
+                    intent,
+                };
+                *pending = Some(Pending::Claimed(snapshot));
+                Some(PendingRetry::Authorized(claim))
+            }
+            Pending::Staged(_) | Pending::Claimed(_) => unreachable!(),
         }
+    }
+
+    // Keep the live order editable during asynchronous playlist access checks.
+    fn consume_claim(&self, retry: &AuthorizedRetry) -> Option<Snapshot> {
+        let mut pending = self.pending.lock().unwrap();
+        if !self.is_current_play_intent(retry.intent)
+            || !matches!(pending.as_ref(), Some(Pending::Claimed(s)) if Arc::ptr_eq(&s.tracks,&retry.tracks))
+        {
+            return None;
+        }
+        let Some(Pending::Claimed(snapshot)) = pending.take() else {
+            unreachable!()
+        };
+        Some(snapshot)
+    }
+
+    pub fn discard_retry(&self, retry: AuthorizedRetry) {
+        self.consume_claim(&retry);
     }
 
     pub async fn resume_authorized(
@@ -166,7 +200,10 @@ impl Playback {
         client: Arc<LiveClient>,
     ) -> Result<PlayOutcome, String> {
         let mut backend = self.backend.lock().await;
-        self.play_snapshot_locked(&mut backend, Some(client), retry.snapshot, retry.intent)
+        let Some(snapshot) = self.consume_claim(&retry) else {
+            return Ok(PlayOutcome::Started);
+        };
+        self.play_snapshot_locked(&mut backend, Some(client), snapshot, retry.intent)
             .await
             .or_else(|err| play_outcome_from_error(err, retry.intent))
     }
@@ -239,9 +276,10 @@ mod tests {
         let Some(PendingRetry::Authorized(retry)) = p.take_retry(true, true) else {
             panic!()
         };
-        assert!(Arc::ptr_eq(&snapshot.tracks, &retry.snapshot.tracks));
-        assert_eq!(retry.snapshot.index, 2);
-        assert_eq!(retry.snapshot.order[2], 0);
+        assert!(Arc::ptr_eq(&snapshot.tracks, &retry.tracks));
+        let resumed = p.consume_claim(&retry).unwrap();
+        assert_eq!(resumed.index, 2);
+        assert_eq!(resumed.order[2], 0);
         assert!(p.take_retry(true, true).is_none());
     }
 
@@ -282,7 +320,7 @@ mod tests {
         let Some(PendingRetry::Authorized(retry)) = p.take_retry(true, true) else {
             panic!()
         };
-        assert_eq!(retry.snapshot.index, 2);
+        assert_eq!(retry.occurrence, 2);
         assert_eq!(retry.target().id, 1);
         p.begin_play_intent();
         assert_eq!(
@@ -290,6 +328,30 @@ mod tests {
             PlayOutcome::Started
         );
         assert!(p.state.lock().await.reducer.snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn pending_and_claimed_orders_follow_edits_and_shuffle_changes() {
+        let p = Playback::default();
+        p.set_shuffle(true).await;
+        let intent = p.begin_play_intent();
+        let s = Snapshot::new_with((1..=6).map(track).collect::<Vec<_>>(), None, true, |rows| {
+            rows.swap(0, 1)
+        });
+        p.stage_retry(intent, s);
+        p.exclude_track(3).await;
+        p.confirm_retry(&prompt(intent, 2), None);
+        p.exclude_track(4).await;
+        let Some(PendingRetry::Authorized(retry)) = p.take_retry(true, true) else {
+            panic!()
+        };
+        p.exclude_track(5).await;
+        p.set_shuffle(false).await;
+        let resumed = p.consume_claim(&retry).unwrap();
+        assert_eq!(resumed.current().id, 2);
+        assert_eq!(resumed.index, 1);
+        assert_eq!(resumed.len(), 3);
+        assert_eq!(resumed.track_at(2).id, 6);
     }
 
     #[test]

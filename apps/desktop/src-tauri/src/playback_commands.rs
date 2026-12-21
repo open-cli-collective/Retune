@@ -159,18 +159,26 @@ async fn retry_playback(app: &tauri::AppHandle, authorized: bool) -> Result<(), 
             play_request(app, request, intent).await?;
         }
         Some(PendingRetry::Authorized(retry)) => {
-            if let Some(source) = retry.playlist() {
-                let playlist =
-                    crate::playlist_commands::authorized_playlist(&state, &source.id).await?;
-                source.validate(
-                    playlist.generation(),
-                    state.library.browse_snapshot(None).metadata,
-                )?;
+            let checked = async {
+                if let Some(source) = retry.playlist() {
+                    let playlist =
+                        crate::playlist_commands::authorized_playlist(&state, &source.id).await?;
+                    source.validate(
+                        playlist.generation(),
+                        state.library.browse_snapshot(None).metadata,
+                    )?;
+                }
+                provider_from(&state)
             }
-            let outcome = state
-                .playback
-                .resume_authorized(retry, provider_from(&state)?)
-                .await?;
+            .await;
+            let client = match checked {
+                Ok(client) => client,
+                Err(err) => {
+                    state.playback.discard_retry(retry);
+                    return Err(err);
+                }
+            };
+            let outcome = state.playback.resume_authorized(retry, client).await?;
             state
                 .playback
                 .publish_outcome(&outcome, &state.spotify_session, |effect| {
