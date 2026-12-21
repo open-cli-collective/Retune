@@ -535,6 +535,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn undo_excludes_a_new_queued_target_only_when_it_disappears() {
+        for changed in [false, true] {
+            let mut library = Library::new();
+            let [a, b, current] = ["a", "b", "current"].map(|uri| {
+                library
+                    .add(NewTrack {
+                        uri: uri.into(),
+                        ..Default::default()
+                    })
+                    .0
+            });
+            let state = LibraryState::<_, Policy>::new(library, Store::default());
+            let playback = Playback::default();
+            let service = TrackEdits {
+                library: &state,
+                playback: &playback,
+                membership: || PublishedMembership::new(Default::default()),
+            };
+            let lookup = |id: String| async move {
+                Ok(NewTrack {
+                    uri: format!("spotify:track:{id}"),
+                    ..Default::default()
+                })
+            };
+            let uri = "spotify:track:new".to_string();
+            let preview = service
+                .preview(vec![a, b], Some(uri.clone()), lookup)
+                .await
+                .unwrap();
+            assert_eq!(preview.target.unwrap().id, None);
+            let target = service
+                .merge(vec![a, b], uri, edit(), preview.revision, lookup)
+                .await
+                .unwrap();
+            playback
+                .set_test_queue(
+                    crate::playback::QueueTracks::indexed(state.read_snapshot(), vec![0, 1])
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(playback.test_queue_ids().await, [current, target]);
+            if changed {
+                state
+                    .mutate(|library| {
+                        library
+                            .set_track_enabled(TrackId(target), false)
+                            .map_err(|e| e.to_string())
+                    })
+                    .unwrap();
+            }
+            service.undo(target).await.unwrap();
+            assert_eq!(
+                state.read_snapshot().get(TrackId(target)).is_some(),
+                changed
+            );
+            let expected = if changed {
+                vec![current, target]
+            } else {
+                vec![current]
+            };
+            assert_eq!(playback.test_queue_ids().await, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn local_edits_round_trip_without_a_window_or_provider() {
         let mut library = Library::new();
         let ids = ["a", "b", "c"].map(|uri| {

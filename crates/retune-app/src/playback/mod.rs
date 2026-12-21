@@ -751,6 +751,29 @@ impl Playback {
             .set_play_threshold_percent(percent);
     }
 
+    #[cfg(test)]
+    pub(crate) async fn set_test_queue(&self, tracks: QueueTracks) {
+        self.state
+            .lock()
+            .await
+            .reducer
+            .set_snapshot(Some(Snapshot::from_queue(tracks, 0)));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_queue_ids(&self) -> Vec<u64> {
+        self.state
+            .lock()
+            .await
+            .reducer
+            .snapshot()
+            .unwrap()
+            .active_tracks()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
     pub async fn exclude_track(&self, id: u64) {
         self.exclude_tracks(&[id]).await;
     }
