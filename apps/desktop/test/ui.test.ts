@@ -1099,6 +1099,7 @@ test('play outcome UI handling matches the shared Rust wire fixture', () => {
     started: PlayOutcome
     playbackAuthorizationRequired: PlayOutcome
   }
+  assert.equal(reducer(initialState, { type: 'playbackAuthorization', prompt: null }), initialState)
   assert.equal(playbackAuthorizationPrompt('connect'), null)
   assert.equal(playbackAuthorizationPrompt(fixture.started), null)
   assert.deepEqual(playbackAuthorizationPrompt(fixture.playbackAuthorizationRequired), {

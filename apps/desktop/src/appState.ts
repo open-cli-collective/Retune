@@ -200,6 +200,7 @@ export function reducer(state: State, action: Action): State {
     case 'setup':
       return { ...state, setup: action.open, info: undefined }
     case 'playbackAuthorization':
+      if (!action.prompt && !state.playbackAuthorization) return state
       return action.prompt
         ? { ...state, playbackAuthorization: action.prompt, info: undefined, setup: false }
         : { ...state, playbackAuthorization: null }
