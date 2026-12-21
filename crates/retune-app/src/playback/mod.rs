@@ -2054,6 +2054,25 @@ mod tests {
         ]
     }
 
+    #[test]
+    #[ignore = "release queue edit timings"]
+    fn audit_track_edit_queue() {
+        let original = Snapshot::new(file_tracks(50000), 25000);
+        let ids = (1..=500).collect::<Vec<_>>();
+        let mut times = vec![];
+        for _ in 0..11 {
+            let mut snapshot = original.clone();
+            let start = std::time::Instant::now();
+            for &id in &ids {
+                assert!(snapshot.exclude(id));
+            }
+            times.push(start.elapsed());
+            assert_eq!(snapshot.order.len(), 49500);
+        }
+        times.sort();
+        eprintln!("EDIT queue {:?}", times[5]);
+    }
+
     fn file_tracks(count: u64) -> Vec<SnapshotTrack> {
         (1..=count)
             .map(|id| SnapshotTrack {

@@ -169,6 +169,46 @@ async fn external_target(
     Ok(Some(retune_spotify::normalize::track(&track, None, None)))
 }
 
+fn preview(
+    library: &Library,
+    membership: &SpotifyLibraryState,
+    ids: &[u64],
+    target_uri: Option<String>,
+    external: Option<NewTrack>,
+) -> Result<TrackMergePreview, String> {
+    let tracks = selected_tracks(library, ids)?;
+    let mut temporary = Library::new();
+    let external_id = external.map(|track| temporary.add(track));
+    let target = if let Some(uri) = target_uri.as_deref() {
+        library
+            .get_by_uri(uri)
+            .or_else(|| external_id.and_then(|id| temporary.get(id)))
+    } else {
+        tracks.iter().copied().max_by_key(|track| {
+            (
+                library_sources(library, membership, &track.uri).whole_album,
+                track.play_count,
+            )
+        })
+    };
+    let revision = revision(library, &tracks, target);
+    let target = target.map(|track| {
+        let mut view = DecisionTrack::from_track(library, membership, track);
+        if library.get_by_uri(&track.uri).is_none() {
+            view.id = None;
+        }
+        view
+    });
+    Ok(TrackMergePreview {
+        tracks: tracks
+            .into_iter()
+            .map(|track| DecisionTrack::from_track(library, membership, track))
+            .collect(),
+        target,
+        revision,
+    })
+}
+
 #[tauri::command]
 pub(super) async fn get_track_merge(
     app: tauri::AppHandle,
@@ -181,37 +221,7 @@ pub(super) async fn get_track_merge(
         let state = app.state::<AppState>();
         let membership = state.spotify_membership.snapshot();
         let library = state.library.snapshot();
-        let tracks = selected_tracks(&library, &ids)?;
-        let mut temporary = Library::new();
-        let external_id = external.map(|track| temporary.add(track));
-        let target = if let Some(uri) = target_uri.as_deref() {
-            library
-                .get_by_uri(uri)
-                .or_else(|| external_id.and_then(|id| temporary.get(id)))
-        } else {
-            tracks.iter().copied().max_by_key(|track| {
-                (
-                    library_sources(&library, &membership, &track.uri).whole_album,
-                    track.play_count,
-                )
-            })
-        };
-        let revision = revision(&library, &tracks, target);
-        let target = target.map(|track| {
-            let mut view = DecisionTrack::from_track(&library, &membership, track);
-            if library.get_by_uri(&track.uri).is_none() {
-                view.id = None;
-            }
-            view
-        });
-        Ok(TrackMergePreview {
-            tracks: tracks
-                .into_iter()
-                .map(|track| DecisionTrack::from_track(&library, &membership, track))
-                .collect(),
-            target,
-            revision,
-        })
+        preview(&library, &membership, &ids, target_uri, external)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -406,6 +416,112 @@ mod tests {
         store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
         sync,
     };
+
+    #[test]
+    #[ignore = "release library edit timings"]
+    fn audit_track_edit_library() {
+        fn measure<T, R>(name: &str, setup: impl Fn() -> T, run: impl Fn(&mut T) -> R) {
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let mut input = setup();
+                let start = std::time::Instant::now();
+                let out = run(&mut input);
+                samples.push(start.elapsed());
+                std::hint::black_box(out);
+            }
+            samples.sort();
+            eprintln!("EDIT {name} {:?}", samples[5]);
+        }
+        let mut library = Library::new();
+        let uri = |i: usize| format!("spotify:track:{i}");
+        library.add_all((0..50000).map(|i| NewTrack {
+            uri: uri(i),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let mut state = SpotifyLibraryState {
+            complete: true,
+            account_id: "test".into(),
+            ..Default::default()
+        };
+        for i in 0..5000 {
+            state.add_saved_album(SavedAlbumRecord {
+                uri: format!("spotify:album:{i}"),
+                name: format!("Album {i}"),
+                artists: vec!["Artist".into()],
+                album_type: Some("album".into()),
+                release_date: None,
+                added_at: None,
+                track_uris: (i * 10..i * 10 + 10).map(uri).collect(),
+            });
+        }
+        let published = retune_app::spotify_sync::PublishedMembership::new(state);
+        for pos in [0, 25000, 49998] {
+            let ids = [library.tracks()[pos].id.0, library.tracks()[pos + 1].id.0];
+            let target = uri(pos);
+            let token = revision(
+                &library,
+                &selected_tracks(&library, &ids).unwrap(),
+                library.get_by_uri(&target),
+            );
+            if pos == 25000 {
+                measure(
+                    "select",
+                    || (),
+                    |_| selected_tracks(&library, &ids).unwrap(),
+                );
+                measure(
+                    "preview",
+                    || (),
+                    |_| {
+                        preview(&library.clone(), &published.state.clone(), &ids, None, None)
+                            .unwrap()
+                    },
+                );
+            }
+            let merge =
+                |l: &mut Library| apply_merge(l, &ids, &target, None, edit(), &token).unwrap();
+            measure(&format!("merge-{pos}"), || library.clone(), merge);
+            measure(
+                &format!("remove-{pos}"),
+                || library.clone(),
+                |l| l.remove_tracks(&ids.map(TrackId)).unwrap(),
+            );
+            if pos == 25000 {
+                let mut merged = library.clone();
+                let id = merge(&mut merged);
+                measure(
+                    "undo",
+                    || merged.clone(),
+                    |l| l.undo_track_merge(TrackId(id)).unwrap(),
+                );
+                let mut removed = library.clone();
+                removed
+                    .remove_tracks(&(0..100).map(|i| library.tracks()[i].id).collect::<Vec<_>>())
+                    .unwrap();
+                measure(
+                    "removed",
+                    || (),
+                    |_| {
+                        let state = published.state.clone();
+                        removed
+                            .removed_tracks()
+                            .iter()
+                            .map(|track| DecisionTrack::from_track(&removed, &state, track))
+                            .collect::<Vec<_>>()
+                    },
+                );
+                measure(
+                    "restore",
+                    || removed.clone(),
+                    |l| l.restore_track("spotify:track:99").unwrap(),
+                );
+            }
+        }
+    }
 
     fn edit() -> MergeEdit {
         MergeEdit {
