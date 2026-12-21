@@ -45,7 +45,8 @@ pub(super) async fn get_track_merge(
     target_uri: Option<String>,
 ) -> Result<TrackMergePreview, String> {
     let state = app.state::<AppState>();
-    edits(&state)
+    let service = edits(&state);
+    service
         .preview(ids, target_uri, |id| lookup(&state, id))
         .await
 }
@@ -90,7 +91,8 @@ pub(super) async fn removed_retune_tracks(
     app: tauri::AppHandle,
 ) -> Result<Vec<DecisionTrack>, String> {
     let state = app.state::<AppState>();
-    edits(&state).removed().await
+    let service = edits(&state);
+    service.removed().await
 }
 
 #[tauri::command]
@@ -116,6 +118,70 @@ mod tests {
     use crate::store::SpotifyLibraryState;
     use retune_app::track_edits::{apply_merge, library_sources, preview};
     use retune_core::model::{Library, MergePlayCount, TrackId};
+    #[tokio::test]
+    #[ignore = "release temporary overlay timings"]
+    async fn audit_track_edit_publication() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let ids = [library.tracks()[25000].id.0, library.tracks()[25001].id.0];
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let membership = retune_app::spotify_sync::PublishedMembership::new(Default::default());
+        let service = TrackEdits {
+            library: &state,
+            playback: &playback,
+            membership: || membership.clone(),
+        };
+        let lookup = |_| async { panic!("unexpected provider request") };
+        let target = "spotify:track:25000".to_string();
+        let mut samples = [vec![], vec![], vec![], vec![]];
+        for _ in 0..5 {
+            let preview = service
+                .preview(ids.to_vec(), Some(target.clone()), lookup)
+                .await
+                .unwrap();
+            let start = std::time::Instant::now();
+            let id = service
+                .merge(
+                    ids.to_vec(),
+                    target.clone(),
+                    edit(),
+                    preview.revision,
+                    lookup,
+                )
+                .await
+                .unwrap();
+            samples[0].push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.undo(id).await.unwrap();
+            samples[1].push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.remove(vec![id]).await.unwrap();
+            samples[2].push(start.elapsed());
+            let start = std::time::Instant::now();
+            assert_eq!(service.restore(target.clone()).await.unwrap(), id);
+            samples[3].push(start.elapsed());
+        }
+        assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
+        for (label, mut times) in ["merge", "undo", "remove", "restore"]
+            .into_iter()
+            .zip(samples)
+        {
+            times.sort();
+            eprintln!("EDIT durable {label} {:?}", times[2]);
+        }
+    }
+
     fn edit() -> MergeEdit {
         MergeEdit {
             name: "Chosen title".into(),
