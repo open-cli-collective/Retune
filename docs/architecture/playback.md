@@ -247,7 +247,9 @@ usable while signed out of Last.fm or Spotify.
   output stream stays warm for three seconds between tracks. Paused tracks
   retain the stream and decoder for resume and seek. Each local source reuses
   one interleaved PCM buffer across packets and clears its valid length on
-  seek without discarding capacity. Clean decoder exhaustion
+  seek without discarding capacity. Portable Rust converts mono and stereo
+  frames with contiguous writes and preserves decoder channel order for
+  multichannel output. Symphonia supplies all numeric conversions. Clean decoder exhaustion
   emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be

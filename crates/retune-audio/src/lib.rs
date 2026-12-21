@@ -1,6 +1,7 @@
 //! Audio file probing, decoding, seeking, and metadata without an audio device.
 
 mod import;
+mod pcm;
 
 pub use import::{
     ImportedFile, MAX_SCAN_DEPTH, MAX_SCAN_FAILURE_DETAILS, MAX_SCAN_FILES, MAX_SCAN_ROOTS,
@@ -22,7 +23,7 @@ use lofty::{
 };
 use rodio::{ChannelCount, SampleRate, Source, source::SeekError};
 use symphonia::core::{
-    audio::{Channels, SampleBuffer},
+    audio::Channels,
     codecs::{
         CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
         CODEC_TYPE_OPUS, CODEC_TYPE_VORBIS, CodecRegistry, CodecType, Decoder, DecoderOptions,
@@ -125,7 +126,7 @@ pub struct FileSource {
     decoder: Box<dyn Decoder>,
     track_id: u32,
     info: AudioInfo,
-    samples: SampleBuffer<f32>,
+    samples: Vec<f32>,
     sample_offset: usize,
     finished: bool,
     status: FileSourceStatus,
@@ -155,7 +156,7 @@ type Opened = (
     Box<dyn Decoder>,
     u32,
     AudioInfo,
-    SampleBuffer<f32>,
+    Vec<f32>,
 );
 
 impl std::fmt::Debug for FileSource {
@@ -220,12 +221,7 @@ impl FileSource {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    if self.samples.capacity() < decoded.frames() * decoded.spec().channels.count()
-                    {
-                        self.samples =
-                            SampleBuffer::new(decoded.capacity() as u64, *decoded.spec());
-                    }
-                    self.samples.copy_interleaved_ref(decoded);
+                    pcm::convert(decoded, &mut self.samples);
                     self.sample_offset = 0;
                     if !self.samples.is_empty() {
                         return true;
@@ -252,7 +248,7 @@ impl Iterator for FileSource {
         if self.sample_offset == self.samples.len() && !self.finished && !self.decode_packet() {
             return None;
         }
-        let sample = self.samples.samples().get(self.sample_offset).copied();
+        let sample = self.samples.get(self.sample_offset).copied();
         self.sample_offset += usize::from(sample.is_some());
         sample
     }
@@ -751,9 +747,8 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
             Ok(decoded) => {
                 let sample_rate = decoded.spec().rate;
                 let channels = decoded.spec().channels.count() as u16;
-                let mut buffer =
-                    SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-                buffer.copy_interleaved_ref(decoded);
+                let mut buffer = Vec::new();
+                pcm::convert(decoded, &mut buffer);
                 break (sample_rate, channels, buffer);
             }
             Err(error) if decoder_error_is_recoverable(&error) => {
