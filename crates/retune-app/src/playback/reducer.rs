@@ -183,6 +183,17 @@ impl EventReducer {
         self.pending.push_back(intent);
     }
 
+    /// Queues a load that continues the current playthrough, so a play that
+    /// was already counted is not counted again when the track finishes.
+    pub(super) fn queue_resume(&mut self, uri: &str, playing: bool, counted: bool) {
+        self.queue_load(uri, playing);
+        self.counted = counted;
+    }
+
+    pub(super) fn counted(&self) -> bool {
+        self.counted
+    }
+
     pub(super) fn session_retry(&self, event: &NeutralEvent) -> Option<(String, bool, u32)> {
         let NeutralEvent::Unavailable {
             generation,
@@ -730,6 +741,32 @@ mod tests {
         reducer.recover(8);
 
         assert_eq!(reducer.position_ms(), 1_234);
+    }
+
+    #[test]
+    fn resuming_after_a_counted_play_does_not_count_it_again() {
+        let mut reducer = reducer();
+        reducer.set_play_threshold_percent(75);
+        bind(&mut reducer, "spotify:track:1", true, 1);
+        for position_ms in [74_000, 75_000] {
+            reducer.handle(NeutralEvent::PositionChanged {
+                generation: 7,
+                request_id: 1,
+                uri: "spotify:track:1".into(),
+                position_ms,
+            });
+        }
+        assert!(reducer.counted());
+
+        reducer.recover(8);
+        let counted = reducer.counted();
+        reducer.activate(9);
+        reducer.queue_resume("spotify:track:1", true, counted);
+
+        assert_eq!(
+            reducer.complete("spotify:track:1".into()),
+            [ReducerAction::Advance]
+        );
     }
 
     #[test]

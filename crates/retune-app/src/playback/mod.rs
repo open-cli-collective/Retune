@@ -1277,7 +1277,8 @@ impl Playback {
             state.generation = state.generation.wrapping_add(1);
             let generation = state.generation;
             state.file.set_generation(generation);
-            state.reducer.activate(generation);
+            // Keep the position for whichever command recreates the player.
+            state.reducer.recover(generation);
             drop(state);
             let mut backend = self.backend.lock().await;
             if let PlayerBackend::Local(local) = &mut *backend {
@@ -1388,7 +1389,7 @@ impl Playback {
             let restore = state.reducer.snapshot().cloned().map(|snapshot| {
                 let playing = state.reducer.state().is_playing;
                 let position_ms = state.reducer.position_ms();
-                (snapshot, playing, position_ms)
+                (snapshot, playing, position_ms, state.reducer.counted())
             });
             (
                 state.generation,
@@ -1415,8 +1416,10 @@ impl Playback {
         state.generation = generation;
         state.file.set_generation(generation);
         state.reducer.activate(generation);
-        if let Some((snapshot, playing, position_ms)) = restore {
-            state.reducer.queue_load(&snapshot.current().uri, playing);
+        if let Some((snapshot, playing, position_ms, counted)) = restore {
+            state
+                .reducer
+                .queue_resume(&snapshot.current().uri, playing, counted);
             local.play(snapshot, playing, position_ms, LoadCause::Automatic)?;
         }
         *backend = PlayerBackend::Local(local);
@@ -3033,6 +3036,39 @@ mod tests {
         };
         assert!(!local.has_snapshot());
         assert!(playback.state.lock().await.file.is_active());
+    }
+
+    #[tokio::test]
+    async fn invalidating_the_local_player_keeps_the_position() {
+        let playback = Playback::default();
+        let tracks = file_tracks(1);
+        let uri = tracks[0].uri.clone();
+        *playback.backend.lock().await = PlayerBackend::Local(
+            LocalBackend::with_snapshot_for_test(Snapshot::new(tracks.clone(), 0)),
+        );
+        playback.local_active.store(true, Ordering::Release);
+        {
+            let mut state = playback.state.lock().await;
+            let generation = state.generation;
+            state.reducer.set_snapshot(Some(Snapshot::new(tracks, 0)));
+            state.reducer.queue_load(&uri, true);
+            state.reducer.handle(NeutralEvent::RequestIdChanged {
+                generation,
+                request_id: 1,
+            });
+            state.reducer.handle(NeutralEvent::Playing {
+                generation,
+                request_id: 1,
+                uri,
+                position_ms: 1_234,
+            });
+        }
+
+        playback.invalidate_local().await;
+
+        let state = playback.state.lock().await;
+        assert_eq!(state.reducer.position_ms(), 1_234);
+        assert!(state.reducer.state().is_playing);
     }
 
     #[tokio::test]
