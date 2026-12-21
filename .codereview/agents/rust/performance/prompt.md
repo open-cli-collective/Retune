@@ -1,0 +1,41 @@
+Review the cost of the changed Retune backend path relative to the base.
+Trace a realistic request or background event through callers, shared state
+and publication. What scales with the whole collection when only one thing
+changed? Which reader, writer or audio operation actually waits? Moving work
+to a worker can still hold up another action through a shared guard.
+
+Use the relevant experiment in docs/performance/scorecard.md and the current
+domain contract. These are clues about cost, not budgets or required designs.
+
+- Catalog readers can share immutable data while play counts, ratings and
+  enabled state change. Look for deep copies with a reader alive, rebuilding
+  unrelated indexes, or losing warm browse revisions. A changed sort or search
+  dependency may genuinely need invalidation. During an unchanged 10,000-track
+  Spotify sync a durable edit fell from 105.61 to 21.65 ms (#164). Check the
+  scope of the transaction as well as the duration of the sync itself.
+- Warm Spotify queue start fell from 120,213 allocations to 201 (#95).
+  A small Connect window can still hide a full queue clone upstream. Trace
+  materialization, encoding, dispatch and repeated provider calls before
+  first audio. Check the warm path separately from a miss. Preserve account
+  isolation, request gating, gapless transitions and playback identity.
+- A resident Last.fm batch rename went from 33.67 to 0.418 ms for projection
+  (#119). One save in the 4,000-source experiment replaced 3,008 journal
+  bytes instead of 11,956,033 layout bytes (#157). Follow one edit through
+  matching, projection, response encoding and durable completion. Look for
+  repeated scans inside loops, full checkpoints on every edit, or a status
+  read hydrating a parked queue. Cold recovery and periodic compaction have
+  different costs. Never trade away sync, replay or failure guarantees.
+- Check where a speedup moves work. Parking a valid Last.fm review reduced
+  closed startup hydration from 94.77 to 5.88 ms while first access to parked
+  rows rose from 90.99 to 93.37 ms (#117). A small, intentional cost on a
+  less frequent path can be worth it.
+- Consider the lifetime of retained snapshots, per-source caches and idle
+  workers across repeated use. Distinguish peak scratch space from retained
+  growth. Faster dispatch alone says little about backlog or completion.
+
+Report only a material regression attributable to a changed line. Name the
+trigger, scale, added work or wait and smallest credible correction. Use
+measurements where comparable or demonstrate the work from code. Don't
+extrapolate timings, flag isolated clones by habit, or demand a benchmark for
+every fix. Leave WebView request frequency to frontend:performance and
+correctness to the existing reviewers. Return no findings without evidence.

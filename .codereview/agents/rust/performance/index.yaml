@@ -1,0 +1,11 @@
+name: performance
+description: Reviews Retune backend changes for repeated or amplified work, contention, retained memory, playback latency and incremental I/O.
+model_tier: medium
+effort: medium
+file_globs:
+  - "crates/**/*.rs"
+  - "apps/desktop/src-tauri/src/*.rs"
+  - "apps/desktop/src-tauri/src/**/*.rs"
+applies_when:
+  - A feature, fix or refactor changes runtime work in a command, projection, cache, provider, playback path, background task or store, including response construction.
+  - Skip changes confined to tests, build tooling or code with no plausible effect on runtime cost.
