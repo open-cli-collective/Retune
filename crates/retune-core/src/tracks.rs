@@ -100,13 +100,22 @@ impl Tracks {
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&TrackRecord) -> bool) {
-        let positions = self
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| (!keep(t)).then_some(i))
-            .collect::<Vec<_>>();
-        if !positions.is_empty() {
-            self.extract(positions);
+        let mut changed = false;
+        self.pages.retain_mut(|page| {
+            let Some(first) = page.iter().position(|record| !keep(record)) else {
+                return true;
+            };
+            changed = true;
+            let mut i = 0;
+            Arc::make_mut(page).retain(|record| {
+                let retain = i < first || (i > first && keep(record));
+                i += 1;
+                retain
+            });
+            !page.is_empty()
+        });
+        if changed {
+            self.rebuild_layout();
         }
     }
 
@@ -130,6 +139,11 @@ impl Tracks {
             !page.is_empty()
         });
         debug_assert!(pending.next().is_none());
+        self.rebuild_layout();
+        removed
+    }
+
+    fn rebuild_layout(&mut self) {
         let mut layout = Layout::default();
         let mut start = 0;
         for (i, page) in self.pages.iter().enumerate() {
@@ -144,7 +158,6 @@ impl Tracks {
             .last()
             .is_some_and(|&s| s != (layout.starts.len() - 1) * PAGE)
             .then(|| Arc::new(layout));
-        removed
     }
 }
 
@@ -229,6 +242,32 @@ mod tests {
         io::{export_json, import},
         model::NewTrack,
     };
+
+    #[test]
+    fn pruning_discards_whole_pages_and_shares_survivors() {
+        let mut library = Library::new();
+        library.add_all((0..(10 * PAGE)).map(|i| NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let original = library.clone();
+        let removed = original
+            .tracks()
+            .iter()
+            .skip(PAGE)
+            .take(9 * PAGE - 1)
+            .map(|t| t.uri.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(library.remove_uris(&removed), removed.len());
+        assert_eq!(library.tracks().len(), PAGE + 1);
+        assert!(Arc::ptr_eq(
+            &original.tracks().pages[0],
+            &library.tracks().pages[0]
+        ));
+        assert_eq!(library.tracks()[PAGE], original.tracks()[10 * PAGE - 1]);
+        assert_eq!(original.tracks().len(), 10 * PAGE);
+        assert!(library.removed_tracks().is_empty());
+    }
 
     #[test]
     fn sparse_pages_keep_storage_order_and_share_unmodified_records() {
