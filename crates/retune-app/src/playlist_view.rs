@@ -134,13 +134,13 @@ pub fn playlist_track_views<'a>(
                 None
             })
         };
-        if let Some(track) = view.track_at_uri(uri) {
+        if let Some(track) = view.resolved_track(uri) {
             let supplemental = cached.is_some_and(|extra| {
                 (track.disc_no.is_none() && extra.disc_no.is_some())
                     || (track.track_no.is_none() && extra.track_no.is_some())
                     || (track.release_date.is_none() && extra.release_date.is_some())
             });
-            if source == Some(track.source) && !supplemental && !uri.starts_with("file:") {
+            if source == Some(track.source) && !supplemental && !track.uri.starts_with("file:") {
                 return PlaylistRow::Catalog(track.id.0);
             }
             PlaylistRow::Full(Box::new(PlaylistTrackView {
@@ -171,7 +171,7 @@ pub fn playlist_track_views<'a>(
                     .orig_cat
                     .as_ref()
                     .is_some_and(|original| original != &track.cat),
-                is_local: false,
+                is_local: track.uri.starts_with("file:"),
                 rating: view.library().effective_rating(track).map(rating_view),
             }))
         } else {
@@ -201,6 +201,132 @@ mod tests {
     use super::*;
     use retune_core::model::{Library, NewTrack};
     use std::time::Duration;
+    fn merged_library(target: &str) -> Library {
+        use retune_core::model::{
+            MergePlayCount, Rating, TrackEdit, TrackMergeOptions, TrackMergeTarget,
+        };
+        let mut library = Library::new();
+        let ids = [target, "spotify:track:two"].map(|uri| {
+            library.add(NewTrack {
+                uri: uri.into(),
+                name: uri.into(),
+                ..Default::default()
+            })
+        });
+        for i in 0..65 {
+            library.record_play(if i < 63 { target } else { "spotify:track:two" }, i + 1);
+        }
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: TrackEdit {
+                        cat: Some("Holiday".into()),
+                        ..Default::default()
+                    },
+                    play_count: MergePlayCount::Sum,
+                    rating: Rating::new(4),
+                    merged_at: 100,
+                },
+            )
+            .unwrap();
+        library
+    }
+
+    #[test]
+    fn merged_playlist_rows_and_sorted_playback_share_the_survivor() {
+        use crate::playback_resources::{resolve_playlist, PlaylistQueue, PlaylistResolution};
+        let view = crate::library::LibrarySession::new(merged_library("spotify:track:one"))
+            .browse_snapshot(None);
+        let survivor = &view.library().tracks()[0];
+        let alias = "spotify:track:two";
+        for other in ["spotify:track:one", "spotify:track:outside"] {
+            let cache:playlists::PlaylistCache=serde_json::from_value(serde_json::json!({"playlists":[{"id":"mix","name":"Mix","owned":true,"snapshot_id":"s","tracks":[alias,other,alias]}]})).unwrap();
+            let rows = playlist_track_views(&cache, &view, "mix", None, |_| {}).unwrap();
+            let PlaylistRow::Full(track) = &rows[0] else {
+                panic!("missing merged library metadata")
+            };
+            assert_eq!(
+                (
+                    track.play_count,
+                    track.cat,
+                    track.rating.as_ref().unwrap().stars
+                ),
+                (65, "Holiday", 4)
+            );
+            assert_eq!(
+                (track.id, track.uri),
+                (Some(survivor.id.0), survivor.uri.as_str())
+            );
+            let compact =
+                playlist_track_views(&cache, &view, "mix", Some(SourceId::Music), |_| {}).unwrap();
+            assert!(matches!(compact[2],PlaylistRow::Catalog(id) if id==survivor.id.0));
+            let snapshot = playlists::PlaylistSession::new(cache).snapshot().unwrap();
+            let request = PlaylistQueue {
+                id: "mix".into(),
+                generation: snapshot.generation(),
+                metadata: view.metadata,
+                positions: Some(vec![1, 2, 0]),
+            };
+            match resolve_playlist(&request, &snapshot, &view, Some(1), &Default::default())
+                .unwrap()
+            {
+                PlaylistResolution::Indexed(queue, start) => {
+                    assert_eq!(other, survivor.uri);
+                    assert_eq!(queue.library_positions().unwrap(), &[0, 0, 0]);
+                    assert_eq!(start, 1);
+                }
+                PlaylistResolution::Mixed(rows) => {
+                    assert_eq!(other, "spotify:track:outside");
+                    assert_eq!(rows.tracks[1].as_ref().unwrap().id, survivor.id.0);
+                    assert_eq!(rows.missing[0].1.id, (1 << 40) + 1);
+                }
+            }
+            assert_eq!(snapshot.cache().playlists[0].tracks[0], alias);
+        }
+    }
+
+    #[test]
+    fn spotify_alias_of_a_local_record_keeps_the_file_indicator() {
+        let file = "file:///music/one.flac";
+        let view = crate::library::LibrarySession::new(merged_library(file)).browse_snapshot(None);
+        let cache:playlists::PlaylistCache=serde_json::from_value(serde_json::json!({"playlists":[{"id":"mix","name":"Mix","owned":true,"snapshot_id":"s","tracks":["spotify:track:two"]}]})).unwrap();
+        let rows =
+            playlist_track_views(&cache, &view, "mix", Some(SourceId::Music), |_| {}).unwrap();
+        assert!(matches!(&rows[0],PlaylistRow::Full(track) if track.is_local && track.uri==file));
+    }
+
+    #[test]
+    fn merged_search_fallback_respects_exact_provider_membership() {
+        use crate::{
+            spotify_browse::{mark_track_membership, SearchTrack},
+            spotify_sync::SpotifyLibraryState,
+        };
+        let view = crate::library::LibrarySession::new(merged_library("spotify:track:one"))
+            .browse_snapshot(None);
+        let mut rows = [SearchTrack {
+            uri: "spotify:track:two".into(),
+            name: String::new(),
+            artist: String::new(),
+            alb: String::new(),
+            duration_secs: 0,
+            image_url: None,
+            album_uri: None,
+            in_library: false,
+        }];
+        let mut state = SpotifyLibraryState {
+            account_id: "alice".into(),
+            ..Default::default()
+        };
+        state.add_saved_track("spotify:track:one".into(), Some(1));
+        mark_track_membership(&view, &state, &mut rows);
+        assert!(rows[0].in_library);
+        state.complete = true;
+        mark_track_membership(&view, &state, &mut rows);
+        assert!(!rows[0].in_library);
+    }
+
     #[test]
     fn playlist_view_fills_missing_library_fields_from_spotify() {
         let mut library = Library::new();

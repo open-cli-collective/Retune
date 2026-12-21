@@ -1,206 +1,38 @@
-use std::sync::{Arc, Mutex};
-
 #[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
 
 use crate::store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState};
 
-fn save_membership_candidate(
-    store: &FsSpotifyLibraryStore,
-    current: &Mutex<Arc<PublishedMembership>>,
-    next: SpotifyLibraryState,
-    restore_mutations: &crate::restore_latch::RestoreMutationState,
-) -> store::StoreResult<()> {
-    let existed_before = match store.exists() {
-        Ok(existed) => existed,
-        Err(error) => {
-            restore_mutations.mark_recovery_required();
-            return Err(error.into());
-        }
-    };
-    match store.save(&next) {
-        Ok(()) => {
-            *current.lock().expect("Spotify library mutex poisoned") =
-                PublishedMembership::new(next);
-            Ok(())
-        }
-        Err(error) => {
-            let disk = match store.exists() {
-                Ok(false) if !existed_before => Ok(None),
-                Ok(true) => store.load().map(Some),
-                Ok(false) => {
-                    Err(std::io::Error::other("Spotify library file disappeared after save").into())
-                }
-                Err(error) => Err(error.into()),
-            };
-            let before = current
-                .lock()
-                .expect("Spotify library mutex poisoned")
-                .clone();
-            match disk {
-                Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("Spotify library mutex poisoned") =
-                        PublishedMembership::new(actual);
-                }
-                Ok(Some(actual)) if &actual == before.state() => {}
-                Ok(None) if !existed_before => {}
-                _ => restore_mutations.mark_recovery_required(),
-            }
-            Err(error)
-        }
-    }
-}
-
+use crate::restore_latch::RestoreMutationState;
 #[cfg(test)]
 pub(crate) use retune_app::spotify_actions::{
     apply_track_removal, preserve_track_before_removal, remove_from_library,
 };
 pub(crate) use retune_app::spotify_actions::{save_album_locked, save_tracks_locked};
 pub(crate) use retune_app::spotify_sync::PublishedMembership;
-#[derive(Clone)]
-pub(crate) struct SpotifyMembership {
-    gate: Arc<tokio::sync::Mutex<()>>,
-    current: Arc<Mutex<Arc<PublishedMembership>>>,
-    store: FsSpotifyLibraryStore,
-    restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-}
+use retune_app::spotify_sync::{MembershipSession, MembershipStore, MembershipWriter};
+pub(crate) type SpotifyMembership = MembershipSession<FsSpotifyLibraryStore, RestoreMutationState>;
+pub(crate) type SpotifyMembershipGuard =
+    MembershipWriter<FsSpotifyLibraryStore, RestoreMutationState>;
 
-pub(crate) struct SpotifyMembershipGuard {
-    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
-    current: Arc<Mutex<Arc<PublishedMembership>>>,
-    store: FsSpotifyLibraryStore,
-    restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-}
-
-impl retune_app::spotify_sync::Membership for SpotifyMembership {
-    type Guard = SpotifyMembershipGuard;
-    fn published(&self) -> Arc<PublishedMembership> {
-        self.published()
+impl MembershipStore for FsSpotifyLibraryStore {
+    type Error = store::StoreError;
+    type ActionError = SpotifyActionFailure;
+    fn exists(&self) -> store::StoreResult<bool> {
+        Ok(self.exists()?)
     }
-    async fn lock(&self) -> Self::Guard {
-        self.lock().await
+    fn load(&self) -> store::StoreResult<SpotifyLibraryState> {
+        self.load()
     }
-}
-impl SpotifyMembership {
-    #[cfg(test)]
-    pub(crate) fn new(current: SpotifyLibraryState, store: FsSpotifyLibraryStore) -> Self {
-        Self::new_with_restore_state(
-            current,
-            store,
-            Arc::new(crate::restore_latch::RestoreMutationState::default()),
-        )
+    fn save(&self, state: &SpotifyLibraryState) -> store::StoreResult<()> {
+        self.save(state)
     }
-
-    pub(crate) fn new_with_restore_state(
-        current: SpotifyLibraryState,
-        store: FsSpotifyLibraryStore,
-        restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-    ) -> Self {
-        Self {
-            gate: Arc::new(tokio::sync::Mutex::new(())),
-            current: Arc::new(Mutex::new(PublishedMembership::new(current))),
-            store,
-            restore_mutations,
-        }
-    }
-
-    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
-        let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(state.state())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
-        self.inspect(Clone::clone)
-    }
-
-    pub(crate) fn published(&self) -> Arc<PublishedMembership> {
-        self.current
-            .lock()
-            .expect("Spotify library mutex poisoned")
-            .clone()
-    }
-
-    pub(crate) async fn lock(&self) -> SpotifyMembershipGuard {
-        SpotifyMembershipGuard {
-            gate: Some(Arc::clone(&self.gate).lock_owned().await),
-            current: Arc::clone(&self.current),
-            store: self.store.clone(),
-            restore_mutations: Arc::clone(&self.restore_mutations),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_for_test(&self, current: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") =
-            PublishedMembership::new(current);
-    }
-}
-
-impl retune_app::spotify_sync::MembershipGuard for SpotifyMembershipGuard {
-    fn published(&self) -> Arc<PublishedMembership> {
-        self.current
-            .lock()
-            .expect("Spotify library mutex poisoned")
-            .clone()
-    }
-    fn install(&self, state: SpotifyLibraryState) {
-        self.install(state)
-    }
-}
-impl SpotifyMembershipGuard {
-    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
-        let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(state.state())
-    }
-
-    pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
-        self.inspect(Clone::clone)
-    }
-
-    pub(crate) async fn replace(&mut self, next: SpotifyLibraryState) -> store::StoreResult<()> {
-        self.replace_owned(next, ()).await
-    }
-
-    pub(crate) async fn replace_owned<T: Send + 'static>(
-        &mut self,
-        next: SpotifyLibraryState,
-        owner: T,
-    ) -> store::StoreResult<T> {
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(std::io::Error::other)?;
-        let gate = self.gate.take().expect("membership guard is active");
-        let store = self.store.clone();
-        let current_for_save = Arc::clone(&self.current);
-        let restore_mutations = Arc::clone(&self.restore_mutations);
-        let completion = tauri::async_runtime::spawn(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                save_membership_candidate(&store, &current_for_save, next, &restore_mutations)
-            })
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))??;
-            Ok::<_, store::StoreError>((gate, owner))
-        });
-        let (gate, owner) = completion
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))??;
-        self.gate = Some(gate);
-        Ok(owner)
-    }
-
-    pub(crate) fn install(&self, next: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") =
-            PublishedMembership::new(next);
-    }
-
-    pub(crate) fn take_gate(&mut self) -> tokio::sync::OwnedMutexGuard<()> {
-        self.gate.take().expect("membership guard is active")
-    }
-
-    pub(crate) fn restore_gate(&mut self, gate: tokio::sync::OwnedMutexGuard<()>) {
-        debug_assert!(self.gate.is_none());
-        self.gate = Some(gate);
+    fn save_edit(
+        &self,
+        before: &SpotifyLibraryState,
+        edit: &retune_app::spotify_sync::MembershipEdit,
+    ) -> store::StoreResult<()> {
+        self.persist_edit(before, edit)
     }
 }
 
@@ -363,19 +195,6 @@ fn spotify_action_failure(
     }
 }
 
-impl retune_app::spotify_actions::ActionGuard for SpotifyMembershipGuard {
-    type Error = SpotifyActionFailure;
-    type Gate = tokio::sync::OwnedMutexGuard<()>;
-    async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), Self::Error> {
-        self.replace(next).await.map_err(Into::into)
-    }
-    fn take_gate(&mut self) -> Self::Gate {
-        self.take_gate()
-    }
-    fn restore_gate(&mut self, gate: Self::Gate) {
-        self.restore_gate(gate)
-    }
-}
 impl retune_app::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCooldownStore {
     async fn failure(
         &self,
@@ -432,6 +251,113 @@ mod tests {
         SpotifyActionFailureKind, SpotifyMembership,
     };
     use crate::store::{FsCooldownStore, FsOverlayStore, OverlayStore, SpotifyLibraryState};
+
+    fn album(i: usize) -> crate::store::SavedAlbumRecord {
+        crate::store::SavedAlbumRecord {
+            uri: format!("spotify:album:{i:022}"),
+            name: format!("Album {i}"),
+            artists: vec!["Artist".into()],
+            release_date: None,
+            album_type: Some("album".into()),
+            added_at: Some(1),
+            track_uris: (i * 10..i * 10 + 10)
+                .map(|j| format!("spotify:track:{j:022}"))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "temporary exact membership, release storage audit"]
+    async fn audit_membership_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let mut state = SpotifyLibraryState {
+            complete: true,
+            account_id: "test".into(),
+            ..Default::default()
+        };
+        for i in 0..50_000 {
+            state.add_saved_track(format!("spotify:track:{i:022}"), Some(1));
+        }
+        for i in 0..5000 {
+            state.add_saved_album(album(i));
+        }
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(state, store.clone());
+        let mut guard = owner.lock().await;
+        let mut times: [Vec<_>; 6] = Default::default();
+        let uri = format!("spotify:track:{:022}", 60000);
+        let probe = format!("spotify:track:{:022}", 1);
+        let extra = album(6000);
+        assert!(owner.published().album_contains(&probe));
+        for _ in 0..7 {
+            for op in 0..5 {
+                let held = (op == 4).then(|| owner.published());
+                let start = Instant::now();
+                use retune_app::spotify_sync::MembershipEdit::*;
+                let edit = match op {
+                    0 | 4 => SaveTracks {
+                        uris: vec![uri.clone()],
+                        added_at: 5,
+                    },
+                    1 => RemoveTrack(uri.clone()),
+                    2 => SaveAlbum(extra.clone()),
+                    _ => RemoveAlbum(extra.uri.clone()),
+                };
+                guard.edit(edit).await.unwrap();
+                times[op].push(start.elapsed().as_nanos());
+                drop(held);
+                let start = Instant::now();
+                assert!(owner.published().album_contains(&probe));
+                if op == 0 {
+                    times[5].push(start.elapsed().as_nanos());
+                }
+                if op == 4 {
+                    guard.edit(RemoveTrack(uri.clone())).await.unwrap();
+                    assert!(owner.published().album_contains(&probe));
+                }
+            }
+        }
+        for (name, mut samples) in ["save", "remove", "album", "unAlbum", "pinned", "index"]
+            .into_iter()
+            .zip(times)
+        {
+            samples.sort();
+            eprintln!("MEMBER {name} {}", samples[3]);
+        }
+        let start = Instant::now();
+        let loaded = store.load().unwrap();
+        eprintln!("MEMBER reload {}", start.elapsed().as_nanos());
+        assert_eq!(loaded, owner.snapshot());
+        // Fill the journal with already-present tracks, then force a normal
+        // one-track edit across the compaction boundary.
+        use retune_app::spotify_sync::MembershipEdit::{RemoveTrack, SaveTracks};
+        let path = dir.path().join("spotify-library.json");
+        let size = || std::fs::metadata(&path).unwrap().len();
+        store.save(&loaded).unwrap();
+        let base = size();
+        let fill = SaveTracks {
+            uris: (0..838).map(|i| format!("spotify:track:{i:022}")).collect(),
+            added_at: 1,
+        };
+        guard.edit(fill).await.unwrap();
+        assert!(size() > base + 32_600 && size() <= base + 32_768);
+        let start = Instant::now();
+        guard
+            .edit(SaveTracks {
+                uris: vec![uri.clone()],
+                added_at: 5,
+            })
+            .await
+            .unwrap();
+        eprintln!("MEMBER rollover {}", start.elapsed().as_nanos());
+        let compact = size();
+        assert!(compact < base + 100);
+        guard.edit(RemoveTrack(uri)).await.unwrap();
+        eprintln!("MEMBER checkpoint_bytes {compact}");
+        eprintln!("MEMBER removal_bytes {}", size() - compact);
+        assert_eq!(store.load().unwrap(), loaded);
+    }
 
     #[tokio::test]
     async fn album_index_is_lazy_and_shared_only_until_replacement() {
@@ -619,6 +545,86 @@ mod tests {
         save.await.unwrap().unwrap();
         assert_eq!(membership.snapshot().account_id, "after");
         assert_eq!(control.load().unwrap(), membership.snapshot());
+    }
+
+    #[tokio::test]
+    async fn failed_appends_reconcile_old_and_new_snapshots_before_retry() {
+        use crate::persistence::{fail_next_atomic_write, FailureStage};
+        use retune_app::spotify_sync::MembershipEdit::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let path = dir.path().join("spotify-library.json");
+        let state = SpotifyLibraryState {
+            account_id: "alice".into(),
+            complete: true,
+            ..Default::default()
+        };
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(store.load().unwrap(), store.clone());
+        let mut guard = owner.lock().await;
+        let edit = SaveAlbum(album(5));
+        for stage in [FailureStage::ParentSync, FailureStage::Write] {
+            fail_next_atomic_write(&path, stage);
+            assert!(guard.edit(edit.clone()).await.is_err());
+            assert_eq!(owner.snapshot(), state);
+            assert_eq!(store.load().unwrap(), state);
+        }
+        fail_next_atomic_write(&path, FailureStage::Sync);
+        assert!(guard.edit(edit.clone()).await.is_err());
+        assert_eq!(owner.snapshot(), edit.candidate(&state));
+        assert_eq!(store.load().unwrap(), owner.snapshot());
+        guard.edit(RemoveAlbum(album(5).uri)).await.unwrap();
+        assert_eq!(store.load().unwrap(), state);
+    }
+
+    #[tokio::test]
+    async fn cancelled_edit_keeps_its_gate_and_pinned_readers_keep_their_index() {
+        use retune_app::spotify_sync::MembershipEdit::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let mut state = SpotifyLibraryState {
+            account_id: "alice".into(),
+            complete: true,
+            ..Default::default()
+        };
+        state.add_saved_album(album(5));
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(state, store.clone());
+        let held = owner.published();
+        let uri = &album(5).track_uris[0];
+        assert!(held.album_contains(uri));
+        let hook = crate::store::SaveHook::new(false);
+        store.arm_save(hook.clone());
+        let writer = owner.clone();
+        let task = tokio::spawn(async move {
+            writer
+                .lock()
+                .await
+                .edit(SaveTracks {
+                    uris: vec!["new".into()],
+                    added_at: 2,
+                })
+                .await
+        });
+        while !hook.is_reached() {
+            tokio::task::yield_now().await;
+        }
+        hook.wait_until_reached();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let blocked = tokio::time::timeout(Duration::from_millis(10), owner.lock())
+            .await
+            .is_err();
+        hook.release();
+        assert!(blocked);
+        let mut guard = owner.lock().await;
+        assert!(held.state().saved_tracks.is_empty());
+        assert!(owner.published().album_index_ready());
+        assert!(owner.snapshot().saved_tracks.contains_key("new"));
+        guard.edit(RemoveAlbum(album(5).uri)).await.unwrap();
+        assert!(!owner.published().album_contains(uri));
+        assert!(held.album_contains(uri));
+        assert_eq!(store.load().unwrap(), owner.snapshot());
     }
 
     fn attach_library_store(

@@ -387,15 +387,24 @@ mod tests {
         assert_eq!(library.tracks()[0].name, "Chosen title");
         crate::spotify_membership::apply_track_removal(
             &mut library,
-            &membership,
+            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();
         assert!(!library.tracks()[0].enabled);
         membership.saved_albums.clear();
+        membership.add_saved_track("spotify:track:two".into(), Some(3));
         crate::spotify_membership::apply_track_removal(
             &mut library,
-            &membership,
+            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+            "spotify:track:one",
+        )
+        .unwrap();
+        assert!(!library.tracks()[0].enabled);
+        membership.saved_tracks.clear();
+        crate::spotify_membership::apply_track_removal(
+            &mut library,
+            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();
@@ -407,7 +416,7 @@ mod tests {
         assert_eq!(
             crate::spotify_membership::apply_track_removal(
                 &mut library,
-                &membership,
+                &crate::spotify_membership::PublishedMembership::new(membership.clone()),
                 "spotify:track:one"
             )
             .unwrap(),
@@ -434,7 +443,7 @@ mod tests {
         assert_eq!(library.get(TrackId(ids[0])).unwrap().play_count, 114);
         crate::spotify_membership::apply_track_removal(
             &mut library,
-            &membership,
+            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();

@@ -105,9 +105,12 @@ flows do not receive the unrelated artist-genre cache store. It serializes a
 candidate cooldown map, atomically saves it, and only then publishes the live
 retry policy, so a failed write cannot change in-process request decisions.
 
-Saved-album and saved-track writes are owned by the desktop membership boundary,
-not Tauri command adapters. One concrete owner contains the serialized async
-gate, exact in-memory membership snapshot, and `spotify-library.json` store;
+The `retune-app` membership session owns saved-album and saved-track writes,
+the serialized async gate, published snapshot and failure reconciliation.
+The desktop supplies the `spotify-library.json` store and restore policy. A
+blocking worker retains the gate and any account guard through persistence.
+The action layer supplies a local track or album edit after provider success.
+For exact membership,
 remote success is persisted there before the local materialized library is
 committed. Ordinary callers use operations that acquire the gate internally.
 The Last.fm apply path passes an owner-issued guard so its account recheck and
@@ -192,7 +195,10 @@ runs the provider, validates account identity independently of partial or exact 
 The desktop supplies the provider, clock, Last.fm migration callback, event
 sink and file adapters. Membership snapshots share immutable saved-album records, including their
 track URI lists. Changing an album date detaches only that record.
-Published state is read-only. Each publication lazily indexes album and track positions. Get Info, merge
+Published state is read-only. After a durable edit, the writer updates an
+unshared snapshot in place. With outstanding readers it detaches outside
+the publication lock. Track edits preserve the album index, while album
+edits and account replacements discard it. Sync prepares the recovery snapshot on a blocking worker and reuses the publication for identical membership or just its index for track-only changes. Each album generation lazily indexes album and track positions. Get Info, merge
 previews, removed tracks and Last.fm reuse the same index. Hash collisions
 are checked against the full URI. Album names retain map order and duplicate
 occurrences within one album count once. Partial snapshots can display known
@@ -212,6 +218,10 @@ loading ordinary state. Runtime owns all three mutation gates through durable
 completion and publishes their live snapshots only after every file is
 coherent. A committed library change schedules Library invalidation before
 later progress reporting or playlist work can fail.
+
+Playlist rows and incomplete Spotify search results resolve merged URI aliases
+against the active library. An exact Spotify saved-track check still uses the
+provider URI, so saving one edition never claims another is saved.
 
 The shell records exact music membership in the account-scoped
 `spotify-library.json` state: individually saved track URIs and saved album

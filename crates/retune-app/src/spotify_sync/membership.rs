@@ -27,6 +27,39 @@ pub struct SavedAlbumRecord {
     pub track_uris: Vec<String>,
 }
 
+/// Local record of a provider-confirmed action. Replay never contacts Spotify.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum MembershipEdit {
+    SaveTracks { uris: Vec<String>, added_at: u64 },
+    RemoveTrack(String),
+    SaveAlbum(SavedAlbumRecord),
+    RemoveAlbum(String),
+}
+
+impl MembershipEdit {
+    pub fn apply(self, state: &mut SpotifyLibraryState) {
+        match self {
+            Self::SaveTracks { uris, added_at } => {
+                for uri in uris {
+                    state.add_saved_track(uri, Some(added_at));
+                }
+            }
+            Self::RemoveTrack(uri) => {
+                state.saved_tracks.remove(&uri);
+            }
+            Self::SaveAlbum(album) => state.add_saved_album(album),
+            Self::RemoveAlbum(uri) => {
+                state.saved_albums.remove(&uri);
+            }
+        }
+    }
+    pub fn candidate(&self, before: &SpotifyLibraryState) -> SpotifyLibraryState {
+        let mut next = before.clone();
+        self.clone().apply(&mut next);
+        next
+    }
+}
+
 impl SpotifyLibraryState {
     pub fn is_exact(&self) -> bool {
         self.complete && !self.account_id.is_empty()
@@ -259,10 +292,10 @@ impl AlbumIndex {
 
 /// Saved album tracks are indexed once per published provider snapshot.
 /// Readers can retain this revision without holding the membership gate.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PublishedMembership {
     state: SpotifyLibraryState,
-    album_tracks: std::sync::OnceLock<AlbumIndex>,
+    album_tracks: Arc<std::sync::OnceLock<AlbumIndex>>,
 }
 
 impl PublishedMembership {
@@ -279,12 +312,37 @@ impl PublishedMembership {
         })
     }
 
+    pub(super) fn refreshed(self: &Arc<Self>, state: SpotifyLibraryState) -> Arc<Self> {
+        if self.state.account_id != state.account_id
+            || self.state.saved_albums != state.saved_albums
+        {
+            return Self::new(state);
+        }
+        if self.state.complete == state.complete && self.state.saved_tracks == state.saved_tracks {
+            return self.clone();
+        }
+        Arc::new(Self {
+            state,
+            album_tracks: self.album_tracks.clone(),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn index_storage(&self) -> usize {
         let index = self.album_tracks.get().unwrap();
         index.heads.capacity() * std::mem::size_of::<usize>()
             + index.links.capacity() * std::mem::size_of::<AlbumLink>()
             + index.albums.capacity() * std::mem::size_of::<Arc<SavedAlbumRecord>>()
+    }
+
+    pub(super) fn apply(&mut self, edit: MembershipEdit) {
+        if matches!(
+            &edit,
+            MembershipEdit::SaveAlbum(_) | MembershipEdit::RemoveAlbum(_)
+        ) {
+            self.album_tracks = Default::default();
+        }
+        edit.apply(&mut self.state);
     }
 
     pub fn album_index_ready(&self) -> bool {
@@ -304,6 +362,24 @@ impl PublishedMembership {
     pub fn album_contains(&self, uri: &str) -> bool {
         self.state.is_exact() && self.albums_for_track(uri).next().is_some()
     }
+}
+
+#[test]
+fn sync_preserves_only_compatible_publications() {
+    let mut state = SpotifyLibraryState {
+        complete: true,
+        account_id: "alice".into(),
+        ..Default::default()
+    };
+    let original = PublishedMembership::new(state.clone());
+    assert!(!original.album_contains("x"));
+    assert!(Arc::ptr_eq(&original, &original.refreshed(state.clone())));
+    state.add_saved_track("x".into(), Some(1));
+    let updated = original.refreshed(state.clone());
+    assert!(updated.album_index_ready());
+    assert!(original.state().saved_tracks.is_empty());
+    state.account_id = "bob".into();
+    assert!(!updated.refreshed(state).album_index_ready());
 }
 
 #[test]

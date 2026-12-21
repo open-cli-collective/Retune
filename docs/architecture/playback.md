@@ -91,8 +91,9 @@ Playlist retries retain their handle and display order.
 The Rust resolver walks the immutable playlist in display order, using the
 current library overlay and URI position index. When every occurrence maps
 directly to a library record, the playlist uses the same lazy indexed queue
-as library playback. Aliases and playlist-only rows use the mixed resolver
-to preserve the original identities. Each non-library occurrence uses the
+as library playback. Merged rows display and play the survivor's URI and
+library ID. Sorting preserves each upstream occurrence and never rewrites the
+playlist. Playlist-only rows require the mixed resolver. Each non-library occurrence uses the
 same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
 and playlist starts share cached metadata lookup, hydration and enabled
 filtering. The core applies the same start policy to every queue. A direct

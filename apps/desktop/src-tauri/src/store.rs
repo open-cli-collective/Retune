@@ -31,6 +31,7 @@ pub use retune_app::settings::{
 };
 
 mod catalog;
+mod membership;
 pub(crate) use catalog::UserEdit;
 
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
@@ -152,7 +153,10 @@ struct ArtistGenresState {
 }
 
 #[derive(Clone)]
-pub struct FsSpotifyLibraryStore {
+pub(crate) struct FsSpotifyLibraryStore {
+    cursor: Arc<Mutex<Option<membership::Cursor>>>,
+    #[cfg(test)]
+    pub(crate) checkpoint_limit: u64,
     path: PathBuf,
     #[cfg(test)]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
@@ -608,7 +612,10 @@ impl FsArtistGenresStore {
 impl FsSpotifyLibraryStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
+            cursor: Default::default(),
             path: app_data_dir.as_ref().join("spotify-library.json"),
+            #[cfg(test)]
+            checkpoint_limit: MAX_SPOTIFY_STATE_BYTES,
             #[cfg(test)]
             save_hook: Arc::new(Mutex::new(None)),
         }
@@ -622,26 +629,21 @@ impl FsSpotifyLibraryStore {
     pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
-
-    pub fn load(&self) -> StoreResult<SpotifyLibraryState> {
-        read_json_or_default(&self.path, MAX_SPOTIFY_STATE_BYTES)
-    }
-
-    pub fn save(&self, state: &SpotifyLibraryState) -> StoreResult<()> {
-        #[cfg(test)]
-        if let Some(hook) = self.save_hook.lock().unwrap().take() {
-            hook.pause()?;
-        }
-        atomic_write(&self.path, &serde_json::to_vec(state)?, None).map_err(Into::into)
-    }
 }
 
 fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(
     path: &Path,
     limit: u64,
 ) -> StoreResult<T> {
+    read_or_default(path, limit, |bytes| Ok(serde_json::from_slice(bytes)?))
+}
+fn read_or_default<T: Default>(
+    path: &Path,
+    limit: u64,
+    decode: impl FnOnce(&[u8]) -> StoreResult<T>,
+) -> StoreResult<T> {
     match read_limited(path, limit) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => decode(&bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

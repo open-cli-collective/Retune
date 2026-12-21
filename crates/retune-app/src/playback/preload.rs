@@ -56,11 +56,11 @@ impl Playback {
                     return;
                 };
                 // The displayed sort order can differ from the upstream position.
-                if list.tracks.get(index).map(String::as_str) != Some(uri) {
+                let Some(upstream) = list.tracks.get(index) else {
                     return;
-                }
+                };
                 let view = sources.library();
-                if let Some(target) = playlist_target(&view, uri) {
+                if let Some(target) = displayed_target(&view, upstream, uri) {
                     self.hint(PreloadHint::Track(target));
                 }
             }
@@ -71,6 +71,18 @@ impl Playback {
 fn lookup_track<'a>(view: &'a BrowseSnapshot, uri: &str) -> Option<&'a TrackRecord> {
     view.play_position(uri)
         .map(|position| &view.library().tracks()[position])
+}
+
+// Only the current projection of the authorized occurrence may supply a hint.
+fn displayed_target<'a>(
+    view: &'a BrowseSnapshot,
+    upstream: &'a str,
+    displayed: &str,
+) -> Option<&'a str> {
+    if upstream != displayed && view.library().canonical_uri(upstream) != displayed {
+        return None;
+    }
+    playlist_target(view, upstream).filter(|target| *target == displayed)
 }
 
 fn playlist_target<'a>(view: &'a BrowseSnapshot, uri: &'a str) -> Option<&'a str> {
@@ -128,7 +140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inactive_denied_and_stale_hints_skip_library_resolution() {
+    async fn inactive_denied_and_out_of_range_hints_skip_library_resolution() {
         use crate::playlists::{PlaylistCache, PlaylistSession, PlaylistSnapshot};
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
@@ -169,16 +181,12 @@ mod tests {
             .await;
         assert_eq!(sources.0.load(Ordering::Relaxed), 0);
         player.local_active.store(true, Ordering::Release);
-        for (id, index, uri) in [
-            ("denied", 0, uri),
-            ("mix", 1, uri),
-            ("mix", 0, "spotify:track:b"),
-        ] {
+        for (id, index, uri) in [("denied", 0, uri), ("mix", 1, uri)] {
             player
                 .preload(&sources, PreloadRequest::Playlist { id, index, uri })
                 .await;
         }
-        assert_eq!(sources.0.load(Ordering::Relaxed), 3);
+        assert_eq!(sources.0.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -211,11 +219,15 @@ mod tests {
 
         let view = LibrarySession::new(library.clone()).browse_snapshot(None);
         assert_eq!(playlist_target(&view, source), Some(target));
+        assert_eq!(displayed_target(&view, source, target), Some(target));
+        assert_eq!(displayed_target(&view, source, source), None);
+        assert_eq!(displayed_target(&view, "spotify:track:other", target), None);
         assert!(view.position_at_uri(target).is_some());
         assert_eq!(playlist_target(&view, source), Some(target));
         library.set_track_enabled(ids[1], false).unwrap();
         let disabled = LibrarySession::new(library).browse_snapshot(None);
         assert!(disabled.position_at_uri(target).is_some());
         assert_eq!(playlist_target(&disabled, source), None);
+        assert_eq!(displayed_target(&disabled, source, target), None);
     }
 }

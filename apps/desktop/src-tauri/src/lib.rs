@@ -155,6 +155,7 @@ fn start_effects(app: tauri::AppHandle, lastfm: Arc<lastfm::Service>) -> Playbac
 struct AppState {
     library: LibraryState,
     spotify_membership: spotify_membership::SpotifyMembership,
+    sync_membership_store: FsSpotifyLibraryStore,
     settings: SettingsState,
     cooldown_store: FsCooldownStore,
     artist_genres_store: FsArtistGenresStore,
@@ -194,15 +195,17 @@ pub(crate) fn test_app_state(
     )) as Box<dyn TokenStore>));
     let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
     let restore_mutations = lastfm_import.restore_mutations();
+    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
     AppState {
         library: LibraryState::new_with_restore_state(
             library,
             FsOverlayStore::new(&app_data_dir),
             Arc::clone(&restore_mutations),
         ),
+        sync_membership_store: spotify_library_store.clone(),
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
-            FsSpotifyLibraryStore::new(&app_data_dir),
+            spotify_library_store,
             Arc::clone(&restore_mutations),
         ),
         settings: SettingsState::new_with_restore_state(
@@ -875,6 +878,7 @@ struct StartupFiles {
     library: Library,
     recovery_notice: Option<String>,
     spotify_library: store::SpotifyLibraryState,
+    spotify_library_store: FsSpotifyLibraryStore,
     playlists: playlists::PlaylistCache,
     settings: Settings,
     startup_cooldown: Option<store::Cooldown>,
@@ -932,7 +936,8 @@ fn load_startup_files(
     if needs_save {
         store.save(&library)?;
     }
-    let spotify_library = FsSpotifyLibraryStore::new(&app_data_dir).load()?;
+    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
+    let spotify_library = spotify_library_store.load()?;
     let playlists = FsPlaylistStore::new(&app_data_dir).load()?;
     let settings = FsSettingsStore::new(&app_data_dir).load_for_startup()?;
     let startup_cooldown = FsCooldownStore::new(&app_data_dir)
@@ -942,6 +947,7 @@ fn load_startup_files(
         library,
         recovery_notice,
         spotify_library,
+        spotify_library_store,
         playlists,
         settings,
         startup_cooldown,
@@ -957,6 +963,7 @@ fn finish_startup(
         library,
         recovery_notice,
         spotify_library,
+        spotify_library_store,
         playlists,
         settings,
         startup_cooldown,
@@ -965,7 +972,6 @@ fn finish_startup(
     let settings_store = FsSettingsStore::new(&app_data_dir);
     let cooldown_store = FsCooldownStore::new(&app_data_dir);
     let artist_genres_store = FsArtistGenresStore::new(&app_data_dir);
-    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
     let spotify_catalog_store = FsSpotifyCatalogStore::new(&app_data_dir);
     let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
     let spotify_catalog_saved_generation = Arc::new(AtomicU64::new(0));
@@ -1055,6 +1061,7 @@ fn finish_startup(
     app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,
+        sync_membership_store: spotify_library_store.clone(),
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
             spotify_library_store,

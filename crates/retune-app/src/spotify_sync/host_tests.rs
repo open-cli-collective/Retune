@@ -20,8 +20,8 @@ impl MembershipGuard for Host {
     fn published(&self) -> Arc<PublishedMembership> {
         Membership::published(self)
     }
-    fn install(&self, next: SpotifyLibraryState) {
-        *self.0.lock().unwrap() = PublishedMembership::new(next);
+    fn install(&self, next: Arc<PublishedMembership>) {
+        *self.0.lock().unwrap() = next;
     }
 }
 impl WritePolicy for Host {

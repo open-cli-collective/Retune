@@ -45,6 +45,7 @@ impl Journal {
 }
 
 pub(crate) struct Store {
+    membership: FsSpotifyLibraryStore,
     app_data_dir: PathBuf,
     path: PathBuf,
     #[cfg(test)]
@@ -56,6 +57,7 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn new(app_data_dir: &Path) -> Self {
         Self {
+            membership: FsSpotifyLibraryStore::new(app_data_dir),
             app_data_dir: app_data_dir.to_owned(),
             path: app_data_dir.join(FILE),
             #[cfg(test)]
@@ -83,6 +85,11 @@ impl Store {
         store
     }
 
+    pub(crate) fn with_membership(mut self, store: FsSpotifyLibraryStore) -> Self {
+        self.membership = store;
+        self
+    }
+
     pub(crate) fn commit(
         &self,
         journal: Journal,
@@ -97,7 +104,7 @@ impl Store {
 
     fn roll_forward(&self, journal: &Journal) -> Result<(), String> {
         self.write_component(0, || {
-            FsSpotifyLibraryStore::new(&self.app_data_dir)
+            self.membership
                 .save(&journal.membership.after)
                 .map_err(|e| e.to_string())
         })?;
@@ -144,7 +151,7 @@ impl JournalStore for Store {
         "Spotify sync journal conflicts with the intended transaction.".into()
     }
     fn replay(&self, journal: &Journal) -> Result<(), String> {
-        FsSpotifyLibraryStore::new(&self.app_data_dir)
+        self.membership
             .save(&journal.membership.after)
             .map_err(|e| e.to_string())?;
         FsOverlayStore::new(&self.app_data_dir)
@@ -157,9 +164,7 @@ impl JournalStore for Store {
     }
 
     fn validate(&self, journal: &Journal) -> Result<(), String> {
-        let membership = FsSpotifyLibraryStore::new(&self.app_data_dir)
-            .load()
-            .map_err(|e| e.to_string())?;
+        let membership = self.membership.load().map_err(|e| e.to_string())?;
         require_known(&membership, &journal.membership, "Spotify membership")?;
         let library = FsOverlayStore::new(&self.app_data_dir)
             .load()
@@ -179,6 +184,12 @@ impl JournalStore for Store {
             return Err(format!(
                 "Spotify sync journal exceeds the {MAX_BYTES}-byte safety limit"
             ));
+        }
+        // A Complete marker can be historical. Reflushing it never writes membership.
+        if journal.phase == Phase::Applying {
+            self.membership
+                .preflight_checkpoint(&journal.membership.after, bytes.len())
+                .map_err(|e| e.to_string())?;
         }
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
     }
@@ -318,6 +329,107 @@ mod tests {
             FsSettingsStore::new(dir).load().unwrap(),
             Some(journal.settings.after.clone())
         );
+    }
+
+    #[test]
+    fn legacy_applying_marker_can_replay_when_only_plain_json_fits() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::new(dir.path());
+        let transaction = fixture();
+        seed(dir.path(), &transaction);
+        store.save(&transaction).unwrap();
+        let plain = serde_json::to_vec(&transaction.membership.after).unwrap();
+        store.membership.checkpoint_limit = plain.len() as u64;
+        store.recover().unwrap();
+        assert!(!store.path.exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("spotify-library.json")).unwrap(),
+            plain
+        );
+        assert_after(dir.path(), &transaction);
+    }
+
+    #[test]
+    fn completed_legacy_sync_reflush_ignores_historical_checkpoint_size() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::new(dir.path());
+        let mut historical = fixture();
+        historical.phase = Phase::Complete;
+        store.save(&historical).unwrap();
+        let mut current = fixture();
+        current.membership.after.account_id = "newer".into();
+        current.library.after.add(NewTrack {
+            uri: "spotify:track:later".into(),
+            ..Default::default()
+        });
+        current.settings.after.spotify_sync_completed = false;
+        store.roll_forward(&current).unwrap();
+        store.membership.checkpoint_limit = serde_json::to_vec(&historical.membership.after)
+            .unwrap()
+            .len() as u64;
+        store.recover().unwrap();
+        assert!(!store.path.exists());
+        assert_after(dir.path(), &current);
+    }
+
+    #[test]
+    fn oversized_membership_does_not_begin_a_sync_or_fence_retry() {
+        let dir = tempdir().unwrap();
+        let journal = fixture();
+        seed(dir.path(), &journal);
+        let mut store = Store::new(dir.path());
+        let policy = Default::default();
+        // The JSON itself fits. Its framing crosses the limit.
+        store.membership.checkpoint_limit =
+            serde_json::to_vec(&journal.membership.after).unwrap().len() as u64;
+        let err = store.commit(journal.clone(), &policy).unwrap_err();
+        assert!(err.contains("checkpoint size limit"));
+        assert!(!store.path.exists());
+        assert_eq!(store.membership.load().unwrap(), journal.membership.before);
+        assert_eq!(
+            FsOverlayStore::new(dir.path()).load().unwrap(),
+            Some(journal.library.before.clone())
+        );
+        assert_eq!(
+            FsSettingsStore::new(dir.path()).load().unwrap(),
+            Some(journal.settings.before.clone())
+        );
+        store.membership.checkpoint_limit += 64;
+        store.commit(journal.clone(), &policy).unwrap();
+        assert_after(dir.path(), &journal);
+    }
+
+    #[test]
+    fn first_edit_after_sync_or_recovery_appends_to_the_new_generation() {
+        for fail in [false, true] {
+            let dir = tempdir().unwrap();
+            let journal = fixture();
+            seed(dir.path(), &journal);
+            let adapter = FsSpotifyLibraryStore::new(dir.path());
+            let store = if fail {
+                Store::failing_after(dir.path(), 1)
+            } else {
+                Store::new(dir.path())
+            };
+            store
+                .with_membership(adapter.clone())
+                .commit(journal.clone(), &Default::default())
+                .unwrap();
+            let path = dir.path().join("spotify-library.json");
+            let checkpoint = std::fs::read(&path).unwrap();
+            let edit = retune_app::spotify_sync::MembershipEdit::SaveTracks {
+                uris: vec!["new".into()],
+                added_at: 1,
+            };
+            adapter
+                .persist_edit(&journal.membership.after, &edit)
+                .unwrap();
+            assert!(std::fs::read(&path).unwrap().starts_with(&checkpoint));
+            assert_eq!(
+                adapter.load().unwrap(),
+                edit.candidate(&journal.membership.after)
+            );
+        }
     }
 
     #[test]
