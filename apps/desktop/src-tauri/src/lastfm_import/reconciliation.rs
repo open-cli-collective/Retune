@@ -1,8 +1,10 @@
 pub(crate) use retune_app::lastfm::review::{resolved_timestamps, source_album_key};
 #[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::collections::BTreeSet;
 
+#[cfg(test)]
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
 #[cfg(test)]
@@ -10,6 +12,7 @@ pub(crate) use retune_app::lastfm::reconciliation::apply_incremental_updates;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::reconciliation::reconcile_incremental;
 
+#[cfg(test)]
 use super::model::HistoryUpdate;
 #[cfg(test)]
 use super::model::{ExternalScrobble, LastFmMappings};
@@ -21,62 +24,8 @@ use super::source::source_id;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::recover_application_journal;
 
-pub(crate) fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
-    for update in updates {
-        library.merge_history_absolute(
-            &update.uri,
-            update.play_count,
-            update.earliest,
-            update.latest,
-        );
-    }
-}
-
-pub(crate) fn apply_metadata(
-    library: &mut Library,
-    tracks: &[String],
-    whole_album: bool,
-    genre: Option<&str>,
-    rating: Option<u8>,
-) -> Result<(), String> {
-    let by_uri = library.tracks_by_uri();
-    let ids = tracks
-        .iter()
-        .filter_map(|uri| by_uri.get(uri.as_str()).map(|track| track.id))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    if let Some(genre) = genre.map(str::trim).filter(|genre| !genre.is_empty()) {
-        for id in &ids {
-            library
-                .edit(
-                    *id,
-                    TrackEdit {
-                        cat: Some(genre.to_owned()),
-                        ..TrackEdit::default()
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    let Some(stars) = rating else {
-        return Ok(());
-    };
-    let rating = Rating::new(stars).ok_or_else(|| "Rating must be between 1 and 5.".to_string())?;
-    if whole_album {
-        let Some(first) = ids.first().and_then(|id| library.get(*id)) else {
-            return Ok(());
-        };
-        library.set_album_rating(AlbumKey::of(first), Some(rating));
-    } else {
-        for id in ids {
-            library
-                .set_track_rating(id, Some(rating))
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+pub(crate) use retune_app::lastfm::reconciliation::{apply_history_updates, apply_metadata};
 
 #[cfg(test)]
 mod tests {

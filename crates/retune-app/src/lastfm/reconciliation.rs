@@ -1,10 +1,11 @@
 //! Incremental Last.fm play attribution and unresolved review rows.
+use super::review::model::{ApplyPlan, HistoryUpdate};
 use super::review::{
     model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, SourceRow},
     normalize_for_match, record_variant, source_album_key, source_id, QueueChanges,
     ReviewClusterCache,
 };
-use retune_core::model::{HistoryChange, HistoryCount, Library};
+use retune_core::model::{AlbumKey, HistoryChange, HistoryCount, Library, Rating, TrackEdit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -233,6 +234,91 @@ pub fn apply_incremental_updates(
         })
         .collect::<Vec<_>>();
     library.apply_history(&changes);
+}
+
+/// Only data needed for the local stage crosses into the blocking transaction.
+pub struct LocalEdits {
+    history: Vec<HistoryUpdate>,
+    tracks: Vec<String>,
+    whole_album: bool,
+    genre: Option<String>,
+    rating: Option<u8>,
+}
+impl ApplyPlan {
+    pub fn local_edits(&self) -> Option<LocalEdits> {
+        (!self.updates.is_empty() || !self.metadata_uris.is_empty()).then(|| LocalEdits {
+            history: self.updates.clone(),
+            tracks: self.metadata_uris.clone(),
+            whole_album: self.options.whole_album,
+            genre: self.options.genre.clone(),
+            rating: self.options.rating,
+        })
+    }
+}
+impl LocalEdits {
+    pub fn apply(self, library: &mut Library) -> Result<(), String> {
+        apply_metadata(
+            library,
+            &self.tracks,
+            self.whole_album,
+            self.genre.as_deref(),
+            self.rating,
+        )?;
+        apply_history_updates(library, &self.history);
+        Ok(())
+    }
+}
+
+pub fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
+    let changes = updates
+        .iter()
+        .map(|update| HistoryChange {
+            uri: &update.uri,
+            count: HistoryCount::AtLeast(update.play_count),
+            earliest: update.earliest,
+            latest: update.latest,
+        })
+        .collect::<Vec<_>>();
+    library.apply_history(&changes);
+}
+
+pub fn apply_metadata(
+    library: &mut Library,
+    tracks: &[String],
+    whole_album: bool,
+    genre: Option<&str>,
+    rating: Option<u8>,
+) -> Result<(), String> {
+    let genre = genre.map(str::trim).filter(|genre| !genre.is_empty());
+    let rating = rating
+        .map(|stars| Rating::new(stars).ok_or("Rating must be between 1 and 5."))
+        .transpose()?;
+    if genre.is_none() && rating.is_none() {
+        return Ok(());
+    }
+    let mut ids = library
+        .active_ids_for_uris(tracks)
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    if genre.is_some() || !whole_album {
+        let edit = TrackEdit {
+            cat: genre.map(str::to_owned),
+            ..Default::default()
+        };
+        library
+            .edit_all(&ids, &edit, rating.filter(|_| !whole_album).map(Some))
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some((stars, first)) = rating
+        .filter(|_| whole_album)
+        .zip(ids.first().and_then(|id| library.get(*id)))
+    {
+        library.set_album_rating(AlbumKey::of(first), Some(stars));
+    }
+    Ok(())
 }
 
 fn incremental_source_id(source_key: &str) -> String {
