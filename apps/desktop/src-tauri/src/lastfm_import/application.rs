@@ -5,12 +5,11 @@ use super::model::{ApplyFailure, ApplyPlan};
 use super::model::{ApplyFailureCode, ImportQueueItem};
 use super::{
     apply::{apply_page, commit_apply_plan, run_apply_upstream_effect},
-    apply_frozen_mappings, apply_history_updates, apply_metadata, current_account_binding,
-    current_spotify_binding_is_current, ensure_import_readable, lastfm_username, lazy_match_page,
-    prepare_accept_all_batches, run_incremental_sync, set_sync_problem, AcceptAllCursor,
-    AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode, ImportDefaults,
-    ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView, ReviewAction,
-    ReviewBatchKey, ReviewControls, Service,
+    apply_frozen_mappings, current_account_binding, current_spotify_binding_is_current,
+    ensure_import_readable, lastfm_username, lazy_match_page, prepare_accept_all_batches,
+    run_incremental_sync, set_sync_problem, AcceptAllCursor, AcceptAllSummary, ApplyJobStage,
+    CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection, ImportPageView,
+    ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
 pub(super) struct UseCases<'a, Provider, Connected> {
@@ -854,21 +853,9 @@ where
                     "The connected account changed while applying this review batch.",
                 )
                 .await?;
-                if !plan.updates.is_empty() || !plan.metadata_uris.is_empty() {
-                    let updates = plan.updates.clone();
-                    let metadata_uris = plan.metadata_uris.clone();
-                    let options = plan.options.clone();
+                if let Some(edits) = plan.local_edits() {
                     self.library
-                        .mutate_async(move |library| {
-                            apply_history_updates(library, &updates);
-                            apply_metadata(
-                                library,
-                                &metadata_uris,
-                                options.whole_album,
-                                options.genre.as_deref(),
-                                options.rating,
-                            )
-                        })
+                        .mutate_async(move |library| edits.apply(library))
                         .await?;
                     library_changed()?;
                 }

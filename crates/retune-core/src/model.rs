@@ -19,6 +19,37 @@ pub const UNCATEGORIZED: &str = "Uncategorized";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TrackId(pub u64);
 
+/// A provider URI can address an active or removed merge survivor.
+#[derive(Clone, Copy)]
+pub enum HistoryCount {
+    Add(u64),
+    AtLeast(Option<u64>),
+}
+
+pub struct HistoryChange<'a> {
+    pub uri: &'a str,
+    pub count: HistoryCount,
+    pub earliest: Option<u64>,
+    pub latest: Option<u64>,
+}
+
+impl HistoryChange<'_> {
+    fn apply(&self, track: &mut TrackRecord) {
+        match self.count {
+            HistoryCount::Add(n) => {
+                track.play_count = track
+                    .play_count
+                    .saturating_add(n.min(u32::MAX as u64) as u32)
+            }
+            HistoryCount::AtLeast(Some(n)) => {
+                track.play_count = track.play_count.max(n.min(u32::MAX as u64) as u32)
+            }
+            HistoryCount::AtLeast(None) => {}
+        }
+        merge_history_times(track, self.earliest, self.latest);
+    }
+}
+
 /// Media-type source. Adding a media type is a new variant + a label map in
 /// the UI layer — never a new layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -499,7 +530,7 @@ impl Library {
             return track.id;
         }
 
-        if let Some(&id) = self.inactive_uri_ids().get(&incoming.uri) {
+        if let Some(id) = self.inactive_uri_id(&incoming.uri) {
             return id;
         }
 
@@ -513,7 +544,7 @@ impl Library {
             .iter()
             .map(|track| track.uri.clone())
             .collect::<HashSet<_>>();
-        uris.extend(self.inactive_uri_ids().into_keys());
+        uris.extend(self.inactive_uris().cloned());
         let before = self.tracks.len();
         let mut labels = HashSet::new();
         for track in incoming {
@@ -564,7 +595,7 @@ impl Library {
         {
             return Self::update(&mut self.tracks[index], incoming);
         }
-        if let Some(&id) = self.inactive_uri_ids().get(&incoming.uri) {
+        if let Some(id) = self.inactive_uri_id(&incoming.uri) {
             return id;
         }
         self.push(incoming)
@@ -572,7 +603,7 @@ impl Library {
 
     /// Upserts a batch in order using one transient URI index.
     pub fn upsert_all(&mut self, incoming: impl IntoIterator<Item = NewTrack>) {
-        let inactive = self.inactive_uri_ids();
+        let inactive = self.inactive_uris().cloned().collect::<HashSet<_>>();
         let mut indexes = self
             .tracks
             .iter()
@@ -581,7 +612,7 @@ impl Library {
             .collect::<HashMap<_, _>>();
         let mut labels = HashSet::new();
         for track in incoming {
-            if inactive.contains_key(&track.uri) {
+            if inactive.contains(track.uri.as_str()) {
                 continue;
             }
             let index = if let Some(&index) = indexes.get(&track.uri) {
@@ -696,6 +727,69 @@ impl Library {
         Ok(())
     }
 
+    /// Resolve requested URIs in input order. Keep the temporary index bounded
+    /// by the batch, even for large libraries. Removed rows follow active rows.
+    fn uri_positions<'a>(
+        &self,
+        uris: impl ExactSizeIterator<Item = &'a str>,
+        include_removed: bool,
+    ) -> Vec<Option<usize>> {
+        let rows = || {
+            self.tracks.iter().chain(if include_removed {
+                self.removed_tracks()
+            } else {
+                &[]
+            })
+        };
+        if uris.len() <= 3 {
+            return uris
+                .map(|uri| {
+                    let target = self.canonical_uri(uri);
+                    rows().position(|track| track.uri == target)
+                })
+                .collect();
+        }
+        let targets = uris.map(|uri| self.canonical_uri(uri)).collect::<Vec<_>>();
+        let mut positions = targets
+            .iter()
+            .map(|&uri| (uri, None))
+            .collect::<HashMap<_, _>>();
+        let mut left = positions.len();
+        for (i, track) in rows().enumerate() {
+            if let Some(position) = positions.get_mut(track.uri.as_str()) {
+                *position = Some(i);
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        targets.into_iter().map(|uri| positions[uri]).collect()
+    }
+
+    pub fn active_ids_for_uris(&self, uris: &[String]) -> Vec<Option<TrackId>> {
+        self.uri_positions(uris.iter().map(String::as_str), false)
+            .into_iter()
+            .map(|pos| pos.map(|i| self.tracks[i].id))
+            .collect()
+    }
+
+    /// Distinct aliases can contribute independent plays. Apply every change,
+    /// including repeated targets, without ever touching archived merge inputs.
+    pub fn apply_history(&mut self, changes: &[HistoryChange<'_>]) {
+        let positions = self.uri_positions(changes.iter().map(|update| update.uri), true);
+        let active = self.tracks.len();
+        for (change, position) in changes.iter().zip(positions) {
+            let Some(i) = position else { continue };
+            let track = if i < active {
+                &mut self.tracks[i]
+            } else {
+                &mut Arc::make_mut(&mut self.decisions).removed[i - active]
+            };
+            change.apply(track);
+        }
+    }
+
     fn history_track_mut(&mut self, uri: &str) -> Option<&mut TrackRecord> {
         let uri = self.canonical_uri(uri).to_owned();
         if let Some(i) = self.tracks.iter().position(|track| track.uri == uri) {
@@ -730,10 +824,13 @@ impl Library {
         let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
-        track.play_count = track
-            .play_count
-            .saturating_add(play_count.min(u32::MAX as u64) as u32);
-        merge_history_times(track, earliest, latest);
+        HistoryChange {
+            uri,
+            count: HistoryCount::Add(play_count),
+            earliest,
+            latest,
+        }
+        .apply(track);
         true
     }
 
@@ -747,10 +844,13 @@ impl Library {
         let Some(track) = self.history_track_mut(uri) else {
             return false;
         };
-        if let Some(play_count) = play_count {
-            track.play_count = track.play_count.max(play_count.min(u32::MAX as u64) as u32);
+        HistoryChange {
+            uri,
+            count: HistoryCount::AtLeast(play_count),
+            earliest,
+            latest,
         }
-        merge_history_times(track, earliest, latest);
+        .apply(track);
         true
     }
 
@@ -890,12 +990,18 @@ impl Library {
             .map(String::as_str)
             .filter(|uri| !self.is_retained(uri))
             .collect::<HashSet<_>>();
+        if uris.is_empty() {
+            return 0;
+        }
         let albums = self
             .tracks
             .iter()
             .filter(|track| uris.contains(track.uri.as_str()))
             .map(AlbumKey::of)
             .collect::<BTreeSet<_>>();
+        if albums.is_empty() {
+            return 0;
+        }
         let before = self.tracks.len();
         self.tracks
             .retain(|track| !uris.contains(track.uri.as_str()));
@@ -1219,6 +1325,137 @@ mod tests {
         }
         bulk.upsert_all(batch);
         assert_eq!(bulk, sequential);
+    }
+
+    #[test]
+    #[ignore = "release alias ingestion timings"]
+    fn audit_alias_ingestion() {
+        let mut library = Library::new();
+        let song = |i| track(&format!("spotify:track:{i:022}"), "Rock", "Artist", "Album");
+        library.add_all((0..50_000).map(song));
+        let ids = [library.tracks()[0].id, library.tracks()[1].id];
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        for kind in ["add", "alias", "album", "batch"] {
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let mut next = library.clone();
+                let start = std::time::Instant::now();
+                match kind {
+                    "add" => {
+                        next.add(song(50000));
+                    }
+                    "alias" => assert_eq!(next.upsert(song(1)), ids[0]),
+                    "album" => {
+                        for i in 50000..50012 {
+                            next.upsert(song(i));
+                        }
+                    }
+                    _ => next.upsert_all((50000..50500).map(song)),
+                }
+                samples.push(start.elapsed().as_nanos());
+                assert_eq!(
+                    next.tracks().len(),
+                    49999
+                        + match kind {
+                            "add" => 1,
+                            "alias" => 0,
+                            "album" => 12,
+                            _ => 500,
+                        }
+                );
+            }
+            samples.sort_unstable();
+            eprintln!("ALIAS {kind} {}", samples[3]);
+        }
+    }
+
+    #[test]
+    fn ingestion_respects_active_and_removed_aliases_without_refreshing_metadata() {
+        let mut library = Library::new();
+        let ids = ["one", "two"].map(|uri| library.add(track(uri, "Rock", "Artist", "Album")));
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        let alias = track("two", "Wrong", "Artist", "Album");
+        for removed in [false, true] {
+            if removed {
+                library.remove_tracks(&ids[..1]).unwrap();
+            }
+            let before = library.clone();
+            assert_eq!(library.add(alias.clone()), ids[0]);
+            assert_eq!(library.upsert(alias.clone()), ids[0]);
+            assert_eq!(library.add_all([alias.clone()]), 0);
+            library.upsert_all([alias.clone()]);
+            assert_eq!(library, before);
+        }
+    }
+
+    #[test]
+    fn history_batches_preserve_order_and_do_not_restore_hidden_tracks() {
+        let mut library = Library::new();
+        let ids =
+            ["one", "two", "hidden"].map(|uri| library.add(track(uri, "Rock", "Artist", "Album")));
+        library
+            .merge_tracks(
+                &ids[..2],
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        library.remove_tracks(&ids[2..]).unwrap();
+        let mut sequential = library.clone();
+        let changes = [
+            ("two", HistoryCount::Add(4)),
+            ("hidden", HistoryCount::Add(u64::MAX)),
+            ("one", HistoryCount::AtLeast(Some(7))),
+            ("missing", HistoryCount::Add(8)),
+            ("two", HistoryCount::Add(2)),
+        ]
+        .map(|(uri, count)| HistoryChange {
+            uri,
+            count,
+            earliest: Some(1),
+            latest: Some(100),
+        });
+        for c in &changes {
+            match c.count {
+                HistoryCount::Add(n) => {
+                    sequential.merge_history_additive(c.uri, n, c.earliest, c.latest)
+                }
+                HistoryCount::AtLeast(n) => {
+                    sequential.merge_history_absolute(c.uri, n, c.earliest, c.latest)
+                }
+            };
+        }
+        library.apply_history(&changes);
+        assert_eq!(library, sequential);
+        assert_eq!(library.get(ids[0]).unwrap().play_count, 9);
+        assert_eq!(library.removed_tracks()[0].play_count, u32::MAX);
     }
 
     #[test]
