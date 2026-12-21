@@ -990,12 +990,18 @@ impl Library {
             .map(String::as_str)
             .filter(|uri| !self.is_retained(uri))
             .collect::<HashSet<_>>();
+        if uris.is_empty() {
+            return 0;
+        }
         let albums = self
             .tracks
             .iter()
             .filter(|track| uris.contains(track.uri.as_str()))
             .map(AlbumKey::of)
             .collect::<BTreeSet<_>>();
+        if albums.is_empty() {
+            return 0;
+        }
         let before = self.tracks.len();
         self.tracks
             .retain(|track| !uris.contains(track.uri.as_str()));
