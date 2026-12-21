@@ -1322,6 +1322,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release alias ingestion timings"]
+    fn audit_alias_ingestion() {
+        let mut library = Library::new();
+        let song = |i| track(&format!("spotify:track:{i:022}"), "Rock", "Artist", "Album");
+        library.add_all((0..50_000).map(song));
+        let ids = [library.tracks()[0].id, library.tracks()[1].id];
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        for kind in ["add", "alias", "album", "batch"] {
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let mut next = library.clone();
+                let start = std::time::Instant::now();
+                match kind {
+                    "add" => {
+                        next.add(song(50000));
+                    }
+                    "alias" => assert_eq!(next.upsert(song(1)), ids[0]),
+                    "album" => {
+                        for i in 50000..50012 {
+                            next.upsert(song(i));
+                        }
+                    }
+                    _ => next.upsert_all((50000..50500).map(song)),
+                }
+                samples.push(start.elapsed().as_nanos());
+                assert_eq!(
+                    next.tracks().len(),
+                    49999
+                        + match kind {
+                            "add" => 1,
+                            "alias" => 0,
+                            "album" => 12,
+                            _ => 500,
+                        }
+                );
+            }
+            samples.sort_unstable();
+            eprintln!("ALIAS {kind} {}", samples[3]);
+        }
+    }
+
+    #[test]
     fn history_batches_preserve_order_and_do_not_restore_hidden_tracks() {
         let mut library = Library::new();
         let ids =
