@@ -170,3 +170,105 @@ fn reconcile_only_publishes_durable_structural_changes_for_the_right_owner() {
     apply(&sync);
     assert_eq!(files.sessions.load().unwrap().unwrap().rows.len(), 2);
 }
+
+/// Isolate one background refresh after a suspended review window closes.
+#[test]
+#[ignore = "release timing with RETUNE_LASTFM_MEMORY_FIXTURE pointing to a standalone suspended checkpoint"]
+fn measure_suspended_refresh() {
+    use retune_app::lastfm::{
+        backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
+    };
+    use std::io::{self, Read};
+    let mut builder = tempfile::Builder::new();
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        options.mode(0o600);
+    }
+    let root = builder.prefix("parked-review-").tempdir().unwrap();
+    let mut file = options
+        .create_new(true)
+        .write(true)
+        .open(root.path().join("lastfm-import.json"))
+        .unwrap();
+    let fixture =
+        fs::File::open(std::env::var_os("RETUNE_LASTFM_MEMORY_FIXTURE").unwrap()).unwrap();
+    let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
+    assert!(fixture.metadata().unwrap().is_file());
+    assert!(io::copy(&mut fixture.take(limit + 1), &mut file).unwrap() <= limit);
+    drop(file);
+    let files = ImportStorage::new(root.path());
+    let session = files.sessions.load().unwrap().unwrap();
+    assert_eq!(session.phase, ImportPhase::Suspended);
+    let username = session.lastfm_username.clone();
+    let account = session.spotify_account_id.clone();
+    let sync = LastFmSyncState {
+        lastfm_username: Some(username.clone()),
+        spotify_account_id: account.clone(),
+        ..Default::default()
+    };
+    let slot = tokio::sync::Mutex::new(SessionResidency::<()>::resident(Some(session)));
+    let coordinator = BacklogReconciler {
+        slot: &slot,
+        store: &files.sessions,
+        clusters: &Default::default(),
+    };
+    for _ in 0..5 {
+        drop(slot.blocking_lock().park(&files.sessions, || &sync));
+        assert!(slot.blocking_lock().reload_owner().unwrap().is_some());
+        let start = std::time::Instant::now();
+        coordinator
+            .reconcile(&sync, &username, account.as_deref(), 42, false, || {
+                panic!("unexpected write failure")
+            })
+            .unwrap();
+        let ns = start.elapsed().as_nanos();
+        println!(
+            "refresh_ns={ns} reopened={}",
+            slot.blocking_lock().reload_owner().unwrap().is_none()
+        );
+    }
+}
+
+#[test]
+fn parked_refresh_skips_inactive_imports_but_requires_an_eligible_checkpoint() {
+    use retune_app::lastfm::{
+        backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let files = ImportStorage::new(root.path());
+    // No checkpoint on disk. An attempted reload must fail.
+    let sync = LastFmSyncState::default();
+    for phase in [
+        ImportPhase::Suspended,
+        ImportPhase::Downloading,
+        ImportPhase::Aggregating,
+        ImportPhase::Review,
+        ImportPhase::Done,
+    ] {
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.phase = phase;
+        let mut parked = SessionResidency::<()>::resident(Some(session));
+        drop(parked.park(&files.sessions, || &sync).unwrap());
+        let slot = tokio::sync::Mutex::new(parked);
+        let result = BacklogReconciler {
+            slot: &slot,
+            store: &files.sessions,
+            clusters: &Default::default(),
+        }
+        .reconcile(&sync, "user", Some("spotify"), 42, false, || {
+            panic!("unexpected write failure")
+        });
+        if matches!(phase, ImportPhase::Review | ImportPhase::Done) {
+            assert!(result.unwrap_err().contains("missing from disk"));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(
+            slot.blocking_lock().reload_owner().unwrap().unwrap().phase,
+            phase
+        );
+    }
+}
