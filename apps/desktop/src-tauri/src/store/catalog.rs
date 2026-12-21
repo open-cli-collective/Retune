@@ -70,6 +70,8 @@ struct State {
 
 // Bound the replay work independently of the size of the compacted state.
 const MAX_JOURNAL: usize = 32 * 1024;
+// A short removal can require a scan of a large, sparse catalog on replay.
+const MAX_STRUCTURAL: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 enum Entry {
@@ -121,6 +123,7 @@ struct Journal {
     // Once storage positions change, no subsequent edit can be folded into
     // the original position map, even if that edit is an ordinary play.
     ordered: Vec<Entry>,
+    structural: usize,
     size: usize,
     journal_size: usize,
     incomplete: bool,
@@ -146,6 +149,7 @@ impl Journal {
             return Err(invalid("User-state journal exceeds its limit").into());
         }
         let mut ordered = Vec::new();
+        let mut structural = 0;
         let mut offset = base.len();
         for line in lines {
             let Some(frame) = line.strip_suffix(b"\n") else {
@@ -160,7 +164,13 @@ impl Journal {
                 return Err(invalid("Invalid user-state record checksum").into());
             }
             let entry = serde_json::from_slice::<Entry>(payload)?;
-            if ordered.is_empty() && !matches!(entry, Entry::Structural(_)) {
+            if matches!(entry, Entry::Structural(_)) {
+                structural += 1;
+                if structural > MAX_STRUCTURAL {
+                    return Err(invalid("Too many structural records").into());
+                }
+            }
+            if structural == 0 {
                 entry.merge(&mut state);
             } else {
                 ordered.push(entry);
@@ -170,6 +180,7 @@ impl Journal {
         Ok(Self {
             state,
             ordered,
+            structural,
             size: bytes.len(),
             journal_size,
             incomplete: offset != bytes.len() || !base.ends_with(b"\n"),
@@ -352,6 +363,7 @@ impl FsOverlayStore {
         // Legacy bases lack a newline. Repair torn tails and compact full
         // journals by switching atomically, never truncating the live file.
         if journal.incomplete
+            || (matches!(entry, Entry::Structural(_)) && journal.structural >= MAX_STRUCTURAL)
             || journal.journal_size + size > MAX_JOURNAL
             || (journal.size + size) as u64 > MAX_STATE_BYTES
         {
@@ -418,6 +430,54 @@ mod tests {
             playback,
             membership: || retune_app::spotify_sync::PublishedMembership::new(Default::default()),
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_removal_checkpoints_without_splitting_the_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = Library::new();
+        library.add_all((0..10_000).map(|i| retune_core::model::NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let ids = library.tracks().iter().map(|t| t.id.0).collect::<Vec<_>>();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library.clone(), store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let edits = decisions(&owner, &playback);
+        fail_next_atomic_write(&store.path, FailureStage::Rename);
+        assert!(edits.remove(ids.clone()).await.is_err());
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        edits.remove(ids).await.unwrap();
+        assert_ne!(generation, store.generation().unwrap());
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        assert_eq!(owner.read_snapshot().removed_tracks().len(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn structural_rollover_includes_the_triggering_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let edits = decisions(&owner, &playback);
+        for _ in 0..MAX_STRUCTURAL / 2 {
+            let first = owner.read_snapshot().tracks()[0].clone();
+            edits.remove(vec![first.id.0]).await.unwrap();
+            edits.restore(first.uri.clone()).await.unwrap();
+        }
+        assert_eq!(store.generation().unwrap(), generation);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        let id = owner.read_snapshot().tracks()[0].id;
+        edits.remove(vec![id.0]).await.unwrap();
+        assert_ne!(store.generation().unwrap(), generation);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        assert_eq!(owner.read_snapshot().removed_tracks()[0].id, id);
     }
 
     #[tokio::test]

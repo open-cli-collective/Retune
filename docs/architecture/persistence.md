@@ -663,6 +663,8 @@ replay idempotent. Above 512 KiB the store folds those values into a new
 checkpoint. After the first structural record, every later record replays
 in order against the resulting track positions. Compaction or torn-tail repair
 across this boundary writes a complete checkpoint through the inactive slot.
+The 65th structural operation also checkpoints to bound sparse catalog scans
+on cold start. A single oversized operation checkpoints as one transaction.
 Get Info metadata edits, backup restore and sync still use full checkpoints. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the
 timestamped quarantine and recovery notice.

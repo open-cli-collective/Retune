@@ -119,6 +119,59 @@ mod tests {
     use retune_app::track_edits::{apply_merge, library_sources, preview};
     use retune_core::model::{Library, MergePlayCount, TrackId};
     #[tokio::test]
+    #[ignore = "release structural rollover timings"]
+    async fn audit_structural_rollover() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let service = TrackEdits {
+            library: &state,
+            playback: &playback,
+            membership: || retune_app::spotify_sync::PublishedMembership::new(Default::default()),
+        };
+        let reload = || {
+            let start = std::time::Instant::now();
+            let loaded = store.load().unwrap().unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(loaded, state.snapshot());
+            elapsed
+        };
+        let clean = reload();
+        let mut times = vec![];
+        for _ in 0..32 {
+            let track = state.read_snapshot().tracks()[25000].clone();
+            let start = std::time::Instant::now();
+            service.remove(vec![track.id.0]).await.unwrap();
+            times.push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.restore(track.uri.clone()).await.unwrap();
+            times.push(start.elapsed());
+        }
+        let full = reload();
+        let id = state.read_snapshot().tracks()[25000].id;
+        let start = std::time::Instant::now();
+        service.remove(vec![id.0]).await.unwrap();
+        let rollover = start.elapsed();
+        let _ = reload();
+        times.sort();
+        eprintln!(
+            "ROLLOVER p50 {:?} p95 {:?} checkpoint {rollover:?} clean {clean:?} full {full:?}",
+            times[31], times[60]
+        );
+    }
+
+    #[tokio::test]
     #[ignore = "release temporary overlay timings"]
     async fn audit_track_edit_publication() {
         let mut library = Library::new();
