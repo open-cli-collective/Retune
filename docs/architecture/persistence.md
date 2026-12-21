@@ -421,9 +421,15 @@ unresolved backlog, sync error, and the before/after application journal. The
 first activation records `syncedThrough=now` and does not backfill. A range is
 locally filtered to `[syncedThrough, cutoff)` and is not applied until every
 page is cached. The `retune-app` transaction module commits windows without
-library changes directly to the sync file. Ignore-only backlog sweeps use the same single-file boundary after checking owners, checkpoint, backlog and pending work. For mapped plays it retires receipts
-only after the final checkpoint is durable. The journal accepts legacy beforeLibrary/afterLibrary snapshots or a historyV1 batch with SHA-256 identities for both complete logical library states. Recovery on the before state verifies the replayed result before publishing it. Finish pending syncs before downgrading. Both formats record
-checkpoint, backlog, and receipt effects before `library.json` changes. Recovery
+library changes directly to the sync file. Ignore-only backlog sweeps use the
+same single-file boundary after checking owners, checkpoint, backlog and
+pending work. For mapped plays it retires receipts only after the final
+checkpoint is durable. The journal accepts legacy beforeLibrary/afterLibrary
+snapshots or a historyV1 batch with SHA-256 identities for both complete
+logical library states. Recovery on the before state verifies the replayed
+result before publishing it. Finish pending syncs before downgrading. Both
+formats record checkpoint, backlog and receipt effects before writing the
+library checkpoint or appending to the selected state slot. Recovery
 finalizes only an exact before or after match and reports a typed conflict for
 anything else. Disconnect or Last.fm account replacement clears this machine
 sync state and receipts but preserves owner-bound mappings; Spotify identity
@@ -670,7 +676,12 @@ rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
 replay idempotent. Above 512 KiB the store folds those values into a new
-checkpoint. A Last.fm batch stores absolute play totals and last-played times in one checksummed frame. Replay validates every active or removed position and track ID before changing any row. Torn or oversized journals roll over through a full checkpoint. Older builds may reject history frames. After the first structural or history record, every later record replays
+checkpoint. A Last.fm batch stores absolute play totals and last-played times
+in one checksummed frame. Replay validates every active or removed position
+and track ID before changing any row. A history append that encounters a torn
+tail or exceeds the slot budget rolls over through a full checkpoint. Older
+builds may reject history frames. After the first structural or history
+record, every later record replays
 in order against the resulting track positions. Compaction or torn-tail repair
 across this boundary writes a complete checkpoint through the inactive slot.
 The 65th structural operation also checkpoints to bound sparse catalog scans
