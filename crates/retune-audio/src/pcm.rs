@@ -51,3 +51,62 @@ fn interleave<T: Sample + IntoSample<f32>>(src: &AudioBuffer<T>, out: &mut Vec<f
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphonia::core::{
+        audio::{AsAudioBufferRef, Channels, SampleBuffer, SignalSpec},
+        conv::FromSample,
+        sample::{i24, u24},
+    };
+
+    fn compare<T: Sample + FromSample<i16>>()
+    where
+        AudioBuffer<T>: AsAudioBufferRef,
+    {
+        let mut out = Vec::new();
+        for n in [1, 2, 6] {
+            let spec = SignalSpec::new(48000, Channels::from_bits_truncate((1 << n) - 1));
+            let mut input = AudioBuffer::<T>::new(256, spec);
+            let mut reference = SampleBuffer::<f32>::new(256, spec);
+            for frames in [1, 256, 17, 0, 127, 255] {
+                input.clear();
+                input.render_reserved(Some(frames));
+                for c in 0..n {
+                    for (i, x) in input.chan_mut(c).iter_mut().enumerate() {
+                        *x = T::from_sample(
+                            [i16::MIN, -17003, -1, 0, 1, 17003, i16::MAX][(i + c) % 7],
+                        );
+                    }
+                }
+                reference.copy_interleaved_ref(input.as_audio_buffer_ref());
+                let ptr = out.as_ptr();
+                let fits = reference.len() <= out.capacity();
+                convert(input.as_audio_buffer_ref(), &mut out);
+                assert_eq!(out.len(), reference.len());
+                assert!(
+                    out.iter()
+                        .zip(reference.samples())
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+                if fits {
+                    assert_eq!(ptr, out.as_ptr());
+                }
+            }
+        }
+    }
+    #[test]
+    fn all_sample_types_match_symphonia_and_reuse_across_short_packets() {
+        compare::<u8>();
+        compare::<u16>();
+        compare::<u24>();
+        compare::<u32>();
+        compare::<i8>();
+        compare::<i16>();
+        compare::<i24>();
+        compare::<i32>();
+        compare::<f32>();
+        compare::<f64>();
+    }
+}
