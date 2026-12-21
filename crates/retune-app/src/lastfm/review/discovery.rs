@@ -346,6 +346,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "sparse release audit"]
+    fn audit_sparse_storage() {
+        let (mut session, candidates) = release_fixture(12);
+        session.matches = release_matches("Release", &session.rows, "query".into(), candidates)
+            .into_iter()
+            .map(|m| (m.source_id.clone(), m))
+            .collect();
+        let mut single = session.matches["row-0"].clone();
+        single.candidates_mut().truncate(1);
+        single.candidates_mut()[0].uri = "spotify:track:solo".into();
+        for n in 0..12000 {
+            let mut m = single.clone();
+            m.source_id = format!("single-{n}");
+            session.matches.insert(m.source_id.clone(), m);
+        }
+        for legacy in [false, true] {
+            if legacy {
+                for m in session.matches.values_mut() {
+                    m.candidates_mut();
+                }
+            }
+            let bytes = serde_json::to_vec(&session).unwrap();
+            let mut elapsed = vec![];
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let decoded = crate::lastfm::storage::checkpoint::decode(&bytes).unwrap();
+                elapsed.push(start.elapsed());
+                assert_eq!(decoded.matches.len(), session.matches.len());
+            }
+            elapsed.sort();
+            eprintln!(
+                "median legacy={legacy} bytes={} decode={:?}",
+                bytes.len(),
+                elapsed[3]
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "durable release storage audit"]
     fn audit_release_storage() {
         use crate::lastfm::storage::ImportSessionStore;

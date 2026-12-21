@@ -26,9 +26,8 @@ use crate::durable_file::{durable_remove, read_limited, sync_parent};
 use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
 mod match_journal;
-mod records;
+use crate::lastfm::match_records::{Decoded, Records};
 use match_journal::{MatchFile, MatchJournal};
-use records::{Decoded, Records};
 
 const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
