@@ -1015,8 +1015,7 @@ fn finish_startup(
     );
     let connection = ConnectionState::from_tokens(None);
     menu_checks.sync_connection(&connection)?;
-    let spotify_session = retune_app::spotify_session::SpotifySession::default();
-    spotify_session.configure(
+    let spotify_session = retune_app::spotify_session::SpotifySession::configured(
         &settings.spotify_client_id,
         Arc::clone(&token_store),
         Arc::clone(&spotify_catalog),

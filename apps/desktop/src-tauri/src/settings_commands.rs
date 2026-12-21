@@ -141,12 +141,14 @@ pub(super) async fn update_settings(
         }
     }
     if client_id_changed {
-        state.spotify_session.invalidate().await;
-        state.spotify_session.configure(
-            &settings.spotify_client_id,
-            Arc::clone(&state.token_store),
-            Arc::clone(&state.spotify_catalog),
-        );
+        state
+            .spotify_session
+            .reconfigure(
+                &settings.spotify_client_id,
+                Arc::clone(&state.token_store),
+                Arc::clone(&state.spotify_catalog),
+            )
+            .await;
     }
     Ok(())
 }

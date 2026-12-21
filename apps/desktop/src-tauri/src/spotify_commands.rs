@@ -1254,11 +1254,12 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    state.spotify_session.configure(
+    state.spotify_session.publish_replacement(
+        &commit,
         &client_id,
         Arc::clone(&state.token_store),
         Arc::clone(&state.spotify_catalog),
-    );
+    )?;
     set_auto_connect(&app, true).await?;
     emit_connection_state_async(&app).await?;
     drop(membership);

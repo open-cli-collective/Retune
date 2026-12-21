@@ -33,9 +33,47 @@ pub struct SpotifyOAuthAttempt<'a> {
 }
 
 impl SpotifySession {
-    /// Publish only during startup or an authorized configuration change.
-    /// Previously resolved clients stay alive for in-flight work.
-    pub fn configure(
+    pub fn configured(
+        client_id: &str,
+        tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
+        catalog: Arc<Mutex<SpotifyCatalog>>,
+    ) -> Self {
+        let session = Self::default();
+        session.configure(client_id, tokens, catalog);
+        session
+    }
+
+    /// Cancel outstanding authorization and publish under the same gate
+    /// that protects library and playlist commits.
+    pub async fn reconfigure(
+        &self,
+        client_id: &str,
+        tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
+        catalog: Arc<Mutex<SpotifyCatalog>>,
+    ) {
+        self.invalidate_with(|| self.configure(client_id, tokens, catalog))
+            .await;
+    }
+
+    /// Finish a replacement while its commit still owns this session's gate.
+    pub fn publish_replacement(
+        &self,
+        commit: &tokio::sync::OwnedMutexGuard<()>,
+        client_id: &str,
+        tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
+        catalog: Arc<Mutex<SpotifyCatalog>>,
+    ) -> Result<(), String> {
+        if !Arc::ptr_eq(
+            tokio::sync::OwnedMutexGuard::mutex(commit),
+            &self.commit_gate,
+        ) {
+            return Err("The Spotify connection changed. Try again.".into());
+        }
+        self.configure(client_id, tokens, catalog);
+        Ok(())
+    }
+
+    fn configure(
         &self,
         client_id: &str,
         tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
@@ -143,11 +181,16 @@ impl SpotifySession {
     }
 
     pub async fn invalidate(&self) {
+        self.invalidate_with(|| {}).await;
+    }
+
+    async fn invalidate_with(&self, publish: impl FnOnce()) {
         let commit = Arc::clone(&self.commit_gate).lock_owned().await;
         self.invalidate_state();
         // Waiting for a browser callback can be cancelled by the host.
         // Release this waiter's block even when the future is dropped.
         let _pending = Invalidation(self);
+        publish();
         drop(commit);
         loop {
             let changed = self.changed.notified();
@@ -261,6 +304,24 @@ mod tests {
         assert!(session.commit_revision(revision).await.is_err());
         let current = session.provider().unwrap();
         assert_eq!(session.revision_for(&current), Ok(session.revision()));
+    }
+
+    #[tokio::test]
+    async fn a_different_sessions_guard_cannot_publish_a_replacement() {
+        let other = SpotifySession::default();
+        let guard = other.commit_revision(other.revision()).await.unwrap();
+        let session = SpotifySession::default();
+        assert!(session
+            .publish_replacement(
+                &guard,
+                "client",
+                Arc::new(CachedTokenStore::new(Box::new(
+                    retune_spotify::tokens::InMemoryTokenStore::default()
+                ))),
+                Arc::default()
+            )
+            .is_err());
+        assert!(session.provider().is_err());
     }
 
     #[test]

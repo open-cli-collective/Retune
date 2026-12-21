@@ -21,7 +21,6 @@ pub async fn exercise(
     let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::default());
     let tokens = Arc::new(CachedTokenStore::new(tokens));
     let catalog = Arc::default();
-    let configure = |id: &str| session.configure(id, tokens.clone(), Arc::clone(&catalog));
     let player = Arc::new(Playback::default());
     player.set_requested_backend(PlaybackBackend::Local);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -35,12 +34,14 @@ pub async fn exercise(
     ));
 
     let start = Instant::now();
-    configure("offline");
+    session
+        .reconfigure("offline", tokens.clone(), Arc::clone(&catalog))
+        .await;
     let first = session.provider()?;
     let revision = session.revision_for(&first)?;
     let attempt = session.begin_oauth("replacement".into())?;
     let commit = attempt.commit_replacement("replacement").await?;
-    configure("replacement");
+    session.publish_replacement(&commit, "replacement", tokens.clone(), Arc::clone(&catalog))?;
     drop(commit);
     drop(attempt);
     let client = session.provider()?;
@@ -67,8 +68,7 @@ pub async fn exercise(
     println!("play to auth prompt {:?}", start.elapsed());
 
     let start = Instant::now();
-    session.invalidate().await;
-    configure("");
+    session.reconfigure("", tokens, catalog).await;
     if session.provider().is_ok() {
         return Err("Provider still configured".into());
     }
