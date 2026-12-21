@@ -123,9 +123,10 @@ pub(crate) type SettingsState = retune_app::settings_session::SettingsSession<
     crate::restore_latch::RestoreMutationState,
 >;
 
+#[derive(Clone)]
 pub struct FsCooldownStore {
     path: PathBuf,
-    state: Mutex<CooldownState>,
+    state: Arc<Mutex<CooldownState>>,
 }
 
 #[derive(Default)]
@@ -289,7 +290,7 @@ impl FsCooldownStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("cooldowns.json"),
-            state: Mutex::new(CooldownState::default()),
+            state: Arc::default(),
         }
     }
 

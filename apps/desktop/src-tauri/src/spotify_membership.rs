@@ -387,11 +387,17 @@ impl retune_app::spotify_actions::ActionGuard for SpotifyMembershipGuard {
     }
 }
 impl retune_app::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCooldownStore {
-    fn spotify_error(&self, error: retune_spotify::Error) -> SpotifyActionFailure {
-        spotify_action_error(self, error)
-    }
-    fn removal_error(&self, error: retune_spotify::Error, now: u64) -> SpotifyActionFailure {
-        spotify_action_failure(self, error, now)
+    async fn failure(
+        &self,
+        error: retune_spotify::Error,
+        now: Option<u64>,
+    ) -> SpotifyActionFailure {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            spotify_action_failure(&store, error, now.unwrap_or_else(crate::unix_now))
+        })
+        .await
+        .unwrap_or_else(|e| SpotifyActionFailure::other(e.to_string()))
     }
 }
 

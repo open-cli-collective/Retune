@@ -31,8 +31,11 @@ pub trait ActionGuard: MembershipGuard {
     fn restore_gate(&mut self, gate: Self::Gate);
 }
 pub trait ActionErrors<E> {
-    fn spotify_error(&self, error: retune_spotify::Error) -> E;
-    fn removal_error(&self, error: retune_spotify::Error, now: u64) -> E;
+    fn failure(
+        &self,
+        error: retune_spotify::Error,
+        now: Option<u64>,
+    ) -> impl Future<Output = E> + Send;
 }
 pub async fn mutation_client(
     session: &SpotifySession,
@@ -149,10 +152,10 @@ pub async fn remove_from_library<T: Transport, E>(
     uris: &[String],
     now: u64,
 ) -> Result<(), E> {
-    provider
-        .remove_from_library(uris)
-        .await
-        .map_err(|error| cooldown_store.removal_error(error, now))
+    match provider.remove_from_library(uris).await {
+        Ok(()) => Ok(()),
+        Err(error) => Err(cooldown_store.failure(error, Some(now)).await),
+    }
 }
 
 pub struct AlbumSaveResult {
@@ -172,12 +175,13 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
     added_at: u64,
 ) -> Result<AlbumSaveResult, G::Error> {
     album_id(uri).ok_or_else(|| "Expected a Spotify album URI".to_string())?;
-    let (album, mut tracks) = provider::album_content(provider, uri, Some(added_at))
-        .await
-        .map_err(|error| match error {
-            AlbumContentError::Spotify(error) => cooldown_store.spotify_error(error),
-            AlbumContentError::Other(message) => G::Error::from(message),
-        })?;
+    let (album, mut tracks) = match provider::album_content(provider, uri, Some(added_at)).await {
+        Ok(content) => content,
+        Err(AlbumContentError::Spotify(error)) => {
+            return Err(cooldown_store.failure(error, None).await)
+        }
+        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+    };
     for track in &mut tracks {
         if track.alb.is_empty() {
             track.alb = name.to_owned();
@@ -190,10 +194,9 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
     let album_record = saved_album_record(&album, track_uris, Some(added_at));
     let album_uris = vec![album.uri.clone()];
     let current = membership.published();
-    provider
-        .save_to_library(&album_uris)
-        .await
-        .map_err(|error| cooldown_store.spotify_error(error))?;
+    if let Err(error) = provider.save_to_library(&album_uris).await {
+        return Err(cooldown_store.failure(error, None).await);
+    }
     if current.state.is_exact() {
         let mut next = current.state.clone();
         next.add_saved_album(album_record);
@@ -276,10 +279,13 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
             }
             continue;
         }
-        let track = provider
+        let track = match provider
             .track(track_id(uri).expect("validated above"))
             .await
-            .map_err(|error| cooldown_store.spotify_error(error))?;
+        {
+            Ok(track) => track,
+            Err(error) => return Err(cooldown_store.failure(error, None).await),
+        };
         let mut normalized = retune_spotify::normalize::track(&track, None, None);
         if let Some(genre) = provider.cached_track_genre(uri) {
             normalized.cat = genre;
@@ -297,10 +303,9 @@ pub async fn save_tracks_locked<T: Transport, G: ActionGuard>(
     } else {
         None
     };
-    provider
-        .save_to_library(&requested_uris)
-        .await
-        .map_err(|error| cooldown_store.spotify_error(error))?;
+    if let Err(error) = provider.save_to_library(&requested_uris).await {
+        return Err(cooldown_store.failure(error, None).await);
+    }
     if let Some(next) = next {
         membership.replace(next).await?;
     }
@@ -351,12 +356,13 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
         .await?;
         return Ok(());
     }
-    let (album, tracks) = provider::album_content(provider, &uri, None)
-        .await
-        .map_err(|error| match error {
-            provider::AlbumContentError::Spotify(error) => cooldown_store.spotify_error(error),
-            provider::AlbumContentError::Other(message) => G::Error::from(message),
-        })?;
+    let (album, tracks) = match provider::album_content(provider, &uri, None).await {
+        Ok(content) => content,
+        Err(AlbumContentError::Spotify(error)) => {
+            return Err(cooldown_store.failure(error, None).await)
+        }
+        Err(AlbumContentError::Other(message)) => return Err(G::Error::from(message)),
+    };
     let uris = tracks
         .iter()
         .map(|track| track.uri.clone())
@@ -406,10 +412,10 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
             })
     })?;
     let aliases = if needs_alias {
-        let remote_track = provider
-            .track(id)
-            .await
-            .map_err(|error| cooldown_store.spotify_error(error))?;
+        let remote_track = match provider.track(id).await {
+            Ok(track) => track,
+            Err(error) => return Err(cooldown_store.failure(error, None).await),
+        };
         let candidate = retune_spotify::normalize::track(&remote_track, None, None);
         library_owner.read(|library| {
             sync::spotify_track_aliases(library, std::slice::from_ref(&candidate))

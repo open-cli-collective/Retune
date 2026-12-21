@@ -516,18 +516,30 @@ pub(super) async fn artist_albums_outcome<T: Transport>(
 }
 
 impl browse::ArtistCooldowns for FsCooldownStore {
-    fn active(&self, now: u64) -> Result<Option<browse::Cooldown>, String> {
-        self.cooldown_for("/artists", now)
-            .map_err(|e| e.to_string())
+    async fn active(&self, now: u64) -> Result<Option<browse::Cooldown>, String> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store
+                .cooldown_for("/artists", now)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
-    fn record(
+    async fn record(
         &self,
         endpoint: &str,
         kind: browse::CooldownKind,
         deadline: u64,
         now: u64,
     ) -> Result<(), String> {
-        spotify_membership::record_cooldown(self, endpoint, kind, deadline, now)
+        let store = self.clone();
+        let endpoint = endpoint.to_owned();
+        tokio::task::spawn_blocking(move || {
+            spotify_membership::record_cooldown(&store, &endpoint, kind, deadline, now)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 
@@ -926,12 +938,19 @@ pub(super) async fn spotify_search(
         &query,
         offset,
         |source| {
-            state
-                .cooldown_store
-                .clear_quota_after_search(source, unix_now())
-                .map_err(|error| error.to_string())?;
-            let _ = emit_spotify_sync_status(&app);
-            Ok(())
+            let store = state.cooldown_store.clone();
+            let app = app.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    store
+                        .clear_quota_after_search(source, unix_now())
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let _ = emit_spotify_sync_status(&app);
+                Ok(())
+            }
         },
         || {
             (
@@ -962,8 +981,7 @@ pub(super) async fn spotify_artist_page(
     state: tauri::State<'_, AppState>,
     artist_id: String,
 ) -> Result<ArtistPageView, String> {
-    let provider = provider_from(&state)?;
-    browse::artist_page(provider.as_ref(), &artist_id).await
+    browse::artist_page(&state.spotify_session, &artist_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -984,6 +1002,7 @@ pub(super) async fn spotify_artist_albums(
 ) -> Result<ArtistAlbumsPage, String> {
     let state = app.state::<AppState>();
     let provider = provider_from(&state)?;
+    let revision = state.spotify_session.revision_for(&provider)?;
     let outcome = artist_albums_outcome(
         provider.as_ref(),
         &state.cooldown_store,
@@ -994,6 +1013,7 @@ pub(super) async fn spotify_artist_albums(
     )
     .await;
     let _ = emit_spotify_sync_status(&app);
+    let _grant = state.spotify_session.commit_revision(revision).await?;
     let mut page = outcome?;
     mark_album_membership(
         &state.library.read_snapshot(),

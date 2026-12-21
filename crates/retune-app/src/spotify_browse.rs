@@ -361,14 +361,17 @@ pub struct Cooldown {
 }
 
 pub trait ArtistCooldowns: Sync {
-    fn active(&self, now: u64) -> Result<Option<Cooldown>, String>;
+    fn active(
+        &self,
+        now: u64,
+    ) -> impl std::future::Future<Output = Result<Option<Cooldown>, String>> + Send;
     fn record(
         &self,
         endpoint: &str,
         kind: CooldownKind,
         deadline: u64,
         now: u64,
-    ) -> Result<(), String>;
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 }
 
 pub async fn artist_releases<T: Transport>(
@@ -379,7 +382,7 @@ pub async fn artist_releases<T: Transport>(
     now: u64,
     format_time: impl Fn(u64) -> String,
 ) -> Result<ArtistAlbumsPage, String> {
-    if let Some(cooldown) = cooldown_store.active(now)? {
+    if let Some(cooldown) = cooldown_store.active(now).await? {
         let time = format_time(cooldown.deadline);
         return Err(match cooldown.kind {
             CooldownKind::Transient => {
@@ -397,7 +400,9 @@ pub async fn artist_releases<T: Transport>(
             retry_after_secs,
         }) => {
             let deadline = now.saturating_add(retry_after_secs);
-            cooldown_store.record(&endpoint, CooldownKind::Transient, deadline, now)?;
+            cooldown_store
+                .record(&endpoint, CooldownKind::Transient, deadline, now)
+                .await?;
             Err(format!(
                 "Spotify artist albums are rate limited; try again {}.",
                 format_time(deadline)
@@ -409,7 +414,9 @@ pub async fn artist_releases<T: Transport>(
         }) => {
             if let Some(retry_after_secs) = retry_after_secs {
                 let deadline = now.saturating_add(retry_after_secs);
-                cooldown_store.record(&endpoint, CooldownKind::Quota, deadline, now)?;
+                cooldown_store
+                    .record(&endpoint, CooldownKind::Quota, deadline, now)
+                    .await?;
                 Err(format!(
                     "Spotify Development Mode quota is exhausted; try artist albums again {}.",
                     format_time(deadline)
@@ -486,11 +493,11 @@ pub struct ArtistPageView {
 use crate::{spotify_session::SpotifySession, spotify_sync::PublishedMembership};
 use std::sync::Arc;
 
-pub async fn search_page(
+pub async fn search_page<F: std::future::Future<Output = Result<(), String>>>(
     session: &SpotifySession,
     query: &str,
     offset: u32,
-    network_success: impl FnOnce(SearchSource) -> Result<(), String>,
+    network_success: impl FnOnce(SearchSource) -> F,
     snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
 ) -> Result<SearchResults, String> {
     retune_spotify::client::validate_search_input(query, offset)
@@ -527,7 +534,7 @@ pub async fn search_page(
     let response = search_with_source(provider.as_ref(), query.trim(), offset).await?;
     let _grant = session.commit_revision(revision).await?;
     if response.source == SearchSource::Network {
-        network_success(response.source)?;
+        network_success(response.source).await?;
     }
     let (library, membership) = snapshot();
     let mut results = response.results;
@@ -762,16 +769,19 @@ pub fn required_artist_follow_state(
     })
 }
 
-pub async fn artist_page<T: Transport>(
-    provider: &SpotifyClient<T>,
+pub async fn artist_page(
+    session: &SpotifySession,
     artist_id: &str,
 ) -> Result<ArtistPageView, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
     let id = spotify_id(artist_id, "artist")?;
     let artist = provider
         .artist(id)
         .await
         .map_err(|error| error.to_string())?;
     let following = required_artist_follow_state(id, provider.is_following_artist(id).await)?;
+    let _grant = session.commit_revision(revision).await?;
     Ok(ArtistPageView {
         id: artist.id.clone(),
         name: artist.name.clone(),
@@ -801,7 +811,7 @@ mod tests {
             &SpotifySession::default(),
             "  ",
             0,
-            |_| panic!("unexpected quota change"),
+            |_| async { panic!("unexpected quota change") },
             || panic!("unexpected library read"),
         )
         .await
