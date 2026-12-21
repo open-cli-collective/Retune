@@ -17,9 +17,9 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Shared<T> {
+pub(super) enum Shared<T> {
     #[serde(rename = "sharedV1")]
-    rows: Vec<(usize, T)>,
+    V1(Vec<(usize, T)>),
 }
 
 #[derive(Serialize)]
@@ -62,7 +62,7 @@ impl<'a> Records<'a> {
             rows[index].0 = owner;
             rows[index].1.to_mut().candidates = Default::default();
         }
-        Self::Shared(Shared { rows })
+        Self::Shared(Shared::V1(rows))
     }
 }
 
@@ -89,7 +89,7 @@ impl<'de> Deserialize<'de> for Decoded {
 
 impl Shared<MatchResult> {
     fn resolve<E: de::Error>(self) -> Result<Decoded, E> {
-        let mut rows = self.rows;
+        let Self::V1(mut rows) = self;
         for index in 0..rows.len() {
             let (before, rest) = rows.split_at_mut(index);
             let (owner, row) = &mut rest[0];

@@ -72,6 +72,10 @@ fn broken_references_and_ambiguous_records_fail_closed() {
         rows[1][1][key] = rows[0][1][key].clone();
         assert!(read(bad).is_err());
     }
+    let mut positional = json.clone();
+    positional["matches"] = serde_json::json!([[[]]]);
+    assert!(read(positional.clone()).is_err());
+    assert!(checkpoint::decode(&serde_json::to_vec(&positional).unwrap()).is_err());
     let mut unknown = json;
     unknown["matches"][0]["sharedV2"] = serde_json::json!([]);
     assert!(read(unknown).is_err());
