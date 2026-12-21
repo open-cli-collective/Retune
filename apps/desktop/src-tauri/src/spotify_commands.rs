@@ -2,12 +2,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{
     album_id, auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state,
-    image_url, image_url_at_least,
-    library_commands::{rating_view, RatingView},
     main_events, playlist_commands,
     provider::{
-        self, artist_albums_page, artist_descriptor, title_case, ArtistAlbumsPage, SearchGroup,
-        SearchResults, SpotifySyncProvider,
+        self, artist_albums_page, ArtistAlbumsPage, SearchGroup, SearchResults, SpotifySyncProvider,
     },
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
@@ -17,10 +14,14 @@ use crate::{
     stored_connection_state, sync, track_id, unix_now, AppState, ConnectionState, LoopbackListener,
     OpenerExt, Pkce,
 };
+pub(super) use browse::{mark_album_membership, mark_track_membership};
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
-use retune_core::model::{AlbumKey, Library, Rating, SourceId};
+use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
+#[cfg(test)]
+use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
+use retune_core::model::{Library, SourceId};
 use retune_spotify::{
-    client::{Album, HttpTransport, SearchSource, SpotifyClient, Track as SpotifyTrack, Transport},
+    client::{HttpTransport, SearchSource, SpotifyClient, Track as SpotifyTrack, Transport},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
@@ -28,47 +29,6 @@ use tauri::{Emitter, Manager};
 
 #[cfg(test)]
 use retune_app::spotify_session::SpotifySession;
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct AlbumPageTrackView {
-    uri: String,
-    name: String,
-    track_no: Option<u32>,
-    duration_secs: u64,
-    enabled: bool,
-    track_id: Option<u64>,
-    pub(super) saved_individually: bool,
-    rating: Option<RatingView>,
-}
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct AlbumPageView {
-    uri: String,
-    name: String,
-    artist: String,
-    artist_id: String,
-    album_type: String,
-    year: Option<String>,
-    image_url: Option<String>,
-    total_duration_secs: u64,
-    pub(super) saved_album: bool,
-    pub(super) content_complete: bool,
-    added_at: Option<u64>,
-    pub(super) album_rating: Option<u8>,
-    pub(super) tracks: Vec<AlbumPageTrackView>,
-}
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ArtistPageView {
-    id: String,
-    name: String,
-    descriptor: String,
-    image_url: Option<String>,
-    following: bool,
-}
 
 pub(super) async fn sync_spotify(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
@@ -526,49 +486,6 @@ pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, no
     record_sync_schedule(settings, partial, now, None)
 }
 
-pub(super) fn mark_album_membership(
-    library: &Library,
-    spotify_library: &SpotifyLibraryState,
-    albums: &mut [provider::SearchAlbum],
-) {
-    for album in albums {
-        if spotify_library.is_exact() {
-            album.in_library = spotify_library.saved_albums.contains_key(&album.uri);
-            continue;
-        }
-        // ponytail: local album identity is artist/title; store Spotify album URIs if
-        // same-named editions become a real ambiguity.
-        album.in_library = album.track_count > 0
-            && library
-                .tracks()
-                .iter()
-                .filter(|track| {
-                    track.source == SourceId::Music
-                        && track.art == album.artist
-                        && track.alb == album.name
-                })
-                .count()
-                >= album.track_count as usize;
-    }
-}
-
-pub(super) fn mark_track_membership(
-    library: &Library,
-    spotify_library: &SpotifyLibraryState,
-    tracks: &mut [provider::SearchTrack],
-) {
-    for track in tracks {
-        track.in_library = if spotify_library.is_exact() {
-            spotify_library.saved_tracks.contains_key(&track.uri)
-        } else {
-            library
-                .tracks()
-                .iter()
-                .any(|candidate| candidate.source == SourceId::Music && candidate.uri == track.uri)
-        };
-    }
-}
-
 pub(super) async fn artist_albums_outcome<T: Transport>(
     provider: &SpotifyClient<T>,
     cooldown_store: &FsCooldownStore,
@@ -698,109 +615,18 @@ pub(super) fn spotify_track_destination(
     }
 }
 
+#[cfg(test)]
 pub(super) fn album_page_view(
     library: &Library,
-    spotify_library: &SpotifyLibraryState,
-    album: Album,
+    membership: &SpotifyLibraryState,
+    album: retune_spotify::client::Album,
 ) -> AlbumPageView {
-    let artist = album.artists.first();
-    let artist_name = artist.map(|artist| artist.name.clone()).unwrap_or_default();
-    let total_duration_secs = album
-        .tracks
-        .as_ref()
-        .into_iter()
-        .flat_map(|page| &page.items)
-        .map(|track| track.duration_ms.unwrap_or_default())
-        .sum::<u64>()
-        / 1_000;
-    let local_added_at = album
-        .tracks
-        .as_ref()
-        .into_iter()
-        .flat_map(|page| &page.items)
-        .filter_map(|track| {
-            let normalized = retune_spotify::normalize::track(track, None, Some(&album));
-            spotify_membership::spotify_track_match(library, &normalized)
-                .and_then(|track| track.added_at)
-        })
-        .min();
-    let tracks = album
-        .tracks
-        .clone()
-        .map(|page| {
-            page.items
-                .into_iter()
-                .map(|track| {
-                    let uri = track.uri.clone();
-                    let normalized = retune_spotify::normalize::track(&track, None, Some(&album));
-                    let local = spotify_membership::spotify_track_match(library, &normalized);
-                    AlbumPageTrackView {
-                        uri: uri.clone(),
-                        name: track.name,
-                        track_no: track.track_number,
-                        duration_secs: track.duration_ms.unwrap_or_default() / 1_000,
-                        enabled: local.is_none_or(|track| track.enabled),
-                        track_id: local.map(|track| track.id.0),
-                        saved_individually: if spotify_library.is_exact() {
-                            spotify_library.saved_tracks.contains_key(&uri)
-                        } else {
-                            local.is_some()
-                        },
-                        rating: local
-                            .and_then(|track| library.effective_rating(track).map(rating_view)),
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let content_complete =
-        !tracks.is_empty() && tracks.iter().all(|track| track.track_id.is_some());
-    let saved_album = if spotify_library.is_exact() {
-        spotify_library.saved_albums.contains_key(&album.uri)
-    } else {
-        content_complete
-    };
-    let added_at = spotify_library
-        .is_exact()
-        .then(|| {
-            spotify_library
-                .saved_albums
-                .get(&album.uri)
-                .and_then(|album| album.added_at)
-        })
-        .flatten()
-        .or(local_added_at);
-    let album_rating = content_complete
-        .then(|| {
-            library.album_rating(&AlbumKey {
-                source: SourceId::Music,
-                art: artist_name.clone(),
-                alb: album.name.clone(),
-            })
-        })
-        .flatten()
-        .map(Rating::stars);
-    AlbumPageView {
-        uri: album.uri,
-        name: album.name,
-        artist: artist_name,
-        artist_id: artist.map(|artist| artist.id.clone()).unwrap_or_default(),
-        album_type: title_case(album.album_type.as_deref().unwrap_or("album")),
-        year: album
-            .release_date
-            .as_deref()
-            .and_then(|date| date.get(..4))
-            .map(str::to_owned),
-        image_url: image_url_at_least(&album.images, 640),
-        total_duration_secs,
-        saved_album,
-        content_complete,
-        added_at,
-        album_rating,
-        tracks,
-    }
+    browse::album_page_view(
+        &retune_app::library::LibrarySession::new(library.clone()).browse_snapshot(None),
+        membership,
+        album,
+    )
 }
-
 fn album_library_uris(uri: &str) -> Vec<String> {
     vec![uri.to_owned()]
 }
@@ -1156,17 +982,11 @@ pub(super) async fn spotify_search(
         let _ = emit_spotify_sync_status(&app);
     }
     let mut results = response.results;
-    let spotify_library = state.spotify_membership.snapshot();
-    mark_album_membership(
-        &state.library.lock().expect("library mutex poisoned"),
-        &spotify_library,
-        &mut results.albums.items,
-    );
-    mark_track_membership(
-        &state.library.lock().expect("library mutex poisoned"),
-        &spotify_library,
-        &mut results.tracks.items,
-    );
+    let published = state.spotify_membership.published();
+    let spotify_library = &published.state;
+    let library = state.library.read_snapshot();
+    mark_album_membership(&library, spotify_library, &mut results.albums.items);
+    mark_track_membership(&library, spotify_library, &mut results.tracks.items);
     Ok(results)
 }
 
@@ -1180,9 +1000,9 @@ pub(super) async fn spotify_album_page(
         .album(spotify_id(&uri, "album")?)
         .await
         .map_err(|error| error.to_string())?;
-    let library = state.library.lock().expect("library mutex poisoned");
-    let spotify_library = state.spotify_membership.snapshot();
-    Ok(album_page_view(&library, &spotify_library, album))
+    let library = state.library.browse_snapshot(None);
+    let membership = state.spotify_membership.published();
+    Ok(browse::album_page_view(&library, &membership.state, album))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1191,28 +1011,7 @@ pub(super) async fn spotify_artist_page(
     artist_id: String,
 ) -> Result<ArtistPageView, String> {
     let provider = provider_from(&state)?;
-    let id = spotify_id(&artist_id, "artist")?;
-    let artist = provider
-        .artist(id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let following = required_artist_follow_state(id, provider.is_following_artist(id).await)?;
-    Ok(ArtistPageView {
-        id: artist.id.clone(),
-        name: artist.name.clone(),
-        descriptor: artist_descriptor(&artist),
-        image_url: image_url(&artist.images),
-        following,
-    })
-}
-
-fn required_artist_follow_state(
-    artist_id: &str,
-    result: retune_spotify::Result<bool>,
-) -> Result<bool, String> {
-    result.map_err(|error| {
-        format!("Could not read Spotify follow state for artist {artist_id}: {error}")
-    })
+    browse::artist_page(provider.as_ref(), &artist_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1221,10 +1020,7 @@ pub(super) async fn spotify_follow_artist(
     artist_id: String,
     follow: bool,
 ) -> Result<(), String> {
-    provider_from(&state)?
-        .follow_artist(spotify_id(&artist_id, "artist")?, follow)
-        .await
-        .map_err(|error| error.to_string())
+    browse::follow_artist(provider_from(&state)?.as_ref(), &artist_id, follow).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1247,8 +1043,8 @@ pub(super) async fn spotify_artist_albums(
     let _ = emit_spotify_sync_status(&app);
     let mut page = outcome?;
     mark_album_membership(
-        &state.library.lock().expect("library mutex poisoned"),
-        &state.spotify_membership.snapshot(),
+        &state.library.read_snapshot(),
+        &state.spotify_membership.published().state,
         &mut page.albums,
     );
     Ok(page)
@@ -1650,6 +1446,106 @@ mod tests {
             name: uri.into(),
             duration: Duration::from_secs(1),
             ..NewTrack::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "release Spotify projection timings"]
+    fn audit_spotify_browse() {
+        fn measure<T>(label: &str, mut f: impl FnMut() -> T) {
+            use std::{hint::black_box, time::Instant};
+            black_box(f());
+            let mut samples = (0..15)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(f());
+                    start.elapsed()
+                })
+                .collect::<Vec<_>>();
+            samples.sort();
+            eprintln!("BROWSE {label} {:?}", samples[7]);
+        }
+        let mut library = Library::new();
+        library.add_all(
+            (0..50000)
+                .map(|i| metadata_track(&format!("spotify:track:{i}"), "Rock", "Artist", "Album")),
+        );
+        let membership = crate::spotify_membership::PublishedMembership::new(SpotifyLibraryState {
+            account_id: "account".into(),
+            complete: true,
+            saved_tracks: library
+                .tracks()
+                .iter()
+                .map(|t| (t.uri.clone(), None))
+                .collect(),
+            ..Default::default()
+        });
+        let mut album = spotify_album();
+        let page = album.tracks.as_mut().unwrap();
+        page.items = (0..12)
+            .map(|i| Track {
+                uri: format!("spotify:track:{}", 49988 + i),
+                name: format!("Song {i}"),
+                ..page.items[0].clone()
+            })
+            .collect();
+        album.total_tracks = 12;
+        page.total = 12;
+        let mut tracks = page
+            .items
+            .iter()
+            .take(10)
+            .map(|t| crate::provider::SearchTrack {
+                uri: t.uri.clone(),
+                name: t.name.clone(),
+                artist: "Artist".into(),
+                alb: "Album".into(),
+                duration_secs: 1,
+                image_url: None,
+                album_uri: None,
+                in_library: false,
+            })
+            .collect::<Vec<_>>();
+        let mut albums = (0..10)
+            .map(|i| crate::provider::SearchAlbum {
+                uri: format!("spotify:album:{i}"),
+                name: format!("Album {i}"),
+                artist: "Artist".into(),
+                year: None,
+                image_url: None,
+                album_type: None,
+                track_count: 12,
+                in_library: false,
+            })
+            .collect::<Vec<_>>();
+        let search = |state: &SpotifyLibraryState, albums: &mut [_], tracks: &mut [_]| {
+            super::mark_album_membership(&library, state, albums);
+            super::mark_track_membership(&library, state, tracks);
+            std::hint::black_box((albums, tracks));
+        };
+        measure("exact", || {
+            search(&membership.clone().state, &mut albums, &mut tracks)
+        });
+        measure("fallback", || {
+            search(&SpotifyLibraryState::default(), &mut albums, &mut tracks)
+        });
+        let session = retune_app::library::LibrarySession::new(library.clone());
+        measure("album-cold", || {
+            super::album_page_view(&library, &membership.clone().state, album.clone())
+        });
+        for hit in [true, false] {
+            if !hit {
+                for item in &mut album.tracks.as_mut().unwrap().items {
+                    item.uri.push('x');
+                }
+            }
+            measure(if hit { "album-hit" } else { "album-miss" }, || {
+                retune_app::spotify_browse::album_page_view(
+                    &session.browse_snapshot(None),
+                    &membership.clone().state,
+                    album.clone(),
+                )
+            });
         }
     }
 

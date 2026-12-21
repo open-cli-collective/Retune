@@ -146,6 +146,12 @@ event. The event carries no status payload; the UI fetches the snapshot after an
 invalidation so status reads use one authoritative path without duplicating
 policy.
 
+## Spotify browsing
+
+`retune_app::spotify_browse` projects search results and album and artist pages.
+The desktop pins the latest library and membership snapshots after provider I/O.
+No catalog lock is held while rows are assembled.
+
 ## Sync and caching
 
 The desktop starts the application service and translates progress into window

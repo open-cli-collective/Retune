@@ -49,7 +49,7 @@ use playback::{AudioSettings, Playback, PlaybackBackend, PlayerStateEvent};
 use playlist_state::PlaylistState;
 #[cfg(test)]
 use provider::SyncBatch;
-use provider::{image_url, image_url_at_least, spotify_id};
+use provider::{image_url_at_least, spotify_id};
 use retune_app::spotify_sync::SyncOrchestrator;
 use retune_core::model::Library;
 #[cfg(test)]
