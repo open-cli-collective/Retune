@@ -30,6 +30,13 @@ Check the changed UI for:
 - Controls use semantic HTML and accessible names, keyboard/focus behavior,
   visible status/error text, and appropriate disabled/loading semantics. Do not
   trade accessibility for a visual shortcut.
+- Focus rings stay whole and visible. App.css has one shared `:focus-visible`
+  rule that draws the ring inside the control, so new controls need no focus
+  style. When a diff adds or overrides one, or removes an outline, read the
+  surrounding CSS: flush rows and `overflow` containers cut off a ring drawn
+  outside the element, a more specific rule in another stylesheet can win, and
+  the ring needs contrast with the control's fill in both themes. Removing the
+  ring is fine only where something else marks focus, such as selection fill.
 - Regression tests cover the changed state transition or stale-result race
   with deterministic fixtures and no live Spotify, timing dependence, or real
   user state. Add only the smallest test that would fail without the fix.
