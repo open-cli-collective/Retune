@@ -421,7 +421,7 @@ unresolved backlog, sync error, and the before/after application journal. The
 first activation records `syncedThrough=now` and does not backfill. A range is
 locally filtered to `[syncedThrough, cutoff)` and is not applied until every
 page is cached. The `retune-app` transaction module commits windows without
-library changes directly to the sync file. For mapped plays it retires receipts
+library changes directly to the sync file. Ignore-only backlog sweeps use the same single-file boundary after checking owners, checkpoint, backlog and pending work. For mapped plays it retires receipts
 only after the final checkpoint is durable. The journal accepts legacy beforeLibrary/afterLibrary snapshots or a historyV1 batch with SHA-256 identities for both complete logical library states. Recovery on the before state verifies the replayed result before publishing it. Finish pending syncs before downgrading. Both formats record
 checkpoint, backlog, and receipt effects before `library.json` changes. Recovery
 finalizes only an exact before or after match and reports a typed conflict for

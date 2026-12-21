@@ -352,6 +352,12 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
         drop(library_transaction);
         return host.refresh(username, Some(spotify_account_id)).await;
     }
+    if result.increments.is_empty() {
+        host.mutate(|state| state.commit_ignored_sweep(&before, result.unresolved))
+            .await?;
+        drop(library_transaction);
+        return host.refresh(username, Some(spotify_account_id)).await;
+    }
     let (history, after_library) =
         prepare_history(library, result.increments, result.latest).await?;
     let batch = history.batch.clone();
