@@ -127,7 +127,8 @@ pub(super) async fn play_tracks(
             start: start_index,
         },
         disconnected_target.as_deref(),
-    ) else {
+    )?
+    else {
         return Ok(PlayOutcome::Connect);
     };
     play_request(&app, request, intent).await

@@ -141,6 +141,7 @@ pub(super) async fn update_settings(
         }
     }
     if client_id_changed {
+        state.playback.begin_play_intent();
         state
             .spotify_session
             .reconfigure(

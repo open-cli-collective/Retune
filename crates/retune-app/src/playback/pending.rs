@@ -61,16 +61,40 @@ impl Playback {
         &self,
         request: PlayRequest,
         disconnected_target: Option<&str>,
-    ) -> Option<(PlayRequest, u64)> {
+    ) -> Result<Option<(PlayRequest, u64)>, String> {
         let intent = self.begin_play_intent();
         if disconnected_target.is_some_and(|uri| uri.starts_with("spotify:")) {
+            use crate::playback_resources::{validate_request, validate_size, LibraryOrder};
+            let index = request.start.unwrap_or_default();
+            match &request.queue {
+                QueueRequest::Resources(rows) => validate_request(rows, index)?,
+                QueueRequest::Library(LibraryQueue {
+                    order: LibraryOrder::Positions(rows),
+                    ..
+                })
+                | QueueRequest::Playlist(PlaylistQueue {
+                    positions: Some(rows),
+                    ..
+                }) => validate_size(rows.len(), index)?,
+                _ => {}
+            }
             let mut pending = self.pending.lock().unwrap();
             if self.is_current_play_intent(intent) {
                 *pending = Some(Pending::Login(request));
             }
-            return None;
+            return Ok(None);
         }
-        Some((request, intent))
+        Ok(Some((request, intent)))
+    }
+
+    /// A failed browser flow must not start music on an unrelated later login.
+    pub fn login_failed(&self) {
+        let mut pending = self.pending.lock().unwrap();
+        if matches!(*pending, Some(Pending::Login(_))) {
+            let old = pending.take();
+            drop(pending);
+            drop(old);
+        }
     }
 
     pub(super) fn stage_retry(&self, intent: u64, snapshot: Snapshot) {
@@ -180,16 +204,21 @@ mod tests {
     fn login_preserves_collection_start_and_files_supersede_login() {
         let p = Playback::default();
         let uri = "spotify:track:1";
-        assert!(p.begin_request(request(uri), Some(uri)).is_none());
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        p.login_failed();
+        assert!(p.take_retry(true, true).is_none());
+        assert!(p.begin_request(request("invalid"), Some(uri)).is_err());
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         assert!(p.take_retry(false, true).is_none());
         let Some(PendingRetry::Connected(req, _)) = p.take_retry(true, false) else {
             panic!()
         };
         assert_eq!(req.start, None);
         assert!(p.take_retry(true, true).is_none());
-        p.begin_request(request(uri), Some(uri));
+        p.begin_request(request(uri), Some(uri)).unwrap();
         assert!(p
             .begin_request(request("file:///a"), Some("file:///a"))
+            .unwrap()
             .is_some());
         assert!(p.take_retry(true, true).is_none());
     }
@@ -232,6 +261,35 @@ mod tests {
         assert!(p.pending_prompt().is_some());
         p.begin_play_intent();
         assert!(p.take_retry(true, true).is_none());
+    }
+
+    #[tokio::test]
+    async fn advance_challenges_exact_duplicate_and_newer_click_supersedes_claim() {
+        let p = Playback::default();
+        p.set_requested_backend(PlaybackBackend::Local);
+        p.state
+            .lock()
+            .await
+            .reducer
+            .set_snapshot(Some(Snapshot::new(vec![track(1), track(2), track(1)], 1)));
+        let client = super::super::tests::client_without_playback_credentials();
+        let PlayOutcome::PlaybackAuthorizationRequired(prompt) =
+            p.next(Some(client.clone())).await.unwrap()
+        else {
+            panic!()
+        };
+        p.stop_for_authorization(Some(&client), prompt).await;
+        let Some(PendingRetry::Authorized(retry)) = p.take_retry(true, true) else {
+            panic!()
+        };
+        assert_eq!(retry.snapshot.index, 2);
+        assert_eq!(retry.target().id, 1);
+        p.begin_play_intent();
+        assert_eq!(
+            p.resume_authorized(retry, client).await.unwrap(),
+            PlayOutcome::Started
+        );
+        assert!(p.state.lock().await.reducer.snapshot().is_none());
     }
 
     #[test]
