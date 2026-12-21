@@ -2,6 +2,8 @@
 use crate::settings::Settings;
 mod flow;
 mod membership;
+mod session;
+pub use session::{MembershipSession, MembershipStore, MembershipWriter};
 mod orchestrator;
 pub use orchestrator::{SyncOrchestrator, SyncRun};
 mod publication;

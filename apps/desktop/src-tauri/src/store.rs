@@ -152,7 +152,7 @@ struct ArtistGenresState {
 }
 
 #[derive(Clone)]
-pub struct FsSpotifyLibraryStore {
+pub(crate) struct FsSpotifyLibraryStore {
     path: PathBuf,
     #[cfg(test)]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,

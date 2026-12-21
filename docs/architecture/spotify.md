@@ -105,9 +105,11 @@ flows do not receive the unrelated artist-genre cache store. It serializes a
 candidate cooldown map, atomically saves it, and only then publishes the live
 retry policy, so a failed write cannot change in-process request decisions.
 
-Saved-album and saved-track writes are owned by the desktop membership boundary,
-not Tauri command adapters. One concrete owner contains the serialized async
-gate, exact in-memory membership snapshot, and `spotify-library.json` store;
+The `retune-app` membership session owns saved-album and saved-track writes,
+the serialized async gate, published snapshot and failure reconciliation.
+The desktop supplies the `spotify-library.json` store and restore policy. A
+blocking worker retains the gate and any account guard through persistence.
+After a provider action,
 remote success is persisted there before the local materialized library is
 committed. Ordinary callers use operations that acquire the gate internally.
 The Last.fm apply path passes an owner-issued guard so its account recheck and

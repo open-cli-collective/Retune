@@ -1,206 +1,31 @@
-use std::sync::{Arc, Mutex};
-
 #[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
 
 use crate::store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState};
 
-fn save_membership_candidate(
-    store: &FsSpotifyLibraryStore,
-    current: &Mutex<Arc<PublishedMembership>>,
-    next: SpotifyLibraryState,
-    restore_mutations: &crate::restore_latch::RestoreMutationState,
-) -> store::StoreResult<()> {
-    let existed_before = match store.exists() {
-        Ok(existed) => existed,
-        Err(error) => {
-            restore_mutations.mark_recovery_required();
-            return Err(error.into());
-        }
-    };
-    match store.save(&next) {
-        Ok(()) => {
-            *current.lock().expect("Spotify library mutex poisoned") =
-                PublishedMembership::new(next);
-            Ok(())
-        }
-        Err(error) => {
-            let disk = match store.exists() {
-                Ok(false) if !existed_before => Ok(None),
-                Ok(true) => store.load().map(Some),
-                Ok(false) => {
-                    Err(std::io::Error::other("Spotify library file disappeared after save").into())
-                }
-                Err(error) => Err(error.into()),
-            };
-            let before = current
-                .lock()
-                .expect("Spotify library mutex poisoned")
-                .clone();
-            match disk {
-                Ok(Some(actual)) if actual == next => {
-                    *current.lock().expect("Spotify library mutex poisoned") =
-                        PublishedMembership::new(actual);
-                }
-                Ok(Some(actual)) if &actual == before.state() => {}
-                Ok(None) if !existed_before => {}
-                _ => restore_mutations.mark_recovery_required(),
-            }
-            Err(error)
-        }
-    }
-}
-
+use crate::restore_latch::RestoreMutationState;
 #[cfg(test)]
 pub(crate) use retune_app::spotify_actions::{
     apply_track_removal, preserve_track_before_removal, remove_from_library,
 };
 pub(crate) use retune_app::spotify_actions::{save_album_locked, save_tracks_locked};
 pub(crate) use retune_app::spotify_sync::PublishedMembership;
-#[derive(Clone)]
-pub(crate) struct SpotifyMembership {
-    gate: Arc<tokio::sync::Mutex<()>>,
-    current: Arc<Mutex<Arc<PublishedMembership>>>,
-    store: FsSpotifyLibraryStore,
-    restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-}
+use retune_app::spotify_sync::{MembershipSession, MembershipStore, MembershipWriter};
+pub(crate) type SpotifyMembership = MembershipSession<FsSpotifyLibraryStore, RestoreMutationState>;
+pub(crate) type SpotifyMembershipGuard =
+    MembershipWriter<FsSpotifyLibraryStore, RestoreMutationState>;
 
-pub(crate) struct SpotifyMembershipGuard {
-    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
-    current: Arc<Mutex<Arc<PublishedMembership>>>,
-    store: FsSpotifyLibraryStore,
-    restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-}
-
-impl retune_app::spotify_sync::Membership for SpotifyMembership {
-    type Guard = SpotifyMembershipGuard;
-    fn published(&self) -> Arc<PublishedMembership> {
-        self.published()
+impl MembershipStore for FsSpotifyLibraryStore {
+    type Error = store::StoreError;
+    type ActionError = SpotifyActionFailure;
+    fn exists(&self) -> store::StoreResult<bool> {
+        Ok(self.exists()?)
     }
-    async fn lock(&self) -> Self::Guard {
-        self.lock().await
+    fn load(&self) -> store::StoreResult<SpotifyLibraryState> {
+        self.load()
     }
-}
-impl SpotifyMembership {
-    #[cfg(test)]
-    pub(crate) fn new(current: SpotifyLibraryState, store: FsSpotifyLibraryStore) -> Self {
-        Self::new_with_restore_state(
-            current,
-            store,
-            Arc::new(crate::restore_latch::RestoreMutationState::default()),
-        )
-    }
-
-    pub(crate) fn new_with_restore_state(
-        current: SpotifyLibraryState,
-        store: FsSpotifyLibraryStore,
-        restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
-    ) -> Self {
-        Self {
-            gate: Arc::new(tokio::sync::Mutex::new(())),
-            current: Arc::new(Mutex::new(PublishedMembership::new(current))),
-            store,
-            restore_mutations,
-        }
-    }
-
-    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
-        let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(state.state())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
-        self.inspect(Clone::clone)
-    }
-
-    pub(crate) fn published(&self) -> Arc<PublishedMembership> {
-        self.current
-            .lock()
-            .expect("Spotify library mutex poisoned")
-            .clone()
-    }
-
-    pub(crate) async fn lock(&self) -> SpotifyMembershipGuard {
-        SpotifyMembershipGuard {
-            gate: Some(Arc::clone(&self.gate).lock_owned().await),
-            current: Arc::clone(&self.current),
-            store: self.store.clone(),
-            restore_mutations: Arc::clone(&self.restore_mutations),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_for_test(&self, current: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") =
-            PublishedMembership::new(current);
-    }
-}
-
-impl retune_app::spotify_sync::MembershipGuard for SpotifyMembershipGuard {
-    fn published(&self) -> Arc<PublishedMembership> {
-        self.current
-            .lock()
-            .expect("Spotify library mutex poisoned")
-            .clone()
-    }
-    fn install(&self, state: SpotifyLibraryState) {
-        self.install(state)
-    }
-}
-impl SpotifyMembershipGuard {
-    pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
-        let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(state.state())
-    }
-
-    pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
-        self.inspect(Clone::clone)
-    }
-
-    pub(crate) async fn replace(&mut self, next: SpotifyLibraryState) -> store::StoreResult<()> {
-        self.replace_owned(next, ()).await
-    }
-
-    pub(crate) async fn replace_owned<T: Send + 'static>(
-        &mut self,
-        next: SpotifyLibraryState,
-        owner: T,
-    ) -> store::StoreResult<T> {
-        self.restore_mutations
-            .ensure_allowed()
-            .map_err(std::io::Error::other)?;
-        let gate = self.gate.take().expect("membership guard is active");
-        let store = self.store.clone();
-        let current_for_save = Arc::clone(&self.current);
-        let restore_mutations = Arc::clone(&self.restore_mutations);
-        let completion = tauri::async_runtime::spawn(async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                save_membership_candidate(&store, &current_for_save, next, &restore_mutations)
-            })
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))??;
-            Ok::<_, store::StoreError>((gate, owner))
-        });
-        let (gate, owner) = completion
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))??;
-        self.gate = Some(gate);
-        Ok(owner)
-    }
-
-    pub(crate) fn install(&self, next: SpotifyLibraryState) {
-        *self.current.lock().expect("Spotify library mutex poisoned") =
-            PublishedMembership::new(next);
-    }
-
-    pub(crate) fn take_gate(&mut self) -> tokio::sync::OwnedMutexGuard<()> {
-        self.gate.take().expect("membership guard is active")
-    }
-
-    pub(crate) fn restore_gate(&mut self, gate: tokio::sync::OwnedMutexGuard<()>) {
-        debug_assert!(self.gate.is_none());
-        self.gate = Some(gate);
+    fn save(&self, state: &SpotifyLibraryState) -> store::StoreResult<()> {
+        self.save(state)
     }
 }
 
@@ -363,19 +188,6 @@ fn spotify_action_failure(
     }
 }
 
-impl retune_app::spotify_actions::ActionGuard for SpotifyMembershipGuard {
-    type Error = SpotifyActionFailure;
-    type Gate = tokio::sync::OwnedMutexGuard<()>;
-    async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), Self::Error> {
-        self.replace(next).await.map_err(Into::into)
-    }
-    fn take_gate(&mut self) -> Self::Gate {
-        self.take_gate()
-    }
-    fn restore_gate(&mut self, gate: Self::Gate) {
-        self.restore_gate(gate)
-    }
-}
 impl retune_app::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCooldownStore {
     async fn failure(
         &self,
