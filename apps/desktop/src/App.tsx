@@ -9,7 +9,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
@@ -574,6 +574,15 @@ function App() {
     }
     void navigateSpotify(track, facet === 'alb' ? 'album' : 'artist')
   }
+  const addAlbumsToPlaylist = async (albums: string[]) => {
+    try {
+      const { tracks } = await libraryGateway.browse(state.source, selectionAfterFacet(state.sel, 'alb', albums), state.query.trim() || undefined)
+      if (!tracks.length) return
+      setPlaylistSubject({ ...playlistSubjectOf(tracks), label: albums.length === 1 ? `Album · ${albums[0]}` : `${albums.length} albums` })
+    } catch {
+      dispatch({ type: 'error', error: 'Couldn’t read these album tracks. Your library is unchanged. Try again.' })
+    }
+  }
   const setZoom = useCallback((zoom: number) => {
     updateSettings({ zoom: normalizeZoom(zoom, ZOOM_MIN, ZOOM_MAX) })
   }, [updateSettings])
@@ -816,7 +825,8 @@ function App() {
         }}
       />
       {playingMenu && <TrackContextMenu x={playingMenu.x} y={playingMenu.y} onClose={() => setPlayingMenu(undefined)}
-        onPlaylist={() => setPlaylistSubject({ kind: 'tracks', label: `Track · ${playingMenu.name}`, uris: [playingMenu.uri] })}
+        onPlaylist={() => setPlaylistSubject(playlistSubjectOf([playingMenu]))}
+        onLibrary={playingMenu.trackId === undefined && playingMenu.uri.startsWith('spotify:track:') ? () => void spotifyGateway.addTrack(playingMenu.uri).catch(() => dispatch({ type: 'error', error: 'Couldn’t confirm adding this track to Retune. Refresh your library and try again.' })) : undefined}
         onGoToAlbum={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'album') : undefined}
         onGoToArtist={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'artist') : undefined}
         onInfo={playingMenu.trackId === undefined ? undefined : () => openSingleInfo(playingMenu.trackId!)}
@@ -907,7 +917,7 @@ function App() {
           />
           : (
             <>
-              <BrowserPane state={{ ...state, browseKey }} anchors={facetAnchors} onActivate={setActivePane} onSelect={selectFacet} onPlay={playFacet} onToggle={toggleBrowserPane} onNavigate={(facet, value) => void navigateFacetSpotify(facet, value)} onPrefix={(event, facet) => handlePrefix(event.nativeEvent, facet)} />
+              <BrowserPane state={{ ...state, browseKey }} anchors={facetAnchors} onActivate={setActivePane} onSelect={selectFacet} onPlay={playFacet} onToggle={toggleBrowserPane} onNavigate={(facet, value) => void navigateFacetSpotify(facet, value)} onPlaylist={(albums) => void addAlbumsToPlaylist(albums)} onPrefix={(event, facet) => handlePrefix(event.nativeEvent, facet)} />
               {selectedAlbum !== undefined && view && !view.albumRatingAmbiguous && view.albumRatingArtist !== null && (
                 <AlbumRatingStrip
                   album={selectedAlbum}
@@ -1401,12 +1411,16 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   onErrorRef.current = onError
   const previewing = trackState.playlistId === playlist.id && trackState.status === 'loading' && trackState.rows.length > 0 && sortColumn === null
   const tracks = previewing ? trackState.rows : currentPlaylistRows(trackState, playlist.id)
+  const latestTracks = useRef(tracks)
+  latestTracks.current = tracks
+  // Rows stay visible while a newer revision loads, but their positions may be stale.
+  const [rowsRevision, setRowsRevision] = useState<number>()
   useEffect(() => {
     onTotals({ playlistId: playlist.id, counts: playlistRowsReady(trackState, playlist.id) ? {
       tracks: trackState.rows.length, totalSecs: trackState.rows.reduce((total, track) => total + track.durationSecs, 0),
     } : null })
   }, [onTotals, playlist.id, trackState])
-  const canChangePlaylist = playlist.owned && playlistRowsReady(trackState, playlist.id) && tracks.length === playlist.trackCount
+  const canChangePlaylist = playlist.owned && rowsRevision === revision && playlistRowsReady(trackState, playlist.id) && tracks.length === playlist.trackCount
   const canReorder = canChangePlaylist && sortColumn === null
   useEffect(() => setLiveWidths(columnWidths), [columnWidths])
   useEffect(() => {
@@ -1414,8 +1428,15 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     setSelected(new Set())
     setSelectionAnchor(undefined)
     setFocusedUpstreamIndex(undefined)
+    setMenu(undefined)
     trackPrefix.current = { text: '', at: 0 }
-  }, [playlist.id, playlist.itemsAvailable, revision])
+  }, [playlist.id, playlist.itemsAvailable])
+  useEffect(() => {
+    // A reorder in progress would drop onto positions from the old revision.
+    trackDrag.current = undefined
+    dragInsertBefore.current = undefined
+    setInsertBefore(undefined)
+  }, [revision])
   useLayoutEffect(() => {
     if (!playlist.itemsAvailable) {
       return
@@ -1429,7 +1450,21 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       .then((rows) => {
         if (!active) return
         // Commit the validated rows before WebKit takes its next rendering opportunity.
-        flushSync(() => setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows)))
+        const remap = remapPositions(latestTracks.current, rows)
+        flushSync(() => {
+          setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows))
+          setRowsRevision(revision)
+          if (!remap) return
+          const move = (index: number | undefined) => index === undefined ? undefined : remap(index)
+          setSelected((current) => new Set([...current].map(remap).filter((index) => index !== undefined)))
+          setSelectionAnchor(move)
+          setFocusedUpstreamIndex(move)
+          setMenu((current) => {
+            if (current?.upstreamIndex === undefined) return current
+            const upstreamIndex = remap(current.upstreamIndex)
+            return upstreamIndex === undefined ? undefined : { ...current, upstreamIndex }
+          })
+        })
       })
       .catch(() => {
         if (!active) return
@@ -1624,7 +1659,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const chosen = selectedIndices(target).map((index) => tracks[index])
     if (!chosen.length) return
     setMenu(undefined)
-    onPlaylist({ kind: 'tracks', label: chosen.length === 1 ? `Track · ${chosen[0].name}` : `${chosen.length} tracks`, uris: chosen.map((track) => track.uri) })
+    onPlaylist(playlistSubjectOf(chosen))
   }
   const getInfo = (target?: number) => {
     const chosen = selectedIndices(target).map((index) => tracks[index])
@@ -1767,6 +1802,14 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           void reorder(range, target)
         } : undefined}
         onPointerCancel={cancelTrackDrag}
+        // Reorderable rows own the pointer; every other row can be dragged to a sidebar playlist.
+        draggable={!playlist.owned || sortColumn !== null}
+        onDragStart={(event) => {
+          const subject = playlistSubjectOf(selectedIndices(upstreamIndex).map((index) => tracks[index]))
+          event.dataTransfer.effectAllowed = 'copy'
+          event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
+          if (hasLocalTracks(subject)) event.dataTransfer.setData(DRAG_LOCAL_TYPE, '')
+        }}
         onContextMenu={(event) => {
           event.preventDefault()
           event.currentTarget.focus()
@@ -1837,7 +1880,7 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
       <header><h2 id="add-to-playlist-title">Add to Playlist</h2><span>{subject.label}</span></header>
       {local && <p className="playlist-local-hint">{LOCAL_PLAYLIST_HINT}</p>}
       <div className="playlist-popover-list">{playlists.map((playlist) => <button type="button" key={playlist.id} disabled={local || !playlist.owned || busy.has(playlist.id)} onClick={() => void add(playlist.id)}>
-        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{!playlist.owned && <small>{playlist.owner}</small>}
+        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{busy.has(playlist.id) ? <small>Adding…</small> : !playlist.owned && <small>{playlist.owner}</small>}
       </button>)}</div>
       <footer>{creating
         ? <input autoFocus aria-label="Playlist name" disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {

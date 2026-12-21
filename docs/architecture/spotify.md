@@ -484,6 +484,10 @@ reserves the playlist height and remains inert while loading. Sorting,
 playback, mutations, totals and the recent playlist cache require complete
 rows. Late previews cannot replace a completed or superseded request.
 
+An open playlist keeps its rows, selection and context menu while a newer
+revision loads. Reloaded rows move them by URI and occurrence. Reordering and
+removal stay disabled until that revision arrives, because they send positions.
+
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
 remote operation, atomic save, memory swap, and change event for every mutation
