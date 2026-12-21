@@ -29,6 +29,80 @@ pub struct LibraryFingerprint {
 }
 
 impl LibraryFingerprint {
+    /// Append the regular compact library JSON, collecting recovery hashes
+    /// while each logical block is still in the serialization buffer.
+    /// A future change in wire layout can always use ordinary serialization.
+    pub fn append_indexed_json(
+        library: &Library,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<[u8; 32]>, serde_json::Error> {
+        let mut header = library.clone();
+        header.tracks = Default::default();
+        let empty = serde_json::to_vec(&header)?;
+        const PREFIX: &[u8] = br#"{"tracks":"#;
+        let Some(rest) = empty
+            .strip_prefix(PREFIX)
+            .and_then(|s| s.strip_prefix(b"[]"))
+        else {
+            serde_json::to_writer(out, library)?;
+            return Ok(Vec::new());
+        };
+        out.extend_from_slice(PREFIX);
+        let mut hashes = Vec::with_capacity(library.tracks.len().div_ceil(BLOCK));
+        let mut rows = library.tracks.iter();
+        let mut block = Vec::with_capacity(BLOCK);
+        loop {
+            block.clear();
+            block.extend(rows.by_ref().take(BLOCK));
+            if block.is_empty() {
+                break;
+            }
+            let start = out.len();
+            serde_json::to_writer(&mut *out, &block)?;
+            hashes.push(Sha256::digest(&out[start..]).into());
+            // Join [a,b] and [c,d] as [a,b,c,d] after hashing each
+            // self-contained array in the existing v1 format.
+            if hashes.len() > 1 {
+                out[start] = b',';
+            }
+            out.pop();
+        }
+        if hashes.is_empty() {
+            out.push(b'[');
+        }
+        out.push(b']');
+        out.extend_from_slice(rest);
+        Ok(hashes)
+    }
+
+    /// Bind verified checkpoint hashes to the decoded pages *before* edits
+    /// replay. Only a host that validated the exact bytes may supply hashes.
+    pub fn from_verified_blocks(library: &Library, hashes: Vec<[u8; 32]>) -> Self {
+        let tracks = library.tracks();
+        if hashes.len() != tracks.len().div_ceil(BLOCK) {
+            return Self::default();
+        }
+        let blocks = hashes
+            .into_iter()
+            .enumerate()
+            .map(|(i, digest)| {
+                let start = i * BLOCK;
+                let end = (start + BLOCK).min(tracks.len());
+                let (pages, offset) = tracks.block_pages(start, end);
+                CachedBlock {
+                    pages: pages.iter().map(Arc::downgrade).collect(),
+                    offset,
+                    length: end - start,
+                    digest,
+                }
+            })
+            .collect();
+        Self {
+            blocks,
+            ..Default::default()
+        }
+    }
+
     pub fn digest(&mut self, library: &Library) -> Result<[u8; 32], serde_json::Error> {
         let mut root = Sha256::new();
         root.update(b"retune-library-v1");
@@ -122,4 +196,38 @@ fn stable_after_repacking_and_sensitive_to_unrelated_and_hidden_edits() {
         cache.digest(&lib).unwrap(),
         LibraryFingerprint::default().digest(&lib).unwrap()
     );
+}
+
+#[test]
+fn indexed_wire_matches_ordinary_serialization_and_replay_detaches_only_changed_pages() {
+    for count in [0, 1, 127, 128, 129, 256, 513] {
+        let mut lib = Library::new();
+        lib.add_all((0..count).map(|i| super::NewTrack {
+            uri: i.to_string(),
+            name: "雪\n\"".into(),
+            ..Default::default()
+        }));
+        if count > 500 {
+            lib.remove_tracks(&[lib.tracks()[5].id]).unwrap();
+        }
+        let mut bytes = vec![0];
+        let hashes = LibraryFingerprint::append_indexed_json(&lib, &mut bytes).unwrap();
+        assert_eq!(bytes[1..], serde_json::to_vec(&lib).unwrap());
+        let mut packed: Library = serde_json::from_slice(&bytes[1..]).unwrap();
+        let mut cached = LibraryFingerprint::from_verified_blocks(&packed, hashes);
+        let mut fresh = LibraryFingerprint::default();
+        let expected = fresh.digest(&packed).unwrap();
+        assert_eq!(cached.blocks.len(), fresh.blocks.len());
+        for (a, b) in cached.blocks.iter().zip(&fresh.blocks) {
+            assert_eq!(a.digest, b.digest);
+        }
+        assert_eq!(cached.digest(&packed).unwrap(), expected);
+        if count > 0 {
+            packed.record_play("0", 123);
+            assert_eq!(
+                cached.digest(&packed).unwrap(),
+                LibraryFingerprint::default().digest(&packed).unwrap()
+            );
+        }
+    }
 }
