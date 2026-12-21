@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
@@ -303,23 +303,27 @@ function audioCacheGb({ custom, size, text }: AudioCacheDraft): number | undefin
   return Number.isInteger(value) && value >= 1 && value <= maxAudioCacheGb ? value : undefined
 }
 
-function AudioCachePreference({ draft, onDraft, bitrate, builtIn }: {
-  draft: AudioCacheDraft
-  onDraft: (draft: AudioCacheDraft) => void
-  bitrate: number
-  builtIn: boolean
-}) {
+/** Lives above the Audio tab, so a running clear survives switching tabs. */
+function useAudioCacheUsage() {
   const [usage, setUsage] = useState<number>()
   const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string>()
-  useEffect(() => {
-    let active = true
-    appGateway.audioCacheUsage()
-      .then((bytes) => { if (active) setUsage((current) => current ?? bytes) })
-      .catch(() => { if (active) setError('Couldn’t measure the audio cache.') })
-    return () => { active = false }
+  const latest = useRef(0)
+  const isClearing = useRef(false)
+  const measure = useCallback(async () => {
+    if (isClearing.current) return
+    const request = ++latest.current
+    try {
+      const bytes = await appGateway.audioCacheUsage()
+      if (request === latest.current) setUsage(bytes)
+    } catch {
+      if (request === latest.current) setError((current) => current ?? 'Couldn’t measure the audio cache.')
+    }
   }, [])
   const clear = async () => {
+    // Drops the result of a measurement that is still running.
+    latest.current++
+    isClearing.current = true
     setClearing(true)
     setError(undefined)
     try {
@@ -327,9 +331,22 @@ function AudioCachePreference({ draft, onDraft, bitrate, builtIn }: {
     } catch {
       setError('Couldn’t clear the audio cache. Try again.')
     } finally {
+      isClearing.current = false
       setClearing(false)
     }
   }
+  return { usage, clearing, error, measure, clear }
+}
+
+function AudioCachePreference({ cache, draft, onDraft, bitrate, builtIn }: {
+  cache: ReturnType<typeof useAudioCacheUsage>
+  draft: AudioCacheDraft
+  onDraft: (draft: AudioCacheDraft) => void
+  bitrate: number
+  builtIn: boolean
+}) {
+  const { usage, clearing, error, measure, clear } = cache
+  useEffect(() => { void measure() }, [measure])
   const size = audioCacheGb(draft)
   const hint = !builtIn ? 'Only used by built-in playback.'
     : size !== undefined && usage !== undefined && usage > size * bytesPerGb ? 'Least recently played tracks are removed when you click OK.'
@@ -339,7 +356,7 @@ function AudioCachePreference({ draft, onDraft, bitrate, builtIn }: {
       {audioCacheSizes.map((gb) => <label className="preference-choice" key={gb}><input type="radio" name="audio-cache" checked={!draft.custom && draft.size === gb} onChange={() => onDraft({ ...draft, custom: false, size: gb })} /><span>{gb} GB</span></label>)}
       <span className="audio-cache-other">
         <label className="preference-choice"><input type="radio" name="audio-cache" checked={draft.custom} onChange={() => onDraft({ ...draft, custom: true })} /><span>Other:</span></label>
-        <input className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onFocus={() => { if (!draft.custom) onDraft({ ...draft, custom: true }) }} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
+        <input className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
       </span>
     </div>
     {size === undefined ? <small className="error-text" role="alert">Enter a whole number from 1 to {maxAudioCacheGb}.</small> : <small>{hint}</small>}
@@ -379,6 +396,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const [audioCache, setAudioCache] = useState<AudioCacheDraft>(() => audioCacheSizes.includes(settings.audioCacheGb)
     ? { custom: false, size: settings.audioCacheGb, text: '50' }
     : { custom: true, size: 2, text: String(settings.audioCacheGb) })
+  const cacheUsage = useAudioCacheUsage()
   const [playThresholdPercent, setPlayThresholdPercent] = useState(settings.playThresholdPercent)
   const [lastfmScrobblingDraft, setLastfmScrobbling] = useState<boolean | null>(null)
   const lastfmScrobbling = lastfmScrobblingDraft ?? settings.lastfmScrobbling
@@ -510,7 +528,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <AudioCachePreference draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
+            <AudioCachePreference cache={cacheUsage} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
           </PreferenceSection>
         </>}
         {tab === 'bug' && <BugPreferences />}

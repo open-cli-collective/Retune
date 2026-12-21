@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use librespot_audio::AudioFetchParams;
 use librespot_core::{
@@ -19,8 +19,8 @@ use librespot_protocol::authentication::AuthenticationType;
 use tokio::sync::mpsc;
 
 use super::{
-    audio_cache, AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason,
-    PlaybackError, Snapshot,
+    audio_cache::AudioCacheStore, AudioSettings, LiveClient, NeutralEvent,
+    PlaybackAuthorizationReason, PlaybackError, Snapshot,
 };
 
 struct Runtime {
@@ -71,7 +71,7 @@ impl LocalBackend {
         events: mpsc::UnboundedSender<NeutralEvent>,
         generation: u64,
         volume: u8,
-        cache_dir: Option<&Path>,
+        cache: &AudioCacheStore,
         audio: AudioSettings,
     ) -> Result<Self, PlaybackError> {
         let credentials = stored_credentials(client).await?;
@@ -80,7 +80,7 @@ impl LocalBackend {
             read_ahead_during_playback: Duration::from_secs(30),
             ..AudioFetchParams::default()
         });
-        let cache = cache_dir.and_then(|dir| audio_cache::open(dir, audio.cache_gb));
+        let cache = cache.open(audio.cache_gb).await;
         // Reuse only server-cacheable track metadata within this playback
         // session. Reconnects inherit the policy, never the cached responses.
         let config = SessionConfig {

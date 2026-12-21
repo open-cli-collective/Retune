@@ -1,14 +1,84 @@
 //! The on-disk cache of encoded audio kept by the built-in player.
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use librespot_core::{cache::Cache, FileId};
 
 const DIRECTORY: &str = "audio-cache";
 const GIB: u64 = 1024 * 1024 * 1024;
 
+/// Runs blocking cache work one job at a time, so a new session never indexes
+/// files that a clear is deleting.
+pub(super) struct AudioCacheStore {
+    app_data_dir: Option<PathBuf>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl AudioCacheStore {
+    pub(super) fn new(app_data_dir: Option<PathBuf>) -> Self {
+        Self {
+            app_data_dir,
+            gate: Arc::default(),
+        }
+    }
+
+    pub(super) async fn open(&self, limit_gb: u16) -> Option<Cache> {
+        self.run(move |dir| Ok(open(dir, limit_gb)))
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("Audio cache unavailable: {error}");
+                None
+            })
+            .flatten()
+    }
+
+    /// Returns `None` when there is no cache directory.
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        self.turn().await.run(work).await
+    }
+
+    /// Waits for running work and holds off later work until the turn ends.
+    pub(super) async fn turn(&self) -> Turn {
+        Turn {
+            app_data_dir: self.app_data_dir.clone(),
+            guard: Arc::clone(&self.gate).lock_owned().await,
+        }
+    }
+}
+
+pub(super) struct Turn {
+    app_data_dir: Option<PathBuf>,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Turn {
+    pub(super) async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let Some(dir) = self.app_data_dir else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            // Owned by the job, which outlives a cancelled caller.
+            let _guard = self.guard;
+            work(&dir)
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map(Some)
+    }
+}
+
 /// Opens the cache. librespot evicts least recently used files down to the
 /// limit here and after every later save, but cannot change a live limit.
-pub(super) fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
+fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
     open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)
 }
 
@@ -45,7 +115,13 @@ pub(super) fn usage(app_data_dir: &Path) -> io::Result<u64> {
 /// still save. Files go through that session's cache when there is one, or its
 /// eviction would keep counting them and log an error for each later save.
 pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()> {
-    visit_files(&app_data_dir.join(DIRECTORY), &mut |entry| {
+    let root = app_data_dir.join(DIRECTORY);
+    if fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_symlink()) {
+        return Err(io::Error::other(
+            "the cache is a symlink, so its target may hold other files",
+        ));
+    }
+    visit_files(&root, &mut |entry| {
         let path = entry.path();
         if let (Some(cache), Some(id)) = (live, file_id(&path)) {
             if cache.file_path(id).as_deref() == Some(path.as_path())
@@ -164,6 +240,47 @@ mod tests {
 
         assert!(recent.exists());
         assert!(!stale.exists());
+    }
+
+    #[tokio::test]
+    async fn opening_waits_for_running_cache_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AudioCacheStore::new(Some(dir.path().to_owned()));
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let mut work = Box::pin(store.run(move |_| {
+            started.send(()).unwrap();
+            finished.recv().unwrap();
+            Ok(())
+        }));
+        tokio::select! {
+            _ = &mut work => panic!("work should still be running"),
+            started = running => started.unwrap(),
+        }
+        // A caller that goes away must not let a session in early.
+        drop(work);
+        let mut open = Box::pin(store.open(1));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut open)
+            .await
+            .is_err());
+
+        finish.send(()).unwrap();
+
+        assert!(open.await.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_refuses_a_symlinked_cache_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let kept = outside.path().join("kept");
+        fs::write(&kept, b"kept").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY)).unwrap();
+
+        assert!(clear(dir.path(), None).is_err());
+
+        assert!(kept.exists());
     }
 
     #[cfg(unix)]

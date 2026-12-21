@@ -228,9 +228,11 @@ usable while signed out of Last.fm or Spotify.
   compressed-audio read-ahead, and an app-data audio cache. Its quality tiers
   are Normal (96 kbps), High (160 kbps), and Very High (320 kbps). librespot
   fixes the cache limit when a session starts, so a new limit recreates the
-  session like other audio settings, then trims the directory. Clearing
+  session like other audio settings. Opening the cache trims it. A lowered
+  limit is applied directly when no session does so. Clearing
   deletes files through the live session's cache, so its eviction accounting
-  stays correct and playback continues from the already open file.
+  stays correct and playback continues from the already open file. Opening,
+  clearing and trimming run one at a time.
 - Spotify Connect controls the active Spotify device through the Web API and
   polls its state. Queue requests read at most 200 URIs directly from active
   playback order. Longer runs start at the requested position with offset zero.

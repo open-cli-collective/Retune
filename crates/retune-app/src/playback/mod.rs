@@ -633,7 +633,7 @@ pub struct Playback {
     backend: tokio::sync::Mutex<PlayerBackend>,
     events: mpsc::UnboundedSender<NeutralEvent>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<NeutralEvent>>>,
-    cache_dir: Option<PathBuf>,
+    audio_cache: audio_cache::AudioCacheStore,
     audio: Mutex<AudioSettings>,
     local_requested: AtomicBool,
     local_active: AtomicBool,
@@ -697,7 +697,7 @@ impl Playback {
             ))),
             events,
             receiver: Mutex::new(Some(receiver)),
-            cache_dir,
+            audio_cache: audio_cache::AudioCacheStore::new(cache_dir),
             audio: Mutex::new(audio),
             local_requested: AtomicBool::new(false),
             local_active: AtomicBool::new(false),
@@ -743,12 +743,19 @@ impl Playback {
         self.local_requested.load(Ordering::Relaxed)
     }
 
-    pub fn set_audio(&self, audio: AudioSettings) {
-        *self.audio.lock().expect("audio settings mutex poisoned") = audio;
+    /// Waits for a session that is still starting with the old settings, so
+    /// the caller sees it as active. Returns whether the cache limit went down.
+    pub async fn set_audio(&self, audio: AudioSettings) -> bool {
+        let _backend = self.backend.lock().await;
+        let mut current = self.audio.lock().expect("audio settings mutex poisoned");
+        let lowered = audio.cache_gb < current.cache_gb;
+        *current = audio;
+        lowered
     }
 
     pub async fn audio_cache_usage(&self) -> Result<u64, String> {
-        self.with_audio_cache(audio_cache::usage)
+        self.audio_cache
+            .run(audio_cache::usage)
             .await
             .map(Option::unwrap_or_default)
             .map_err(|error| format!("Could not measure the audio cache: {error}"))
@@ -756,11 +763,17 @@ impl Playback {
 
     /// Clears the cache without interrupting playback and returns what remains.
     pub async fn clear_audio_cache(&self) -> Result<u64, String> {
-        let live = match &*self.backend.lock().await {
-            PlayerBackend::Local(local) => local.audio_cache(),
-            PlayerBackend::Connect(_) => None,
+        let (live, turn) = {
+            let backend = self.backend.lock().await;
+            let live = match &*backend {
+                PlayerBackend::Local(local) => local.audio_cache(),
+                PlayerBackend::Connect(_) => None,
+            };
+            // Taken before the backend is released, so that a session starting
+            // next opens the cache after it has been cleared.
+            (live, self.audio_cache.turn().await)
         };
-        self.with_audio_cache(move |dir| {
+        turn.run(move |dir| {
             audio_cache::clear(dir, live.as_ref())?;
             audio_cache::usage(dir)
         })
@@ -769,33 +782,20 @@ impl Playback {
         .map_err(|error| format!("Could not clear the audio cache: {error}"))
     }
 
-    /// Applies the current limit now, even when no built-in session is active.
-    pub async fn trim_audio_cache(&self) -> Result<(), String> {
+    /// Applies a lowered limit when no session has already done so by opening
+    /// the cache. A second limiter would desynchronize the live session's.
+    pub async fn trim_audio_cache(&self) {
+        // Held so that no session can open the cache while this decides.
+        let backend = self.backend.lock().await;
+        if matches!(&*backend, PlayerBackend::Local(local) if local.audio_cache().is_some()) {
+            return;
+        }
         let limit_gb = self
             .audio
             .lock()
             .expect("audio settings mutex poisoned")
             .cache_gb;
-        self.with_audio_cache(move |dir| {
-            audio_cache::open(dir, limit_gb);
-            Ok(())
-        })
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("Could not trim the audio cache: {error}"))
-    }
-
-    async fn with_audio_cache<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&std::path::Path) -> std::io::Result<T> + Send + 'static,
-    ) -> std::io::Result<Option<T>> {
-        let Some(dir) = self.cache_dir.clone() else {
-            return Ok(None);
-        };
-        tokio::task::spawn_blocking(move || work(&dir))
-            .await
-            .map_err(std::io::Error::other)?
-            .map(Some)
+        self.audio_cache.open(limit_gb).await;
     }
 
     pub async fn set_play_threshold_percent(&self, percent: u8) {
@@ -1207,7 +1207,7 @@ impl Playback {
                 self.events.clone(),
                 generation,
                 volume,
-                self.cache_dir.as_deref(),
+                &self.audio_cache,
                 audio,
             )
             .await
@@ -1354,7 +1354,7 @@ impl Playback {
             self.events.clone(),
             generation,
             volume,
-            self.cache_dir.as_deref(),
+            &self.audio_cache,
             audio,
         )
         .await?;
@@ -1404,7 +1404,7 @@ impl Playback {
             self.events.clone(),
             generation,
             volume,
-            self.cache_dir.as_deref(),
+            &self.audio_cache,
             audio,
         )
         .await?;
@@ -2233,7 +2233,7 @@ mod tests {
             playback.events.clone(),
             1,
             0,
-            Some(cache.path()),
+            &audio_cache::AudioCacheStore::new(Some(cache.path().to_owned())),
             audio,
         )
         .await
@@ -3036,6 +3036,50 @@ mod tests {
         };
         assert!(!local.has_snapshot());
         assert!(playback.state.lock().await.file.is_active());
+    }
+
+    #[tokio::test]
+    async fn audio_settings_wait_for_a_session_that_is_starting() {
+        let playback = Playback::default();
+        let audio = AudioSettings {
+            cache_gb: 1,
+            ..*playback.audio.lock().unwrap()
+        };
+        // Activation holds the backend from reading settings to installing.
+        let starting = playback.backend.lock().await;
+        let mut change = Box::pin(playback.set_audio(audio));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut change)
+            .await
+            .is_err());
+        assert_eq!(playback.audio.lock().unwrap().cache_gb, 2);
+        playback.local_active.store(true, Ordering::Release);
+        drop(starting);
+
+        assert!(change.await);
+
+        assert!(playback.is_local_active().await);
+        assert!(!playback.set_audio(audio).await);
+    }
+
+    #[tokio::test]
+    async fn a_session_starting_during_a_clear_opens_the_cache_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let playback = Playback {
+            audio_cache: audio_cache::AudioCacheStore::new(Some(dir.path().to_owned())),
+            ..Playback::default()
+        };
+        let earlier = playback.audio_cache.turn().await;
+        let mut clear = Box::pin(playback.clear_audio_cache());
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut clear)
+            .await
+            .is_err());
+
+        // Still waiting for its turn, the clear keeps a session from starting.
+        assert!(playback.backend.try_lock().is_err());
+        drop(earlier);
+
+        assert_eq!(clear.await, Ok(0));
+        assert!(playback.backend.try_lock().is_ok());
     }
 
     #[tokio::test]

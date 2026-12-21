@@ -93,11 +93,12 @@ const sharedImporterCommands = new Set([
   "lastfm_import_state",
   "open_external_destination",
 ]);
+const preferencesOnlyCommands = ["audio_cache_usage", "clear_audio_cache"];
 const importerOnlyCommands = importerCommands.filter((command) => !sharedImporterCommands.has(command));
 checkSet(
   "main command permissions",
   permissionList("apps/desktop/src-tauri/permissions/main.toml"),
-  registered.filter((command) => !importerOnlyCommands.includes(command)).map(allow),
+  registered.filter((command) => !importerOnlyCommands.includes(command) && !preferencesOnlyCommands.includes(command)).map(allow),
 );
 checkSet(
   "importer command permissions",
@@ -109,7 +110,7 @@ for (const command of importerCommands) {
 }
 
 const preferencesCommands = [
-  "get_settings", "update_settings", "audio_cache_usage", "clear_audio_cache", "lastfm_state", "connect_lastfm", "finish_lastfm",
+  "get_settings", "update_settings", ...preferencesOnlyCommands, "lastfm_state", "connect_lastfm", "finish_lastfm",
   "disconnect_lastfm", "lastfm_import_state", "sync_lastfm_plays", "open_lastfm_importer",
   "removed_retune_tracks", "restore_retune_track", "load_diagnostics", "email_diagnostics",
   "open_external_destination",

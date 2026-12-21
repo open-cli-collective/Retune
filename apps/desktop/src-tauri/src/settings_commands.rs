@@ -136,12 +136,15 @@ pub(super) async fn update_settings(
         })?;
     }
     if audio_changed {
-        state.playback.set_audio(AudioSettings {
-            bitrate: settings.streaming_bitrate,
-            normalize: settings.normalize_volume,
-            gapless: settings.gapless,
-            cache_gb: settings.audio_cache_gb,
-        });
+        let cache_limit_lowered = state
+            .playback
+            .set_audio(AudioSettings {
+                bitrate: settings.streaming_bitrate,
+                normalize: settings.normalize_volume,
+                gapless: settings.gapless,
+                cache_gb: settings.audio_cache_gb,
+            })
+            .await;
         if state.playback.is_local_active().await {
             state.playback.invalidate_local().await;
             if let Ok(client) = provider_from(&state) {
@@ -151,8 +154,8 @@ pub(super) async fn update_settings(
             }
         }
         // After any old session is gone, so it cannot refill past the new limit.
-        if let Err(error) = state.playback.trim_audio_cache().await {
-            log::warn!("{error}");
+        if cache_limit_lowered {
+            state.playback.trim_audio_cache().await;
         }
     }
     if client_id_changed {

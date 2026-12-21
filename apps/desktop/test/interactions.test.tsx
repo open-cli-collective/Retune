@@ -4016,6 +4016,42 @@ describe('native Preferences window', () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 50 }))
   })
 
+  it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {
+    let failMeasuring!: (error: Error) => void
+    let failClearing!: (error: Error) => void
+    const measured = new Promise<number>((_, reject) => { failMeasuring = reject })
+    const cleared = new Promise<number>((_, reject) => { failClearing = reject })
+    let measurements = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'audio_cache_usage') return measurements++ ? 2 * 1024 ** 3 : measured
+      if (command === 'clear_audio_cache') return cleared
+      return null
+    })
+    const save = vi.fn()
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={{ ...defaultSettings, playbackBackend: 'local' }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={save} />)
+    const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
+    await openTab('audio')
+    const input = view.querySelector<HTMLInputElement>('[aria-label="Other audio cache size in GB"]')!
+    await act(async () => { input.focus(); input.blur() })
+
+    await clickText(view, 'Clear now')
+    await act(async () => failMeasuring(new Error('stale')))
+    expect(view.textContent).not.toContain('Couldn’t measure')
+    await openTab('library')
+    await openTab('audio')
+    expect(view.textContent).toContain('Clearing…')
+    expect(measurements).toBe(1)
+    await openTab('library')
+    await act(async () => failClearing(new Error('busy')))
+    await openTab('audio')
+    expect(view.textContent).toContain('Couldn’t clear the audio cache. Try again.')
+    expect(view.textContent).toContain('2.0 GB in use')
+
+    await clickText(view, 'OK')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 2 }))
+  })
+
   it('saves the alphabetizing preference and only closes after a successful save', async () => {
     preferencesFixture()
     const view = await render(<PreferencesWindow />)

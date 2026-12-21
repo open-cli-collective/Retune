@@ -24,8 +24,6 @@ permissions = [
   "allow-open-preferences",
   "allow-get-appearance",
   "allow-update-settings",
-  "allow-audio-cache-usage",
-  "allow-clear-audio-cache",
   "allow-connection-state",
   "allow-connect-spotify",
   "allow-authorize-spotify-playback",
