@@ -29,6 +29,7 @@ struct SpotifySessionState {
 
 pub struct SpotifyOAuthAttempt<'a> {
     owner: &'a SpotifySession,
+    discard_on_failure: Option<&'a crate::playback::Playback>,
     revision: u64,
     identity: String,
     cancelled: Arc<AtomicBool>,
@@ -152,19 +153,19 @@ impl SpotifySession {
 
     /// Only another active web login for this client can service a new play
     /// request. A retiring listener or playback grant cannot.
-    pub fn begin_login(
-        &self,
+    pub fn begin_login<'a>(
+        &'a self,
         identity: String,
-        playback: &crate::playback::Playback,
-    ) -> Result<Option<SpotifyOAuthAttempt<'_>>, String> {
+        playback: &'a crate::playback::Playback,
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
         self.admit_oauth(identity, Some(playback))
     }
 
-    fn admit_oauth(
-        &self,
+    fn admit_oauth<'a>(
+        &'a self,
         identity: String,
-        login: Option<&crate::playback::Playback>,
-    ) -> Result<Option<SpotifyOAuthAttempt<'_>>, String> {
+        login: Option<&'a crate::playback::Playback>,
+    ) -> Result<Option<SpotifyOAuthAttempt<'a>>, String> {
         let mut state = self.state.lock().expect("Spotify session mutex poisoned");
         if state.active_invalidations != 0
             || state.active_oauth.is_some()
@@ -189,6 +190,7 @@ impl SpotifySession {
         state.login_client = login.map(|_| identity.clone());
         Ok(Some(SpotifyOAuthAttempt {
             owner: self,
+            discard_on_failure: login,
             revision: state.revision,
             identity,
             cancelled,
@@ -251,6 +253,11 @@ impl Drop for Invalidation<'_> {
 }
 
 impl SpotifyOAuthAttempt<'_> {
+    /// Consume the successful attempt and release admission before retrying.
+    pub fn finish_login(mut self) {
+        self.discard_on_failure = None;
+    }
+
     /// Move this flag into the blocking listener and release it when the
     /// socket closes. A detached listener keeps the fixed port reserved.
     pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
@@ -296,6 +303,11 @@ impl Drop for SpotifyOAuthAttempt<'_> {
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &self.cancelled))
         {
+            // Admission cannot join this attempt between cleanup and retirement.
+            // Dropping a cancelled future uses the same path as an OAuth error.
+            if let Some(playback) = self.discard_on_failure {
+                playback.login_failed();
+            }
             state.retiring_listener = Arc::downgrade(&self.cancelled);
             state.active_oauth = None;
             state.login_client = None;

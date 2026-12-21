@@ -1203,12 +1203,8 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
         return Ok(());
     };
 
-    let result = finish_connection(&app, &attempt, client_id).await;
-    if result.is_err() {
-        app_state.playback.login_failed();
-    }
-    drop(attempt);
-    result?;
+    finish_connection(&app, &attempt, client_id).await?;
+    attempt.finish_login();
     crate::playback_commands::resume_pending(&app, false).await;
     sync_spotify(&app).await
 }

@@ -261,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn failed_login_retires_joiners_before_admitting_the_next_play() {
+        let session = crate::spotify_session::SpotifySession::default();
+        let p = Playback::default();
+        let login = || session.begin_login("client".into(), &p);
+        let uri = "spotify:track:1";
+        let failed = login().unwrap().unwrap();
+        // A request admitted immediately before teardown joins the failed flow.
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        assert!(login().unwrap().is_none());
+        drop(failed);
+        assert!(p.take_retry(true, false).is_none());
+        // Admission after teardown must own a fresh attempt and keep its request.
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        login().unwrap().unwrap().finish_login();
+        assert!(p.take_retry(true, false).is_some());
+    }
+
+    #[test]
     fn only_a_live_web_login_can_keep_a_deferred_request() {
         let session = crate::spotify_session::SpotifySession::default();
         let p = Playback::default();
