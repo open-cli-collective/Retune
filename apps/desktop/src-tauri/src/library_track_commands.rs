@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -110,19 +110,13 @@ fn selected_tracks<'a>(library: &'a Library, ids: &[u64]) -> Result<Vec<&'a Trac
     if ids.len() < 2 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err("Select at least two distinct tracks to merge.".into());
     }
-    let by_id = library
-        .tracks()
-        .iter()
-        .map(|track| (track.id.0, track))
-        .collect::<HashMap<_, _>>();
-    let tracks = ids
-        .iter()
-        .map(|id| {
-            by_id.get(id).copied().ok_or_else(|| {
-                "A selected track is no longer in the library. Reopen the merge dialog.".to_string()
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let selected = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
+    let tracks = library
+        .active_positions(&selected)
+        .ok_or("A selected track is no longer in the library. Reopen the merge dialog.")?
+        .into_iter()
+        .map(|i| &library.tracks()[i])
+        .collect::<Vec<_>>();
     if tracks.iter().any(|track| track.source != tracks[0].source) {
         return Err("Choose tracks of the same media type.".into());
     }

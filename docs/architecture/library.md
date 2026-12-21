@@ -114,7 +114,7 @@ above the 32 MiB retained buffer budget use the field-by-field scan.
 ## Track removal and merge decisions
 
 `Library` owns persistent local removal and merge decisions. Removing tracks
-archives complete records and hides them from browse and ordinary queues.
+copies only affected storage pages, archives complete records and hides them from browse and ordinary queues.
 Provider refresh cannot recreate those identities. Removed tracks can be
 restored with their original IDs, metadata, ratings, and history from the
 Library's Removed tracks dialog. An explicit individual Spotify save or local

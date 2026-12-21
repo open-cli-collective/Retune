@@ -217,26 +217,39 @@ impl Library {
         ids
     }
 
-    /// Local removal never writes to the provider or deletes a source file.
-    pub fn remove_tracks(&mut self, ids: &[TrackId]) -> Result<(), String> {
-        let ids = ids.iter().copied().collect::<HashSet<_>>();
-        let active = self
-            .tracks
-            .iter()
-            .map(|track| track.id)
-            .collect::<HashSet<_>>();
-        if ids.is_empty() || !ids.is_subset(&active) {
-            return Err("Choose tracks that are still in the Retune library.".into());
-        }
-        let mut retained = super::Tracks::default();
-        for track in std::mem::take(&mut self.tracks).into_records() {
-            if ids.contains(&track.id) {
-                Arc::make_mut(&mut self.decisions).removed.push(track);
+    /// Match only active IDs. An archived ID that resolves to a merge
+    /// target is not a valid selection for another destructive operation.
+    pub fn active_positions(&self, ids: &[TrackId]) -> Option<Vec<usize>> {
+        let mut positions = Vec::with_capacity(ids.len());
+        for id in ids {
+            let i = usize::try_from(id.0).ok()?;
+            if self.tracks.get(i).is_some_and(|t| t.id == *id) {
+                positions.push(i);
+            } else if ids.len() <= 8 {
+                positions.push(self.tracks.iter().position(|t| t.id == *id)?);
             } else {
-                retained.push(track);
+                let mut wanted = ids.iter().map(|id| (*id, None)).collect::<HashMap<_, _>>();
+                for (pos, track) in self.tracks.iter().enumerate() {
+                    if let Some(slot) = wanted.get_mut(&track.id) {
+                        *slot = Some(pos);
+                    }
+                }
+                return ids.iter().map(|id| wanted[id]).collect();
             }
         }
-        self.tracks = retained;
+        Some(positions)
+    }
+
+    /// Local removal never writes to the provider or deletes a source file.
+    pub fn remove_tracks(&mut self, ids: &[TrackId]) -> Result<(), String> {
+        let unique = ids.iter().copied().collect::<HashSet<_>>();
+        let positions = self
+            .active_positions(&unique.into_iter().collect::<Vec<_>>())
+            .filter(|v| !v.is_empty())
+            .ok_or("Choose tracks that are still in the Retune library.")?;
+        Arc::make_mut(&mut self.decisions)
+            .removed
+            .extend(self.tracks.extract(positions));
         Ok(())
     }
 
@@ -301,32 +314,23 @@ impl Library {
         if unique.len() < 2 || unique.len() != ids.len() {
             return Err("Select at least two distinct tracks to merge.".into());
         }
-        let by_id = self
-            .tracks
+        let mut positions = self
+            .active_positions(ids)
+            .ok_or("A selected track is no longer in the library.")?;
+        let mut before = positions
             .iter()
-            .map(|track| (track.id, track))
-            .collect::<HashMap<_, _>>();
-        let mut before = ids
-            .iter()
-            .map(|id| {
-                by_id
-                    .get(id)
-                    .copied()
-                    .cloned()
-                    .ok_or_else(|| "A selected track is no longer in the library.".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|&pos| self.tracks[pos].clone())
+            .collect::<Vec<_>>();
         let source = before[0].source;
         if before.iter().any(|track| track.source != source) {
             return Err("Tracks from different media types cannot be merged.".into());
         }
         let target_id = match target {
             TrackMergeTarget::Existing(id) => {
-                let track = self
-                    .tracks
-                    .iter()
-                    .find(|track| track.id == id)
-                    .ok_or("The chosen recording is no longer in the library.")?;
+                let pos = self
+                    .active_positions(&[id])
+                    .ok_or("The chosen recording is no longer in the library.")?[0];
+                let track = &self.tracks[pos];
                 if track.source != source {
                     return Err("Choose a recording of the same media type.".into());
                 }
@@ -367,8 +371,8 @@ impl Library {
         let after = target.clone();
         let decisions = Arc::make_mut(&mut self.decisions);
         let target_was_retained = !decisions.retained.insert(after.uri.clone());
-        self.tracks
-            .retain(|track| track.id == target_id || !unique.contains(&track.id));
+        positions.retain(|&pos| self.tracks[pos].id != target_id);
+        self.tracks.extract(positions);
         decisions.merges.push(TrackMerge {
             before,
             after,
@@ -384,12 +388,10 @@ impl Library {
     /// Undo the latest merge of this live entry. Later overlay edits and added
     /// plays remain on the chosen recording; the other originals are restored.
     pub fn undo_track_merge(&mut self, id: TrackId) -> Result<Vec<TrackId>, String> {
-        let current = self
-            .tracks
-            .iter()
-            .find(|track| track.id == id)
-            .cloned()
-            .ok_or("Restore this track before undoing its merge.")?;
+        let pos = self
+            .active_positions(&[id])
+            .ok_or("Restore this track before undoing its merge.")?[0];
+        let current = self.tracks[pos].clone();
         let index = self
             .decisions
             .merges
@@ -430,10 +432,10 @@ impl Library {
         if !merge.target_was_retained && previous.is_some() {
             decisions.retained.remove(&merge.after.uri);
         }
-        self.tracks.retain(|track| track.id != id);
-        let ids = restored.iter().map(|track| track.id).collect();
+        self.tracks.extract(vec![pos]);
+        let ids = restored.iter().map(|track| track.id).collect::<Vec<_>>();
         self.tracks.extend(restored);
-        if !self.tracks.iter().any(|track| track.uri == merge.after.uri) {
+        if !ids.contains(&id) {
             decisions.retained.remove(&merge.after.uri);
         }
         decisions
