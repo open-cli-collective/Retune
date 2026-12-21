@@ -34,6 +34,7 @@ const MAX_CHANGED_ROWS: usize = 10_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowChange {
     Play(Option<usize>),
+    Plays(Arc<[usize]>),
     Overlay(Arc<[usize]>),
 }
 
@@ -41,7 +42,7 @@ impl RowChange {
     fn len(&self) -> usize {
         match self {
             Self::Play(_) => 1,
-            Self::Overlay(positions) => positions.len(),
+            Self::Plays(positions) | Self::Overlay(positions) => positions.len(),
         }
     }
 }

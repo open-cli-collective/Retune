@@ -1,20 +1,50 @@
 //! Application and recovery of completed Last.fm sync windows.
 use super::{
     reconciliation::{
-        apply_incremental_updates, reconcile_history, reconcile_visible, AcceptedScrobbleReceipt,
-        ExternalScrobble,
+        reconcile_history, reconcile_visible, AcceptedScrobbleReceipt, ExternalScrobble,
     },
     recover_application_journal,
     review::model::LastFmMappings,
     review::normalize_for_match,
     storage::model::LastFmApplicationJournal,
     storage::{incremental_cache_session, model::LastFmSyncState, ImportSessionStore},
-    JournalRecovery,
+    HistoryV1, JournalRecovery, LibraryTransition,
 };
 
 use crate::persistence::{LibraryState, OverlayStore, WritePolicy};
 use std::{future::Future, sync::Arc};
 use tokio::sync::{Mutex, MutexGuard};
+
+use retune_core::model::{Library, PlayBatch};
+use std::collections::BTreeMap;
+
+async fn prepare_history<S: OverlayStore, P: WritePolicy>(
+    library: &LibraryState<S, P>,
+    increments: BTreeMap<String, u64>,
+    latest: BTreeMap<String, u64>,
+) -> Result<(HistoryV1, Library), String> {
+    let current = library.read_snapshot();
+    let fingerprints = library.fingerprints.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut cache = fingerprints
+            .lock()
+            .expect("library fingerprint cache poisoned");
+        let before = cache.digest(&current).map_err(|e| e.to_string())?;
+        let mut next = (*current).clone();
+        let batch: PlayBatch = next.apply_play_increments(&increments, &latest);
+        let after = cache.digest(&next).map_err(|e| e.to_string())?;
+        Ok((
+            HistoryV1 {
+                before,
+                after,
+                batch,
+            },
+            next,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 /// Shared by mapping edits and completed download windows. Mutations must be
 /// serialized, durably saved and only then published to readers.
@@ -162,17 +192,11 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
     };
     let changed = !result.increments.is_empty();
     if changed {
-        let (before_library, after_library) = {
-            let before = library.snapshot();
-            let mut after = before.clone();
-            apply_incremental_updates(&mut after, &result.increments, &result.latest);
-            (before, after)
-        };
+        let (history, after_library) =
+            prepare_history(library, result.increments, result.latest).await?;
+        let batch = history.batch.clone();
         let journal = LastFmApplicationJournal {
-            library: crate::lastfm::LibraryTransition::Full {
-                before_library,
-                after_library: after_library.clone(),
-            },
+            library: LibraryTransition::Incremental { history },
             checkpoint_before: sync_before.synced_through,
             checkpoint_after: Some(range.to),
             backlog_before: sync_before.backlog.clone(),
@@ -187,10 +211,9 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
             Ok(())
         })
         .await?;
-        let (transaction, ()) = library
-            .replace_in_transaction(library_transaction, after_library, ())
+        library_transaction = library
+            .persist_history_in_transaction(library_transaction, after_library, batch)
             .await?;
-        library_transaction = transaction;
     }
     host.mutate(|state| {
         let staged = match &state.journal {
@@ -329,17 +352,11 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
         drop(library_transaction);
         return host.refresh(username, Some(spotify_account_id)).await;
     }
-    let (before_library, after_library) = {
-        let before = library.snapshot();
-        let mut after = before.clone();
-        apply_incremental_updates(&mut after, &result.increments, &result.latest);
-        (before, after)
-    };
+    let (history, after_library) =
+        prepare_history(library, result.increments, result.latest).await?;
+    let batch = history.batch.clone();
     let journal = LastFmApplicationJournal {
-        library: crate::lastfm::LibraryTransition::Full {
-            before_library,
-            after_library: after_library.clone(),
-        },
+        library: LibraryTransition::Incremental { history },
         checkpoint_before: before.synced_through,
         checkpoint_after: before.synced_through,
         backlog_before: before.backlog.clone(),
@@ -348,14 +365,9 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
     };
     host.mutate(|state| state.stage_mapping_sweep(&before, journal))
         .await?;
-    let library_transaction = if !result.increments.is_empty() {
-        let (transaction, ()) = library
-            .replace_in_transaction(library_transaction, after_library, ())
-            .await?;
-        transaction
-    } else {
-        library_transaction
-    };
+    let library_transaction = library
+        .persist_history_in_transaction(library_transaction, after_library, batch)
+        .await?;
     host.mutate(|state| state.finish_mapping_sweep(&before, result.unresolved))
         .await?;
     let result = host.refresh(username, Some(spotify_account_id)).await;
