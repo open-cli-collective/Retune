@@ -72,12 +72,14 @@ pub async fn exercise(
     if session.provider().is_ok() {
         return Err("Provider still configured".into());
     }
+    println!("remove provider {:?}", start.elapsed());
     // Exercise the asynchronous reducer after removing the provider.
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let missing = SnapshotTrack {
         uri: retune_audio::file_uri(&dir.path().join("absent.wav")),
         ..track.clone()
     };
+    let start = Instant::now();
     player
         .play_for_intent(None, vec![missing], Some(0), player.begin_play_intent())
         .await?;
@@ -95,7 +97,7 @@ pub async fn exercise(
     })
     .await
     .map_err(|_| "No missing-file effect")??;
-    println!("deconfigure + file error {:?}", start.elapsed());
+    println!("missing file effect {:?}", start.elapsed());
     listener.abort();
     let _ = listener.await;
     simulate_completion(track).await

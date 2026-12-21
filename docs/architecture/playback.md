@@ -113,6 +113,22 @@ and durable play/Last.fm work. The callback runs on the serialized playback even
 synchronously re-enter `Playback`; artwork publication remains spawned by the
 shell.
 
+`retune_app::spotify_session::SpotifySession` owns the configured client,
+OAuth attempt admission and cancellation, and the revision gate. Library
+and playlist sync bind revisions to the captured client. A replacement
+invalidates previous work even when a delayed task starts after publication.
+The host still owns user consent, credential storage, membership changes
+and decisions about when to connect. Removing a client configuration in
+the offline example is separate from clearing live credentials on sign-out.
+
+`Playback::publish_outcome` turns authorization failures from play and
+step commands into ordered effects using the current provider. The host
+forwards `Persist` effects to a single 64-entry `PlaybackEffects` queue.
+It spawns the paired worker and implements the play-count and listening
+callbacks. Shutdown closes admission and waits for accepted callbacks to
+finish. A worker lost before drain reports an error. The desktop enforces
+its three-second exit timeout and handles storage errors in its callbacks.
+
 The desktop resolves IPC handles, validates source revisions and filters
 disabled rows before constructing `QueueTracks`. The application layer checks
 catalog offsets against the pinned snapshot before allocating lazy slots.
