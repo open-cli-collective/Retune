@@ -185,6 +185,9 @@ impl JournalStore for Store {
                 "Spotify sync journal exceeds the {MAX_BYTES}-byte safety limit"
             ));
         }
+        self.membership
+            .preflight_checkpoint(&journal.membership.after, bytes.len())
+            .map_err(|e| e.to_string())?;
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
     }
 
@@ -323,6 +326,33 @@ mod tests {
             FsSettingsStore::new(dir).load().unwrap(),
             Some(journal.settings.after.clone())
         );
+    }
+
+    #[test]
+    fn oversized_membership_does_not_begin_a_sync_or_fence_retry() {
+        let dir = tempdir().unwrap();
+        let journal = fixture();
+        seed(dir.path(), &journal);
+        let mut store = Store::new(dir.path());
+        let policy = Default::default();
+        // The JSON itself fits. Its framing crosses the limit.
+        store.membership.checkpoint_limit =
+            serde_json::to_vec(&journal.membership.after).unwrap().len() as u64;
+        let err = store.commit(journal.clone(), &policy).unwrap_err();
+        assert!(err.contains("checkpoint size limit"));
+        assert!(!store.path.exists());
+        assert_eq!(store.membership.load().unwrap(), journal.membership.before);
+        assert_eq!(
+            FsOverlayStore::new(dir.path()).load().unwrap(),
+            Some(journal.library.before.clone())
+        );
+        assert_eq!(
+            FsSettingsStore::new(dir.path()).load().unwrap(),
+            Some(journal.settings.before.clone())
+        );
+        store.membership.checkpoint_limit += 64;
+        store.commit(journal.clone(), &policy).unwrap();
+        assert_after(dir.path(), &journal);
     }
 
     #[test]

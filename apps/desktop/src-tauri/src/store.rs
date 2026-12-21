@@ -155,6 +155,8 @@ struct ArtistGenresState {
 #[derive(Clone)]
 pub(crate) struct FsSpotifyLibraryStore {
     cursor: Arc<Mutex<Option<membership::Cursor>>>,
+    #[cfg(test)]
+    pub(crate) checkpoint_limit: u64,
     path: PathBuf,
     #[cfg(test)]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
@@ -612,6 +614,8 @@ impl FsSpotifyLibraryStore {
         Self {
             cursor: Default::default(),
             path: app_data_dir.as_ref().join("spotify-library.json"),
+            #[cfg(test)]
+            checkpoint_limit: MAX_SPOTIFY_STATE_BYTES,
             #[cfg(test)]
             save_hook: Arc::new(Mutex::new(None)),
         }
