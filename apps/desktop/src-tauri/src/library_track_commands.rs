@@ -21,6 +21,32 @@ fn edits(
     }
 }
 
+pub(crate) async fn notify_edit<T>(
+    library: &crate::library_state::LibraryState,
+    edit: impl std::future::Future<Output = Result<T, String>>,
+    notify: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    let before = library.read_snapshot();
+    let result = edit.await;
+    if result.is_ok() || !std::sync::Arc::ptr_eq(&before, &library.read_snapshot()) {
+        let emitted = notify();
+        // Preserve the persistence error even if delivery also failed.
+        return result.and_then(|value| emitted.map(|()| value));
+    }
+    result
+}
+
+async fn publish_edit<T>(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    edit: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    notify_edit(&state.library, edit, || {
+        crate::emit_main(app, "library-changed", ()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 async fn lookup(state: &AppState, id: String) -> Result<NewTrack, String> {
     let provider = crate::provider_from(state)?;
     let revision = state.spotify_session.revision_for(&provider)?;
@@ -60,13 +86,15 @@ pub(super) async fn merge_library_tracks(
     expected_revision: String,
 ) -> Result<u64, String> {
     let state = app.state::<AppState>();
-    let result = edits(&state)
-        .merge(ids, target_uri, edit, expected_revision, |id| {
+    let service = edits(&state);
+    publish_edit(
+        &app,
+        &state,
+        service.merge(ids, target_uri, edit, expected_revision, |id| {
             lookup(&state, id)
-        })
-        .await?;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(result)
+        }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -75,15 +103,15 @@ pub(super) async fn remove_retune_tracks(
     ids: Vec<u64>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    edits(&state).remove(ids).await?;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    let service = edits(&state);
+    publish_edit(&app, &state, service.remove(ids)).await
 }
 
 #[tauri::command]
 pub(super) async fn undo_track_merge(app: tauri::AppHandle, id: u64) -> Result<(), String> {
     let state = app.state::<AppState>();
-    edits(&state).undo(id).await?;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    let service = edits(&state);
+    publish_edit(&app, &state, service.undo(id)).await
 }
 
 #[tauri::command]
@@ -101,9 +129,8 @@ pub(super) async fn restore_retune_track(
     uri: String,
 ) -> Result<u64, String> {
     let state = app.state::<AppState>();
-    let result = edits(&state).restore(uri).await?;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(result)
+    let service = edits(&state);
+    publish_edit(&app, &state, service.restore(uri)).await
 }
 
 #[cfg(test)]
@@ -118,6 +145,59 @@ mod tests {
     use crate::store::SpotifyLibraryState;
     use retune_app::track_edits::{apply_merge, library_sources, preview};
     use retune_core::model::{Library, MergePlayCount, TrackId};
+    #[tokio::test]
+    #[ignore = "release structural rollover timings"]
+    async fn audit_structural_rollover() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let service = TrackEdits {
+            library: &state,
+            playback: &playback,
+            membership: || retune_app::spotify_sync::PublishedMembership::new(Default::default()),
+        };
+        let reload = || {
+            let start = std::time::Instant::now();
+            let loaded = store.load().unwrap().unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(loaded, state.snapshot());
+            elapsed
+        };
+        let clean = reload();
+        let mut times = vec![];
+        for _ in 0..32 {
+            let track = state.read_snapshot().tracks()[25000].clone();
+            let start = std::time::Instant::now();
+            service.remove(vec![track.id.0]).await.unwrap();
+            times.push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.restore(track.uri.clone()).await.unwrap();
+            times.push(start.elapsed());
+        }
+        let full = reload();
+        let id = state.read_snapshot().tracks()[25000].id;
+        let start = std::time::Instant::now();
+        service.remove(vec![id.0]).await.unwrap();
+        let rollover = start.elapsed();
+        let _ = reload();
+        times.sort();
+        eprintln!(
+            "ROLLOVER p50 {:?} p95 {:?} checkpoint {rollover:?} clean {clean:?} full {full:?}",
+            times[31], times[60]
+        );
+    }
+
     #[tokio::test]
     #[ignore = "release temporary overlay timings"]
     async fn audit_track_edit_publication() {

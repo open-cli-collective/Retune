@@ -9,7 +9,7 @@ mod decisions;
 #[path = "tracks.rs"]
 mod tracks;
 use decisions::TrackDecisions;
-pub use decisions::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+pub use decisions::{MergePlayCount, MergeRecord, TrackMergeOptions, TrackMergeTarget};
 pub use tracks::Tracks;
 
 /// Sentinel genre for tracks whose provider metadata carries no genre.

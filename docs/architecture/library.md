@@ -142,6 +142,11 @@ until the preview returns. Merge retains
 the earliest addition and latest play. It changes no Spotify membership or
 playlist.
 
+The incremental journal records ordered original IDs, the resulting track and
+the merge timestamp. Recovery reconstructs the original rows from the exact
+preceding state. New recordings retain their assigned ID and metadata without
+another provider request. Undo and restore replay locally without queue effects.
+
 The core keeps before/after records for each merge and resolves source URIs and
 old local IDs to the target. Sync matches original identities without
 re-materializing them or applying their provider metadata to the chosen

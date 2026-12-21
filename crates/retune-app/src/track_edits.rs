@@ -10,7 +10,7 @@ use crate::{
     spotify_sync::{PublishedMembership, SpotifyLibraryState},
 };
 use retune_core::model::{
-    EffectiveRating, Library, MergePlayCount, NewTrack, Rating, TrackEdit, TrackId,
+    EffectiveRating, Library, MergePlayCount, MergeRecord, NewTrack, Rating, TrackEdit, TrackId,
     TrackMergeOptions, TrackMergeTarget, TrackRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -273,6 +273,18 @@ pub fn apply_merge(
     edit: MergeEdit,
     expected_revision: &str,
 ) -> Result<u64, String> {
+    merge_recorded(library, ids, target_uri, external, edit, expected_revision)
+        .map(|r| r.target().0)
+}
+
+fn merge_recorded(
+    library: &mut Library,
+    ids: &[u64],
+    target_uri: &str,
+    external: Option<NewTrack>,
+    edit: MergeEdit,
+    expected_revision: &str,
+) -> Result<MergeRecord, String> {
     let tracks = selected_tracks(library, ids)?;
     let mut temporary = Library::new();
     let external_id = external.clone().map(|track| temporary.add(track));
@@ -307,26 +319,49 @@ pub fn apply_merge(
         validate_metadata(label, value)?;
     }
     let ids = ids.iter().map(|id| TrackId(*id)).collect::<Vec<_>>();
-    library
-        .merge_tracks(
-            &ids,
-            target,
-            TrackMergeOptions {
-                edit: TrackEdit {
-                    name: Some(edit.name),
-                    art: Some(edit.art),
-                    alb: Some(edit.alb),
-                    cat: Some(edit.cat),
-                },
-                rating,
-                play_count: edit.play_count,
-                merged_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+    library.merge_recorded(
+        &ids,
+        target,
+        TrackMergeOptions {
+            edit: TrackEdit {
+                name: Some(edit.name),
+                art: Some(edit.art),
+                alb: Some(edit.alb),
+                cat: Some(edit.cat),
             },
-        )
-        .map(|id| id.0)
+            rating,
+            play_count: edit.play_count,
+            merged_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        },
+    )
+}
+
+/// Replay only the local decision. Never repeat playback or provider effects.
+#[derive(Clone, Serialize, Deserialize)]
+pub enum StructuralEdit {
+    Merge(Box<MergeRecord>),
+    Remove(Vec<TrackId>),
+    Restore(String, TrackId),
+    Undo(TrackId),
+}
+
+impl StructuralEdit {
+    pub fn replay(self, library: &mut Library) -> Result<(), String> {
+        match self {
+            Self::Merge(record) => record.replay(library),
+            Self::Remove(ids) => library.remove_tracks(&ids),
+            Self::Restore(uri, id) => {
+                if library.restore_track(&uri) != Some(id) {
+                    return Err("Invalid restored track identity".into());
+                }
+                Ok(())
+            }
+            Self::Undo(id) => library.undo_track_merge(id).map(|_| ()),
+        }
+    }
 }
 
 pub struct TrackEdits<'a, S, P, M> {
@@ -406,41 +441,52 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         lookup: impl FnOnce(String) -> F,
     ) -> Result<u64, String> {
         let external = self.external_target(&ids, Some(&uri), lookup).await?;
-        let (id, excluded) = self
+        let publication = self
             .library
-            .mutate_async(move |library| {
-                let id = apply_merge(library, &ids, &uri, external, edit, &expected)?;
+            .structural_async(move |library| {
+                let record = merge_recorded(library, &ids, &uri, external, edit, &expected)?;
+                let id = record.target().0;
                 let mut excluded = ids;
                 excluded.retain(|&original| original != id);
-                Ok((id, excluded))
+                Ok((
+                    (id, excluded),
+                    Some(StructuralEdit::Merge(Box::new(record))),
+                ))
             })
             .await?;
+        let (id, excluded) = publication.value;
         self.playback.exclude_tracks(&excluded).await;
-        Ok(id)
+        publication.status.map(|()| id)
     }
 
     pub async fn undo(&self, id: u64) -> Result<(), String> {
-        let restored = self
+        let publication = self
             .library
-            .mutate_async(move |library| library.undo_track_merge(TrackId(id)))
+            .structural_async(move |library| {
+                Ok((
+                    library.undo_track_merge(TrackId(id))?,
+                    Some(StructuralEdit::Undo(TrackId(id))),
+                ))
+            })
             .await?;
-        if !restored.contains(&TrackId(id)) {
+        if !publication.value.contains(&TrackId(id)) {
             self.playback.exclude_track(id).await;
         }
-        Ok(())
+        publication.status
     }
 
     pub async fn remove(&self, ids: Vec<u64>) -> Result<(), String> {
         validate_track_ids(&ids)?;
-        let removed = self
+        let publication = self
             .library
-            .mutate_async(move |library| {
-                library.remove_tracks(&ids.iter().copied().map(TrackId).collect::<Vec<_>>())?;
-                Ok(ids)
+            .structural_async(move |library| {
+                let selected = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
+                library.remove_tracks(&selected)?;
+                Ok((ids, Some(StructuralEdit::Remove(selected))))
             })
             .await?;
-        self.playback.exclude_tracks(&removed).await;
-        Ok(())
+        self.playback.exclude_tracks(&publication.value).await;
+        publication.status
     }
 
     pub async fn removed(&self) -> Result<Vec<DecisionTrack>, String> {
@@ -454,14 +500,17 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     pub async fn restore(&self, uri: String) -> Result<u64, String> {
         validate_uri(&uri)?;
         self.library
-            .mutate_async(move |library| {
+            .structural_async(move |library| {
+                if let Some(id) = library.restore_track(&uri) {
+                    return Ok((id.0, Some(StructuralEdit::Restore(uri, id))));
+                }
                 library
-                    .restore_track(&uri)
-                    .or_else(|| library.get_by_uri(&uri).map(|track| track.id))
-                    .map(|id| id.0)
+                    .get_by_uri(&uri)
+                    .map(|track| (track.id.0, None))
                     .ok_or_else(|| "This track is no longer in Removed tracks.".to_string())
             })
-            .await
+            .await?
+            .finish()
     }
 }
 
@@ -519,19 +568,61 @@ mod tests {
         }
     }
     #[derive(Default)]
-    struct Store(std::sync::Mutex<Option<Library>>);
+    struct Store(std::sync::Mutex<Option<Library>>, Option<bool>);
     impl OverlayStore for Store {
         type Error = String;
         fn load(&self) -> Result<Option<Library>, String> {
             Ok(self.0.lock().unwrap().clone())
         }
         fn save(&self, library: &Library) -> Result<(), String> {
-            *self.0.lock().unwrap() = Some(library.clone());
+            if self.1 != Some(false) {
+                *self.0.lock().unwrap() = Some(library.clone());
+            }
+            if self.1.is_some() {
+                return Err("save failed".into());
+            }
             Ok(())
         }
     }
     async fn offline(_: String) -> Result<NewTrack, String> {
         panic!("local decision made a remote request")
+    }
+
+    #[tokio::test]
+    async fn queue_follows_reconciled_removals_even_on_save_error() {
+        for installed in [false, true] {
+            let mut library = Library::new();
+            let [a, b] = ["a", "b"].map(|uri| {
+                library
+                    .add(NewTrack {
+                        uri: uri.into(),
+                        ..Default::default()
+                    })
+                    .0
+            });
+            let store = Store(
+                std::sync::Mutex::new(Some(library.clone())),
+                Some(installed),
+            );
+            let state = LibraryState::<_, Policy>::new(library, store);
+            let playback = Playback::default();
+            playback
+                .set_test_queue(
+                    crate::playback::QueueTracks::indexed(state.read_snapshot(), vec![0, 1])
+                        .unwrap(),
+                )
+                .await;
+            let service = TrackEdits {
+                library: &state,
+                playback: &playback,
+                membership: || PublishedMembership::new(Default::default()),
+            };
+            assert_eq!(service.remove(vec![b]).await.unwrap_err(), "save failed");
+            assert_eq!(
+                playback.test_queue_ids().await,
+                if installed { vec![a] } else { vec![a, b] }
+            );
+        }
     }
 
     #[tokio::test]

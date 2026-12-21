@@ -33,6 +33,51 @@ pub enum MergePlayCount {
     Custom(u32),
 }
 
+/// A resolved merge for ordered replay against the same checkpoint.
+/// Original rows already exist there. The final row also captures any new
+/// provider recording, so replay needs neither a clock nor a provider.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeRecord {
+    originals: Vec<TrackId>,
+    after: TrackRecord,
+    merged_at: u64,
+}
+
+impl MergeRecord {
+    pub fn target(&self) -> TrackId {
+        self.after.id
+    }
+
+    pub fn replay(self, library: &mut Library) -> Result<(), String> {
+        let (positions, before) = library.merge_inputs(&self.originals)?;
+        let after = self.after;
+        if after.uri.is_empty() || after.source != before[0].source {
+            return Err("Invalid merge recording".into());
+        }
+        if let Some(i) = self.originals.iter().position(|id| *id == after.id) {
+            if before[i].uri != after.uri {
+                return Err("Merge target identity changed".into());
+            }
+            library.tracks[positions[i]] = after.clone();
+        } else {
+            // Loading a checkpoint recomputes the next ID, which may leave
+            // gaps after undo. A newly allocated ID must still be fresh.
+            if after.id.0 < library.next_id || library.known_tracks().any(|t| t.uri == after.uri) {
+                return Err("Conflicting new merge recording".into());
+            }
+            library.next_id = after
+                .id
+                .0
+                .checked_add(1)
+                .ok_or("Merge identity exhausted")?;
+            library.tracks.push(after.clone());
+        }
+        library.finish_merge(positions, before, after, self.merged_at);
+        Ok(())
+    }
+}
+
 pub struct TrackMergeOptions {
     pub edit: TrackEdit,
     pub rating: Option<Rating>,
@@ -311,14 +356,19 @@ impl Library {
         target: TrackMergeTarget,
         options: TrackMergeOptions,
     ) -> Result<TrackId, String> {
+        self.merge_recorded(ids, target, options)
+            .map(|record| record.target())
+    }
+
+    fn merge_inputs(&self, ids: &[TrackId]) -> Result<(Vec<usize>, Vec<TrackRecord>), String> {
         let unique = ids.iter().copied().collect::<HashSet<_>>();
         if unique.len() < 2 || unique.len() != ids.len() {
             return Err("Select at least two distinct tracks to merge.".into());
         }
-        let mut positions = self
+        let positions = self
             .active_positions(ids)
             .ok_or("A selected track is no longer in the library.")?;
-        let mut before = positions
+        let before = positions
             .iter()
             .map(|&pos| self.tracks[pos].clone())
             .collect::<Vec<_>>();
@@ -326,6 +376,17 @@ impl Library {
         if before.iter().any(|track| track.source != source) {
             return Err("Tracks from different media types cannot be merged.".into());
         }
+        Ok((positions, before))
+    }
+
+    pub fn merge_recorded(
+        &mut self,
+        ids: &[TrackId],
+        target: TrackMergeTarget,
+        options: TrackMergeOptions,
+    ) -> Result<MergeRecord, String> {
+        let (positions, mut before) = self.merge_inputs(ids)?;
+        let source = before[0].source;
         let target_id = match target {
             TrackMergeTarget::Existing(id) => {
                 let pos = self
@@ -335,7 +396,7 @@ impl Library {
                 if track.source != source {
                     return Err("Choose a recording of the same media type.".into());
                 }
-                if !unique.contains(&id) {
+                if !ids.contains(&id) {
                     before.push(track.clone());
                 }
                 id
@@ -369,7 +430,23 @@ impl Library {
         };
         target.added_at = before.iter().filter_map(|track| track.added_at).min();
         target.last_played_at = before.iter().filter_map(|track| track.last_played_at).max();
-        let after = target.clone();
+        let record = MergeRecord {
+            originals: before.iter().map(|t| t.id).collect(),
+            after: target.clone(),
+            merged_at: options.merged_at,
+        };
+        self.finish_merge(positions, before, record.after.clone(), record.merged_at);
+        Ok(record)
+    }
+
+    fn finish_merge(
+        &mut self,
+        mut positions: Vec<usize>,
+        before: Vec<TrackRecord>,
+        after: TrackRecord,
+        merged_at: u64,
+    ) {
+        let target_id = after.id;
         let decisions = Arc::make_mut(&mut self.decisions);
         let target_was_retained = !decisions.retained.insert(after.uri.clone());
         positions.retain(|&pos| self.tracks[pos].id != target_id);
@@ -378,12 +455,11 @@ impl Library {
             before,
             after,
             target_was_retained,
-            merged_at: options.merged_at,
+            merged_at,
         });
         decisions
             .rebuild_aliases()
             .expect("merging live identities cannot create cycles");
-        Ok(target_id)
     }
 
     /// Undo the latest merge of this live entry. Later overlay edits and added
