@@ -2713,6 +2713,7 @@ describe('mounted native interaction boundaries', () => {
     const view = await render(<LastFmImporter />)
     await waitFor(() => expect(view.textContent).toContain('Change Album…'))
     await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Change Album…')!.click())
+    expect(view.querySelector('.import-picker-results input:checked')).not.toBeNull()
     const start = invokeMock.mock.calls.length
     await act(async () => view.querySelector<HTMLButtonElement>('.import-picker-search button')!.click())
     const summaries = [{ uri: 'spotify:album:new', name: 'Provisional', artist: 'Artist', trackCount: 3 }]
@@ -2720,6 +2721,10 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.import-picker-results')?.textContent).toContain('Provisional')
     expect(view.querySelector('.import-picker-results input')).toBeNull()
     expect(view.querySelector<HTMLButtonElement>('.import-picker-dialog button[type=submit]')?.disabled).toBe(true)
+    await act(async () => {
+      view.querySelector('form.import-picker-dialog')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(invokeMock.mock.calls.slice(start).some(([command]) => command.startsWith('lastfm_import_select_match'))).toBe(false)
     await act(async () => result.resolve(updated))
     await act(async () => preview.onmessage(summaries))
     expect(view.textContent).not.toContain('Provisional')

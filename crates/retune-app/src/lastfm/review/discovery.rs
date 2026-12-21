@@ -255,7 +255,7 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn manual_preview_does_not_restart_requests_or_fetch_past_an_error() {
         let mut requests = Vec::new();
         let mut shown = Vec::new();
@@ -265,16 +265,27 @@ mod tests {
                 |items| shown = items.to_vec(),
                 |uri| {
                     requests.push(uri);
-                    async {
-                        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-                        Err("limited".into())
+                    let limited = requests.len() == 3;
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        if limited {
+                            Err("limited".into())
+                        } else {
+                            Ok(vec![])
+                        }
                     }
                 },
             )
             .await;
         assert_eq!(result.unwrap_err(), "limited");
         assert_eq!(shown, summaries()[..10]);
-        assert_eq!(requests, [shown[0].uri.clone()]);
+        assert_eq!(
+            requests,
+            shown[..3]
+                .iter()
+                .map(|item| item.uri.clone())
+                .collect::<Vec<_>>()
+        );
         let ready = AlbumDiscovery::Manual
             .retrieve(
                 summaries(),
