@@ -252,7 +252,9 @@ usable while signed out of Last.fm or Spotify.
   multichannel output. Symphonia supplies all numeric conversions.
   Metadata probes still validate the first decodable packet but skip PCM
   interleaving. Only Opus headers needing channel repair require copying
-  the container codec parameters. Clean decoder exhaustion
+  the container codec parameters. The application passes its resume position
+  to FileSource::open_at. A nonzero start reserves output space and seeks
+  without converting the pre-seek packet. Clean decoder exhaustion
   emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be

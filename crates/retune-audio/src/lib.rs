@@ -171,8 +171,18 @@ impl std::fmt::Debug for FileSource {
 impl FileSource {
     /// Opens an audio file and prepares its decoder.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AudioError> {
-        let (format, decoder, track_id, info, samples) = open(path.as_ref(), FirstPacket::Keep)?;
-        Ok(Self {
+        Self::open_at(path, Duration::ZERO)
+    }
+
+    /// Open for playback or resume with the same coarse seeking semantics as a live source.
+    pub fn open_at(path: impl AsRef<Path>, position: Duration) -> Result<Self, AudioError> {
+        let first = if position.is_zero() {
+            FirstPacket::Keep
+        } else {
+            FirstPacket::Resume
+        };
+        let (format, decoder, track_id, info, samples) = open(path.as_ref(), first)?;
+        let mut source = Self {
             format,
             decoder,
             track_id,
@@ -181,7 +191,29 @@ impl FileSource {
             sample_offset: 0,
             finished: false,
             status: FileSourceStatus::default(),
-        })
+        };
+        if !position.is_zero() {
+            source.seek_to(position)?;
+        }
+        Ok(source)
+    }
+
+    fn seek_to(&mut self, position: Duration) -> Result<(), AudioError> {
+        self.format
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: position.into(),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|error| AudioError::Decode(error.to_string()))?;
+        self.decoder.reset();
+        self.samples.clear();
+        self.sample_offset = 0;
+        self.finished = false;
+        self.status.reset();
+        Ok(())
     }
 
     /// Returns a handle to the source's terminal failure state.
@@ -277,21 +309,8 @@ impl Source for FileSource {
     }
 
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
-        self.format
-            .seek(
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time: position.into(),
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(|error| SeekError::Other(Box::new(AudioError::Decode(error.to_string()))))?;
-        self.decoder.reset();
-        self.samples.clear();
-        self.sample_offset = 0;
-        self.finished = false;
-        self.status.reset();
-        Ok(())
+        self.seek_to(position)
+            .map_err(|e| SeekError::Other(Box::new(e)))
     }
 }
 
@@ -712,6 +731,7 @@ fn read_tags_with_artwork(path: &Path, artwork: bool) -> Result<FileTags, AudioE
 
 enum FirstPacket {
     Keep,
+    Resume,
     Inspect,
 }
 
@@ -759,8 +779,12 @@ fn open(path: &Path, first: FirstPacket) -> Result<Opened, AudioError> {
                 let sample_rate = decoded.spec().rate;
                 let channels = decoded.spec().channels.count() as u16;
                 let mut buffer = Vec::new();
-                if matches!(first, FirstPacket::Keep) {
-                    pcm::convert(decoded, &mut buffer);
+                match first {
+                    FirstPacket::Keep => pcm::convert(decoded, &mut buffer),
+                    FirstPacket::Resume => {
+                        buffer.reserve(decoded.capacity() * usize::from(channels))
+                    }
+                    FirstPacket::Inspect => {}
                 }
                 break (sample_rate, channels, buffer);
             }

@@ -140,8 +140,7 @@ fn audit_local_pcm() {
             0
         } else {
             median(|| {
-                let mut source = open();
-                source.try_seek(Duration::from_secs(1)).unwrap();
+                let mut source = FileSource::open_at(&path, Duration::from_secs(1)).unwrap();
                 black_box(source.next().unwrap());
             })
         };
@@ -165,5 +164,23 @@ fn audit_local_pcm() {
             assert!(n > 0);
         });
         eprintln!("PCM {name} {probe_ns} {first} {resume} {decode} {mixed}");
+    }
+}
+
+#[test]
+fn resume_matches_an_explicit_seek_including_the_first_frame() {
+    for name in FORMATS.iter().filter(|name| !name.ends_with(".aac")) {
+        let path = fixture(name);
+        for position in [Duration::ZERO, Duration::from_millis(917)] {
+            let mut reference = FileSource::open(&path).unwrap();
+            if !position.is_zero() {
+                reference.try_seek(position).unwrap();
+            }
+            let resumed = FileSource::open_at(&path, position).unwrap();
+            assert!(
+                reference.map(f32::to_bits).eq(resumed.map(f32::to_bits)),
+                "{name} at {position:?}"
+            );
+        }
     }
 }
