@@ -68,8 +68,10 @@ crates depends on Tauri.
 ### Library sync
 
 The shell asks the shared Spotify provider for one complete library snapshot.
-Progressive batches update a sync-owned working copy; only a successful run is
-persisted and swapped into live state. Core upsert refreshes provider fields
+Progressive batches update a sync-owned working copy. `retune-app` owns
+schedule updates and decides whether a repeat sync needs data publication.
+When neither library nor membership changes and their files exist, the
+host releases library edits before persisting just the schedule. Core upsert refreshes provider fields
 while preserving local overlay edits. Responses also accrete complete and
 partial artist, album, and track facts in the shared catalog.
 
