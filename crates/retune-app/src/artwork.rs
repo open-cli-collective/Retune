@@ -94,6 +94,51 @@ impl CacheBudget {
     }
 }
 
+const PREVIEW_EDGE: u32 = 512;
+
+#[cfg(target_os = "macos")]
+fn jpeg_preview(bytes: &[u8]) -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        fn retune_jpeg_preview(
+            bytes: *const u8,
+            length: usize,
+            edge: i32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> usize;
+    }
+    let mut result = Vec::with_capacity(bytes.len().min(256 * 1024));
+    // SAFETY: ImageIO borrows the input only until return. The shim writes at
+    // most capacity bytes and returns the initialized prefix length.
+    unsafe {
+        let length = retune_jpeg_preview(
+            bytes.as_ptr(),
+            bytes.len(),
+            PREVIEW_EDGE as i32,
+            result.as_mut_ptr(),
+            result.capacity(),
+        );
+        if length == 0 {
+            return None;
+        }
+        result.set_len(length);
+    }
+    Some(result.into_boxed_slice().into_vec())
+}
+
+fn prepare_preview(original: Artwork) -> Artwork {
+    #[cfg(target_os = "macos")]
+    if original.bytes.len() > 64 * 1024 && original.bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        if let Some(bytes) = jpeg_preview(&original.bytes) {
+            return Artwork {
+                mime: Some("image/jpeg".into()),
+                bytes,
+            };
+        }
+    }
+    original
+}
+
 // Only the most recently requested preview is retained. Requests for another
 // track never wait on this cell, even if its decoder is still working.
 struct Preview {
@@ -130,10 +175,10 @@ impl LocalArtworkCache {
                 retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
             })
         };
-        if width > 512 {
+        if width > PREVIEW_EDGE {
             return load();
         }
-        self.preview(uri, path, load)
+        self.preview(uri, path, || load().map(|art| art.map(prepare_preview)))
     }
 
     fn preview(
@@ -482,6 +527,85 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn preview_preserves_unsupported_and_invalid_data() {
+        for prefix in [b"PNG".as_slice(), &[255, 216, 255]] {
+            let mut bytes = prefix.to_vec();
+            bytes.resize(70_000, 0);
+            assert_eq!(super::prepare_preview(artwork(&bytes)), artwork(&bytes));
+        }
+    }
+
+    #[test]
+    fn preview_keeps_original_for_the_lightbox() {
+        // Synthetic 1024x768 solid teal JPEG with a large comment segment.
+        let jpg = include_bytes!("artwork/test-cover.jpg");
+        let mut bytes = vec![255, 216, 255, 254, 255, 255];
+        bytes.resize(6 + 65533, b' ');
+        bytes.extend_from_slice(&jpg[2..]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "audio", b"track");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        cache
+            .get_or_load("uri", &path, |_| Ok(Some(artwork(&bytes))))
+            .unwrap();
+        let small = cache.read("uri", &path, 128).unwrap().unwrap();
+        assert_eq!(cache.read("uri", &path, 300).unwrap().unwrap(), small);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(small.bytes.len() < bytes.len());
+            assert!(
+                small
+                    .bytes
+                    .windows(5)
+                    .any(|window| window == [8, 1, 128, 2, 0]),
+                "expected 512x384"
+            );
+            assert_eq!(small.mime.as_deref(), Some("image/jpeg"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(small.bytes, bytes);
+        assert_eq!(cache.read("uri", &path, 640).unwrap().unwrap().bytes, bytes);
+    }
+
+    #[test]
+    #[ignore = "set RETUNE_COVER to a JPEG for release measurements"]
+    fn audit_cover() {
+        let bytes = fs::read(std::env::var_os("RETUNE_COVER").unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "audio", b"stamp");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        let original = Artwork {
+            mime: Some("image/jpeg".into()),
+            bytes,
+        };
+        cache
+            .get_or_load("uri", &path, |_| Ok(Some(original.clone())))
+            .unwrap();
+        for width in [128, 300, 640] {
+            let mut samples = vec![];
+            for iteration in 0..102 {
+                let start = std::time::Instant::now();
+                let response = cache.read("uri", &path, width).unwrap().unwrap().bytes;
+                let elapsed = start.elapsed();
+                if iteration == 0 {
+                    eprintln!(
+                        "COVER width={width} bytes={} first={elapsed:?}",
+                        response.len()
+                    );
+                } else {
+                    samples.push(elapsed);
+                }
+                std::hint::black_box(response);
+            }
+            samples.sort();
+            eprintln!(
+                "COVER width={width} p50={:?} p95={:?}",
+                samples[50], samples[95]
+            );
+        }
     }
 
     #[test]

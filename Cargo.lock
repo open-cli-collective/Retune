@@ -4153,6 +4153,7 @@ dependencies = [
 name = "retune-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "librespot-audio",
  "librespot-core",
  "librespot-playback",
