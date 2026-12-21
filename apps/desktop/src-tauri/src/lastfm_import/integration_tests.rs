@@ -2343,7 +2343,7 @@ async fn backlog_mapping_sweep_checks_both_owners_before_applying_counts() {
 #[tokio::test]
 #[ignore = "release timing from complete page cache through durable sync"]
 async fn audit_incremental_transaction() {
-    for (tracks, plays) in [(10_000usize, 0u64), (50_000, 0), (10_000, 3)] {
+    for (tracks, plays) in [(10_000usize, 0u64), (50_000, 0), (10_000, 3), (50_000, 3)] {
         let directory = tempfile::tempdir().unwrap();
         let mut library = library_with_count(100);
         library.add_all((1..tracks).map(|i| retune_core::model::NewTrack {
@@ -2352,6 +2352,9 @@ async fn audit_incremental_transaction() {
             source: SourceId::Music,
             ..Default::default()
         }));
+        use crate::store::{FsOverlayStore, OverlayStore};
+        let store = FsOverlayStore::new(directory.path());
+        store.save(&library).unwrap();
         let (_, service, state) = test_app_state(directory.path(), library, &[]);
         service
             .save_mappings_for(
@@ -2423,10 +2426,11 @@ async fn audit_incremental_transaction() {
             assert!(saved.journal.is_none() && saved.active.is_none() && saved.backlog.is_empty());
             assert!(!service.has_session().await);
         }
-        times.remove(0);
+        assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
+        let cold = times.remove(0);
         times.sort_unstable();
         eprintln!(
-            "RANGE_TX tracks={tracks} plays={plays} median_ns={}",
+            "RANGE_TX cold_ns={cold} tracks={tracks} plays={plays} median_ns={}",
             times[5]
         );
     }
