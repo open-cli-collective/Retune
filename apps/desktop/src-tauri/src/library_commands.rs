@@ -4,7 +4,6 @@ use retune_app::{
     NavigationTarget,
 };
 use std::{
-    collections::BTreeSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -25,7 +24,9 @@ use {
 #[cfg(test)]
 use {retune_core::search::SearchIndex, std::sync::OnceLock};
 
+use retune_app::suggestions::{genre_values as collect_genre_values, MetadataValues};
 use retune_core::model::{AlbumKey, Library, Rating, SourceId, TrackId, TrackRecord};
+#[cfg(test)]
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -97,14 +98,6 @@ impl BrowseRevision {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct MetadataValues {
-    arts: Vec<String>,
-    albs: Vec<String>,
-    cats: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct TrackInfoView {
     id: u64,
     uri: String,
@@ -117,7 +110,6 @@ pub(super) struct TrackInfoView {
     orig_cat: Option<String>,
     rating: Option<RatingView>,
     inherited_rating: Option<u8>,
-    genres: Vec<String>,
     enabled: bool,
     play_count: u32,
     added_at: Option<u64>,
@@ -164,14 +156,6 @@ impl TrackInfoView {
             inherited_rating: library
                 .album_rating(&AlbumKey::of(track))
                 .map(Rating::stars),
-            genres: library
-                .tracks()
-                .iter()
-                .filter(|candidate| candidate.source == track.source)
-                .map(|candidate| candidate.cat.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
         }
     }
 }
@@ -193,46 +177,6 @@ fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), 
         validate_metadata("Search query", query)?;
     }
     Ok(())
-}
-
-fn collect_metadata_values(library: &Library) -> MetadataValues {
-    let mut arts = BTreeSet::new();
-    let mut albs = BTreeSet::new();
-    let mut cats = BTreeSet::new();
-    for track in library.tracks() {
-        if !track.art.is_empty() {
-            arts.insert(track.art.clone());
-        }
-        if !track.alb.is_empty() {
-            albs.insert(track.alb.clone());
-        }
-        if !track.cat.is_empty() && track.cat != UNCATEGORIZED {
-            cats.insert(track.cat.clone());
-        }
-    }
-    let sort = |values: BTreeSet<String>| {
-        let mut values = values.into_iter().collect::<Vec<_>>();
-        values.sort_by_key(|value| value.to_lowercase());
-        values
-    };
-    MetadataValues {
-        arts: sort(arts),
-        albs: sort(albs),
-        cats: sort(cats),
-    }
-}
-
-fn collect_genre_values(library: &Library) -> Vec<String> {
-    let mut cats = library
-        .tracks()
-        .iter()
-        .filter(|track| !track.cat.is_empty() && track.cat != UNCATEGORIZED)
-        .map(|track| track.cat.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    cats.sort_by_key(|value| value.to_lowercase());
-    cats
 }
 
 fn run_local_import(
@@ -456,13 +400,17 @@ pub(super) async fn browse(
 }
 
 #[tauri::command]
-pub(super) async fn metadata_values(app: tauri::AppHandle) -> Result<MetadataValues, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        project_library(&state.library, collect_metadata_values)
-    })
-    .await
-    .map_err(|error| error.to_string())
+pub(super) async fn metadata_values(
+    app: tauri::AppHandle,
+    known_revision: Option<u64>,
+) -> Result<Option<MetadataValues>, String> {
+    let snapshot = app.state::<AppState>().library.browse_snapshot(None);
+    if known_revision == Some(snapshot.metadata) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || snapshot.metadata_values(known_revision))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1443,19 +1391,67 @@ mod tests {
         measure(
             "suggestions",
             Box::new(|| {
-                serde_json::to_vec(&collect_metadata_values(&state.read_snapshot())).unwrap()
+                serde_json::to_vec(&state.browse_snapshot(None).metadata_values(None)).unwrap()
             }),
         );
+        let snapshot_revision = state.browse_snapshot(None).metadata;
         measure(
             "repeat",
             Box::new(|| {
-                serde_json::to_vec(&collect_metadata_values(&state.read_snapshot())).unwrap()
+                serde_json::to_vec(
+                    &state
+                        .browse_snapshot(None)
+                        .metadata_values(Some(snapshot_revision)),
+                )
+                .unwrap()
             }),
         );
         measure(
             "genres",
             Box::new(|| serde_json::to_vec(&collect_genre_values(&state.read_snapshot())).unwrap()),
         );
+    }
+
+    #[test]
+    fn suggestions_follow_metadata_and_survive_state_edits() {
+        let mut library = Library::new();
+        let id = library.add(metadata_track("one", "rock", "Zebra", "First"));
+        let mut podcast = metadata_track("two", "Rock", "zebra", "Second");
+        podcast.source = SourceId::Podcasts;
+        library.add(podcast);
+        let dir = tempfile::tempdir().unwrap();
+        let state = LibraryState::new(library, FsOverlayStore::new(dir.path()));
+        let original = state.browse_snapshot(None);
+        let values = original.metadata_values(None).unwrap();
+        assert_eq!(values.arts, ["Zebra", "zebra"]);
+        assert_eq!(values.source_genres[&SourceId::Music], ["rock"]);
+        assert_eq!(values.source_genres[&SourceId::Podcasts], ["Rock"]);
+        let offered = Some(values.revision);
+        state.click_track_star(id, Rating::new(4).unwrap()).unwrap();
+        state.set_track_enabled(id, false).unwrap();
+        state.record_play("one", 123).unwrap();
+        assert!(state
+            .browse_snapshot(None)
+            .metadata_values(offered)
+            .is_none());
+        state
+            .save_get_info(
+                GetInfoTargets::One(id.0),
+                TrackEditDto {
+                    art: Some("Ada".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .browse_snapshot(None)
+                .metadata_values(offered)
+                .unwrap()
+                .arts,
+            ["Ada", "zebra"]
+        );
+        assert!(original.metadata_values(offered).is_none());
     }
 
     #[test]
@@ -1466,7 +1462,8 @@ mod tests {
         library.add(metadata_track("three", UNCATEGORIZED, "Alpha", "Yellow"));
         library.add(metadata_track("empty", "", "", ""));
 
-        let values = collect_metadata_values(&library);
+        let session = retune_app::library::LibrarySession::new(library.clone());
+        let values = session.browse_snapshot(None).metadata_values(None).unwrap();
 
         assert_eq!(values.arts, ["Alpha", "zebra"]);
         assert_eq!(values.albs, ["beta", "Yellow"]);

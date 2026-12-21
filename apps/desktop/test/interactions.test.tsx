@@ -78,7 +78,7 @@ const deferred = <T,>() => {
 }
 
 const sources = (overrides: Partial<LibrarySources> = {}): LibrarySources => ({ savedTrack: false, savedAlbums: [], wholeAlbum: false, membershipKnown: true, retained: false, localFile: false, ...overrides })
-const info = (track: Track, overrides: Partial<TrackInfo> = {}): TrackInfo => ({ ...track, source: 'music', localPath: null, origCat: null, inheritedRating: null, genres: [], sources: sources(), mergedSources: [], latestMergeAt: null, ...overrides })
+const info = (track: Track, overrides: Partial<TrackInfo> = {}): TrackInfo => ({ ...track, source: 'music', localPath: null, origCat: null, inheritedRating: null, sources: sources(), mergedSources: [], latestMergeAt: null, ...overrides })
 
 beforeEach(() => {
   closeWindowMock.mockClear()

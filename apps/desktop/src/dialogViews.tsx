@@ -51,8 +51,8 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
   useEffect(() => {
     libraryGateway.metadataValues().then(setSuggestions).catch(() => reportError('Couldn’t load metadata suggestions. Existing values are unchanged. Try again.'))
   }, [])
-  const genres = useMemo(() => [...new Map([...suggestions.cats, ...track.genres].filter((genre) => genre && genre !== 'Uncategorized').map((genre) => [genre.toLowerCase(), genre] as const)).values()]
-    .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase())), [suggestions.cats, track.genres])
+  const genres = useMemo(() => [...new Map([...suggestions.cats, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== 'Uncategorized').map((genre) => [genre.toLowerCase(), genre] as const)).values()]
+    .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase())), [suggestions, track.source])
   const rate = (stars: number) => setRating((current) => current?.explicit && current.stars === stars
     ? track.inheritedRating === null ? null : { stars: track.inheritedRating, explicit: false }
     : { stars, explicit: true })

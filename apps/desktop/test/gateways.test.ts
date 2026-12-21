@@ -709,10 +709,31 @@ test('library gateway restores every field from the native browse row', async ()
   }])
 })
 
+test('metadata reuse confirms revision zero and binds each reply to its own offer', async () => {
+  const first = { revision: 0, arts: ['First'], albs: [], cats: [] }
+  const second = { ...first, revision: 1, arts: ['Second'] }
+  let resolveOld!: (value: null) => void
+  const old = new Promise<null>((resolve) => { resolveOld = resolve })
+  const replies = [first, old, second, null]
+  const requests: unknown[] = []
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    requests.push(args)
+    return await replies.shift() as T
+  })
+  assert.equal(await library.metadataValues(), first)
+  const pending = library.metadataValues()
+  assert.equal(await library.metadataValues(), second)
+  resolveOld(null)
+  assert.equal(await pending, first)
+  assert.equal(await library.metadataValues(), second)
+  assert.deepEqual(requests, [undefined, { knownRevision: 0 }, { knownRevision: 0 }, { knownRevision: 1 }])
+})
+
 test('library gateway preserves command names and argument shapes', async () => {
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
+    if (command === 'metadata_values') return { revision: 0, arts: [], albs: [], cats: [] } as T
     return (command === 'browse' ? { tracks: [] } : undefined) as T
   }
   const library = createLibraryGateway(invoke)

@@ -119,6 +119,8 @@ export const libraryEvents = {
 } as const
 
 export function createLibraryGateway(invoke: Invoker) {
+  let suggestions: (MetadataValues & { revision: number }) | undefined
+  let suggestionRequest = 0
   let cache: SourceCache | undefined
   let latest = 0
   let publishing = Promise.resolve()
@@ -284,7 +286,19 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
     },
-    metadataValues: () => invoke<MetadataValues>('metadata_values'),
+    async metadataValues(): Promise<MetadataValues> {
+      const request = ++suggestionRequest
+      const offered = suggestions
+      const values = await invoke<(MetadataValues & { revision: number }) | null>(
+        'metadata_values', offered ? { knownRevision: offered.revision } : undefined,
+      )
+      if (values == null) {
+        if (!offered) throw new Error('Missing initial metadata suggestions')
+        return offered
+      }
+      if (request === suggestionRequest) suggestions = values
+      return values
+    },
     genreValues: () => invoke<string[]>('genre_values'),
     getTrack: (id: number) => invoke<TrackInfo>('get_track', { id }),
     mergePreview: (ids: number[], targetUri?: string) => invoke<TrackMergePreview>('get_track_merge', { ids, targetUri: targetUri ?? null }),
