@@ -249,8 +249,8 @@ the intent, ID and URI before publishing a retry. React checks for a current
 prompt and renders the dialog. Cancel, a newer selection, a backend switch
 or a client ID change invalidates the intent. File playback needs no grant.
 
-After a grant the desktop releases the OAuth and membership guards before
-claiming the pending request once. A web login alone cannot satisfy a
+The completing grant claims its own request once while admission is protected.
+The desktop releases OAuth and membership guards before replay. A web login alone cannot satisfy a
 playback challenge. For a playlist the host checks access and validates
 the playlist generation and catalog metadata revision before resuming.
 A changed source requires a new selection. No playlist rows or playback

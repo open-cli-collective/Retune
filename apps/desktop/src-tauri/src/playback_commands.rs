@@ -146,15 +146,15 @@ pub(super) fn pending_playback(
     state.playback.pending_prompt()
 }
 
-pub(super) async fn resume_pending(app: &tauri::AppHandle, authorized: bool) {
-    if let Err(error) = retry_playback(app, authorized).await {
+pub(super) async fn resume_pending(app: &tauri::AppHandle, claim: Option<PendingRetry>) {
+    if let Err(error) = retry_playback(app, claim).await {
         crate::notify_error(app, error);
     }
 }
 
-async fn retry_playback(app: &tauri::AppHandle, authorized: bool) -> Result<(), String> {
+async fn retry_playback(app: &tauri::AppHandle, claim: Option<PendingRetry>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    match state.playback.take_retry(true, authorized) {
+    match claim {
         Some(PendingRetry::Connected(request, intent)) => {
             play_request(app, request, intent).await?;
         }

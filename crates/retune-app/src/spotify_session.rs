@@ -256,8 +256,18 @@ impl Drop for Invalidation<'_> {
 
 impl SpotifyOAuthAttempt<'_> {
     /// Consume the successful attempt and release admission before retrying.
-    pub fn finish_login(mut self) {
-        self.discard_on_failure = None;
+    pub fn finish_login(mut self) -> Option<crate::playback::PendingRetry> {
+        let state = self
+            .owner
+            .state
+            .lock()
+            .expect("Spotify session mutex poisoned");
+        if state.active_invalidations != 0 || self.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let claim = self.discard_on_failure.take()?.claim_login(&self.cancelled);
+        drop(state);
+        claim
     }
 
     /// Move this flag into the blocking listener and release it when the

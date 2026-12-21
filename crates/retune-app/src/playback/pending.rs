@@ -168,6 +168,20 @@ impl Playback {
         }
     }
 
+    pub(crate) fn claim_login(&self, attempt: &Arc<AtomicBool>) -> Option<PendingRetry> {
+        let mut pending = self.pending.lock().unwrap();
+        let Pending::Login(_, Some(owner)) = pending.as_ref()? else {
+            return None;
+        };
+        if !owner.ptr_eq(&Arc::downgrade(attempt)) {
+            return None;
+        }
+        let Pending::Login(request, _) = pending.take()? else {
+            unreachable!()
+        };
+        Some(PendingRetry::Connected(request, self.current_play_intent()))
+    }
+
     /// Consume at most once. A connection alone cannot satisfy a playback
     /// challenge. Newer commands supersede even an already claimed retry.
     pub fn take_retry(&self, connected: bool, authorized: bool) -> Option<PendingRetry> {
@@ -176,24 +190,19 @@ impl Playback {
             return None;
         }
         let intent = self.current_play_intent();
-        match pending.as_ref()? {
-            Pending::Staged(_) | Pending::Claimed(_) => return None,
-            Pending::Prompt(_, _) if !authorized => return None,
-            _ => {}
+        if !authorized || !matches!(pending.as_ref(), Some(Pending::Prompt(..))) {
+            return None;
         }
-        match pending.take()? {
-            Pending::Login(request, _) => Some(PendingRetry::Connected(request, intent)),
-            Pending::Prompt(snapshot, _) => {
-                let claim = AuthorizedRetry {
-                    tracks: Arc::clone(&snapshot.tracks),
-                    occurrence: snapshot.order[snapshot.index],
-                    intent,
-                };
-                *pending = Some(Pending::Claimed(snapshot));
-                Some(PendingRetry::Authorized(claim))
-            }
-            Pending::Staged(_) | Pending::Claimed(_) => unreachable!(),
-        }
+        let Pending::Prompt(snapshot, _) = pending.take()? else {
+            unreachable!()
+        };
+        let claim = AuthorizedRetry {
+            tracks: Arc::clone(&snapshot.tracks),
+            occurrence: snapshot.order[snapshot.index],
+            intent,
+        };
+        *pending = Some(Pending::Claimed(snapshot));
+        Some(PendingRetry::Authorized(claim))
     }
 
     // Keep the live order editable during asynchronous playlist access checks.
@@ -267,7 +276,13 @@ mod tests {
         assert!(p.begin_request(request("invalid"), Some(uri)).is_err());
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         assert!(p.take_retry(false, true).is_none());
-        let Some(PendingRetry::Connected(req, _)) = p.take_retry(true, false) else {
+        let session = crate::spotify_session::SpotifySession::default();
+        let Some(PendingRetry::Connected(req, _)) = session
+            .begin_login("client".into(), &p)
+            .unwrap()
+            .unwrap()
+            .finish_login()
+        else {
             panic!()
         };
         assert_eq!(req.start, None);
@@ -291,11 +306,10 @@ mod tests {
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         assert!(login().unwrap().is_none());
         drop(failed);
-        assert!(p.take_retry(true, false).is_none());
+        assert!(p.pending.lock().unwrap().is_none());
         // Admission after teardown must own a fresh attempt and keep its request.
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
-        login().unwrap().unwrap().finish_login();
-        assert!(p.take_retry(true, false).is_some());
+        assert!(login().unwrap().unwrap().finish_login().is_some());
     }
 
     #[test]
@@ -312,18 +326,42 @@ mod tests {
             .unwrap()
             .is_none());
         drop(old);
-        login().unwrap().unwrap().finish_login();
+        let claimed = login().unwrap().unwrap().finish_login();
         let Some(PendingRetry::Connected(
             PlayRequest {
                 queue: QueueRequest::Resources(rows),
                 ..
             },
             _,
-        )) = p.take_retry(true, false)
+        )) = claimed
         else {
             panic!()
         };
         assert_eq!(rows[0].uri, newer);
+    }
+
+    #[test]
+    fn successful_login_claim_is_fixed_before_next_admission() {
+        let session = crate::spotify_session::SpotifySession::default();
+        let p = Playback::default();
+        let login = || session.begin_login("client".into(), &p).unwrap().unwrap();
+        let first = "spotify:track:1";
+        let second = "spotify:track:2";
+        p.begin_request(request(first), Some(first)).unwrap();
+        let claim = login().finish_login();
+        p.begin_request(request(second), Some(second)).unwrap();
+        let next = login();
+        let Some(PendingRetry::Connected(req, intent)) = claim else {
+            panic!()
+        };
+        let QueueRequest::Resources(rows) = req.queue else {
+            panic!()
+        };
+        assert_eq!(rows[0].uri, first);
+        assert!(!p.is_current_play_intent(intent));
+        assert!(p.take_retry(true, true).is_none());
+        drop(next);
+        assert!(p.pending.lock().unwrap().is_none());
     }
 
     #[test]
@@ -335,13 +373,16 @@ mod tests {
         let uri = "spotify:track:1";
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         assert!(login().unwrap().is_none());
-        assert!(p.take_retry(true, false).is_some());
+        assert!(matches!(
+            *p.pending.lock().unwrap(),
+            Some(Pending::Login(_, Some(_)))
+        ));
         let listener = active.cancellation_flag();
         drop(active);
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         assert!(login().is_err());
         drop(listener);
-        let _later = login().unwrap().unwrap();
+        assert!(login().unwrap().unwrap().finish_login().is_none());
         assert!(p.take_retry(true, false).is_none());
     }
 

@@ -1204,8 +1204,8 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
     };
 
     finish_connection(&app, &attempt, client_id).await?;
-    attempt.finish_login();
-    crate::playback_commands::resume_pending(&app, false).await;
+    let claim = attempt.finish_login();
+    crate::playback_commands::resume_pending(&app, claim).await;
     sync_spotify(&app).await
 }
 
@@ -1386,10 +1386,11 @@ pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<
         );
     }
     emit_connection_state_async(&app).await?;
+    let claim = state.playback.take_retry(true, true);
     drop(_membership_guard);
     drop(_commit);
     drop(attempt);
-    crate::playback_commands::resume_pending(&app, true).await;
+    crate::playback_commands::resume_pending(&app, claim).await;
     Ok(())
 }
 

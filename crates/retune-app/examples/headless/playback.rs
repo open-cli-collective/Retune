@@ -64,7 +64,10 @@ pub async fn exercise(
     };
     let start = Instant::now();
     assert!(player.begin_request(request, Some(&track.uri))?.is_none());
-    let Some(PendingRetry::Connected(request, _)) = player.take_retry(true, false) else {
+    let login = session
+        .begin_login("replacement".into(), &player)?
+        .ok_or("Unexpected concurrent login")?;
+    let Some(PendingRetry::Connected(request, _)) = login.finish_login() else {
         return Err("Lost pending login".into());
     };
     let elapsed = start.elapsed();
