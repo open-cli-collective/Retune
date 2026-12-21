@@ -123,7 +123,7 @@ impl TrackInfoView {
     fn from_track(
         library: &Library,
         track: &TrackRecord,
-        membership: &crate::store::SpotifyLibraryState,
+        membership: &retune_app::spotify_sync::PublishedMembership,
     ) -> Self {
         Self {
             enabled: track.enabled,
@@ -492,11 +492,7 @@ pub(super) async fn get_track(app: tauri::AppHandle, id: u64) -> Result<TrackInf
         let track = library
             .get(TrackId(id))
             .ok_or_else(|| format!("unknown track id {id}"))?;
-        Ok(TrackInfoView::from_track(
-            &library,
-            track,
-            &membership.state,
-        ))
+        Ok(TrackInfoView::from_track(&library, track, &membership))
     })
     .await
     .map_err(|error| error.to_string())?

@@ -1,7 +1,8 @@
 use retune_core::model::{NewTrack, TrackRecord};
 use retune_spotify::client::Profile;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct SpotifyLibraryState {
@@ -186,11 +187,71 @@ fn shared_album_dates_detach_only_on_change() {
     );
 }
 
+// Chain positions into the existing records, never copies of track URIs.
+// Insert in reverse map order so a walk yields the original album order.
+struct AlbumIndex {
+    albums: Vec<Arc<SavedAlbumRecord>>,
+    hash: RandomState,
+    heads: Vec<usize>,
+    links: Vec<AlbumLink>,
+}
+
+struct AlbumLink {
+    album: usize,
+    track: usize,
+    next: usize,
+}
+
+impl AlbumIndex {
+    fn build(state: &SpotifyLibraryState) -> Self {
+        let albums: Vec<_> = state
+            .saved_albums
+            .values()
+            .filter(|a| !a.track_uris.is_empty())
+            .cloned()
+            .collect();
+        let count = albums.iter().map(|a| a.track_uris.len()).sum::<usize>();
+        let hash = RandomState::new();
+        let mut heads = vec![count; count.max(1)];
+        let mut links = Vec::with_capacity(count);
+        for (album, record) in albums.iter().enumerate().rev() {
+            for (track, uri) in record.track_uris.iter().enumerate() {
+                let bucket = hash.hash_one(uri.as_str()) as usize % heads.len();
+                let next = std::mem::replace(&mut heads[bucket], links.len());
+                links.push(AlbumLink { album, track, next });
+            }
+        }
+        Self {
+            albums,
+            hash,
+            heads,
+            links,
+        }
+    }
+
+    fn matching<'a>(&'a self, uri: &'a str) -> impl Iterator<Item = &'a SavedAlbumRecord> {
+        let mut position = self.heads[self.hash.hash_one(uri) as usize % self.heads.len()];
+        let mut last = None;
+        std::iter::from_fn(move || {
+            while let Some(link) = self.links.get(position) {
+                position = link.next;
+                let album = &self.albums[link.album];
+                if last != Some(link.album) && album.track_uris[link.track] == uri {
+                    last = Some(link.album);
+                    return Some(album.as_ref());
+                }
+            }
+            None
+        })
+    }
+}
+
 /// Saved album tracks are indexed once per published provider snapshot.
 /// Readers can retain this revision without holding the membership gate.
+#[derive(Default)]
 pub struct PublishedMembership {
     pub state: SpotifyLibraryState,
-    album_tracks: std::sync::OnceLock<HashSet<String>>,
+    album_tracks: std::sync::OnceLock<AlbumIndex>,
 }
 
 impl PublishedMembership {
@@ -204,25 +265,27 @@ impl PublishedMembership {
     #[cfg(test)]
     pub(crate) fn index_storage(&self) -> usize {
         let index = self.album_tracks.get().unwrap();
-        index.capacity() * std::mem::size_of::<String>()
-            + index.iter().map(String::capacity).sum::<usize>()
+        index.heads.capacity() * std::mem::size_of::<usize>()
+            + index.links.capacity() * std::mem::size_of::<AlbumLink>()
+            + index.albums.capacity() * std::mem::size_of::<Arc<SavedAlbumRecord>>()
     }
 
     pub fn album_index_ready(&self) -> bool {
         self.album_tracks.get().is_some()
     }
+    // Known album sources remain useful on a partial snapshot. Only an exact
+    // snapshot can answer the importer’s authoritative membership question.
+    pub(crate) fn albums_for_track<'a>(
+        &'a self,
+        uri: &'a str,
+    ) -> impl Iterator<Item = &'a SavedAlbumRecord> {
+        self.album_tracks
+            .get_or_init(|| AlbumIndex::build(&self.state))
+            .matching(uri)
+    }
+
     pub fn album_contains(&self, uri: &str) -> bool {
-        self.state.is_exact()
-            && self
-                .album_tracks
-                .get_or_init(|| {
-                    self.state
-                        .saved_albums
-                        .values()
-                        .flat_map(|album| album.track_uris.iter().cloned())
-                        .collect()
-                })
-                .contains(uri)
+        self.state.is_exact() && self.albums_for_track(uri).next().is_some()
     }
 }
 

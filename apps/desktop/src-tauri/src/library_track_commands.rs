@@ -294,7 +294,7 @@ mod tests {
     fn token(library: &Library, ids: &[u64]) -> String {
         preview(
             library,
-            &SpotifyLibraryState::default(),
+            &retune_app::spotify_sync::PublishedMembership::default(),
             ids,
             Some("spotify:track:one".into()),
             None,
@@ -447,10 +447,16 @@ mod tests {
         let (library, _) = fixture();
         let mut membership = SpotifyLibraryState::default();
         assert_eq!(
-            library_sources(&library, &membership, "spotify:track:one").saved_track,
+            library_sources(
+                &library,
+                &retune_app::spotify_sync::PublishedMembership::default(),
+                "spotify:track:one"
+            )
+            .saved_track,
             None
         );
         membership.add_saved_track("spotify:track:one".into(), None);
+        let membership = retune_app::spotify_sync::PublishedMembership::new(membership);
         assert_eq!(
             library_sources(&library, &membership, "spotify:track:one").saved_track,
             Some(true)

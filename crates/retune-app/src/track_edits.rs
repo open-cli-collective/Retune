@@ -7,7 +7,7 @@ use std::{
 use crate::{
     persistence::{LibraryState, OverlayStore, WritePolicy},
     playback::Playback,
-    spotify_sync::{PublishedMembership, SpotifyLibraryState},
+    spotify_sync::PublishedMembership,
 };
 use retune_core::model::{
     EffectiveRating, Library, MergePlayCount, MergeRecord, NewTrack, Rating, TrackEdit, TrackId,
@@ -44,14 +44,12 @@ pub struct LibrarySources {
 
 pub fn library_sources(
     library: &Library,
-    membership: &SpotifyLibraryState,
+    membership: &PublishedMembership,
     uri: &str,
 ) -> LibrarySources {
     let mut sources = base_sources(library, membership, uri);
-    for album in membership.saved_albums.values() {
-        if album.track_uris.iter().any(|t| t == uri) {
-            sources.add_album(album);
-        }
+    for album in membership.albums_for_track(uri) {
+        sources.add_album(album);
     }
     sources
 }
@@ -63,7 +61,8 @@ impl LibrarySources {
     }
 }
 
-fn base_sources(library: &Library, membership: &SpotifyLibraryState, uri: &str) -> LibrarySources {
+fn base_sources(library: &Library, membership: &PublishedMembership, uri: &str) -> LibrarySources {
+    let membership = &membership.state;
     let local_file = uri.starts_with("file:");
     LibrarySources {
         saved_track: if !uri.starts_with("spotify:track:") {
@@ -102,7 +101,7 @@ pub struct DecisionTrack {
 impl DecisionTrack {
     pub fn from_track(
         library: &Library,
-        membership: &SpotifyLibraryState,
+        membership: &PublishedMembership,
         track: &TrackRecord,
     ) -> Self {
         Self::with_sources(
@@ -175,45 +174,17 @@ fn revision(library: &Library, tracks: &[&TrackRecord], target: Option<&TrackRec
 // album order and credit each album only once, even with repeated tracks.
 fn decision_tracks<'a>(
     library: &Library,
-    membership: &SpotifyLibraryState,
+    membership: &PublishedMembership,
     tracks: impl Iterator<Item = &'a TrackRecord>,
 ) -> Vec<DecisionTrack> {
-    let mut views = tracks
-        .map(|t| DecisionTrack::with_sources(library, t, base_sources(library, membership, &t.uri)))
-        .collect::<Vec<_>>();
-    if views.is_empty() {
-        return views;
-    }
-    if views.len() <= 4 {
-        for album in membership.saved_albums.values() {
-            for row in &mut views {
-                if album.track_uris.contains(&row.uri) {
-                    row.sources.add_album(album);
-                }
-            }
-        }
-    } else {
-        let mut requested = views
-            .iter_mut()
-            .map(|row| (row.uri.as_str(), (&mut row.sources, None)))
-            .collect::<std::collections::HashMap<_, _>>();
-        for (index, album) in membership.saved_albums.values().enumerate() {
-            for uri in &album.track_uris {
-                if let Some((sources, last)) = requested.get_mut(uri.as_str()) {
-                    if *last != Some(index) {
-                        sources.add_album(album);
-                        *last = Some(index);
-                    }
-                }
-            }
-        }
-    }
-    views
+    tracks
+        .map(|t| DecisionTrack::from_track(library, membership, t))
+        .collect()
 }
 
 pub fn preview(
     library: &Library,
-    membership: &SpotifyLibraryState,
+    membership: &PublishedMembership,
     ids: &[u64],
     target_uri: Option<String>,
     external: Option<NewTrack>,
@@ -577,7 +548,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
         tokio::task::spawn_blocking(move || {
-            preview(&library, &membership.state, &ids, target_uri, external)
+            preview(&library, &membership, &ids, target_uri, external)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -643,7 +614,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     pub async fn removed(&self) -> Result<Vec<DecisionTrack>, String> {
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
-        tokio::task::spawn_blocking(move || removed_tracks(&library, &membership.state))
+        tokio::task::spawn_blocking(move || removed_tracks(&library, &membership))
             .await
             .map_err(|e| e.to_string())
     }
@@ -665,13 +636,13 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     }
 }
 
-fn removed_tracks(library: &Library, membership: &SpotifyLibraryState) -> Vec<DecisionTrack> {
+fn removed_tracks(library: &Library, membership: &PublishedMembership) -> Vec<DecisionTrack> {
     decision_tracks(library, membership, library.removed_tracks().iter())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spotify_sync::SavedAlbumRecord;
+    use crate::spotify_sync::{SavedAlbumRecord, SpotifyLibraryState};
     #[test]
     fn album_sources_agree_for_single_and_batched_views() {
         let mut library = Library::new();
@@ -691,6 +662,7 @@ mod tests {
                 track_uris: vec!["spotify:track:1".into(); 2],
             });
         }
+        let state = PublishedMembership::new(state);
         for size in [2, 10] {
             let rows = decision_tracks(&library, &state, library.tracks().iter().take(size));
             assert_eq!(rows[1].sources.saved_albums, ["a", "b"]);
@@ -976,7 +948,7 @@ mod tests {
         measure(
             "source-first",
             || PublishedMembership::new(published.state.clone()),
-            |fresh| library_sources(&library, &fresh.state, &hit),
+            |fresh| library_sources(&library, fresh, &hit),
         );
         measure(
             "index-build",
@@ -988,12 +960,12 @@ mod tests {
         measure(
             "source-hit",
             || (),
-            |_| library_sources(&library, &published.state, &hit),
+            |_| library_sources(&library, &published, &hit),
         );
         measure(
             "source-miss",
             || (),
-            |_| library_sources(&library, &published.state, &missing),
+            |_| library_sources(&library, &published, &missing),
         );
         let queries = (0..1000)
             .map(|i| uri((i * 127) % 100_000))
@@ -1025,7 +997,7 @@ mod tests {
                 measure(
                     "preview",
                     || (),
-                    |_| preview(&library, &published.clone().state, &ids, None, None).unwrap(),
+                    |_| preview(&library, &published, &ids, None, None).unwrap(),
                 );
             }
             let merge =
@@ -1048,11 +1020,7 @@ mod tests {
                 removed
                     .remove_tracks(&(0..100).map(|i| library.tracks()[i].id).collect::<Vec<_>>())
                     .unwrap();
-                measure(
-                    "removed",
-                    || (),
-                    |_| removed_tracks(&removed, &published.clone().state),
-                );
+                measure("removed", || (), |_| removed_tracks(&removed, &published));
                 measure(
                     "restore",
                     || removed.clone(),
