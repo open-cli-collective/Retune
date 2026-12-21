@@ -1495,28 +1495,6 @@ impl Service {
             )
             .await;
         #[cfg(not(test))]
-        self.mutate_owned_session_queued(
-            username,
-            spotify_account_id,
-            allowed_phase,
-            edit,
-            mutation,
-        )
-        .await
-    }
-
-    async fn mutate_owned_session_queued<R, F>(
-        &self,
-        username: &str,
-        spotify_account_id: &str,
-        allowed_phase: fn(ImportPhase) -> bool,
-        edit: QueueEdit,
-        mutation: F,
-    ) -> Result<R, String>
-    where
-        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
-        R: Send + 'static,
-    {
         self.mutate_session_queued(edit, |session| {
             let Some(mut session) = session else {
                 return Err("No Last.fm import session is active.".into());
@@ -2700,13 +2678,32 @@ impl Service {
         if selections.is_empty() {
             return Err("No Spotify matches were selected.".into());
         }
-        self.mutate_owned_session_queued(
-            username,
-            spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Display(batch_id),
-            |session| select_matches_in_session(session, batch_id, selections),
-        )
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        self.queue_session_change(|current| {
+            let current =
+                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let (patch, identity) = CollectionPatch::stage(
+                current,
+                username,
+                spotify_account_id,
+                batch_id,
+                None,
+                |session| select_matches_in_session(session, batch_id, selections),
+            )?;
+            Ok((
+                patch.map(|patch| {
+                    move |slot: &mut SessionResidency| {
+                        let SessionResidency::Resident(Some(session), changes) = slot else {
+                            unreachable!("picker pinned under persistence gate")
+                        };
+                        patch.apply(Arc::make_mut(session));
+                        changes.display_changed(batch_id);
+                        SessionWrite::Checkpoint
+                    }
+                }),
+                identity,
+            ))
+        })
         .await
     }
 
