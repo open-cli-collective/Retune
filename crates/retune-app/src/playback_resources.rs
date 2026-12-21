@@ -862,7 +862,27 @@ mod tests {
             }],
         };
         let catalog = Mutex::default();
+        let session = crate::library::LibrarySession::new(library);
+        let view = session.browse_snapshot(None);
+        assert_eq!(
+            view.position_at_uri("spotify:track:library49999"),
+            Some(49999)
+        );
         let cases = [
+            (
+                "last-library",
+                vec![resource(1, "spotify:track:library49999")],
+            ),
+            (
+                "last-playlist",
+                vec![resource(2, "spotify:track:playlist49999")],
+            ),
+            (
+                "album-tail",
+                (49980..50000)
+                    .map(|i| resource(i, &format!("spotify:track:library{i}")))
+                    .collect(),
+            ),
             (
                 "one-library-large-caches",
                 vec![resource(0, "spotify:track:library0")],
@@ -889,7 +909,7 @@ mod tests {
             let run = || {
                 let PreparedRows {
                     tracks, enabled, ..
-                } = resolve_cached(&resources, 0, &library, &playlists, &catalog).unwrap();
+                } = resolve_cached(&resources, 0, view.library(), &playlists, &catalog).unwrap();
                 let tracks = tracks.into_iter().collect::<Option<Vec<_>>>().unwrap();
                 finish(tracks, Some(0), &enabled).unwrap().0
             };
@@ -913,7 +933,7 @@ mod tests {
             }
             samples.sort_by(f64::total_cmp);
             println!(
-                "PLAYBACK fixture=responsiveness-v1 case={name} samples=7 median_ms={:.3} min={:.3} max={:.3}",
+                "PLAYBACK fixture=responsiveness-v1 case={name} samples=7 median_ms={:.6} min={:.3} max={:.3}",
                 samples[3], samples[0], samples[6]
             );
         }
