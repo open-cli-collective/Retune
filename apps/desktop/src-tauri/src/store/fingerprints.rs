@@ -71,7 +71,7 @@ pub(super) fn write_checkpoint(
         hash: ring::digest::Context::new(&ring::digest::SHA256),
     };
     out.write_all(prefix.as_bytes())?;
-    let hashes = LibraryFingerprint::append_indexed_json(library, &mut out, sha256)?;
+    let hashes = encode_blocks(library, &mut out)?;
     let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
     let overhead = FIELD.len() + size + 1 + 43 + END.len();
     if !hashes.is_empty() && size <= MAX_INDEX && overhead as u64 <= out.remaining {
@@ -84,6 +84,45 @@ pub(super) fn write_checkpoint(
         return out.sink.write_all(END);
     }
     out.write_all(b"}")
+}
+
+// The serializer produces a complete logical block per write. Overlap
+// serialization with the checksum and file writes while keeping the queue
+// small. Dropping the receiver unblocks the producer on any sink failure.
+fn encode_blocks(library: &Library, out: &mut impl Write) -> io::Result<Vec<[u8; 32]>> {
+    if library.tracks().len() < 16_384 {
+        return Ok(LibraryFingerprint::append_indexed_json(
+            library, out, sha256,
+        )?);
+    }
+    struct Blocks(std::sync::mpsc::SyncSender<Vec<u8>>);
+    impl Write for Blocks {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .send(bytes.to_vec())
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let Ok(task) = std::thread::Builder::new().spawn_scoped(scope, move || {
+            LibraryFingerprint::append_indexed_json(library, &mut Blocks(sender), sha256)
+        }) else {
+            return Ok(LibraryFingerprint::append_indexed_json(
+                library, out, sha256,
+            )?);
+        };
+        for bytes in receiver {
+            out.write_all(&bytes)?;
+        }
+        Ok(task
+            .join()
+            .map_err(|_| io::Error::other("Checkpoint encoder panicked"))??)
+    })
 }
 
 #[cfg(test)]
@@ -106,14 +145,8 @@ pub(super) fn verified(bytes: &[u8]) -> Option<Vec<[u8; 32]>> {
         return None;
     }
     let raw = BASE64.decode(encoded).ok()?;
-    if raw.len() % 32 != 0 {
-        return None;
-    }
-    Some(
-        raw.chunks_exact(32)
-            .map(|block| block.try_into().unwrap())
-            .collect(),
-    )
+    let (blocks, tail) = raw.as_chunks::<32>();
+    tail.is_empty().then(|| blocks.to_vec())
 }
 
 #[test]
@@ -149,6 +182,23 @@ fn hints_are_optional_and_bound_to_the_entire_envelope() {
             assert!(verified(&full[..cut]).is_none());
         }
     }
+}
+
+#[test]
+fn large_checkpoint_propagates_sink_failure_and_matches_serial_encoding() {
+    let mut library = Library::new();
+    library.add_all((0..16_385).map(|i| retune_core::model::NewTrack {
+        uri: format!("track:{i}"),
+        ..Default::default()
+    }));
+    let error = write_checkpoint(&library, 1, 1024, io::sink()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let mut bytes = Vec::new();
+    let blocks = encode_blocks(&library, &mut bytes).unwrap();
+    let mut serial = Vec::new();
+    let expected = LibraryFingerprint::append_indexed_json(&library, &mut serial, sha256).unwrap();
+    assert_eq!(blocks, expected);
+    assert_eq!(bytes, serial);
 }
 
 #[test]
