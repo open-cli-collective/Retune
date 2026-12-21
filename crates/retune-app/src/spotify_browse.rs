@@ -407,34 +407,121 @@ pub struct ArtistPageView {
     pub following: bool,
 }
 
+use crate::{spotify_session::SpotifySession, spotify_sync::PublishedMembership};
+use std::sync::Arc;
+
+pub async fn search_page(
+    session: &SpotifySession,
+    query: &str,
+    offset: u32,
+    network_success: impl FnOnce(SearchSource) -> Result<(), String>,
+    snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
+) -> Result<SearchResults, String> {
+    retune_spotify::client::validate_search_input(query, offset)
+        .map_err(|error| error.to_string())?;
+    if query.trim().is_empty() {
+        return Ok(SearchResults {
+            artists: SearchGroup {
+                items: vec![],
+                total: 0,
+                next_offset: None,
+            },
+            albums: SearchGroup {
+                items: vec![],
+                total: 0,
+                next_offset: None,
+            },
+            tracks: SearchGroup {
+                items: vec![],
+                total: 0,
+                next_offset: None,
+            },
+        });
+    }
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    if !provider
+        .load_tokens()
+        .await
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err("Connect to Spotify to search.".into());
+    }
+    let response = search_with_source(provider.as_ref(), query.trim(), offset).await?;
+    let _grant = session.commit_revision(revision).await?;
+    if response.source == SearchSource::Network {
+        network_success(response.source)?;
+    }
+    let (library, membership) = snapshot();
+    let mut results = response.results;
+    mark_album_membership(
+        library.library(),
+        &membership.state,
+        &mut results.albums.items,
+    );
+    mark_track_membership(&library, &membership.state, &mut results.tracks.items);
+    Ok(results)
+}
+
+pub async fn album_page(
+    session: &SpotifySession,
+    uri: &str,
+    snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
+) -> Result<AlbumPageView, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let album = provider
+        .album(spotify_id(uri, "album")?)
+        .await
+        .map_err(|error| error.to_string())?;
+    let _grant = session.commit_revision(revision).await?;
+    let (library, membership) = snapshot();
+    Ok(album_page_view(&library, &membership.state, album))
+}
+
 pub fn mark_album_membership(
     library: &Library,
     spotify_library: &SpotifyLibraryState,
     albums: &mut [SearchAlbum],
 ) {
-    for album in albums {
-        if spotify_library.is_exact() {
+    if spotify_library.is_exact() {
+        for album in albums {
             album.in_library = spotify_library.saved_albums.contains_key(&album.uri);
-            continue;
         }
-        // ponytail: local album identity is artist/title; store Spotify album URIs if
-        // same-named editions become a real ambiguity.
-        album.in_library = album.track_count > 0
-            && library
-                .tracks()
-                .iter()
-                .filter(|track| {
-                    track.source == SourceId::Music
-                        && track.art == album.artist
-                        && track.alb == album.name
-                })
-                .count()
-                >= album.track_count as usize;
+        return;
+    }
+    // Before the first complete sync, count the requested artist/title pairs once.
+    let mut counts = HashMap::new();
+    for album in albums.iter() {
+        counts.insert((album.artist.as_str(), album.name.as_str()), 0usize);
+    }
+    if counts.is_empty() {
+        return;
+    }
+    for track in library
+        .tracks()
+        .iter()
+        .filter(|t| t.source == SourceId::Music)
+    {
+        if let Some(count) = counts.get_mut(&(track.art.as_str(), track.alb.as_str())) {
+            *count += 1;
+        }
+    }
+    let saved = albums
+        .iter()
+        .map(|a| {
+            a.track_count > 0
+                && counts[&(a.artist.as_str(), a.name.as_str())] >= a.track_count as usize
+        })
+        .collect::<Vec<_>>();
+    for (album, saved) in albums.iter_mut().zip(saved) {
+        album.in_library = saved;
     }
 }
 
 pub fn mark_track_membership(
-    library: &Library,
+    library: &BrowseSnapshot,
     spotify_library: &SpotifyLibraryState,
     tracks: &mut [SearchTrack],
 ) {
@@ -443,9 +530,8 @@ pub fn mark_track_membership(
             spotify_library.saved_tracks.contains_key(&track.uri)
         } else {
             library
-                .tracks()
-                .iter()
-                .any(|candidate| candidate.source == SourceId::Music && candidate.uri == track.uri)
+                .track_at_uri(&track.uri)
+                .is_some_and(|candidate| candidate.source == SourceId::Music)
         };
     }
 }
@@ -628,4 +714,26 @@ pub async fn follow_artist<T: Transport>(
         .follow_artist(spotify_id(artist_id, "artist")?, follow)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn blank_search_needs_no_session_or_snapshots() {
+        let result = search_page(
+            &SpotifySession::default(),
+            "  ",
+            0,
+            |_| panic!("unexpected quota change"),
+            || panic!("unexpected library read"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            result.tracks.items.is_empty()
+                && result.albums.items.is_empty()
+                && result.artists.items.is_empty()
+        );
+    }
 }

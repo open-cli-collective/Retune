@@ -3,25 +3,34 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use crate::{
     album_id, auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state,
     main_events, playlist_commands,
-    provider::{
-        self, artist_albums_page, ArtistAlbumsPage, SearchGroup, SearchResults, SpotifySyncProvider,
-    },
+    provider::{self, artist_albums_page, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
-    spotify_id,
     spotify_membership::{self, SpotifyActionFailure},
     store::{self, FsCooldownStore, SpotifyLibraryState},
     stored_connection_state, sync, track_id, unix_now, AppState, ConnectionState, LoopbackListener,
     OpenerExt, Pkce,
 };
-pub(super) use browse::{mark_album_membership, mark_track_membership};
+pub(super) use browse::mark_album_membership;
+#[cfg(test)]
+pub(super) fn mark_track_membership(
+    library: &Library,
+    state: &SpotifyLibraryState,
+    tracks: &mut [browse::SearchTrack],
+) {
+    browse::mark_track_membership(
+        &retune_app::library::LibrarySession::new(library.clone()).browse_snapshot(None),
+        state,
+        tracks,
+    )
+}
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
 use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
 use retune_core::model::{Library, SourceId};
 use retune_spotify::{
-    client::{HttpTransport, SearchSource, SpotifyClient, Track as SpotifyTrack, Transport},
+    client::{HttpTransport, SpotifyClient, Track as SpotifyTrack, Transport},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
@@ -943,51 +952,26 @@ pub(super) async fn spotify_search(
     offset: u32,
 ) -> Result<SearchResults, String> {
     let state = app.state::<AppState>();
-    retune_spotify::client::validate_search_input(&query, offset)
-        .map_err(|error| error.to_string())?;
-    if query.trim().is_empty() {
-        return Ok(SearchResults {
-            artists: SearchGroup {
-                items: vec![],
-                total: 0,
-                next_offset: None,
-            },
-            albums: SearchGroup {
-                items: vec![],
-                total: 0,
-                next_offset: None,
-            },
-            tracks: SearchGroup {
-                items: vec![],
-                total: 0,
-                next_offset: None,
-            },
-        });
-    }
-    let provider = provider_from(&state)?;
-    if !provider
-        .load_tokens()
-        .await
-        .map_err(|error| error.to_string())?
-        .is_some()
-    {
-        return Err("Connect to Spotify to search.".into());
-    }
-    let response = provider::search_with_source(provider.as_ref(), query.trim(), offset).await?;
-    if response.source == SearchSource::Network {
-        state
-            .cooldown_store
-            .clear_quota_after_search(response.source, unix_now())
-            .map_err(|error| error.to_string())?;
-        let _ = emit_spotify_sync_status(&app);
-    }
-    let mut results = response.results;
-    let published = state.spotify_membership.published();
-    let spotify_library = &published.state;
-    let library = state.library.read_snapshot();
-    mark_album_membership(&library, spotify_library, &mut results.albums.items);
-    mark_track_membership(&library, spotify_library, &mut results.tracks.items);
-    Ok(results)
+    browse::search_page(
+        &state.spotify_session,
+        &query,
+        offset,
+        |source| {
+            state
+                .cooldown_store
+                .clear_quota_after_search(source, unix_now())
+                .map_err(|error| error.to_string())?;
+            let _ = emit_spotify_sync_status(&app);
+            Ok(())
+        },
+        || {
+            (
+                state.library.browse_snapshot(None),
+                state.spotify_membership.published(),
+            )
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -995,14 +979,13 @@ pub(super) async fn spotify_album_page(
     state: tauri::State<'_, AppState>,
     uri: String,
 ) -> Result<AlbumPageView, String> {
-    let provider = provider_from(&state)?;
-    let album = provider
-        .album(spotify_id(&uri, "album")?)
-        .await
-        .map_err(|error| error.to_string())?;
-    let library = state.library.browse_snapshot(None);
-    let membership = state.spotify_membership.published();
-    Ok(browse::album_page_view(&library, &membership.state, album))
+    browse::album_page(&state.spotify_session, &uri, || {
+        (
+            state.library.browse_snapshot(None),
+            state.spotify_membership.published(),
+        )
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1518,9 +1501,10 @@ mod tests {
                 in_library: false,
             })
             .collect::<Vec<_>>();
+        let session = retune_app::library::LibrarySession::new(library.clone());
         let search = |state: &SpotifyLibraryState, albums: &mut [_], tracks: &mut [_]| {
             super::mark_album_membership(&library, state, albums);
-            super::mark_track_membership(&library, state, tracks);
+            super::browse::mark_track_membership(&session.browse_snapshot(None), state, tracks);
             std::hint::black_box((albums, tracks));
         };
         measure("exact", || {
@@ -1529,7 +1513,6 @@ mod tests {
         measure("fallback", || {
             search(&SpotifyLibraryState::default(), &mut albums, &mut tracks)
         });
-        let session = retune_app::library::LibrarySession::new(library.clone());
         measure("album-cold", || {
             super::album_page_view(&library, &membership.clone().state, album.clone())
         });
