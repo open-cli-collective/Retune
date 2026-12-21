@@ -163,7 +163,7 @@ Development Mode track responses.
 
 `retune_app::spotify_sync` owns membership records, account reconciliation,
 progress aggregation, candidate construction and pruning. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. `SpotifySyncApplication` pins a baseline, checks the account and session,
-runs the provider, rebases concurrent edits and coordinates durable publication.
+runs the provider, rejects mixed-account sections, rebases concurrent edits and coordinates durable publication.
 The desktop supplies the provider, clock, Last.fm migration callback, event
 sink and file adapters. The persisted formats are unchanged.
 `MediaProvider` exposes one complete snapshot run. The provider owns sequential

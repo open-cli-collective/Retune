@@ -45,15 +45,34 @@ pub struct SpotifySyncResult {
 impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncStore<P>>
     SpotifySyncApplication<'_, L, S, P, M, J>
 {
-    pub async fn execute<R: MediaProvider, F: Future<Output = Result<(), String>>>(
+    pub async fn execute<'c, R: MediaProvider, F: Future<Output = Result<(), String>>>(
         self,
-        provider: &SpotifyClient<HttpTransport>,
-        source: impl FnOnce(String) -> Result<R, String>,
+        provider: &'c SpotifyClient<HttpTransport>,
+        source: impl FnOnce(&'c SpotifyClient<HttpTransport>, String) -> Result<R, String>,
         migrate: impl FnOnce(String, String) -> F,
         notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
         clock: impl Fn() -> u64,
     ) -> Result<SpotifySyncResult, String> {
         let session_revision = self.session.revision_for(provider)?;
+        self.run(
+            provider,
+            session_revision,
+            |id| source(provider, id),
+            migrate,
+            notify,
+            clock,
+        )
+        .await
+    }
+    async fn run<T: Transport, R: MediaProvider, F: Future<Output = Result<(), String>>>(
+        self,
+        provider: &SpotifyClient<T>,
+        session_revision: u64,
+        source: impl FnOnce(String) -> Result<R, String>,
+        migrate: impl FnOnce(String, String) -> F,
+        notify: impl Fn(SyncEvent<'_>) -> Result<(), String> + Sync + Send,
+        clock: impl Fn() -> u64,
+    ) -> Result<SpotifySyncResult, String> {
         let baseline_membership = self.membership.published();
         if provider
             .load_tokens()
@@ -86,6 +105,13 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             &on_batch,
         )
         .await?;
+        if outcome
+            .spotify_library
+            .as_ref()
+            .is_some_and(|incoming| incoming.account_id != account_id)
+        {
+            return Err("Spotify snapshot belongs to another account.".into());
+        }
         let tracks_received = progress
             .into_inner()
             .expect("sync progress mutex poisoned")
@@ -195,3 +221,7 @@ pub async fn remember_playback_profile_id<T: Transport>(
             .ok_or_else(|| "The Spotify connection changed during sync. Try again.".to_string())?;
     }
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod host_tests;

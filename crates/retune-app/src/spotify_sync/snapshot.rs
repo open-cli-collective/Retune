@@ -246,8 +246,11 @@ pub async fn snapshot<P: MediaProvider>(
         if let Some(progress) = snapshot.progress {
             section_progress.push(progress);
         }
-        if account_id.is_none() {
-            account_id = snapshot.account_id;
+        if let Some(id) = snapshot.account_id {
+            if account_id.as_ref().is_some_and(|known| known != &id) {
+                return Err("Spotify account changed during the snapshot.".into());
+            }
+            account_id = Some(id);
         }
         if snapshot.saved_tracks.is_some() {
             saved_tracks = snapshot.saved_tracks;

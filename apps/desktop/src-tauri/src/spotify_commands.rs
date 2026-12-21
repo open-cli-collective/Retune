@@ -342,9 +342,9 @@ async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, St
         }
         .execute(
             provider.as_ref(),
-            |account| {
+            |client, account| {
                 SpotifySyncProvider::for_account(
-                    provider.as_ref(),
+                    client,
                     &state.cooldown_store,
                     &state.artist_genres_store,
                     account,
