@@ -414,20 +414,7 @@ fn search_album(album: Album) -> SearchAlbum {
     }
 }
 
-pub(crate) fn spotify_id<'a>(value: &'a str, kind: &str) -> Result<&'a str, String> {
-    let id = if value.starts_with("spotify:") {
-        value
-            .strip_prefix(&format!("spotify:{kind}:"))
-            .filter(|id| !id.contains(':'))
-            .ok_or_else(|| format!("Invalid Spotify {kind} URI."))?
-    } else {
-        value
-    };
-    if id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Err(format!("Invalid Spotify {kind} ID."));
-    }
-    Ok(id)
-}
+pub(crate) use retune_spotify::spotify_id;
 
 pub fn format_resume_time(deadline: u64, now: chrono::DateTime<chrono::Local>) -> String {
     i64::try_from(deadline)

@@ -33,7 +33,7 @@ paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 The host authorizes playlist access and supplies pinned snapshots to
 `retune_app::playback_resources`. Queue resolution checks the playlist generation
 and catalog revision, then applies display order and current enabled flags.
-The host fetches missing provider metadata.
+The shared resource resolver fills missing track metadata through the Spotify client and checks the returned URI before playback.
 
 Each catalog keeps one validated playlist-to-library mapping in playlist order.
 It holds a weak reference to the playlist cache and one storage position per

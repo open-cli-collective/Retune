@@ -1,5 +1,6 @@
+use retune_spotify::client::{SpotifyClient, Transport};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use retune_core::{
     browse::BrowseIndex,
@@ -217,6 +218,58 @@ fn first_matches<'a, T>(
         }
     }
     matches
+}
+
+pub async fn resolve_resources<T: Transport>(
+    resources: Vec<PlaybackResource>,
+    start_index: Option<usize>,
+    library: Arc<Library>,
+    playlists: Arc<crate::playlists::PlaylistCache>,
+    catalog: Arc<Mutex<SpotifyCatalog>>,
+    client: Option<&SpotifyClient<T>>,
+) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    let prepared = tokio::task::spawn_blocking(move || {
+        resolve_cached(
+            &resources,
+            start_index.unwrap_or(0),
+            &library,
+            &playlists,
+            &catalog,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    finish_resources(prepared, start_index, client).await
+}
+
+pub async fn finish_resources<T: Transport>(
+    prepared: PreparedRows,
+    start_index: Option<usize>,
+    client: Option<&SpotifyClient<T>>,
+) -> Result<(Vec<SnapshotTrack>, usize), String> {
+    let PreparedRows {
+        tracks: mut resolved,
+        enabled,
+        missing,
+    } = prepared;
+    for (i, resource) in missing {
+        let id = retune_spotify::spotify_id(&resource.uri, "track")
+            .map_err(|_| "Spotify episode metadata is unavailable.".to_string())?;
+        let fetched = client
+            .ok_or_else(|| "Connect to Spotify to play this track.".to_string())?
+            .track(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if fetched.uri != resource.uri {
+            return Err("Spotify returned a different playback resource.".into());
+        }
+        resolved[i] = Some(from_spotify(&resource, &fetched));
+    }
+    let tracks = resolved
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "Playback resource metadata is unavailable.".to_string())?;
+    finish(tracks, start_index, &enabled)
 }
 
 pub fn resolve_cached(
@@ -1001,5 +1054,173 @@ mod tests {
         measure("reverse", 20, || {
             resolve_playlist(&request, &snapshot, &view, Some(50), &catalog).unwrap()
         });
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use std::time::Duration;
+
+    use retune_core::model::{NewTrack, SourceId};
+    use retune_spotify::client::{fake_client, Response};
+
+    use super::*;
+    use crate::playlists::{CachedPlaylist, CachedTrack, PlaylistCache, TRACK_METADATA_VERSION};
+
+    fn resource(id: u64, uri: &str) -> PlaybackResource {
+        PlaybackResource {
+            id,
+            uri: uri.into(),
+        }
+    }
+
+    fn playlist_track(uri: &str, name: &str) -> PlaylistCache {
+        PlaylistCache {
+            playlists: vec![CachedPlaylist {
+                id: "playlist".into(),
+                name: "Playlist".into(),
+                snapshot_id: "snapshot".into(),
+                owned: true,
+                owner: None,
+                track_count: 1,
+                tracks: vec![uri.into()].into(),
+                shadow: None,
+                track_metadata_version: TRACK_METADATA_VERSION,
+                spotify_tracks: vec![CachedTrack {
+                    uri: uri.into(),
+                    name: name.into(),
+                    art: "Artist".into(),
+                    alb: "Album".into(),
+                    duration: 42_000,
+                    disc_no: None,
+                    track_no: None,
+                    release_date: None,
+                }]
+                .into(),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_fills_only_playlist_misses_and_preserves_duplicate_entries() {
+        let mut catalog = SpotifyCatalog::default();
+        for uri in ["spotify:track:a", "spotify:track:b"] {
+            catalog.observe_track(&retune_spotify::client::Track {
+                uri: uri.into(),
+                name: "Catalog".into(),
+                duration_ms: Some(10000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                album: None,
+                artists: vec![],
+            });
+        }
+        let client = fake_client(Vec::<Response>::new(), "");
+        let (tracks, _) = resolve_resources(
+            vec![
+                resource(1, "spotify:track:b"),
+                resource(2, "spotify:track:a"),
+                resource(3, "spotify:track:b"),
+            ],
+            Some(0),
+            Library::new().into(),
+            playlist_track("spotify:track:a", "Playlist").into(),
+            Arc::new(Mutex::new(catalog)),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| (t.id, t.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "Catalog"), (2, "Playlist"), (3, "Catalog")]
+        );
+        assert!(client.transport().requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolver_hydrates_episode_and_track_from_playlist_metadata() {
+        let client = fake_client(Vec::<Response>::new(), "");
+        for (uri, name) in [
+            ("spotify:episode:episode1", "Episode"),
+            ("spotify:track:track1", "Playlist Track"),
+        ] {
+            let (tracks, index) = resolve_resources(
+                vec![resource(7, uri)],
+                Some(0),
+                Library::new().into(),
+                playlist_track(uri, name).into(),
+                Default::default(),
+                Some(&client),
+            )
+            .await
+            .unwrap();
+            assert_eq!((tracks[0].id, tracks[0].name.as_str(), index), (7, name, 0));
+        }
+        assert!(client.transport().requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolver_hydrates_an_uncached_spotify_track_from_the_provider() {
+        let client = fake_client(
+            [Response::json(
+                200,
+                serde_json::json!({
+                    "uri": "spotify:track:track2",
+                    "name": "Remote Track",
+                    "duration_ms": 42000,
+                    "artists": [{"id": "artist1", "name": "Artist"}],
+                    "album": {"id": "album1", "uri": "spotify:album:album1", "name": "Album"}
+                }),
+            )],
+            "",
+        );
+        let (tracks, _) = resolve_resources(
+            vec![resource(8, "spotify:track:track2")],
+            Some(0),
+            Library::new().into(),
+            PlaylistCache::default().into(),
+            Default::default(),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!((tracks[0].id, tracks[0].name.as_str()), (8, "Remote Track"));
+        assert_eq!(client.transport().requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resolver_preserves_a_mixed_local_and_spotify_queue() {
+        let mut library = Library::new();
+        library.add(NewTrack {
+            uri: "file:///music/local.flac".into(),
+            source: SourceId::Music,
+            name: "Local".into(),
+            duration: Duration::from_secs(10),
+            ..NewTrack::default()
+        });
+        let client = fake_client(Vec::<Response>::new(), "");
+        let resources = [
+            resource(999, "file:///music/local.flac"),
+            resource(9, "spotify:track:track3"),
+        ];
+        let (tracks, index) = resolve_resources(
+            resources.to_vec(),
+            Some(1),
+            library.into(),
+            playlist_track("spotify:track:track3", "Spotify").into(),
+            Default::default(),
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tracks.iter().map(|track| track.id).collect::<Vec<_>>(),
+            vec![999, 9]
+        );
+        assert_eq!(index, 1);
+        assert!(client.transport().requests().is_empty());
     }
 }
