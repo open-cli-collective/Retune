@@ -347,7 +347,7 @@ pub(super) async fn sync_playlists(
     client: &SpotifyProvider,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let session_revision = state.spotify_session.revision();
+    let session_revision = state.spotify_session.revision_for(client)?;
     let (operation, current) = state.playlists.begin_sync().await?;
     let sync_result = playlists::sync(client, &current).await;
     let _session_commit = state

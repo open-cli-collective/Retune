@@ -92,16 +92,7 @@ pub(crate) type SharedTokenStore = Arc<CachedTokenStore<Box<dyn TokenStore>>>;
 type SpotifyProvider = SpotifyClient<HttpTransport>;
 use tauri_plugin_dialog::DialogExt;
 
-enum PlaybackDurableEffect {
-    RecordPlay(String),
-    Listening(playback::ListeningFact),
-    Shutdown(tokio::sync::oneshot::Sender<()>),
-}
-
-struct PlaybackEffects {
-    sender: Mutex<Option<tokio::sync::mpsc::Sender<PlaybackDurableEffect>>>,
-    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-}
+use playback::{PlaybackDurableEffect, PlaybackEffects};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExitAction {
@@ -127,89 +118,38 @@ fn exit_action(state: &AtomicU8) -> ExitAction {
     }
 }
 
-impl PlaybackEffects {
-    #[cfg(test)]
-    fn disabled() -> Self {
-        Self {
-            sender: Mutex::new(None),
-            task: Mutex::new(None),
-        }
-    }
-
-    fn start(app: tauri::AppHandle, lastfm: Arc<lastfm::Service>) -> Self {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
-        let task = tauri::async_runtime::spawn(async move {
-            while let Some(effect) = receiver.recv().await {
-                match effect {
-                    PlaybackDurableEffect::RecordPlay(uri) => {
-                        let handle = app.clone();
-                        match tauri::async_runtime::spawn_blocking(move || {
-                            let state = handle.state::<AppState>();
-                            state.library.record_play(&uri, unix_now())
-                        })
-                        .await
-                        {
-                            Ok(Ok(true)) => {
-                                if let Err(error) = emit_main(&app, "library-changed", ()) {
-                                    notify_error(&app, error.to_string());
-                                }
+fn start_effects(app: tauri::AppHandle, lastfm: Arc<lastfm::Service>) -> PlaybackEffects {
+    let (effects, worker) = PlaybackEffects::channel();
+    tauri::async_runtime::spawn(worker.run(move |effect| {
+        let app = app.clone();
+        let lastfm = Arc::clone(&lastfm);
+        async move {
+            match effect {
+                PlaybackDurableEffect::RecordPlay(uri) => {
+                    let handle = app.clone();
+                    match tauri::async_runtime::spawn_blocking(move || {
+                        let state = handle.state::<AppState>();
+                        state.library.record_play(&uri, unix_now())
+                    })
+                    .await
+                    {
+                        Ok(Ok(true)) => {
+                            if let Err(error) = emit_main(&app, "library-changed", ()) {
+                                notify_error(&app, error.to_string());
                             }
-                            Ok(Ok(false)) => {}
-                            Ok(Err(error)) => notify_error(&app, error),
-                            Err(error) => notify_error(&app, error.to_string()),
                         }
-                    }
-                    PlaybackDurableEffect::Listening(fact) => {
-                        lastfm.handle_listening_fact(fact).await;
-                    }
-                    PlaybackDurableEffect::Shutdown(done) => {
-                        let _ = done.send(());
-                        break;
+                        Ok(Ok(false)) => {}
+                        Ok(Err(error)) => notify_error(&app, error),
+                        Err(error) => notify_error(&app, error.to_string()),
                     }
                 }
-            }
-        });
-        Self {
-            sender: Mutex::new(Some(sender)),
-            task: Mutex::new(Some(task)),
-        }
-    }
-
-    fn submit(&self, effect: PlaybackDurableEffect) -> Result<(), String> {
-        self.sender
-            .lock()
-            .expect("playback effects sender mutex poisoned")
-            .as_ref()
-            .ok_or_else(|| "Playback persistence is unavailable.".to_string())?
-            .try_send(effect)
-            .map_err(|_| "Playback persistence queue is full.".to_string())
-    }
-
-    async fn shutdown(&self) {
-        let sender = self
-            .sender
-            .lock()
-            .expect("playback effects sender mutex poisoned")
-            .take();
-        if let Some(sender) = sender {
-            let (done, drained) = tokio::sync::oneshot::channel();
-            if sender
-                .send(PlaybackDurableEffect::Shutdown(done))
-                .await
-                .is_ok()
-            {
-                let _ = drained.await;
+                PlaybackDurableEffect::Listening(fact) => {
+                    lastfm.handle_listening_fact(fact).await;
+                }
             }
         }
-        let task = self
-            .task
-            .lock()
-            .expect("playback effects mutex poisoned")
-            .take();
-        if let Some(task) = task {
-            let _ = task.await;
-        }
-    }
+    }));
+    effects
 }
 
 struct AppState {
@@ -226,14 +166,13 @@ struct AppState {
     spotify_catalog_store: FsSpotifyCatalogStore,
     spotify_catalog_saved_generation: Arc<AtomicU64>,
     spotify_catalog_flush_gate: Arc<Mutex<()>>,
-    spotify: Mutex<Option<Arc<SpotifyProvider>>>,
     local_artwork_cache: LocalArtworkCache,
     playback: Arc<Playback>,
     playback_effects: PlaybackEffects,
     lastfm: Arc<lastfm::Service>,
     lastfm_import: Arc<lastfm_import::Service>,
     media_keys: media_keys::MediaKeys,
-    spotify_session: spotify_commands::SpotifySession,
+    spotify_session: retune_app::spotify_session::SpotifySession,
     sync_orchestrator: SyncOrchestrator,
     catalog_flush_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     playlist_reauth_notified: AtomicBool,
@@ -286,14 +225,13 @@ pub(crate) fn test_app_state(
         spotify_catalog_store: FsSpotifyCatalogStore::new(&app_data_dir),
         spotify_catalog_saved_generation: Arc::new(AtomicU64::new(0)),
         spotify_catalog_flush_gate: Arc::new(Mutex::new(())),
-        spotify: Mutex::new(None),
         local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
         playback: Arc::new(Playback::default()),
-        playback_effects: PlaybackEffects::disabled(),
+        playback_effects: PlaybackEffects::channel().0,
         lastfm,
         lastfm_import,
         media_keys: media_keys::MediaKeys::disabled(),
-        spotify_session: spotify_commands::SpotifySession::default(),
+        spotify_session: retune_app::spotify_session::SpotifySession::default(),
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
         playlist_reauth_notified: AtomicBool::new(false),
@@ -400,22 +338,6 @@ async fn switch_to_local(state: &AppState, volume: u8) -> Result<(), String> {
         .playback
         .switch_to_local(client.as_ref(), volume)
         .await
-}
-
-fn spotify_provider(
-    client_id: &str,
-    token_store: SharedTokenStore,
-    catalog: Arc<Mutex<SpotifyCatalog>>,
-) -> Result<Option<Arc<SpotifyProvider>>, String> {
-    if client_id.trim().is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Arc::new(SpotifyClient::new_with_catalog(
-        client_id.trim(),
-        HttpTransport::new(),
-        token_store,
-        catalog,
-    ))))
 }
 
 fn stored_connection_state(token_store: &SharedTokenStore) -> Result<ConnectionState, String> {
@@ -550,14 +472,7 @@ fn empty_player_state(shuffle: bool) -> PlayerStateEvent {
 }
 
 fn provider_from(state: &AppState) -> Result<Arc<SpotifyProvider>, String> {
-    state
-        .spotify
-        .lock()
-        .expect("spotify mutex poisoned")
-        .clone()
-        .ok_or_else(|| {
-            "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
-        })
+    state.spotify_session.provider()
 }
 
 fn track_id(uri: &str) -> Option<&str> {
@@ -1100,12 +1015,11 @@ fn finish_startup(
     );
     let connection = ConnectionState::from_tokens(None);
     menu_checks.sync_connection(&connection)?;
-    let spotify = spotify_provider(
+    let spotify_session = retune_app::spotify_session::SpotifySession::configured(
         &settings.spotify_client_id,
         Arc::clone(&token_store),
         Arc::clone(&spotify_catalog),
-    )
-    .map_err(std::io::Error::other)?;
+    );
     let startup_client_id = settings.spotify_client_id.clone();
     let startup_auto_connect = settings.auto_connect;
     let startup_last_full_sync = settings.last_full_sync;
@@ -1138,7 +1052,7 @@ fn finish_startup(
     });
     let lastfm_enabled = settings.lastfm_scrobbling;
     let lastfm_import_startup = Arc::clone(&lastfm_import);
-    let playback_effects = PlaybackEffects::start(app.clone(), Arc::clone(&lastfm));
+    let playback_effects = start_effects(app.clone(), Arc::clone(&lastfm));
     let library =
         LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
     app.manage(library_commands::BrowseRevision::startup(&library));
@@ -1168,14 +1082,13 @@ fn finish_startup(
         spotify_catalog_store,
         spotify_catalog_saved_generation,
         spotify_catalog_flush_gate,
-        spotify: Mutex::new(spotify),
         local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
         playback: Arc::clone(&playback),
         playback_effects,
         lastfm: Arc::clone(&lastfm),
         lastfm_import,
         media_keys,
-        spotify_session: spotify_commands::SpotifySession::default(),
+        spotify_session,
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
         playlist_reauth_notified: AtomicBool::new(false),
@@ -1662,11 +1575,15 @@ pub fn run() {
                     task.abort();
                 }
                 state.sync_orchestrator.cancel_retry();
-                if tokio::time::timeout(Duration::from_secs(3), state.playback_effects.shutdown())
-                    .await
-                    .is_err()
+                match tokio::time::timeout(
+                    Duration::from_secs(3),
+                    state.playback_effects.shutdown(),
+                )
+                .await
                 {
-                    log::warn!("Timed out draining playback persistence at exit");
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => log::warn!("{error}"),
+                    Err(_) => log::warn!("Timed out draining playback persistence at exit"),
                 }
                 state.lastfm.shutdown().await;
                 let flush_handle = handle.clone();
@@ -1793,42 +1710,6 @@ mod tests {
                 serde_json::json!({"sample":sample,"dispatchMs":dispatch_ms,"readyMs":ready_ms,"tracks":loaded.library.tracks().len()})
             );
         }
-    }
-
-    #[tokio::test]
-    async fn playback_effect_shutdown_drains_queued_work_and_is_idempotent() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
-        let completed = Arc::new(AtomicBool::new(false));
-        let worker_completed = Arc::clone(&completed);
-        let task = tauri::async_runtime::spawn(async move {
-            while let Some(effect) = receiver.recv().await {
-                match effect {
-                    PlaybackDurableEffect::RecordPlay(uri) => {
-                        assert_eq!(uri, "file:///song.mp3");
-                        worker_completed.store(true, Ordering::Release);
-                    }
-                    PlaybackDurableEffect::Shutdown(done) => {
-                        let _ = done.send(());
-                        break;
-                    }
-                    PlaybackDurableEffect::Listening(_) => unreachable!(),
-                }
-            }
-        });
-        let effects = PlaybackEffects {
-            sender: Mutex::new(Some(sender)),
-            task: Mutex::new(Some(task)),
-        };
-
-        effects
-            .submit(PlaybackDurableEffect::RecordPlay("file:///song.mp3".into()))
-            .unwrap();
-        effects.shutdown().await;
-        effects.shutdown().await;
-        assert!(completed.load(Ordering::Acquire));
-        assert!(effects
-            .submit(PlaybackDurableEffect::RecordPlay("file:///late.mp3".into()))
-            .is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1970,24 +1851,6 @@ mod tests {
             .is_some());
     }
 
-    #[tokio::test]
-    async fn playback_effect_queue_full_is_reported() {
-        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
-        let effects = PlaybackEffects {
-            sender: Mutex::new(Some(sender)),
-            task: Mutex::new(None),
-        };
-        effects
-            .submit(PlaybackDurableEffect::RecordPlay("file:///one.mp3".into()))
-            .unwrap();
-        assert_eq!(
-            effects
-                .submit(PlaybackDurableEffect::RecordPlay("file:///two.mp3".into()))
-                .unwrap_err(),
-            "Playback persistence queue is full."
-        );
-    }
-
     #[test]
     fn repeated_exit_requests_wait_until_the_drain_is_complete() {
         let state = AtomicU8::new(0);
@@ -1995,55 +1858,6 @@ mod tests {
         assert_eq!(exit_action(&state), ExitAction::WaitForDrain);
         state.store(2, Ordering::Release);
         assert_eq!(exit_action(&state), ExitAction::Allow);
-    }
-
-    #[tokio::test]
-    async fn successful_submit_is_always_ordered_before_shutdown() {
-        for _ in 0..32 {
-            let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
-            let processed = Arc::new(AtomicBool::new(false));
-            let worker_processed = Arc::clone(&processed);
-            let task = tauri::async_runtime::spawn(async move {
-                while let Some(effect) = receiver.recv().await {
-                    match effect {
-                        PlaybackDurableEffect::RecordPlay(_) => {
-                            worker_processed.store(true, Ordering::Release)
-                        }
-                        PlaybackDurableEffect::Shutdown(done) => {
-                            let _ = done.send(());
-                            break;
-                        }
-                        PlaybackDurableEffect::Listening(_) => unreachable!(),
-                    }
-                }
-            });
-            let effects = Arc::new(PlaybackEffects {
-                sender: Mutex::new(Some(sender)),
-                task: Mutex::new(Some(task)),
-            });
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let submit = {
-                let effects = Arc::clone(&effects);
-                let barrier = Arc::clone(&barrier);
-                tauri::async_runtime::spawn_blocking(move || {
-                    barrier.wait();
-                    effects.submit(PlaybackDurableEffect::RecordPlay("file:///song.mp3".into()))
-                })
-            };
-            let shutdown = {
-                let effects = Arc::clone(&effects);
-                let barrier = Arc::clone(&barrier);
-                tauri::async_runtime::spawn(async move {
-                    tauri::async_runtime::spawn_blocking(move || barrier.wait())
-                        .await
-                        .unwrap();
-                    effects.shutdown().await;
-                })
-            };
-            let submitted = submit.await.unwrap().is_ok();
-            shutdown.await.unwrap();
-            assert_eq!(processed.load(Ordering::Acquire), submitted);
-        }
     }
 
     #[derive(Clone, Default)]

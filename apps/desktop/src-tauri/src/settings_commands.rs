@@ -10,7 +10,7 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::{
     emit_main,
     playback::{AudioSettings, PlaybackBackend},
-    provider_from, spotify_provider,
+    provider_from,
     store::{Settings, SettingsPatch, SettingsState, SettingsView, Theme},
     unix_now, AppState,
 };
@@ -141,15 +141,14 @@ pub(super) async fn update_settings(
         }
     }
     if client_id_changed {
-        state.spotify_session.invalidate().await;
-        *state.spotify.lock().expect("spotify mutex poisoned") = spotify_provider(
-            &settings.spotify_client_id,
-            Arc::clone(&state.token_store),
-            Arc::clone(&state.spotify_catalog),
-        )
-        .map_err(|error| {
-            format!("Settings were saved, but Spotify could not be reconfigured: {error}")
-        })?;
+        state
+            .spotify_session
+            .reconfigure(
+                &settings.spotify_client_id,
+                Arc::clone(&state.token_store),
+                Arc::clone(&state.spotify_catalog),
+            )
+            .await;
     }
     Ok(())
 }

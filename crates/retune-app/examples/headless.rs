@@ -1,4 +1,6 @@
 //! Offline native host. No desktop state, credentials or output device required.
+#[path = "headless/playback.rs"]
+mod playback;
 use retune_app::lastfm::storage::ImportSessionStore;
 use std::{env, fs, path::Path, time::Instant};
 
@@ -102,7 +104,7 @@ fn player() -> Result<(), String> {
     use retune_core::model::{Library, NewTrack, SourceId, TrackId};
     let mut library = Library::new();
     library.add_all((0..50_000).rev().map(|i| NewTrack {
-        uri: format!("file:///song-{i}"),
+        uri: format!("spotify:track:song{i}"),
         art: format!("Artist {i:05}", i = i / 100),
         alb: "Album".into(),
         track_no: Some(i % 100 + 1),
@@ -176,7 +178,15 @@ fn player() -> Result<(), String> {
         return Err("Queue lost the selected track".into());
     }
     println!("queue {:?}", start.elapsed());
-    Ok(())
+    let selected = retune_app::playback::SnapshotTrack::from_library(
+        clicked.0,
+        &snapshot.library().tracks()[storage[index]],
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(playback::exercise(tracks, index, selected))
 }
 
 fn main() -> Result<(), String> {
