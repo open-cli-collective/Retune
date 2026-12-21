@@ -170,3 +170,49 @@ fn reconcile_only_publishes_durable_structural_changes_for_the_right_owner() {
     apply(&sync);
     assert_eq!(files.sessions.load().unwrap().unwrap().rows.len(), 2);
 }
+
+/// Isolate one background refresh after a suspended review window closes.
+#[test]
+#[ignore = "release timing with RETUNE_LASTFM_MEMORY_FIXTURE pointing to a standalone suspended checkpoint"]
+fn measure_suspended_refresh() {
+    use retune_app::lastfm::{
+        backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
+    };
+    let root = tempfile::tempdir().unwrap();
+    fs::copy(
+        std::env::var_os("RETUNE_LASTFM_MEMORY_FIXTURE").unwrap(),
+        root.path().join("lastfm-import.json"),
+    )
+    .unwrap();
+    let files = ImportStorage::new(root.path());
+    let session = files.sessions.load().unwrap().unwrap();
+    assert_eq!(session.phase, ImportPhase::Suspended);
+    let username = session.lastfm_username.clone();
+    let account = session.spotify_account_id.clone();
+    let sync = LastFmSyncState {
+        lastfm_username: Some(username.clone()),
+        spotify_account_id: account.clone(),
+        ..Default::default()
+    };
+    let slot = tokio::sync::Mutex::new(SessionResidency::<()>::resident(Some(session)));
+    let coordinator = BacklogReconciler {
+        slot: &slot,
+        store: &files.sessions,
+        clusters: &Default::default(),
+    };
+    for _ in 0..5 {
+        drop(slot.blocking_lock().park(&files.sessions, || &sync));
+        assert!(slot.blocking_lock().reload_owner().unwrap().is_some());
+        let start = std::time::Instant::now();
+        coordinator
+            .reconcile(&sync, &username, account.as_deref(), 42, false, || {
+                panic!("unexpected write failure")
+            })
+            .unwrap();
+        let ns = start.elapsed().as_nanos();
+        println!(
+            "refresh_ns={ns} reopened={}",
+            slot.blocking_lock().reload_owner().unwrap().is_none()
+        );
+    }
+}
