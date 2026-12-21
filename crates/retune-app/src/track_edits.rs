@@ -10,7 +10,7 @@ use crate::{
     spotify_sync::{PublishedMembership, SpotifyLibraryState},
 };
 use retune_core::model::{
-    EffectiveRating, Library, MergePlayCount, NewTrack, Rating, TrackEdit, TrackId,
+    EffectiveRating, Library, MergePlayCount, MergeRecord, NewTrack, Rating, TrackEdit, TrackId,
     TrackMergeOptions, TrackMergeTarget, TrackRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -273,6 +273,18 @@ pub fn apply_merge(
     edit: MergeEdit,
     expected_revision: &str,
 ) -> Result<u64, String> {
+    merge_recorded(library, ids, target_uri, external, edit, expected_revision)
+        .map(|r| r.target().0)
+}
+
+fn merge_recorded(
+    library: &mut Library,
+    ids: &[u64],
+    target_uri: &str,
+    external: Option<NewTrack>,
+    edit: MergeEdit,
+    expected_revision: &str,
+) -> Result<MergeRecord, String> {
     let tracks = selected_tracks(library, ids)?;
     let mut temporary = Library::new();
     let external_id = external.clone().map(|track| temporary.add(track));
@@ -307,31 +319,30 @@ pub fn apply_merge(
         validate_metadata(label, value)?;
     }
     let ids = ids.iter().map(|id| TrackId(*id)).collect::<Vec<_>>();
-    library
-        .merge_tracks(
-            &ids,
-            target,
-            TrackMergeOptions {
-                edit: TrackEdit {
-                    name: Some(edit.name),
-                    art: Some(edit.art),
-                    alb: Some(edit.alb),
-                    cat: Some(edit.cat),
-                },
-                rating,
-                play_count: edit.play_count,
-                merged_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+    library.merge_recorded(
+        &ids,
+        target,
+        TrackMergeOptions {
+            edit: TrackEdit {
+                name: Some(edit.name),
+                art: Some(edit.art),
+                alb: Some(edit.alb),
+                cat: Some(edit.cat),
             },
-        )
-        .map(|id| id.0)
+            rating,
+            play_count: edit.play_count,
+            merged_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        },
+    )
 }
 
 /// Replay only the local decision. Never repeat playback or provider effects.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum StructuralEdit {
+    Merge(Box<MergeRecord>),
     Remove(Vec<TrackId>),
     Restore(String, TrackId),
     Undo(TrackId),
@@ -340,6 +351,7 @@ pub enum StructuralEdit {
 impl StructuralEdit {
     pub fn replay(self, library: &mut Library) -> Result<(), String> {
         match self {
+            Self::Merge(record) => record.replay(library),
             Self::Remove(ids) => library.remove_tracks(&ids),
             Self::Restore(uri, id) => {
                 if library.restore_track(&uri) != Some(id) {
@@ -431,11 +443,15 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         let external = self.external_target(&ids, Some(&uri), lookup).await?;
         let (id, excluded) = self
             .library
-            .mutate_async(move |library| {
-                let id = apply_merge(library, &ids, &uri, external, edit, &expected)?;
+            .structural_async(move |library| {
+                let record = merge_recorded(library, &ids, &uri, external, edit, &expected)?;
+                let id = record.target().0;
                 let mut excluded = ids;
                 excluded.retain(|&original| original != id);
-                Ok((id, excluded))
+                Ok((
+                    (id, excluded),
+                    Some(StructuralEdit::Merge(Box::new(record))),
+                ))
             })
             .await?;
         self.playback.exclude_tracks(&excluded).await;

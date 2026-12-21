@@ -421,6 +421,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structural_merges_replay_exact_targets_before_later_edits_and_undo() {
+        use retune_app::track_edits::MergeEdit;
+        use retune_core::model::{MergePlayCount, NewTrack};
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let [one, two, three, four] = [0, 1, 2, 3].map(|i| library.tracks()[i].clone());
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let edits = decisions(&owner, &playback);
+        let lookup = |id: String| async move {
+            Ok(NewTrack {
+                uri: format!("spotify:track:{id}"),
+                name: "Remote".into(),
+                ..Default::default()
+            })
+        };
+        let edit = || MergeEdit {
+            name: "Song".into(),
+            art: "Artist".into(),
+            alb: "Album".into(),
+            cat: "Genre".into(),
+            play_count: MergePlayCount::Sum,
+            rating: Some(3),
+        };
+        let reload = || {
+            assert_eq!(
+                FsOverlayStore::new(dir.path()).load().unwrap().unwrap(),
+                owner.snapshot()
+            )
+        };
+        owner.record_play(&one.uri, 1001).unwrap();
+        let selected = vec![two.id.0, one.id.0];
+        let preview = edits
+            .preview(selected.clone(), Some(three.uri.clone()), lookup)
+            .await
+            .unwrap();
+        let id = edits
+            .merge(
+                selected,
+                three.uri.clone(),
+                edit(),
+                preview.revision,
+                lookup,
+            )
+            .await
+            .unwrap();
+        assert_eq!(id, three.id.0);
+        reload();
+        owner.record_play(&one.uri, 1002).unwrap();
+        let selected = vec![id, four.id.0];
+        let uri = "spotify:track:new".to_string();
+        let preview = edits
+            .preview(selected.clone(), Some(uri.clone()), lookup)
+            .await
+            .unwrap();
+        let new_id = edits
+            .merge(selected, uri.clone(), edit(), preview.revision, lookup)
+            .await
+            .unwrap();
+        reload();
+        owner
+            .set_album_rating(
+                AlbumKey::of(owner.read_snapshot().get(TrackId(new_id)).unwrap()),
+                Rating::new(4),
+            )
+            .unwrap();
+        owner.set_track_enabled(TrackId(new_id), false).unwrap();
+        owner.record_play(&four.uri, 1003).unwrap();
+        reload();
+        edits.undo(new_id).await.unwrap();
+        reload();
+        edits.undo(id).await.unwrap();
+        reload();
+        assert_eq!(store.generation().unwrap(), generation);
+        assert_eq!(
+            owner.read_snapshot().get_by_uri(&uri).unwrap().play_count,
+            1
+        );
+        assert_eq!(
+            import(&export_json(&owner.snapshot())).unwrap(),
+            owner.snapshot()
+        );
+    }
+
+    #[tokio::test]
     async fn structural_history_keeps_rows_in_order_and_repairs_torn_tail() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());

@@ -642,7 +642,7 @@ of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
 Live plays, star clicks, album ratings, enabled toggles, local removals,
-restores and merge undos append to the
+restores, merges and merge undos append to the
 selected slot under the write gate. The first line is a compact JSON snapshot.
 Each subsequent line contains an eight-digit CRC32 of the generation, byte
 offset (both little-endian u64), and JSON payload, followed by that payload
