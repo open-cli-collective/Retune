@@ -298,6 +298,7 @@ async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, St
             settings: &state.settings,
             restore_mutations: &state.restore_mutations,
             store: DesktopSyncStore {
+                membership: state.sync_membership_store.clone(),
                 dir: app_data_dir,
                 #[cfg(test)]
                 hook: None,
@@ -412,6 +413,7 @@ fn prepare_sync_library(
 use retune_app::spotify_sync::SyncCommitReceipt;
 #[derive(Clone)]
 struct DesktopSyncStore {
+    membership: store::FsSpotifyLibraryStore,
     dir: PathBuf,
     #[cfg(test)]
     hook: Option<(usize, Arc<crate::store::SaveHook>)>,
@@ -423,9 +425,7 @@ impl retune_app::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationSt
         crate::store::FsOverlayStore::new(&self.dir)
             .exists()
             .unwrap_or(false)
-            && crate::store::FsSpotifyLibraryStore::new(&self.dir)
-                .exists()
-                .unwrap_or(false)
+            && self.membership.exists().unwrap_or(false)
     }
     fn commit(
         self,
@@ -442,6 +442,7 @@ impl retune_app::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationSt
         #[cfg(not(test))]
         let store = Store::new(&self.dir);
         store
+            .with_membership(self.membership)
             .commit(
                 Journal::applying(changes.membership, changes.library, changes.settings),
                 policy,
@@ -472,6 +473,7 @@ async fn commit_sync_state(
         settings,
         restore_mutations,
         DesktopSyncStore {
+            membership: store::FsSpotifyLibraryStore::new(&app_data_dir),
             dir: app_data_dir,
             #[cfg(test)]
             hook: commit_hook,
@@ -1784,6 +1786,7 @@ mod tests {
         use retune_app::spotify_sync::SyncStore;
         let present = || {
             super::DesktopSyncStore {
+                membership: FsSpotifyLibraryStore::new(path),
                 dir: path.into(),
                 hook: None,
             }

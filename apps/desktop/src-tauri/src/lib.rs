@@ -155,6 +155,7 @@ fn start_effects(app: tauri::AppHandle, lastfm: Arc<lastfm::Service>) -> Playbac
 struct AppState {
     library: LibraryState,
     spotify_membership: spotify_membership::SpotifyMembership,
+    sync_membership_store: FsSpotifyLibraryStore,
     settings: SettingsState,
     cooldown_store: FsCooldownStore,
     artist_genres_store: FsArtistGenresStore,
@@ -194,15 +195,17 @@ pub(crate) fn test_app_state(
     )) as Box<dyn TokenStore>));
     let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
     let restore_mutations = lastfm_import.restore_mutations();
+    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
     AppState {
         library: LibraryState::new_with_restore_state(
             library,
             FsOverlayStore::new(&app_data_dir),
             Arc::clone(&restore_mutations),
         ),
+        sync_membership_store: spotify_library_store.clone(),
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
-            FsSpotifyLibraryStore::new(&app_data_dir),
+            spotify_library_store,
             Arc::clone(&restore_mutations),
         ),
         settings: SettingsState::new_with_restore_state(
@@ -1058,6 +1061,7 @@ fn finish_startup(
     app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,
+        sync_membership_store: spotify_library_store.clone(),
         spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
             spotify_library_store,
