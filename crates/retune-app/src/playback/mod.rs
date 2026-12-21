@@ -1232,7 +1232,12 @@ impl Playback {
 
     pub async fn switch_to_local(&self, client: &LiveClient, volume: u8) -> Result<(), String> {
         let intent = self.set_requested_backend(PlaybackBackend::Local);
+        // Also applies if a later command creates the player instead.
+        self.state.lock().await.volume = volume;
         self.switch_to_local_with(Some(client), intent, |audio, turn| async move {
+            local::require_credentials(client)
+                .await
+                .map_err(PlaybackError::into_string)?;
             let cache = turn.open(audio.cache_gb).await;
             let generation = self.state.lock().await.generation.wrapping_add(1);
             LocalBackend::activate(
@@ -1263,7 +1268,10 @@ impl Playback {
         let (mut local, mut backend) = loop {
             let (revision, audio, turn) = {
                 let backend = self.backend.lock().await;
-                if backend.is_local() || self.backend_intent.load(Ordering::Acquire) != intent {
+                if backend.is_local()
+                    || self.backend_intent.load(Ordering::Acquire) != intent
+                    || self.state.lock().await.file.is_active()
+                {
                     return Ok(());
                 }
                 let revision = self.audio_revision.load(Ordering::Acquire);
@@ -1274,8 +1282,9 @@ impl Playback {
             };
             let mut local = prepare(audio, turn.await).await?;
             let backend = self.backend.lock().await;
-            if backend.is_local() {
-                // A play command started its own session in the meantime.
+            if backend.is_local() || self.state.lock().await.file.is_active() {
+                // A play command started its own session or a file in the
+                // meantime. After a file, the next Spotify track activates.
                 local.teardown();
                 return Ok(());
             }
@@ -1413,6 +1422,7 @@ impl Playback {
                 state.volume,
             )
         };
+        local::require_credentials(client).await?;
         let audio = *self.audio.lock().expect("audio settings mutex poisoned");
         let cache = self.audio_cache.open(audio.cache_gb).await;
         let local = LocalBackend::activate(
@@ -1460,6 +1470,7 @@ impl Playback {
                 restore,
             )
         };
+        local::require_credentials(client).await?;
         let audio = *self.audio.lock().expect("audio settings mutex poisoned");
         let cache = self.audio_cache.open(audio.cache_gb).await;
         let mut local = LocalBackend::activate(
@@ -3413,6 +3424,75 @@ mod tests {
             let expected = if clear { [2, 2] } else { [2, 1] };
             assert_eq!(*prepared.lock().unwrap(), expected);
             assert!(playback.is_local_active().await);
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_leaves_a_file_started_during_preparation_alone() {
+        let playback = Playback::default();
+        let intent = playback.set_requested_backend(PlaybackBackend::Local);
+        let tracks = file_tracks(1);
+        let uri = tracks[0].uri.clone();
+
+        playback
+            .switch_to_local_with(None, intent, |_, _| {
+                let (playback, tracks) = (&playback, tracks.clone());
+                async move {
+                    playback.play(None, tracks.clone(), 0).await.unwrap();
+                    let mut state = playback.state.lock().await;
+                    let (generation, request_id) = (state.generation, state.file.request_id());
+                    state.reducer.handle(NeutralEvent::RequestIdChanged {
+                        generation,
+                        request_id,
+                    });
+                    Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
+                        tracks, 0,
+                    )))
+                }
+            })
+            .await
+            .unwrap();
+
+        assert!(!playback.is_local_active().await);
+        let mut state = playback.state.lock().await;
+        assert!(state.file.is_active());
+        let (generation, request_id) = (state.generation, state.file.request_id());
+        assert!(state
+            .reducer
+            .handle(NeutralEvent::EndOfTrack {
+                generation,
+                request_id,
+                uri,
+            })
+            .contains(&ReducerAction::Advance));
+    }
+
+    #[tokio::test]
+    async fn missing_credentials_are_reported_without_waiting_for_the_cache() {
+        for recreate in [false, true] {
+            let playback = Playback::default();
+            playback.set_requested_backend(PlaybackBackend::Local);
+            if recreate {
+                *playback.backend.lock().await = PlayerBackend::Local(
+                    LocalBackend::with_snapshot_for_test(Snapshot::new(file_tracks(1), 0)),
+                );
+            }
+            let _busy = playback.audio_cache.turn().await;
+            let mut track = file_tracks(1);
+            track[0].uri = "spotify:track:1".into();
+
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                playback.play(Some(client_without_playback_credentials()), track, 0),
+            )
+            .await
+            .expect("must not wait for the cache")
+            .unwrap();
+
+            assert!(matches!(
+                outcome,
+                PlayOutcome::PlaybackAuthorizationRequired(_)
+            ));
         }
     }
 

@@ -352,6 +352,12 @@ fn bitrate(value: u16) -> Bitrate {
     }
 }
 
+/// Fails before any cache work when there is nothing to connect with.
+/// `activate` reads the credential again, in case it changes while waiting.
+pub(super) async fn require_credentials(client: &LiveClient) -> Result<(), PlaybackError> {
+    stored_credentials(client).await.map(drop)
+}
+
 async fn stored_credentials(client: &LiveClient) -> Result<Credentials, PlaybackError> {
     let tokens = client
         .load_tokens()
