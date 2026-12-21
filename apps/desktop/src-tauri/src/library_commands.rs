@@ -1401,6 +1401,64 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release Get Info projection and JSON encoding audit"]
+    fn audit_info_open() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: format!("Artist {}", i % 20_000),
+            alb: format!("Album {}", i / 5),
+            cat: format!("Genre {}", i % 100),
+            ..Default::default()
+        }));
+        let directory = tempfile::tempdir().unwrap();
+        let state = LibraryState::new(library, FsOverlayStore::new(directory.path()));
+        let snapshot = state.read_snapshot();
+        let id = snapshot.tracks()[25_000].id;
+        let measure = |label: &str, mut project: Box<dyn FnMut() -> Vec<u8> + '_>| {
+            let mut samples = Vec::new();
+            let mut bytes = 0;
+            for _ in 0..9 {
+                let start = std::time::Instant::now();
+                let output = std::hint::black_box(project());
+                samples.push(start.elapsed().as_nanos());
+                bytes = output.len();
+            }
+            samples.sort();
+            eprintln!("OPEN {label} {}ns {bytes}B", samples[4]);
+        };
+        measure(
+            "details",
+            Box::new(|| {
+                let lib = state.read_snapshot();
+                serde_json::to_vec(&TrackInfoView::from_track(
+                    &lib,
+                    lib.get(id).unwrap(),
+                    &Default::default(),
+                ))
+                .unwrap()
+            }),
+        );
+        measure(
+            "suggestions",
+            Box::new(|| {
+                serde_json::to_vec(&collect_metadata_values(&state.read_snapshot())).unwrap()
+            }),
+        );
+        measure(
+            "repeat",
+            Box::new(|| {
+                serde_json::to_vec(&collect_metadata_values(&state.read_snapshot())).unwrap()
+            }),
+        );
+        measure(
+            "genres",
+            Box::new(|| serde_json::to_vec(&collect_genre_values(&state.read_snapshot())).unwrap()),
+        );
+    }
+
+    #[test]
     fn metadata_values_are_distinct_sorted_and_categorized() {
         let mut library = Library::new();
         library.add(metadata_track("one", "rock", "zebra", "Yellow"));
