@@ -193,7 +193,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         &self,
         mut operation: PlaylistOperation,
         next: PlaylistCache,
-        session: Option<OwnedMutexGuard<()>>,
+        session: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
         changed: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<PlaylistOperation, String> {
         self.restore_mutations.ensure_allowed()?;

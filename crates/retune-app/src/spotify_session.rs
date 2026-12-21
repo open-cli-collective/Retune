@@ -13,7 +13,7 @@ use std::sync::{
 #[derive(Default)]
 pub struct SpotifySession {
     state: Mutex<SpotifySessionState>,
-    commit_gate: Arc<tokio::sync::Mutex<()>>,
+    commit_gate: Arc<tokio::sync::RwLock<()>>,
     changed: tokio::sync::Notify,
 }
 
@@ -61,13 +61,13 @@ impl SpotifySession {
     /// Finish a replacement while its commit still owns this session's gate.
     pub fn publish_replacement(
         &self,
-        commit: &tokio::sync::OwnedMutexGuard<()>,
+        commit: &tokio::sync::OwnedRwLockWriteGuard<()>,
         client_id: &str,
         tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
         catalog: Arc<Mutex<SpotifyCatalog>>,
     ) -> Result<(), String> {
         if !Arc::ptr_eq(
-            tokio::sync::OwnedMutexGuard::mutex(commit),
+            tokio::sync::OwnedRwLockWriteGuard::rwlock(commit),
             &self.commit_gate,
         ) {
             return Err("The Spotify connection changed. Try again.".into());
@@ -140,8 +140,9 @@ impl SpotifySession {
     pub async fn commit_revision(
         &self,
         revision: u64,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-        let guard = Arc::clone(&self.commit_gate).lock_owned().await;
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+        // Each domain serializes its own writes. Only credential changes need exclusivity.
+        let guard = Arc::clone(&self.commit_gate).read_owned().await;
         self.ensure_revision(revision)?;
         Ok(guard)
     }
@@ -226,7 +227,7 @@ impl SpotifySession {
     }
 
     async fn invalidate_with(&self, publish: impl FnOnce()) {
-        let commit = Arc::clone(&self.commit_gate).lock_owned().await;
+        let commit = Arc::clone(&self.commit_gate).write_owned().await;
         self.invalidate_state();
         // Waiting for a browser callback can be cancelled by the host.
         // Release this waiter's block even when the future is dropped.
@@ -293,8 +294,11 @@ impl SpotifyOAuthAttempt<'_> {
         Ok(())
     }
 
-    pub async fn commit(&self, identity: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-        let guard = Arc::clone(&self.owner.commit_gate).lock_owned().await;
+    pub async fn commit(
+        &self,
+        identity: &str,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        let guard = Arc::clone(&self.owner.commit_gate).write_owned().await;
         self.ensure_current(identity)?;
         Ok(guard)
     }
@@ -302,7 +306,7 @@ impl SpotifyOAuthAttempt<'_> {
     pub async fn commit_replacement(
         &self,
         identity: &str,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
         let guard = self.commit(identity).await?;
         self.owner.bump_revision();
         Ok(guard)
@@ -382,7 +386,7 @@ mod tests {
     #[tokio::test]
     async fn a_different_sessions_guard_cannot_publish_a_replacement() {
         let other = SpotifySession::default();
-        let guard = other.commit_revision(other.revision()).await.unwrap();
+        let guard = other.commit_gate.clone().write_owned().await;
         let session = SpotifySession::default();
         assert!(session
             .publish_replacement(
@@ -465,7 +469,7 @@ mod tests {
     #[tokio::test]
     async fn oauth_cannot_slip_past_invalidation_waiting_for_the_commit_gate() {
         let session = Arc::new(SpotifySession::default());
-        let held_commit = session.commit_gate.lock().await;
+        let held_commit = session.commit_gate.write().await;
         let invalidating = Arc::clone(&session);
         let invalidation = tokio::spawn(async move { invalidating.invalidate().await });
         tokio::task::yield_now().await;

@@ -58,7 +58,7 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         &self,
         operation: PlaylistOperation,
         cache: PlaylistCache,
-        guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+        guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     ) -> Result<(), String> {
         self.state
             .commit_guarded(operation, cache, guard, self.changed.clone())
@@ -562,6 +562,15 @@ mod tests {
               _=tokio::task::yield_now()=>{}
             }
         }
+        // Independent library publication must remain possible while network I/O is pending.
+        let library_commit = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            session.commit_revision(session.revision()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(library_commit);
         let invalidate = session.invalidate();
         tokio::pin!(invalidate);
         tokio::select! {biased;

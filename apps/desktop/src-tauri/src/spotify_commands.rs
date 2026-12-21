@@ -509,7 +509,7 @@ struct SpotifySyncResult {
     earliest_cooldown: Option<u64>,
     request_counts: std::collections::BTreeMap<String, u64>,
     library_changed: bool,
-    session_commit: tokio::sync::OwnedMutexGuard<()>,
+    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
 impl SpotifySyncApplication<'_> {
@@ -684,7 +684,7 @@ async fn commit_sync_state(
     partial: bool,
     committed_at: u64,
     cooldown_deadline: Option<u64>,
-    session_commit: tokio::sync::OwnedMutexGuard<()>,
+    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     #[cfg(test)] commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
 ) -> Result<SyncCommitReceipt, String> {
     tauri::async_runtime::spawn(async move {
@@ -765,7 +765,7 @@ async fn commit_sync_state(
 }
 
 struct SyncCommitReceipt {
-    session_commit: tokio::sync::OwnedMutexGuard<()>,
+    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     library_changed: bool,
 }
 
