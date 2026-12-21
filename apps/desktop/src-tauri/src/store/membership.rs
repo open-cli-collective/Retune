@@ -32,11 +32,16 @@ fn decode(bytes: &[u8]) -> StoreResult<(SpotifyLibraryState, Option<Cursor>)> {
     let Some(body) = bytes.strip_prefix(MAGIC) else {
         return Ok((serde_json::from_slice(bytes)?, None));
     };
-    let mut lines = body.splitn(3, |b| *b == b'\n');
+    let mut lines = body.splitn(2, |b| *b == b'\n');
     let id = lines.next().ok_or_else(invalid)?;
     let generation = serde_json::from_slice(id)?;
-    let mut state: SpotifyLibraryState = serde_json::from_slice(lines.next().ok_or_else(invalid)?)?;
-    let tail = lines.next().ok_or_else(invalid)?;
+    // Use the parser's end offset instead of scanning the entire checkpoint twice.
+    let body = lines.next().ok_or_else(invalid)?;
+    let mut stream = serde_json::Deserializer::from_slice(body).into_iter::<SpotifyLibraryState>();
+    let mut state = stream.next().ok_or_else(invalid)??;
+    let tail = body[stream.byte_offset()..]
+        .strip_prefix(b"\n")
+        .ok_or_else(invalid)?;
     if tail.len() > LIMIT || (!state.is_exact() && !tail.is_empty()) {
         return Err(invalid().into());
     }
