@@ -682,8 +682,9 @@ checksum over the emitted bytes through the separator before the checksum.
 The desktop uses the existing ring dependency for hardware acceleration.
 The portable model retains its own SHA-256 implementation for replay.
 The desktop streams active rows one logical block at a time into a buffered
-temporary file. For large catalogs a bounded queue overlaps encoding with
-the file write. The inactive slot must finish its durability barriers before
+temporary file. Removed tracks and archived merges stream through a 64 KiB
+buffer. For large catalogs a four-entry queue overlaps encoding with the
+file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before
 the catalog writer can publish the new generation.
 The optional index is bounded to 4 MiB and omitted near the file size cap.
 A missing, unrecognized or mismatched index falls back to normal hashing.

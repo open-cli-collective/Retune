@@ -1,6 +1,7 @@
 //! Version 1 recovery identity, independent of page layout and process addresses.
 use super::{Library, TrackRecord};
 use sha2::{Digest, Sha256};
+use std::io::{self, Write};
 use std::sync::{Arc, Weak};
 
 const BLOCK: usize = 128;
@@ -28,10 +29,34 @@ pub struct LibraryFingerprint {
     blocks: Vec<CachedBlock>,
 }
 
+struct HeaderTail<W> {
+    writer: W,
+    first: bool,
+}
+
+impl<W: Write> Write for HeaderTail<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // BufWriter coalesces the fixed, short opening tokens. Fail the
+        // temporary write if a future schema changes their representation.
+        let tail = if self.first {
+            self.first = false;
+            bytes.strip_prefix(br#"{"tracks":[]"#).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Unexpected library field order")
+            })?
+        } else {
+            bytes
+        };
+        self.writer.write_all(tail)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
 impl LibraryFingerprint {
     /// Append the regular compact library JSON, collecting recovery hashes
     /// while each logical block is still in the serialization buffer.
-    /// A future change in wire layout can always use ordinary serialization.
     pub fn append_indexed_json(
         library: &Library,
         out: &mut impl std::io::Write,
@@ -39,15 +64,7 @@ impl LibraryFingerprint {
     ) -> Result<Vec<[u8; 32]>, serde_json::Error> {
         let mut header = library.clone();
         header.tracks = Default::default();
-        let empty = serde_json::to_vec(&header)?;
         const PREFIX: &[u8] = br#"{"tracks":"#;
-        let Some(rest) = empty
-            .strip_prefix(PREFIX)
-            .and_then(|s| s.strip_prefix(b"[]"))
-        else {
-            serde_json::to_writer(out, library)?;
-            return Ok(Vec::new());
-        };
         out.write_all(PREFIX).map_err(serde_json::Error::io)?;
         let mut bytes = Vec::new();
         let mut hashes = Vec::with_capacity(library.tracks.len().div_ceil(BLOCK));
@@ -71,7 +88,18 @@ impl LibraryFingerprint {
         }
         out.write_all(if hashes.is_empty() { b"[]" } else { b"]" })
             .map_err(serde_json::Error::io)?;
-        out.write_all(rest).map_err(serde_json::Error::io)?;
+        // Serialize the remaining fields through the ordinary wire model.
+        // Skip exactly the empty track sequence replaced above. Never build
+        // an archive-sized buffer for removed recordings or merge history.
+        let mut suffix = io::BufWriter::with_capacity(
+            64 * 1024,
+            HeaderTail {
+                writer: out,
+                first: true,
+            },
+        );
+        serde_json::to_writer(&mut suffix, &header)?;
+        suffix.flush().map_err(serde_json::Error::io)?;
         Ok(hashes)
     }
 

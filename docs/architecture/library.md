@@ -426,7 +426,8 @@ catalogs. Sparse and packed copies of the same library have the same identity.
 The allocator cursor is normalized because reload derives it from surviving
 IDs. Active, removed and archived identities remain covered. The indexed
 writer serializes each logical block once and preserves the ordinary compact
-JSON representation. A host can bind verified hashes to freshly decoded pages
+JSON representation. Non-track fields stream through the same serializer.
+A host can bind verified hashes to freshly decoded pages
 before replay. Copy-on-write invalidates affected block identities.
 The application stages mapped plays on a blocking worker and publishes one
 statistics revision with the affected active positions after durable commit.

@@ -86,7 +86,7 @@ pub(super) fn write_checkpoint(
     out.write_all(b"}")
 }
 
-// The serializer produces a complete logical block per write. Overlap
+// Limit each queued buffer even for unusually large tracks or archives. Overlap
 // serialization with the checksum and file writes while keeping the queue
 // small. Dropping the receiver unblocks the producer on any sink failure.
 fn encode_blocks(library: &Library, out: &mut impl Write) -> io::Result<Vec<[u8; 32]>> {
@@ -98,10 +98,11 @@ fn encode_blocks(library: &Library, out: &mut impl Write) -> io::Result<Vec<[u8;
     struct Blocks(std::sync::mpsc::SyncSender<Vec<u8>>);
     impl Write for Blocks {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = bytes.len().min(64 * 1024);
             self.0
-                .send(bytes.to_vec())
+                .send(bytes[..n].to_vec())
                 .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-            Ok(bytes.len())
+            Ok(n)
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
@@ -187,18 +188,40 @@ fn hints_are_optional_and_bound_to_the_entire_envelope() {
 #[test]
 fn large_checkpoint_propagates_sink_failure_and_matches_serial_encoding() {
     let mut library = Library::new();
-    library.add_all((0..16_385).map(|i| retune_core::model::NewTrack {
+    library.add_all((0..20_000).map(|i| retune_core::model::NewTrack {
         uri: format!("track:{i}"),
         ..Default::default()
     }));
+    let removed = library
+        .tracks()
+        .iter()
+        .skip(16_384)
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    library.remove_tracks(&removed).unwrap();
     let error = write_checkpoint(&library, 1, 1024, io::sink()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     let mut bytes = Vec::new();
     let blocks = encode_blocks(&library, &mut bytes).unwrap();
-    let mut serial = Vec::new();
+    #[derive(Default)]
+    struct Limited(Vec<u8>);
+    impl Write for Limited {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(
+                bytes.len() <= 64 * 1024,
+                "archive emitted in a single large write"
+            );
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut serial = Limited::default();
     let expected = LibraryFingerprint::append_indexed_json(&library, &mut serial, sha256).unwrap();
     assert_eq!(blocks, expected);
-    assert_eq!(bytes, serial);
+    assert_eq!(bytes, serial.0);
+    assert_eq!(serial.0, serde_json::to_vec(&library).unwrap());
 }
 
 #[test]
