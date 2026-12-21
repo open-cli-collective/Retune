@@ -319,13 +319,10 @@ async fn save_playlists(
     app: &tauri::AppHandle,
     operation: crate::playlist_state::PlaylistOperation,
     cache: playlists::PlaylistCache,
-    invalidate_on_failure: bool,
+    _invalidate_on_failure: bool,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let _operation = state
-        .playlists
-        .commit(operation, cache, invalidate_on_failure)
-        .await?;
+    let _operation = state.playlists.commit(operation, cache).await?;
     crate::emit_main(app, "playlists-changed", ()).map_err(|error| error.to_string())
 }
 

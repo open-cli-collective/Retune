@@ -1,236 +1,24 @@
-use retune_app::playlists::{PlaylistSession, PlaylistSnapshot};
-use std::sync::{Arc, Mutex};
-
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, OwnedMutexGuard};
-
 use crate::{
     playlists::PlaylistCache, restore_latch::RestoreMutationState, store::FsPlaylistStore,
 };
-
-fn save_playlist_candidate(
-    store: &FsPlaylistStore,
-    current: &Mutex<PlaylistSession>,
-    next: PlaylistCache,
-    restore_mutations: &RestoreMutationState,
-) -> Result<(), String> {
-    let existed_before = match store.exists() {
-        Ok(existed) => existed,
-        Err(error) => {
-            restore_mutations.mark_recovery_required();
-            return Err(error.to_string());
-        }
-    };
-    match store.save(&next) {
-        Ok(()) => {
-            current
-                .lock()
-                .expect("playlist mutex poisoned")
-                .publish(next);
-            Ok(())
-        }
-        Err(error) => {
-            let message = error.to_string();
-            let disk = match store.exists() {
-                Ok(false) if !existed_before => Ok(None),
-                Ok(true) => store.load().map(Some).map_err(|error| error.to_string()),
-                Ok(false) => Err("playlist file disappeared after save".to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            let mut state = current.lock().expect("playlist mutex poisoned");
-            let before = state.recovery_cache();
-            state.invalidate();
-            match disk {
-                Ok(None) => {}
-                Ok(Some(actual)) if actual == next => state.install_unconfirmed(next),
-                Ok(Some(actual)) if actual == *before => {}
-                _ => restore_mutations.mark_recovery_required(),
-            }
-            Err(message)
-        }
+pub(crate) use retune_app::playlist_state::PlaylistOperation;
+pub(crate) type PlaylistState =
+    retune_app::playlist_state::PlaylistState<FsPlaylistStore, RestoreMutationState>;
+impl retune_app::playlist_state::PlaylistStore for FsPlaylistStore {
+    fn exists(&self) -> Result<bool, String> {
+        self.exists().map_err(|e| e.to_string())
+    }
+    fn load(&self) -> Result<PlaylistCache, String> {
+        self.load().map_err(|e| e.to_string())
+    }
+    fn save(&self, cache: &PlaylistCache) -> Result<(), String> {
+        self.save(cache).map_err(|e| e.to_string())
     }
 }
-
-pub(crate) struct PlaylistState {
-    current: Arc<Mutex<PlaylistSession>>,
-    mutation_gate: Arc<AsyncMutex<()>>,
-    store: FsPlaylistStore,
-    restore_mutations: Arc<RestoreMutationState>,
-}
-
-pub(crate) struct PlaylistOperation {
-    _guard: OwnedMutexGuard<()>,
-    current: Arc<Mutex<PlaylistSession>>,
-    remote_outcome_uncertain: bool,
-}
-
-impl PlaylistOperation {
-    pub(crate) fn remote_started(&mut self) {
-        self.remote_outcome_uncertain = true;
-    }
-
-    pub(crate) fn remote_resolved(&mut self) {
-        self.remote_outcome_uncertain = false;
-    }
-}
-
-impl Drop for PlaylistOperation {
-    fn drop(&mut self) {
-        if self.remote_outcome_uncertain {
-            self.current
-                .lock()
-                .expect("playlist mutex poisoned")
-                .invalidate();
-        }
-    }
-}
-
-pub(crate) struct PlaylistRestore<'a> {
-    state: &'a PlaylistState,
-    _mutation_guard: AsyncMutexGuard<'a, ()>,
-}
-
-impl PlaylistState {
-    #[cfg(test)]
-    pub(crate) fn new(current: PlaylistCache, store: FsPlaylistStore) -> Self {
-        Self::new_with_restore_state(current, store, Arc::new(RestoreMutationState::default()))
-    }
-
-    pub(crate) fn new_with_restore_state(
-        current: PlaylistCache,
-        store: FsPlaylistStore,
-        restore_mutations: Arc<RestoreMutationState>,
-    ) -> Self {
-        Self {
-            current: Arc::new(Mutex::new(PlaylistSession::new(current))),
-            mutation_gate: Arc::new(AsyncMutex::new(())),
-            store,
-            restore_mutations,
-        }
-    }
-
-    pub(crate) fn snapshot(&self) -> Result<PlaylistCache, String> {
-        self.read_snapshot().map(|cache| cache.as_ref().clone())
-    }
-
-    pub(crate) fn read_snapshot(&self) -> Result<Arc<PlaylistCache>, String> {
-        self.versioned_snapshot().map(PlaylistSnapshot::into_cache)
-    }
-    pub(crate) fn versioned_snapshot(&self) -> Result<PlaylistSnapshot, String> {
-        self.current
-            .lock()
-            .expect("playlist mutex poisoned")
-            .snapshot()
-            .ok_or_else(|| {
-                "Playlist data must be refreshed from Spotify before it can be used again.".into()
-            })
-    }
-    pub(crate) fn cached_library_tracks(
-        &self,
-        uris: &[String],
-    ) -> Vec<retune_core::model::NewTrack> {
-        let Ok(cache) = self.read_snapshot() else {
-            return Vec::new();
-        };
-        retune_app::playlists::cached_library_tracks(&cache, uris)
-    }
-    pub(crate) async fn begin_mutation(
-        &self,
-    ) -> Result<(PlaylistOperation, PlaylistCache), String> {
-        let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
-        #[cfg(test)]
-        self.restore_mutations.after_wait();
-        self.restore_mutations.ensure_allowed()?;
-        let cache = self
-            .read_snapshot()
-            .map_err(|_| "Playlist data must be refreshed from Spotify before another change.")?;
-        Ok((
-            PlaylistOperation {
-                _guard: guard,
-                current: Arc::clone(&self.current),
-                remote_outcome_uncertain: false,
-            },
-            cache.as_ref().clone(),
-        ))
-    }
-
-    pub(crate) async fn begin_sync(
-        &self,
-    ) -> Result<(PlaylistOperation, Arc<PlaylistCache>), String> {
-        let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
-        self.restore_mutations.ensure_allowed()?;
-        Ok((
-            PlaylistOperation {
-                _guard: guard,
-                current: Arc::clone(&self.current),
-                remote_outcome_uncertain: false,
-            },
-            self.read_snapshot().unwrap_or_default(),
-        ))
-    }
-
-    pub(crate) async fn commit(
-        &self,
-        mut operation: PlaylistOperation,
-        next: PlaylistCache,
-        _invalidate_on_failure: bool,
-    ) -> Result<PlaylistOperation, String> {
-        self.restore_mutations.ensure_allowed()?;
-        let store = self.store.clone();
-        let current = Arc::clone(&self.current);
-        let current_for_save = Arc::clone(&current);
-        let restore_mutations = Arc::clone(&self.restore_mutations);
-        let completion = tauri::async_runtime::spawn(async move {
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                save_playlist_candidate(&store, &current_for_save, next, &restore_mutations)
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-            if let Err(error) = result {
-                current
-                    .lock()
-                    .expect("playlist mutex poisoned")
-                    .invalidate();
-                operation.remote_resolved();
-                return Err(error);
-            }
-            operation.remote_resolved();
-            Ok(operation)
-        });
-        completion.await.map_err(|error| error.to_string())?
-    }
-
-    pub(crate) async fn begin_restore(&self) -> Result<PlaylistRestore<'_>, String> {
-        let mutation_guard = self.mutation_gate.lock().await;
-        self.restore_mutations.ensure_allowed()?;
-        Ok(PlaylistRestore {
-            state: self,
-            _mutation_guard: mutation_guard,
-        })
-    }
-}
-
-impl PlaylistRestore<'_> {
-    pub(crate) fn snapshot(&self) -> PlaylistCache {
-        self.state
-            .current
-            .lock()
-            .expect("playlist mutex poisoned")
-            .recovery_cache()
-            .as_ref()
-            .clone()
-    }
-
-    pub(crate) fn install_recovered(&self, next: PlaylistCache) {
-        self.state
-            .current
-            .lock()
-            .expect("playlist mutex poisoned")
-            .publish(next);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use retune_spotify::client::{fake_client, Response};
@@ -342,7 +130,7 @@ mod tests {
                     .await
                     .unwrap();
                 operation.remote_resolved();
-                state.commit(operation, cache, true).await.unwrap();
+                state.commit(operation, cache).await.unwrap();
             }));
         }
         barrier.wait().await;
@@ -389,7 +177,7 @@ mod tests {
             tokio::spawn(async move {
                 let (operation, mut next) = state.begin_mutation().await.unwrap();
                 next.playlists[0].name = "after".into();
-                state.commit(operation, next, false).await
+                state.commit(operation, next).await
             })
         };
         hook.wait_until_reached();

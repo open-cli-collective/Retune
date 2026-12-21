@@ -13,6 +13,7 @@ pub mod persistence;
 pub mod playback;
 pub mod playback_resources;
 pub mod playlist_remote;
+pub mod playlist_state;
 pub mod playlist_view;
 pub mod playlists;
 pub mod settings;

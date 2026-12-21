@@ -8,8 +8,8 @@ Web API requests through the shared client, and cache reconciliation.
 
 `retune_app::playlists::PlaylistSession` publishes immutable cache generations.
 Uncertain writes block fresh reads until a confirmed publication. Recovery can
-still inspect the local candidate. The desktop host owns account checks, mutation
-serialization and persistence. Sync pins the cache and indexes IDs once per refresh. Sidebar moves validate the complete permutation before applying it in place.
+still inspect the local candidate. The application serializes mutations and coordinates restore through
+`playlist_state::PlaylistStore`. The desktop supplies filesystem I/O. Sync pins the cache and indexes IDs once per refresh. Sidebar moves validate the complete permutation before applying it in place.
 `retune_app::playlist_view` projects playlist membership and ordered rows,
 supplements catalog metadata, and offers a preview callback for large lists.
 Row tokens include process-local identities for both the playlist owner and

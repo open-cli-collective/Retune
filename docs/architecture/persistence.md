@@ -218,6 +218,8 @@ also fails, a shared in-process latch rejects later mutations of those four
 owners before they can persist a third value; restarting performs the existing
 startup recovery before constructing fresh mutation owners.
 
+The playlist mutation gate stays with the save job through publication even if the caller is cancelled. An uncertain disk replacement requires reconciliation before another edit.
+
 The playlist cache retains Spotify display metadata for every fetched track,
 including disc/track numbers and album release date. Older caches deserialize
 with defaults and are refreshed once before snapshot-based fetch skipping resumes.

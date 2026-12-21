@@ -2095,12 +2095,12 @@ mod tests {
                 created.id = "created".into();
                 created.name = "Created".into();
                 next.playlists.push(created);
-                state.commit(operation, next, true).await.unwrap();
+                state.commit(operation, next).await.unwrap();
             })
         };
 
         mutation_waiting.await.unwrap();
-        state.commit(sync_guard, synced, false).await.unwrap();
+        state.commit(sync_guard, synced).await.unwrap();
         mutation.await.unwrap();
 
         let final_cache = state.snapshot().unwrap();
@@ -2129,7 +2129,7 @@ mod tests {
         next.playlists[0].name = "Changed".into();
 
         let (operation, _) = state.begin_mutation().await.unwrap();
-        let failed = state.commit(operation, next, true);
+        let failed = state.commit(operation, next);
         let release = std::thread::spawn(move || {
             hook.wait_until_reached();
             hook.release();
