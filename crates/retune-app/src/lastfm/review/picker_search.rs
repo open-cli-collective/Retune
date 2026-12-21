@@ -160,6 +160,7 @@ impl<'a> AlbumPickerSearch<'a> {
         let selected_uri =
             automatic_album_candidate_for_rows(&row.album, &related_rows, &candidates)
                 .map(|candidate| candidate.uri.clone());
+        let candidates = std::sync::Arc::new(candidates);
         related_rows
             .iter()
             .map(|candidate_row| {

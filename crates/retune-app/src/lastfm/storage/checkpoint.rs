@@ -102,7 +102,7 @@ mod tests {
                 search_term: r#"Αθήνα },"test":{"sourceId": "ä" "#.into(),
                 selected_uri: None,
                 confidence: None,
-                candidates: vec![],
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             };
             s.matches.insert(key, result);

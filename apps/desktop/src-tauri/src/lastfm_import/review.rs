@@ -354,7 +354,7 @@ mod tests {
                     search_term: String::new(),
                     confidence: None,
                     selected_uri: Some(album.uri.clone()),
-                    candidates: vec![album.clone()],
+                    candidates: vec![album.clone()].into(),
                     track_matches: BTreeMap::from([(
                         row.stable_id.clone(),
                         format!("spotify:track:{}", row.stable_id),

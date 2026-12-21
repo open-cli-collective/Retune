@@ -2022,7 +2022,7 @@ mod tests {
             search_term: "protected".into(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:protected".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::new(),
         };
         session
@@ -2121,7 +2121,7 @@ mod tests {
                 search_term: "cached".into(),
                 confidence: None,
                 selected_uri: None,
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             },
         );

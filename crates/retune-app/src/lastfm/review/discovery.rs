@@ -127,6 +127,35 @@ pub fn collection_seed(
     )
 }
 
+impl LastFmImportSessionV2 {
+    /// Saved rows are self-contained. Rejoin identical release lists after
+    /// all overlays have been applied, without grouping by URI alone.
+    pub(crate) fn share_release_candidates(&mut self) {
+        for batch in &self.batches {
+            if batch.source_ids.len() < 2 {
+                continue;
+            }
+            let mut shared = None;
+            for id in &batch.source_ids {
+                let Some(result) = self.matches.get_mut(id) else {
+                    continue;
+                };
+                if !result
+                    .candidates
+                    .first()
+                    .is_some_and(|c| c.uri.starts_with("spotify:album:"))
+                {
+                    continue;
+                }
+                let first = shared.get_or_insert_with(|| result.candidates.clone());
+                if *first == result.candidates {
+                    result.candidates = first.clone();
+                }
+            }
+        }
+    }
+}
+
 pub fn release_matches(
     album: &str,
     rows: &[SourceRow],
@@ -136,6 +165,7 @@ pub fn release_matches(
     classify_album_candidates_for_rows(rows, &mut candidates);
     let selected =
         automatic_album_candidate_for_rows(album, rows, &candidates).map(|c| c.uri.clone());
+    let candidates = std::sync::Arc::new(candidates);
     rows.iter()
         .map(|row| {
             match_result_for_release(
@@ -239,6 +269,128 @@ pub fn collection_album_summary(album: SearchAlbum) -> CollectionAlbumCandidate 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn release_fixture(count: usize) -> (LastFmImportSessionV2, Vec<AlbumCandidate>) {
+        let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 100);
+        session.phase = ImportPhase::Review;
+        session.rows = (0..count)
+            .map(|n| SourceRow {
+                stable_id: format!("row-{n}"),
+                artist: "Artist".into(),
+                album: "Release".into(),
+                track: format!("Song {n}"),
+                variants: vec![],
+                play_count: 1,
+                earliest: 1,
+                latest: 1,
+            })
+            .collect();
+        session.batches = build_review_batches(&session.rows);
+        let candidates = (0..10)
+            .map(|i| AlbumCandidate {
+                uri: format!("spotify:album:{i}"),
+                name: "Release".into(),
+                artist: "Artist".into(),
+                track_uris: (0..count)
+                    .map(|n| format!("spotify:track:{i}-{n}"))
+                    .collect(),
+                track_names: session.rows.iter().map(|row| row.track.clone()).collect(),
+                track_artists: vec!["Artist".into(); count],
+                track_albums: vec!["Release".into(); count],
+                track_durations: vec![190; count],
+                ..Default::default()
+            })
+            .collect();
+        (session, candidates)
+    }
+
+    #[test]
+    fn release_lists_share_until_edited_and_rejoin_after_reload() {
+        use std::sync::Arc;
+        let (mut session, candidates) = release_fixture(3);
+        let mut matches = release_matches("Release", &session.rows, "query".into(), candidates);
+        assert!(Arc::ptr_eq(&matches[0].candidates, &matches[1].candidates));
+        matches[1].candidates_mut()[0].track_names[0] = "Correction".into();
+        assert_eq!(matches[0].candidates[0].track_names[0], "Song 0");
+        session.matches = matches
+            .into_iter()
+            .map(|m| (m.source_id.clone(), m))
+            .collect();
+        let bytes = serde_json::to_vec(&session).unwrap();
+        let mut restored: LastFmImportSessionV2 = serde_json::from_slice(&bytes).unwrap();
+        restored.share_release_candidates();
+        let list = |n| &restored.matches[&format!("row-{n}")].candidates;
+        assert!(Arc::ptr_eq(list(0), list(2)));
+        assert!(!Arc::ptr_eq(list(0), list(1)));
+        assert_eq!(bytes, serde_json::to_vec(&restored).unwrap());
+        let mut page = QueueRowHints::default()
+            .detail_page(&restored, &[], 1, "Artist", "Release")
+            .unwrap();
+        page.rows.sort_by_key(|item| item.source.stable_id.clone());
+        let wire = serde_json::to_value(&page).unwrap();
+        let rows = &wire["rows"];
+        assert_eq!(
+            rows[0]["matchResult"]["candidates"][0]["trackNames"][0],
+            "Song 0"
+        );
+        assert_eq!(
+            rows[1]["matchResult"]["candidates"][0]["trackNames"][0],
+            "Correction"
+        );
+        assert_eq!(rows[2]["candidatesFrom"], 0);
+        assert!(rows[2]["matchResult"]["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(rows[2]["matchResult"]["sourceId"], "row-2");
+    }
+
+    #[test]
+    #[ignore = "release candidate sharing audit"]
+    fn audit_release_sharing() {
+        use std::time::Instant;
+        let (mut session, candidates) = release_fixture(30);
+        let mut times = [vec![], vec![], vec![], vec![]];
+        let mut sizes = (0, 0, 0);
+        for _ in 0..21 {
+            session.matches.clear();
+            let plan = AlbumPickerSearch::new(&session, 1, "row-0", "alternative").unwrap();
+            let input = candidates.clone();
+            let start = Instant::now();
+            let matches = plan.finish(input);
+            times[0].push(start.elapsed());
+            assert_eq!(matches.len(), 30);
+            let copies = matches
+                .iter()
+                .map(|m| m.candidates.as_ptr())
+                .collect::<HashSet<_>>()
+                .len();
+            session.matches = matches
+                .into_iter()
+                .map(|m| (m.source_id.clone(), m))
+                .collect();
+            let start = Instant::now();
+            let page = QueueRowHints::default()
+                .detail_page(&session, &[], 1, "Artist", "Release")
+                .unwrap();
+            times[1].push(start.elapsed());
+            assert_eq!(page.rows.len(), 30);
+            let start = Instant::now();
+            let wire = serde_json::to_vec(&page).unwrap();
+            times[2].push(start.elapsed());
+            let start = Instant::now();
+            let stored = serde_json::to_vec(&session.matches.values().collect::<Vec<_>>()).unwrap();
+            times[3].push(start.elapsed());
+            sizes = (copies, wire.len(), stored.len());
+        }
+        eprintln!(
+            "median {:?} sizes {sizes:?}",
+            times.map(|mut t| {
+                t.sort();
+                t[10]
+            })
+        );
+    }
 
     fn summaries() -> Vec<SearchAlbum> {
         (0..12)

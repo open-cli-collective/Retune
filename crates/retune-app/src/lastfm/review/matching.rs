@@ -327,7 +327,10 @@ pub fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) -> bool
         if first.album.is_empty() || batch_is_collection_shaped(session, batch, &rows) {
             continue;
         }
-        let mut candidates = session.matches[&batch.source_ids[0]].candidates.clone();
+        let mut candidates = session.matches[&batch.source_ids[0]]
+            .candidates
+            .as_ref()
+            .clone();
         classify_album_candidates_with(&rows, &mut candidates, |row, titles| {
             release_track_match_index(row, titles)
         });
@@ -348,10 +351,13 @@ pub fn refresh_cached_album_matches(session: &mut LastFmImportSessionV2) -> bool
                 continue;
             };
 
-            for candidate in &mut result.candidates {
-                if let Some(relation) = relations.get(candidate.uri.as_str()) {
-                    changed |= candidate.relation != *relation;
-                    candidate.relation = *relation;
+            for index in 0..result.candidates.len() {
+                let candidate = &result.candidates[index];
+                if let Some(&relation) = relations.get(candidate.uri.as_str()) {
+                    if candidate.relation != relation {
+                        result.candidates_mut()[index].relation = relation;
+                        changed = true;
+                    }
                 }
             }
             let Some(candidate) = result
@@ -528,7 +534,7 @@ pub fn remove_injected_collection_candidates(
         .values()
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
-    result.candidates.retain(|candidate| {
+    std::sync::Arc::make_mut(&mut result.candidates).retain(|candidate| {
         !injected_candidate_uris.contains(&candidate.uri)
             || selected_uri == Some(candidate.uri.as_str())
             || (selected_uri.is_some() && explicit_track_uris.contains(candidate.uri.as_str()))
@@ -914,7 +920,7 @@ pub fn ratify_collection_result(
     {
         result.selected_uri = None;
     }
-    rank_collection_candidates(row, &mut result.candidates, membership);
+    rank_collection_candidates(row, result.candidates_mut(), membership);
     if let Some(uri) =
         collection_mapping_uri(row, mappings).filter(|uri| uri.starts_with("spotify:track:"))
     {
@@ -924,7 +930,7 @@ pub fn ratify_collection_result(
             .any(|candidate| candidate.uri == uri)
         {
             result
-                .candidates
+                .candidates_mut()
                 .push(mapping_candidate(row, &uri, membership));
         }
         result.selected_uri = None;
@@ -959,7 +965,7 @@ pub fn ratify_collection_result(
             }
         }
     }
-    rank_collection_candidates(row, &mut result.candidates, membership);
+    rank_collection_candidates(row, result.candidates_mut(), membership);
     if let Some(uri) =
         collection_mapping_uri(row, mappings).filter(|uri| uri.starts_with("spotify:track:"))
     {
@@ -969,9 +975,11 @@ pub fn ratify_collection_result(
             .any(|candidate| candidate.uri == uri)
         {
             result
-                .candidates
+                .candidates_mut()
                 .insert(0, mapping_candidate(row, &uri, membership));
-            result.candidates.truncate(10);
+            if result.candidates.len() > 10 {
+                result.candidates_mut().truncate(10);
+            }
         }
     }
     result
@@ -1043,7 +1051,7 @@ pub(super) fn ratify_with_selection(
     };
     let previous = remove_injected_collection_candidates(result.clone(), injected_candidate_uris);
     let (candidates, supported_selected) = selected.rank(row, &previous.candidates, membership);
-    result.candidates = candidates;
+    result.candidates = candidates.into();
     if let Some(uri) =
         collection_mapping_uri(row, mappings).filter(|uri| uri.starts_with("spotify:track:"))
     {
@@ -1053,7 +1061,7 @@ pub(super) fn ratify_with_selection(
             .any(|candidate| candidate.uri == uri)
         {
             result
-                .candidates
+                .candidates_mut()
                 .push(mapping_candidate(row, &uri, membership));
         }
         result.selected_uri = None;
@@ -1069,7 +1077,7 @@ pub(super) fn ratify_with_selection(
         // A track picker choice is durable session state and outranks a changed set.
         if selected_track_uri.as_deref() == Some(selected_uri.as_str()) {
             if let Some(candidate) = result
-                .candidates
+                .candidates_mut()
                 .iter_mut()
                 .find(|candidate| candidate.uri == selected_uri)
             {
@@ -1092,7 +1100,7 @@ pub(super) fn ratify_with_selection(
         let uri = candidate.uri.clone();
         let confidence = collection_title_confidence(row, candidate);
         if let Some(candidate) = result
-            .candidates
+            .candidates_mut()
             .iter_mut()
             .find(|candidate| candidate.uri == uri)
         {
@@ -1113,7 +1121,7 @@ pub(super) fn ratify_with_selection(
 
     // Keep the existing library-aware fallback for rows not covered by the set.
     let mut fallback = previous;
-    rank_collection_candidates(row, &mut fallback.candidates, membership);
+    rank_collection_candidates(row, fallback.candidates_mut(), membership);
     let supported = collection_best_title_matches(row, &fallback.candidates);
     let owned = supported
         .iter()
@@ -1201,10 +1209,11 @@ pub fn selected_match_confidence(source_track: &str, candidate: &AlbumCandidate)
 pub fn match_result_for(
     source_id: String,
     search_term: String,
-    mut candidates: Vec<AlbumCandidate>,
+    candidates: impl Into<std::sync::Arc<Vec<AlbumCandidate>>>,
     source_track: &str,
     selected_uri: Option<&str>,
 ) -> MatchResult {
+    let mut candidates = candidates.into();
     let selected =
         selected_uri.and_then(|uri| candidates.iter().find(|candidate| candidate.uri == uri));
     let confidence = selected.map(|candidate| selected_match_confidence(source_track, candidate));
@@ -1222,7 +1231,9 @@ pub fn match_result_for(
         }
     }
     // Keep the list bounded even if a future provider adapter returns more.
-    candidates.truncate(10);
+    if candidates.len() > 10 {
+        std::sync::Arc::make_mut(&mut candidates).truncate(10);
+    }
     MatchResult {
         source_id,
         search_term,
@@ -1236,7 +1247,7 @@ pub fn match_result_for(
 pub fn match_result_for_release(
     source: &SourceRow,
     search_term: String,
-    candidates: Vec<AlbumCandidate>,
+    candidates: impl Into<std::sync::Arc<Vec<AlbumCandidate>>>,
     selected_uri: Option<&str>,
 ) -> MatchResult {
     let title = without_known_source_suffix(&source.track, &source.artist, &source.album);
@@ -1278,43 +1289,49 @@ pub fn preserve_match_selection(
     result.selected_uri = previous.selected_uri.clone();
     result.confidence = previous.confidence;
     result.track_matches = previous.track_matches.clone();
-    let preserved = previous
-        .candidates
-        .iter()
-        .filter(|candidate| {
-            previous
-                .selected_uri
-                .as_deref()
-                .is_some_and(|uri| uri == candidate.uri)
-                || previous.track_matches.get(source_id).is_some_and(|uri| {
-                    candidate
-                        .track_uris
-                        .iter()
-                        .any(|track_uri| track_uri == uri)
-                })
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let preserved = previous.candidates.iter().filter(|candidate| {
+        previous
+            .selected_uri
+            .as_deref()
+            .is_some_and(|uri| uri == candidate.uri)
+            || previous.track_matches.get(source_id).is_some_and(|uri| {
+                candidate
+                    .track_uris
+                    .iter()
+                    .any(|track_uri| track_uri == uri)
+            })
+    });
     for candidate in preserved {
+        if result.candidates.len() >= 10 {
+            break;
+        }
         if !result
             .candidates
             .iter()
             .any(|existing| existing.uri == candidate.uri)
         {
-            result.candidates.push(candidate);
+            result.candidates_mut().push(candidate.clone());
         }
     }
-    for candidate in result
+    if result
         .candidates
-        .iter_mut()
-        .filter(|candidate| candidate.uri.starts_with("spotify:track:"))
+        .iter()
+        .any(|c| c.uri.starts_with("spotify:track:"))
     {
-        classify_album_candidates_by_name(
-            &[source_track.to_owned()],
-            std::slice::from_mut(candidate),
-        );
+        for candidate in result
+            .candidates_mut()
+            .iter_mut()
+            .filter(|candidate| candidate.uri.starts_with("spotify:track:"))
+        {
+            classify_album_candidates_by_name(
+                &[source_track.to_owned()],
+                std::slice::from_mut(candidate),
+            );
+        }
     }
-    result.candidates.truncate(10);
+    if result.candidates.len() > 10 {
+        result.candidates_mut().truncate(10);
+    }
     result
 }
 

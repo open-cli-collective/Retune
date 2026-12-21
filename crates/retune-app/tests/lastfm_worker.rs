@@ -96,7 +96,7 @@ async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), S
             search_term: "Song".into(),
             confidence: None,
             selected_uri: Some("spotify:track:test".into()),
-            candidates: vec![],
+            candidates: Default::default(),
             track_matches: Default::default(),
         },
     );
