@@ -238,16 +238,23 @@ not maintain a second state machine or advance the queue in a backend handler.
 
 When built-in playback is selected, missing or rejected playback authorization
 returns a typed outcome before a new queue is committed or the reducer advances
-to the next track. It never falls through to Connect. The shell keeps the
-requested selection outside the controller while it offers separate Spotify
-authorization; Cancel leaves playback stopped. File URIs continue through the
-local-file engine without Spotify playback authorization.
-Authorization prompts carry both the target track ID and URI. React correlates
-the URI with its latest play-intent queue before offering authorization; the ID
-then identifies the matching row to retry. For a native playlist, a
-different authorization target after shuffle or advancement triggers a
-revision-checked lookup. Newer requests invalidate that lookup. This avoids positional synthetic IDs
-from correlating a stale album or search request with a newer one.
+to the next track. It never falls through to Connect. A disconnected Spotify
+request stays unresolved in `retune_app::playback` until login succeeds. The
+client supplies a URI hint to defer playback. Resolution still checks the
+queue and permissions. A failed login discards the deferred request.
+
+A playback authorization challenge instead pins the prepared snapshot,
+including the exact occurrence and shuffle order. The controller checks
+the intent, ID and URI before publishing a retry. React checks for a current
+prompt and renders the dialog. Cancel, a newer selection, a backend switch
+or a client ID change invalidates the intent. File playback needs no grant.
+
+After a grant the desktop releases the OAuth and membership guards before
+claiming the pending request once. A web login alone cannot satisfy a
+playback challenge. For a playlist the host checks access and validates
+the playlist generation and catalog metadata revision before resuming.
+A changed source requires a new selection. No playlist rows or playback
+order cross the webview boundary again.
 
 ## Built-in Spotify data path
 
