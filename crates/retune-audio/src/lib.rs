@@ -125,7 +125,7 @@ pub struct FileSource {
     decoder: Box<dyn Decoder>,
     track_id: u32,
     info: AudioInfo,
-    samples: Vec<f32>,
+    samples: SampleBuffer<f32>,
     sample_offset: usize,
     finished: bool,
     status: FileSourceStatus,
@@ -155,7 +155,7 @@ type Opened = (
     Box<dyn Decoder>,
     u32,
     AudioInfo,
-    Vec<f32>,
+    SampleBuffer<f32>,
 );
 
 impl std::fmt::Debug for FileSource {
@@ -220,11 +220,12 @@ impl FileSource {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    let mut buffer =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-                    buffer.copy_interleaved_ref(decoded);
-                    self.samples.clear();
-                    self.samples.extend_from_slice(buffer.samples());
+                    if self.samples.capacity() < decoded.frames() * decoded.spec().channels.count()
+                    {
+                        self.samples =
+                            SampleBuffer::new(decoded.capacity() as u64, *decoded.spec());
+                    }
+                    self.samples.copy_interleaved_ref(decoded);
                     self.sample_offset = 0;
                     if !self.samples.is_empty() {
                         return true;
@@ -251,7 +252,7 @@ impl Iterator for FileSource {
         if self.sample_offset == self.samples.len() && !self.finished && !self.decode_packet() {
             return None;
         }
-        let sample = self.samples.get(self.sample_offset).copied();
+        let sample = self.samples.samples().get(self.sample_offset).copied();
         self.sample_offset += usize::from(sample.is_some());
         sample
     }
@@ -753,7 +754,7 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
                 let mut buffer =
                     SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
                 buffer.copy_interleaved_ref(decoded);
-                break (sample_rate, channels, buffer.samples().to_vec());
+                break (sample_rate, channels, buffer);
             }
             Err(error) if decoder_error_is_recoverable(&error) => {
                 log::warn!("skipping undecodable audio packet: {error}");
