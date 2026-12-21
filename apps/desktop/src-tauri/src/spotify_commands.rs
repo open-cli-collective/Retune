@@ -749,34 +749,8 @@ impl SpotifySyncApplication<'_> {
             .map(|incoming| rebase_sync_membership(&baseline_membership, &reconciled, incoming));
         let library_transaction = self.library.begin_transaction()?;
         let current_library = self.library.snapshot();
-        let aliases = sync::spotify_track_aliases(&current_library, &tracks);
-        let candidate = sync::candidate_from_snapshot(
-            &current_library,
-            first_sync,
-            tracks,
-            spotify_library.as_ref(),
-        )?;
-        let spotify_library = spotify_library.map(|mut merged| {
-            let added_times = candidate
-                .tracks()
-                .iter()
-                .map(|track| (track.uri.as_str(), track.added_at))
-                .collect::<HashMap<_, _>>();
-            for album in merged.saved_albums.values_mut() {
-                if album.added_at.is_none() {
-                    album.added_at = album
-                        .track_uris
-                        .iter()
-                        .filter_map(|uri| {
-                            let local_uri = aliases.get(uri).unwrap_or(uri);
-                            added_times.get(local_uri.as_str()).copied().flatten()
-                        })
-                        .min()
-                        .or_else(|| Some(unix_now()));
-                }
-            }
-            merged
-        });
+        let (candidate, spotify_library) =
+            prepare_sync_library(&current_library, first_sync, tracks, spotify_library)?;
         before_commit()?;
         let committed = commit_sync_state(
             membership,
@@ -806,6 +780,43 @@ impl SpotifySyncApplication<'_> {
             session_commit: committed.session_commit,
         })
     }
+}
+
+fn prepare_sync_library(
+    current_library: &Library,
+    first_sync: bool,
+    tracks: Vec<retune_core::model::NewTrack>,
+    spotify_library: Option<SpotifyLibraryState>,
+) -> Result<(Library, Option<SpotifyLibraryState>), String> {
+    let aliases = sync::spotify_track_aliases(current_library, &tracks);
+    let candidate = sync::candidate_from_snapshot(
+        current_library,
+        first_sync,
+        tracks,
+        spotify_library.as_ref(),
+    )?;
+    let spotify_library = spotify_library.map(|mut merged| {
+        let added_times = candidate
+            .tracks()
+            .iter()
+            .map(|track| (track.uri.as_str(), track.added_at))
+            .collect::<HashMap<_, _>>();
+        for album in merged.saved_albums.values_mut() {
+            if album.added_at.is_none() {
+                album.added_at = album
+                    .track_uris
+                    .iter()
+                    .filter_map(|uri| {
+                        let local_uri = aliases.get(uri).unwrap_or(uri);
+                        added_times.get(local_uri.as_str()).copied().flatten()
+                    })
+                    .min()
+                    .or_else(|| Some(unix_now()));
+            }
+        }
+        merged
+    });
+    Ok((candidate, spotify_library))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1955,7 +1966,7 @@ mod tests {
 
     use super::{
         album_page_view, commit_sync_state, normalize_sync_baseline, playback_credentials,
-        rating_view, rebase_sync_membership, remember_playback_profile_id,
+        prepare_sync_library, rating_view, rebase_sync_membership, remember_playback_profile_id,
         required_artist_follow_state, translate_spotify_sync_result, validate_spotify_track_uris,
         web_oauth_tokens, SpotifySession, SPOTIFY_SYNC_ERROR, SPOTIFY_SYNC_FAILURE_LOG_CATEGORY,
     };
@@ -1968,6 +1979,120 @@ mod tests {
             SavedAlbumRecord, Settings, SettingsState, SpotifyLibraryState,
         },
     };
+
+    #[tokio::test]
+    #[ignore = "release sync contention audit with durable writes"]
+    async fn audit_sync_contention() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let policy = Arc::new(RestoreMutationState::default());
+        let mut initial = Library::new();
+        let tracks = (0..10_000)
+            .map(|i| {
+                metadata_track(
+                    &format!("spotify:track:{i:022}"),
+                    "Genre",
+                    "Artist",
+                    "Album",
+                )
+            })
+            .collect::<Vec<_>>();
+        initial.add_all(tracks.clone());
+        let id = initial.tracks()[0].id;
+        let saved = SpotifyLibraryState {
+            account_id: "account".into(),
+            complete: true,
+            saved_tracks: tracks.iter().map(|t| (t.uri.clone(), None)).collect(),
+            ..Default::default()
+        };
+        let prefs = Settings {
+            spotify_sync_completed: true,
+            ..Default::default()
+        };
+        let overlay = FsOverlayStore::new(path);
+        overlay.save(&initial).unwrap();
+        FsSpotifyLibraryStore::new(path).save(&saved).unwrap();
+        FsSettingsStore::new(path).save(&prefs).unwrap();
+        let library = LibraryState::new_with_restore_state(initial, overlay, policy.clone());
+        let membership = SpotifyMembership::new_with_restore_state(
+            saved.clone(),
+            FsSpotifyLibraryStore::new(path),
+            policy.clone(),
+        );
+        let settings = SettingsState::new_with_restore_state(
+            prefs,
+            FsSettingsStore::new(path),
+            policy.clone(),
+        );
+        let session = SpotifySession::default();
+        let mut now = 100;
+        for changed in [false, true] {
+            let mut samples = [vec![], vec![], vec![], vec![]];
+            for n in 0..9 {
+                now += 1;
+                let mut incoming = tracks.clone();
+                if changed {
+                    incoming[1].cat = format!("Genre {n}");
+                }
+                let next = saved.clone();
+                let guard = membership.lock().await;
+                let token = session.commit_revision(session.revision()).await.unwrap();
+                let lock = library.begin_transaction().unwrap();
+                let edit = library.clone();
+                let enabled = !edit.read_snapshot().tracks()[0].enabled;
+                let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                let worker = std::thread::spawn(move || {
+                    tx.send(()).unwrap();
+                    let start = Instant::now();
+                    let snapshot = edit.read_snapshot();
+                    let read = start.elapsed();
+                    drop(snapshot);
+                    edit.set_track_enabled(id, enabled).unwrap();
+                    (read, start.elapsed())
+                });
+                rx.recv().unwrap();
+                let start = Instant::now();
+                let (candidate, next) =
+                    prepare_sync_library(&library.snapshot(), false, incoming, Some(next)).unwrap();
+                samples[0].push(start.elapsed());
+                let receipt = commit_sync_state(
+                    guard,
+                    library.clone(),
+                    settings.clone(),
+                    policy.clone(),
+                    path.into(),
+                    lock,
+                    next.unwrap(),
+                    candidate,
+                    false,
+                    now,
+                    None,
+                    token,
+                    None,
+                )
+                .await
+                .unwrap();
+                samples[1].push(start.elapsed());
+                assert_eq!(receipt.library_changed, changed);
+                let (read, elapsed) = worker.join().unwrap();
+                samples[2].push(read);
+                samples[3].push(elapsed);
+                assert_eq!(library.read_snapshot().tracks()[0].enabled, enabled);
+                assert_eq!(
+                    FsOverlayStore::new(path).load().unwrap().unwrap(),
+                    library.snapshot()
+                );
+            }
+            eprintln!(
+                "SYNC changed={changed} prep,total,read,edit {:?}",
+                samples.map(|mut s| {
+                    s.sort();
+                    s[4]
+                })
+            );
+        }
+    }
 
     fn metadata_track(uri: &str, cat: &str, art: &str, alb: &str) -> NewTrack {
         NewTrack {
