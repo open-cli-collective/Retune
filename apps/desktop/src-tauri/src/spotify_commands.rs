@@ -415,14 +415,8 @@ struct SyncCompletion {
     auto_resume: Option<u64>,
 }
 
-pub(super) const SPOTIFY_SYNC_INTERVAL_SECS: u64 = 24 * 60 * 60;
-
-pub(super) fn scheduled_sync_deadline(
-    next_sync: Option<u64>,
-    last_full_sync: Option<u64>,
-) -> Option<u64> {
-    next_sync.or_else(|| last_full_sync.map(|last| last.saturating_add(SPOTIFY_SYNC_INTERVAL_SECS)))
-}
+use retune_app::spotify_sync::schedule_next_sync;
+pub(super) use retune_app::spotify_sync::{record_sync_schedule, scheduled_sync_deadline};
 
 pub(super) fn effective_sync_deadline(
     next_sync: Option<u64>,
@@ -433,28 +427,6 @@ pub(super) fn effective_sync_deadline(
         .filter(|cooldown| cooldown.deadline > now)
         .map(|cooldown| cooldown.deadline)
         .or_else(|| next_sync.filter(|deadline| *deadline > now))
-}
-
-pub(super) fn record_sync_schedule(
-    settings: &mut Settings,
-    partial: bool,
-    now: u64,
-    cooldown_deadline: Option<u64>,
-) -> bool {
-    let completed = !partial;
-    schedule_next_sync(settings, now, cooldown_deadline);
-    settings.last_full_sync = Some(now);
-    if completed {
-        settings.spotify_sync_completed = true;
-    }
-    completed
-}
-
-fn schedule_next_sync(settings: &mut Settings, now: u64, cooldown_deadline: Option<u64>) {
-    settings.next_spotify_sync = Some(now.saturating_add(SPOTIFY_SYNC_INTERVAL_SECS));
-    if let Some(deadline) = cooldown_deadline.filter(|deadline| *deadline > now) {
-        settings.next_spotify_sync = Some(deadline);
-    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -836,13 +808,33 @@ async fn commit_sync_state(
     #[cfg(test)] commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
 ) -> Result<SyncCommitReceipt, String> {
     tauri::async_runtime::spawn(async move {
-        let settings_guard = settings.begin_transaction().await?;
-        let before_membership = membership.snapshot();
+        let mut settings_guard = settings.begin_transaction().await?;
         let before_library = library.snapshot();
         let library_changed = before_library != next_library;
         let before_settings = settings_guard.snapshot();
         let mut next_settings = before_settings.clone();
         record_sync_schedule(&mut next_settings, partial, committed_at, cooldown_deadline);
+        if retune_app::spotify_sync::schedule_only(&before_settings, library_changed, || {
+            membership.inspect(|current| current == &next_membership)
+        }) && crate::store::FsOverlayStore::new(&app_data_dir)
+            .exists()
+            .unwrap_or(false)
+            && crate::store::FsSpotifyLibraryStore::new(&app_data_dir)
+                .exists()
+                .unwrap_or(false)
+        {
+            // No library publication follows this point. Edits can now persist
+            // independently while the existing settings owner syncs the schedule.
+            drop(library_transaction);
+            tauri::async_runtime::spawn_blocking(move || settings_guard.replace(next_settings))
+                .await
+                .map_err(|error| error.to_string())??;
+            return Ok(SyncCommitReceipt {
+                session_commit,
+                library_changed,
+            });
+        }
+        let before_membership = membership.snapshot();
         let journal = crate::spotify_sync_commit::Journal::applying(
             crate::spotify_sync_commit::Change {
                 before: before_membership,
@@ -2600,6 +2592,79 @@ mod tests {
         session.invalidate().await;
 
         assert!(session.commit_revision(playlist_revision).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeat_sync_releases_edits_before_schedule_io_and_preserves_published_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let policy = Arc::new(RestoreMutationState::default());
+        let catalog = FsOverlayStore::new(path);
+        let mut initial = Library::new();
+        initial.add(metadata_track(
+            "spotify:track:one",
+            "Genre",
+            "Artist",
+            "Album",
+        ));
+        catalog.save(&initial).unwrap();
+        let library = LibraryState::new_with_restore_state(initial, catalog, policy.clone());
+        let member_store = FsSpotifyLibraryStore::new(path);
+        let saved = SpotifyLibraryState {
+            account_id: "account".into(),
+            complete: true,
+            ..Default::default()
+        };
+        member_store.save(&saved).unwrap();
+        let membership =
+            SpotifyMembership::new_with_restore_state(saved, member_store, policy.clone());
+        let prefs = Settings {
+            spotify_sync_completed: true,
+            ..Default::default()
+        };
+        let store = FsSettingsStore::new(path);
+        store.save(&prefs).unwrap();
+        let settings = SettingsState::new_with_restore_state(prefs, store.clone(), policy.clone());
+        let session = SpotifySession::default();
+        let published = library.read_snapshot();
+        let before = membership.published();
+        for fail in [true, false] {
+            let hook = SaveHook::new(fail);
+            store.arm_save(hook.clone());
+            let task = tokio::spawn(commit_sync_state(
+                membership.lock().await,
+                library.clone(),
+                settings.clone(),
+                policy.clone(),
+                path.into(),
+                library.begin_transaction().unwrap(),
+                membership.snapshot(),
+                library.snapshot(),
+                false,
+                42,
+                None,
+                session.commit_revision(session.revision()).await.unwrap(),
+                None,
+            ));
+            let reached = tokio::time::timeout(Duration::from_secs(5), async {
+                while !hook.is_reached() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            reached.unwrap();
+            hook.wait_until_reached();
+            let available = library.begin_transaction().is_ok();
+            hook.release();
+            let result = task.await.unwrap();
+            assert!(available);
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(settings.snapshot().last_full_sync, (!fail).then_some(42));
+            assert_eq!(store.load().unwrap(), Some(settings.snapshot()));
+            assert!(Arc::ptr_eq(&published, &library.read_snapshot()));
+            assert!(Arc::ptr_eq(&before, &membership.published()));
+            assert!(!path.join("spotify-sync-journal.json").exists());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
