@@ -150,6 +150,15 @@ pub(crate) struct SpotifyMembershipGuard {
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
 }
 
+impl retune_app::spotify_sync::Membership for SpotifyMembership {
+    type Guard = SpotifyMembershipGuard;
+    fn published(&self) -> Arc<PublishedMembership> {
+        self.published()
+    }
+    async fn lock(&self) -> Self::Guard {
+        self.lock().await
+    }
+}
 impl SpotifyMembership {
     #[cfg(test)]
     pub(crate) fn new(current: SpotifyLibraryState, store: FsSpotifyLibraryStore) -> Self {

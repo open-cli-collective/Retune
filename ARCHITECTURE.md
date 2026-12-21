@@ -59,8 +59,8 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Settings, Last.fm review and recovery, library sessions, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
-| `apps/desktop/src-tauri` | Commands, menus, sync orchestration, stores, librespot shadow reader, playback effects, media keys, app lifecycle |
+| `crates/retune-app` | Settings, Last.fm review and recovery, library sessions, Spotify sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `apps/desktop/src-tauri` | Commands, menus, sync provider and timers, stores, librespot shadow reader, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
 ## State ownership

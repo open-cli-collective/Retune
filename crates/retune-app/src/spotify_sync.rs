@@ -1,7 +1,9 @@
 //! Spotify sync scheduling and publication policy shared by desktop hosts.
 use crate::settings::Settings;
+mod flow;
 mod membership;
 mod publication;
+pub use flow::*;
 pub use publication::*;
 mod snapshot;
 pub use membership::*;

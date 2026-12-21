@@ -1,4 +1,5 @@
 use crate::{restore_latch::RestoreMutationState, store::FsOverlayStore};
+#[cfg(test)]
 pub(crate) use retune_app::persistence::LibraryTransactionGuard;
 pub(crate) type LibraryState =
     retune_app::persistence::LibraryState<FsOverlayStore, RestoreMutationState>;

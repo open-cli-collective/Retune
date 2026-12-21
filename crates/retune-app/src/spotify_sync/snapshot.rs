@@ -486,3 +486,36 @@ pub fn prepare_sync_library(
     });
     Ok((candidate, spotify_library))
 }
+
+#[test]
+#[ignore = "release sync progress timings"]
+fn audit_sync_progress() {
+    use std::{hint::black_box, time::Instant};
+    let tracks = (0..10000)
+        .map(|i| NewTrack {
+            uri: format!("spotify:track:{i:022}"),
+            name: format!("Track {i}"),
+            art: "Artist".into(),
+            alb: "Album".into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let mut progress = SyncProgressState::default();
+        let start = Instant::now();
+        for (i, batch) in tracks.chunks(50).enumerate() {
+            let count = progress.update(&black_box(SyncBatch {
+                tracks: batch.to_vec(),
+                done: ((i + 1) * 50) as u32,
+                total: Some(10000),
+                section: "tracks",
+            }));
+            black_box(count);
+        }
+        samples.push(start.elapsed());
+        assert_eq!(progress.tracks, 10000);
+    }
+    samples.sort();
+    eprintln!("PROGRESS median={:?}", samples[10]);
+}

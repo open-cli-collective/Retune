@@ -191,27 +191,47 @@ pub fn immutable_account_id(profile: &Profile) -> Result<&str, String> {
     })
 }
 
-pub fn reconcile_spotify_account(
-    mut current: SpotifyLibraryState,
+use std::borrow::Cow;
+pub(super) fn normalized_baseline<'a>(
+    current: &'a SpotifyLibraryState,
+    profile_id: &str,
+    account_id: &str,
+) -> Cow<'a, SpotifyLibraryState> {
+    if current.account_id == profile_id && current.account_id != account_id {
+        let mut updated = current.clone();
+        updated.account_id = account_id.to_owned();
+        Cow::Owned(updated)
+    } else {
+        Cow::Borrowed(current)
+    }
+}
+pub(super) fn reconciled_account<'a>(
+    current: &'a SpotifyLibraryState,
     profile: &Profile,
-) -> Result<(SpotifyLibraryState, bool), String> {
-    let account_id = immutable_account_id(profile)?;
-    if current.account_id == profile.id {
-        current.account_id = account_id.to_owned();
-        Ok((current, false))
-    } else if !current.account_id.is_empty() && current.account_id != account_id {
+) -> Result<(Cow<'a, SpotifyLibraryState>, bool), String> {
+    let id = immutable_account_id(profile)?;
+    if !current.account_id.is_empty()
+        && current.account_id != profile.id
+        && current.account_id != id
+    {
         Ok((
-            SpotifyLibraryState {
-                account_id: account_id.to_owned(),
-                ..SpotifyLibraryState::default()
-            },
+            Cow::Owned(SpotifyLibraryState {
+                account_id: id.to_owned(),
+                ..Default::default()
+            }),
             true,
         ))
     } else {
-        Ok((current, false))
+        Ok((normalized_baseline(current, &profile.id, id), false))
     }
 }
-
+pub fn reconcile_spotify_account(
+    current: SpotifyLibraryState,
+    profile: &Profile,
+) -> Result<(SpotifyLibraryState, bool), String> {
+    let (next, reset) = reconciled_account(&current, profile)?;
+    Ok((next.into_owned(), reset))
+}
 pub fn rebase_sync_membership(
     baseline: &SpotifyLibraryState,
     current: &SpotifyLibraryState,
@@ -281,17 +301,6 @@ fn rebase_keeps_remote_changes_and_local_edits_in_key_order() {
     );
 }
 
-pub fn normalize_sync_baseline(
-    mut baseline: SpotifyLibraryState,
-    profile_id: &str,
-    account_id: &str,
-) -> SpotifyLibraryState {
-    if baseline.account_id == profile_id {
-        baseline.account_id = account_id.to_owned();
-    }
-    baseline
-}
-
 impl crate::lastfm::review::SavedMembership for PublishedMembership {
     fn exact_account(&self) -> Option<&str> {
         self.state
@@ -307,4 +316,12 @@ impl crate::lastfm::review::SavedMembership for PublishedMembership {
     fn album_track(&self, uri: &str) -> bool {
         self.album_contains(uri)
     }
+}
+
+pub fn normalize_sync_baseline(
+    current: SpotifyLibraryState,
+    profile_id: &str,
+    account_id: &str,
+) -> SpotifyLibraryState {
+    normalized_baseline(&current, profile_id, account_id).into_owned()
 }
