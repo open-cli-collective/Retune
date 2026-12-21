@@ -478,6 +478,33 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn oversized_history_rolls_over_only_after_checkpoint_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = Library::new();
+        library.add_all((0..3000).map(|i| retune_core::model::NewTrack {
+            uri: i.to_string(),
+            ..Default::default()
+        }));
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let mut next = library.clone();
+        let increments = library
+            .tracks()
+            .iter()
+            .map(|t| (t.uri.clone(), 3))
+            .collect();
+        let batch = next.apply_play_increments(&increments, &Default::default());
+        assert!(serde_json::to_vec(&batch).unwrap().len() > MAX_JOURNAL);
+        fail_next_atomic_write(&store.path, FailureStage::Rename);
+        assert!(store.save_history(&next, &batch).is_err());
+        assert_eq!(store.load().unwrap().unwrap(), library);
+        store.save_history(&next, &batch).unwrap();
+        assert_ne!(store.generation().unwrap(), generation);
+        assert_eq!(store.load().unwrap().unwrap(), next);
+    }
+
+    #[test]
     fn history_frame_is_atomic_and_preserves_subsequent_local_plays() {
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
