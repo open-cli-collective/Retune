@@ -25,7 +25,9 @@ and rendering model. Native callers can consume borrowed rows directly.
 Run `cargo run --release -p retune-app --example headless` for an offline
 50,000-track search, selection and queue check. The native host keeps a
 source order per complete browse revision and uses it for filtered rows.
-It exercises client replacement, missing authorization, provider removal,
+It drives the same playback requests as the desktop through filtered library,
+reversed playlist and resource resolution, plus deferred login and grant
+retries. It exercises client replacement, missing authorization, provider removal,
 a missing file and a simulated play completion through the ordered persistence
 worker. It uses empty in-memory credentials and never opens an audio device.
 Run `cargo test -p retune-app

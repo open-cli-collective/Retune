@@ -90,9 +90,9 @@ same synthetic ID as the UI (2^40 plus its upstream position). Both explicit
 and playlist starts share cached metadata lookup, hydration and enabled
 filtering. The core applies the same start policy to every queue. A direct
 start keeps the clicked occurrence even if disabled. A collection start
-skips all disabled tracks. For a native playlist React retains only the selected row
-and queue handle for authorization. It creates a full resource list only
-for the explicit fallback.
+skips all disabled tracks. React sends a queue handle for native playlists
+and creates a full resource list only for the explicit fallback. Rust retains
+the prepared queue during authorization.
 
 Indexed queues pin the immutable library snapshot and store validated storage
 positions. Queue copies share that backing and lazily materialize track metadata
@@ -134,8 +134,8 @@ callbacks. Shutdown closes admission and waits for accepted callbacks to
 finish. A worker lost before drain reports an error. The desktop enforces
 its three-second exit timeout and handles storage errors in its callbacks.
 
-The desktop resolves IPC handles, validates source revisions and filters
-disabled rows before constructing `QueueTracks`. The application layer checks
+The desktop decodes IPC arguments into one typed `PlayRequest`. The application
+resolves handles, validates revisions, filters disabled rows and checks
 catalog offsets against the pinned snapshot before allocating lazy slots.
 Hosts can also supply explicit rows for mixed queues. The standalone host test
 in `crates/retune-app/tests/playback_host.rs` exercises the controller, file
@@ -256,8 +256,8 @@ or a client ID change invalidates the intent. File playback needs no grant.
 
 The completing grant claims its own request once while admission is protected.
 The desktop releases OAuth and membership guards before replay. A web login alone cannot satisfy a
-playback challenge. For a playlist the host checks access and validates
-the playlist generation and catalog metadata revision before resuming.
+playback challenge. For a playlist the host checks access and the app
+validates the playlist generation and catalog metadata revision before resuming.
 A changed source requires a new selection. No playlist rows or playback
 order cross the webview boundary again.
 

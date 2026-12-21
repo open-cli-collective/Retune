@@ -164,7 +164,7 @@ fn player() -> Result<(), String> {
     let start = Instant::now();
     let queue = LibraryQueue {
         revision,
-        order: LibraryOrder::Positions(visible),
+        order: LibraryOrder::Positions(visible.clone()),
     };
     let (tracks, index) =
         app.pin_library_queue(session.browse_snapshot(None), queue, Some(row))?()?;
@@ -186,7 +186,18 @@ fn player() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(playback::exercise(tracks, index, selected))
+        .block_on(playback::exercise(
+            tracks,
+            index,
+            selected,
+            &app,
+            &session,
+            LibraryQueue {
+                revision,
+                order: LibraryOrder::Positions(visible),
+            },
+            row,
+        ))
 }
 
 fn main() -> Result<(), String> {
