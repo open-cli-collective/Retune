@@ -329,6 +329,34 @@ mod tests {
         let loaded = store.load().unwrap();
         eprintln!("MEMBER reload {}", start.elapsed().as_nanos());
         assert_eq!(loaded, owner.snapshot());
+        // Fill the journal with already-present tracks, then force a normal
+        // one-track edit across the compaction boundary.
+        use retune_app::spotify_sync::MembershipEdit::{RemoveTrack, SaveTracks};
+        let path = dir.path().join("spotify-library.json");
+        let size = || std::fs::metadata(&path).unwrap().len();
+        store.save(&loaded).unwrap();
+        let base = size();
+        let fill = SaveTracks {
+            uris: (0..838).map(|i| format!("spotify:track:{i:022}")).collect(),
+            added_at: 1,
+        };
+        guard.edit(fill).await.unwrap();
+        assert!(size() > base + 32_600 && size() <= base + 32_768);
+        let start = Instant::now();
+        guard
+            .edit(SaveTracks {
+                uris: vec![uri.clone()],
+                added_at: 5,
+            })
+            .await
+            .unwrap();
+        eprintln!("MEMBER rollover {}", start.elapsed().as_nanos());
+        let compact = size();
+        assert!(compact < base + 100);
+        guard.edit(RemoveTrack(uri)).await.unwrap();
+        eprintln!("MEMBER checkpoint_bytes {compact}");
+        eprintln!("MEMBER removal_bytes {}", size() - compact);
+        assert_eq!(store.load().unwrap(), loaded);
     }
 
     #[tokio::test]
