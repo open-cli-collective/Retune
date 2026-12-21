@@ -1803,7 +1803,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         } : undefined}
         onPointerCancel={cancelTrackDrag}
         // Reorderable rows own the pointer; every other row can be dragged to a sidebar playlist.
-        draggable={!playlist.owned || sortColumn !== null}
+        draggable={!canReorder}
         onDragStart={(event) => {
           const subject = playlistSubjectOf(selectedIndices(upstreamIndex).map((index) => tracks[index]))
           event.dataTransfer.effectAllowed = 'copy'

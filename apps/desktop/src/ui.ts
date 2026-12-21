@@ -493,10 +493,10 @@ export const DRAG_TYPE = 'application/x-retune'
 export const DRAG_LOCAL_TYPE = 'application/x-retune-local'
 export const SYNTHETIC_BASE = 2 ** 40
 
-export const playlistSubjectOf = (tracks: readonly { name: string; uri: string }[]): PlaylistSubject => ({
+export const playlistSubjectOf = (tracks: readonly { name: string; uri: string; playlistUri?: string }[]): PlaylistSubject => ({
   kind: 'tracks',
   label: tracks.length === 1 ? `Track · ${tracks[0].name}` : `${tracks.length} tracks`,
-  uris: tracks.map((track) => track.uri),
+  uris: tracks.map((track) => track.playlistUri ?? track.uri),
 })
 
 export const hasLocalTracks = (subject: PlaylistSubject) => subject.kind === 'tracks'
