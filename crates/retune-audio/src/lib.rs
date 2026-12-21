@@ -244,13 +244,17 @@ impl FileSource {
 impl Iterator for FileSource {
     type Item = f32;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.sample_offset == self.samples.len() && !self.finished && !self.decode_packet() {
+        if let Some(&sample) = self.samples.get(self.sample_offset) {
+            self.sample_offset += 1;
+            return Some(sample);
+        }
+        if self.finished || !self.decode_packet() {
             return None;
         }
-        let sample = self.samples.get(self.sample_offset).copied();
-        self.sample_offset += usize::from(sample.is_some());
-        sample
+        self.sample_offset = 1;
+        Some(self.samples[0])
     }
 }
 
