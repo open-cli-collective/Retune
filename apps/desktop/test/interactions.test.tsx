@@ -2689,6 +2689,31 @@ describe('mounted native interaction boundaries', () => {
     await waitFor(() => expect(view.querySelector('.import-play-button')).not.toBeNull())
   })
 
+  it('renders an album search from the picker reply without reopening the queue', async () => {
+    const fixtures = importerFixtures()
+    const initial = fixtures.pages.get(1)!
+    const updated = structuredClone(initial)
+    updated.rows[0].matchResult.candidates.push(albumCandidate('spotify:album:new', 'Alternate Master'))
+    let searched = false
+    invokeMock.mockImplementation(async command => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
+      if (command === 'lastfm_import_page') return searched ? updated : initial
+      if (command === 'lastfm_import_change_album') { searched = true; return updated }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.textContent).toContain('Change Album…'))
+    await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Change Album…')!.click())
+    const start = invokeMock.mock.calls.length
+    await act(async () => view.querySelector<HTMLButtonElement>('.import-picker-search button')!.click())
+    await waitFor(() => expect(view.querySelector('.import-picker-results')?.textContent).toContain('Alternate Master'))
+    expect(invokeMock.mock.calls.slice(start).map(([command]) => command).filter(command => command.startsWith('lastfm_import_')))
+      .toEqual(['lastfm_import_change_album'])
+  })
+
   it('shows track-picker duration and assessments in provider order', async () => {
     const fixtures = importerFixtures()
     const base = fixtures.collectionPage.rows[0]

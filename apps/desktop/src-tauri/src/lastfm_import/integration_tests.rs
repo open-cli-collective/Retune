@@ -5652,7 +5652,7 @@ async fn track_picker_preserves_spotify_order_and_duration_through_cache_and_rer
         retune_spotify::client::SearchSource::Network,
         retune_spotify::client::SearchSource::Cache,
     ] {
-        let ((page, _), source) = change_import_track_with_source(
+        let (page, source) = change_import_track_with_source(
             &service,
             &lastfm,
             &state.spotify_membership,
@@ -17772,7 +17772,7 @@ async fn audit_manual_correction() {
     let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for n in 0..10 {
         let start = Instant::now();
-        let ((page, _), _) = change_import_track_with_source(
+        let (page, _) = change_import_track_with_source(
             &service,
             &lastfm,
             &state.spotify_membership,
@@ -17798,7 +17798,7 @@ async fn audit_manual_correction() {
         let uri = format!("spotify:track:t{}", n % 2);
         for repeat in [false, true] {
             let start = Instant::now();
-            let (page, _) = select_import_matches(
+            let page = select_import_matches(
                 &service,
                 &lastfm,
                 &state.spotify_membership,
@@ -17899,4 +17899,91 @@ async fn manual_correction_rejects_an_already_accepted_batch() {
         .await
         .unwrap_err();
     assert!(reason.contains("pending or failed"), "{reason}");
+}
+
+#[tokio::test]
+async fn cold_release_open_and_manual_search_keep_the_chosen_edition_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let (mut session, rows, _) = selected_release_session();
+    session.matches.clear();
+    service.save(session).await.unwrap();
+    let client = Arc::new(fake_client(
+        [
+            album_search_response(vec![]),
+            album_search_response(vec![
+                album_summary_json("first", "Release", "Artist", 3),
+                album_summary_json("second", "Release", "Artist", 3),
+            ]),
+            album_response("first", "Release", "Artist", &["One", "Two", "Three"]),
+            album_response("second", "Release", "Artist", &["One", "Two", "Three"]),
+        ],
+        "",
+    ));
+    let provider = || Ok(client.clone());
+    let key = ReviewBatchKey {
+        batch_id: 1,
+        artist: "Artist".into(),
+        album: "Release".into(),
+    };
+    let (cold, changed, _) = lazy_match_page(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &state.library,
+        &state.cooldown_store,
+        &provider,
+        &|| Ok(true),
+        key,
+        DetailIntent::Open,
+    )
+    .await
+    .unwrap();
+    assert!(changed);
+    assert_eq!(cold.unwrap().rows.len(), 3);
+    let (page, _) = change_import_album_with_source(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &provider,
+        &|| Ok(true),
+        1,
+        &rows[0].stable_id,
+        "artist release alternate",
+    )
+    .await
+    .unwrap();
+    let page = page.unwrap();
+    assert!(page
+        .rows
+        .iter()
+        .all(|row| row.match_result.as_ref().unwrap().candidates.len() == 2));
+    let picked = select_import_matches(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &provider,
+        || Ok(true),
+        1,
+        &[(rows[0].stable_id.clone(), "spotify:album:second".into())],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(client.transport().requests().len(), 4);
+    service.wait_for_queued_writes().await;
+    let restored = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    for row in picked.rows {
+        let result = row.match_result.unwrap();
+        assert_eq!(result.selected_uri.as_deref(), Some("spotify:album:second"));
+        assert_eq!(
+            restored.matches[&row.source.stable_id].selected_uri,
+            result.selected_uri
+        );
+    }
 }

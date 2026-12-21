@@ -54,7 +54,7 @@ export function createLastFmGateway(invoke: Invoker) {
     collectionRemoveAlbum: (batchId: number, artist: string, uri: string) => invoke<PageView | null>('lastfm_import_collection_remove_album', { batchId, artist, uri }),
     collectionSetAlbumImport: (batchId: number, artist: string, uri: string, enabled: boolean) => invoke<PageView | null>('lastfm_import_collection_set_album_import', { batchId, artist, uri, enabled }),
     changeTrack: (batchId: number, id: string, query: string) => invoke<PageView | null>('lastfm_import_change_track', { batchId, id, query }),
-    changeAlbum: (batchId: number, id: string, query: string) => invoke<void>('lastfm_import_change_album', { batchId, id, query }),
+    changeAlbum: (batchId: number, id: string, query: string) => invoke<PageView | null>('lastfm_import_change_album', { batchId, id, query }),
     selectMatch: (batchId: number, id: string, uri: string) => invoke<PageView | null>('lastfm_import_select_match', { batchId, id, uri }),
     selectMatches: (batchId: number, selections: Array<{ id: string; uri: string }>) => invoke<PageView | null>('lastfm_import_select_matches', { batchId, selections }),
     start: (defaults: LastFmImportDefaults) => invoke<LastFmImportState>('start_lastfm_import', { defaults }),

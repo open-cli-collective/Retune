@@ -623,7 +623,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
     if (!picker) return
     const activePicker = picker
     if (activePicker.kind === 'track') await runPageMutation(() => lastfmGateway.changeTrack(page.batchId, activePicker.sourceId, query))
-    else await run(() => lastfmGateway.changeAlbum(page.batchId, activePicker.sourceId, query))
+    else await runPageMutation(() => lastfmGateway.changeAlbum(page.batchId, activePicker.sourceId, query))
     setPicker((current) => current && current.kind === activePicker.kind && current.sourceId === activePicker.sourceId ? { ...current, query } : current)
   }
   const choosePicker = async (uri: string) => {

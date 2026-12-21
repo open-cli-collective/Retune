@@ -1966,7 +1966,7 @@ impl Service {
         .await
     }
 
-    async fn begin_collection_edit(
+    pub(super) async fn begin_collection_edit(
         &self,
         batch_id: u32,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
