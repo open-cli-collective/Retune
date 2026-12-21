@@ -43,7 +43,7 @@ saves a complete checkpoint.
 | File | Contents |
 | --- | --- |
 | `library.json` | Version 2 checkpoint including removed records and merge history |
-| `library-state-{0,1}.json` | Active generation's absolute user edits since the checkpoint |
+| `library-state-{0,1}.json` | Active generation's ordered library edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |
@@ -641,7 +641,8 @@ It waits for the sync before atomically replacing the checkpoint. Cleanup
 of the obsolete slot is best effort. Only the referenced
 generation is live, even after an interrupted replacement.
 
-Live plays, star clicks, album ratings, and enabled toggles append to the
+Live plays, star clicks, album ratings, enabled toggles, local removals,
+restores and merge undos append to the
 selected slot under the write gate. The first line is a compact JSON snapshot.
 Each subsequent line contains an eight-digit CRC32 of the generation, byte
 offset (both little-endian u64), and JSON payload, followed by that payload
@@ -659,8 +660,10 @@ rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
 replay idempotent. Above 512 KiB the store folds those values into a new
-checkpoint. Archive edits, Get Info, restore, and sync continue to operate
-on complete logical libraries. Missing, invalid,
+checkpoint. After the first structural record, every later record replays
+in order against the resulting track positions. Compaction or torn-tail repair
+across this boundary writes a complete checkpoint through the inactive slot.
+Get Info metadata edits, backup restore and sync still use full checkpoints. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the
 timestamped quarantine and recovery notice.
 

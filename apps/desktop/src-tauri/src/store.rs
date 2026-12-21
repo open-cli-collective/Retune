@@ -786,6 +786,18 @@ impl OverlayStore for FsOverlayStore {
         self.checkpoint(library)
     }
 
+    fn save_structural(
+        &self,
+        next: &Library,
+        edit: &retune_app::track_edits::StructuralEdit,
+    ) -> StoreResult<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.lock().unwrap().take() {
+            hook.pause()?;
+        }
+        self.persist_structural(next, edit)
+    }
+
     fn save_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
         #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
