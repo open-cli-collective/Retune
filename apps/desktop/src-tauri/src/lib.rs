@@ -226,14 +226,13 @@ struct AppState {
     spotify_catalog_store: FsSpotifyCatalogStore,
     spotify_catalog_saved_generation: Arc<AtomicU64>,
     spotify_catalog_flush_gate: Arc<Mutex<()>>,
-    spotify: Mutex<Option<Arc<SpotifyProvider>>>,
     local_artwork_cache: LocalArtworkCache,
     playback: Arc<Playback>,
     playback_effects: PlaybackEffects,
     lastfm: Arc<lastfm::Service>,
     lastfm_import: Arc<lastfm_import::Service>,
     media_keys: media_keys::MediaKeys,
-    spotify_session: spotify_commands::SpotifySession,
+    spotify_session: retune_app::spotify_session::SpotifySession,
     sync_orchestrator: SyncOrchestrator,
     catalog_flush_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     playlist_reauth_notified: AtomicBool,
@@ -286,14 +285,13 @@ pub(crate) fn test_app_state(
         spotify_catalog_store: FsSpotifyCatalogStore::new(&app_data_dir),
         spotify_catalog_saved_generation: Arc::new(AtomicU64::new(0)),
         spotify_catalog_flush_gate: Arc::new(Mutex::new(())),
-        spotify: Mutex::new(None),
         local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
         playback: Arc::new(Playback::default()),
         playback_effects: PlaybackEffects::disabled(),
         lastfm,
         lastfm_import,
         media_keys: media_keys::MediaKeys::disabled(),
-        spotify_session: spotify_commands::SpotifySession::default(),
+        spotify_session: retune_app::spotify_session::SpotifySession::default(),
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
         playlist_reauth_notified: AtomicBool::new(false),
@@ -400,22 +398,6 @@ async fn switch_to_local(state: &AppState, volume: u8) -> Result<(), String> {
         .playback
         .switch_to_local(client.as_ref(), volume)
         .await
-}
-
-fn spotify_provider(
-    client_id: &str,
-    token_store: SharedTokenStore,
-    catalog: Arc<Mutex<SpotifyCatalog>>,
-) -> Result<Option<Arc<SpotifyProvider>>, String> {
-    if client_id.trim().is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Arc::new(SpotifyClient::new_with_catalog(
-        client_id.trim(),
-        HttpTransport::new(),
-        token_store,
-        catalog,
-    ))))
 }
 
 fn stored_connection_state(token_store: &SharedTokenStore) -> Result<ConnectionState, String> {
@@ -550,14 +532,7 @@ fn empty_player_state(shuffle: bool) -> PlayerStateEvent {
 }
 
 fn provider_from(state: &AppState) -> Result<Arc<SpotifyProvider>, String> {
-    state
-        .spotify
-        .lock()
-        .expect("spotify mutex poisoned")
-        .clone()
-        .ok_or_else(|| {
-            "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
-        })
+    state.spotify_session.provider()
 }
 
 fn track_id(uri: &str) -> Option<&str> {
@@ -1100,12 +1075,12 @@ fn finish_startup(
     );
     let connection = ConnectionState::from_tokens(None);
     menu_checks.sync_connection(&connection)?;
-    let spotify = spotify_provider(
+    let spotify_session = retune_app::spotify_session::SpotifySession::default();
+    spotify_session.configure(
         &settings.spotify_client_id,
         Arc::clone(&token_store),
         Arc::clone(&spotify_catalog),
-    )
-    .map_err(std::io::Error::other)?;
+    );
     let startup_client_id = settings.spotify_client_id.clone();
     let startup_auto_connect = settings.auto_connect;
     let startup_last_full_sync = settings.last_full_sync;
@@ -1168,14 +1143,13 @@ fn finish_startup(
         spotify_catalog_store,
         spotify_catalog_saved_generation,
         spotify_catalog_flush_gate,
-        spotify: Mutex::new(spotify),
         local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
         playback: Arc::clone(&playback),
         playback_effects,
         lastfm: Arc::clone(&lastfm),
         lastfm_import,
         media_keys,
-        spotify_session: spotify_commands::SpotifySession::default(),
+        spotify_session,
         sync_orchestrator: SyncOrchestrator::default(),
         catalog_flush_task: Mutex::new(None),
         playlist_reauth_notified: AtomicBool::new(false),

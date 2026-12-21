@@ -1,0 +1,340 @@
+//! Spotify client publication and authorization lifetime. The host owns
+//! credentials, loopback consent and the executor for blocking calls.
+use retune_spotify::{
+    catalog::SpotifyCatalog,
+    client::{HttpTransport, SpotifyClient},
+    tokens::{CachedTokenStore, TokenStore},
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+#[derive(Default)]
+pub struct SpotifySession {
+    state: Mutex<SpotifySessionState>,
+    provider: Mutex<Option<Arc<SpotifyClient<HttpTransport>>>>,
+    commit_gate: Arc<tokio::sync::Mutex<()>>,
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct SpotifySessionState {
+    revision: u64,
+    active_invalidations: u32,
+    active_oauth: Option<Arc<AtomicBool>>,
+}
+
+pub struct SpotifyOAuthAttempt<'a> {
+    owner: &'a SpotifySession,
+    revision: u64,
+    identity: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl SpotifySession {
+    /// Publish only during startup or an authorized configuration change.
+    /// Previously resolved clients stay alive for in-flight work.
+    pub fn configure(
+        &self,
+        client_id: &str,
+        tokens: Arc<CachedTokenStore<Box<dyn TokenStore>>>,
+        catalog: Arc<Mutex<SpotifyCatalog>>,
+    ) {
+        let id = client_id.trim();
+        let provider = (!id.is_empty()).then(|| {
+            Arc::new(SpotifyClient::new_with_catalog(
+                id,
+                HttpTransport::new(),
+                tokens,
+                catalog,
+            ))
+        });
+        *self.provider.lock().expect("spotify mutex poisoned") = provider;
+    }
+
+    pub fn provider(&self) -> Result<Arc<SpotifyClient<HttpTransport>>, String> {
+        self.provider
+            .lock()
+            .expect("spotify mutex poisoned")
+            .clone()
+            .ok_or_else(|| {
+                "Spotify Client ID is missing. Add it in Preferences, then try again.".into()
+            })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.state
+            .lock()
+            .expect("Spotify session mutex poisoned")
+            .revision
+    }
+
+    fn ensure_revision(&self, revision: u64) -> Result<(), String> {
+        (self.revision() == revision)
+            .then_some(())
+            .ok_or_else(|| "The Spotify connection changed. Try again.".into())
+    }
+
+    pub async fn commit_revision(
+        &self,
+        revision: u64,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let guard = Arc::clone(&self.commit_gate).lock_owned().await;
+        self.ensure_revision(revision)?;
+        Ok(guard)
+    }
+
+    pub fn begin_oauth(&self, identity: String) -> Result<SpotifyOAuthAttempt<'_>, String> {
+        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+        if state.active_invalidations != 0 || state.active_oauth.is_some() {
+            return Err("Spotify authorization is already in progress.".into());
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        state.active_oauth = Some(Arc::clone(&cancelled));
+        Ok(SpotifyOAuthAttempt {
+            owner: self,
+            revision: state.revision,
+            identity,
+            cancelled,
+        })
+    }
+
+    fn invalidate_state(&self) {
+        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+        state.active_invalidations = state.active_invalidations.saturating_add(1);
+        if let Some(cancelled) = &state.active_oauth {
+            cancelled.store(true, Ordering::Release);
+        }
+        state.revision = state.revision.wrapping_add(1);
+    }
+
+    fn bump_revision(&self) {
+        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+        state.revision = state.revision.wrapping_add(1);
+    }
+
+    fn oauth_active(&self) -> bool {
+        self.state
+            .lock()
+            .expect("Spotify session mutex poisoned")
+            .active_oauth
+            .is_some()
+    }
+
+    pub async fn invalidate(&self) {
+        let commit = Arc::clone(&self.commit_gate).lock_owned().await;
+        self.invalidate_state();
+        drop(commit);
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.oauth_active() {
+                break;
+            }
+            changed.await;
+        }
+        let mut state = self.state.lock().expect("Spotify session mutex poisoned");
+        state.active_invalidations = state.active_invalidations.saturating_sub(1);
+    }
+}
+
+impl SpotifyOAuthAttempt<'_> {
+    pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
+    fn ensure_current(&self, identity: &str) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire)
+            || self.identity != identity
+            || self.owner.revision() != self.revision
+        {
+            return Err("The Spotify connection changed during authorization. Try again.".into());
+        }
+        Ok(())
+    }
+
+    pub async fn commit(&self, identity: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let guard = Arc::clone(&self.owner.commit_gate).lock_owned().await;
+        self.ensure_current(identity)?;
+        Ok(guard)
+    }
+
+    pub async fn commit_replacement(
+        &self,
+        identity: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let guard = self.commit(identity).await?;
+        self.owner.bump_revision();
+        Ok(guard)
+    }
+}
+
+impl Drop for SpotifyOAuthAttempt<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .owner
+            .state
+            .lock()
+            .expect("Spotify session mutex poisoned");
+        if state
+            .active_oauth
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &self.cancelled))
+        {
+            state.active_oauth = None;
+            self.owner.changed.notify_waiters();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::atomic::AtomicUsize, time::Duration};
+    #[test]
+    fn oauth_is_single_flight() {
+        let session = SpotifySession::default();
+        let attempt = session.begin_oauth("web-client".into()).unwrap();
+
+        assert!(session.begin_oauth("playback-account".into()).is_err());
+        drop(attempt);
+        assert!(session.begin_oauth("playback-account".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn invalidation_cancels_waits_and_allows_an_immediate_new_attempt() {
+        let session = Arc::new(SpotifySession::default());
+        let attempt = session.begin_oauth("old-client".into()).unwrap();
+        let invalidating = Arc::clone(&session);
+        let invalidation = tokio::spawn(async move { invalidating.invalidate().await });
+        while !attempt.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        assert!(attempt.ensure_current("old-client").is_err());
+        drop(attempt);
+        tokio::time::timeout(Duration::from_secs(1), invalidation)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(session.begin_oauth("new-client".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn oauth_cannot_slip_past_invalidation_waiting_for_the_commit_gate() {
+        let session = Arc::new(SpotifySession::default());
+        let held_commit = session.commit_gate.lock().await;
+        let invalidating = Arc::clone(&session);
+        let invalidation = tokio::spawn(async move { invalidating.invalidate().await });
+        tokio::task::yield_now().await;
+        let slipped_attempt = session.begin_oauth("client".into()).unwrap();
+        drop(held_commit);
+        while !slipped_attempt
+            .cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            tokio::task::yield_now().await;
+        }
+        assert!(session.begin_oauth("other".into()).is_err());
+        drop(slipped_attempt);
+
+        tokio::time::timeout(Duration::from_secs(1), invalidation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(session.begin_oauth("new-client".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn concurrent_invalidations_keep_new_oauth_blocked_until_both_finish() {
+        let session = Arc::new(SpotifySession::default());
+        let attempt = session.begin_oauth("client".into()).unwrap();
+        let first = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.invalidate().await })
+        };
+        let second = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.invalidate().await })
+        };
+        while !attempt.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        while session.state.lock().unwrap().active_invalidations != 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(session.begin_oauth("blocked".into()).is_err());
+        drop(attempt);
+        first.await.unwrap();
+        second.await.unwrap();
+
+        assert!(session.begin_oauth("new-client".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stale_oauth_and_sync_revisions_make_zero_commits() {
+        let session = Arc::new(SpotifySession::default());
+        let revision = session.revision();
+        let attempt = session.begin_oauth("old-client".into()).unwrap();
+        let invalidating = Arc::clone(&session);
+        let invalidation = tokio::spawn(async move { invalidating.invalidate().await });
+        while !attempt.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        let commits = AtomicUsize::new(0);
+        if attempt.commit("old-client").await.is_ok() {
+            commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        drop(attempt);
+        invalidation.await.unwrap();
+        if session.commit_revision(revision).await.is_ok() {
+            commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        assert_eq!(commits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn client_id_change_during_exchange_makes_zero_commits() {
+        let session = SpotifySession::default();
+        let attempt = session.begin_oauth("old-client".into()).unwrap();
+        let commits = AtomicUsize::new(0);
+
+        if attempt.commit("new-client").await.is_ok() {
+            commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        assert_eq!(commits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn replacement_oauth_invalidates_an_in_flight_sync() {
+        let session = SpotifySession::default();
+        let sync_revision = session.revision();
+        let attempt = session.begin_oauth("client".into()).unwrap();
+        let commit = attempt.commit_replacement("client").await.unwrap();
+        drop(commit);
+
+        assert!(session.commit_revision(sync_revision).await.is_err());
+        drop(attempt);
+        let current_revision = session.revision();
+        assert!(tokio::time::timeout(
+            Duration::from_millis(100),
+            session.commit_revision(current_revision)
+        )
+        .await
+        .unwrap()
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn stale_playlist_sync_revision_cannot_enter_its_commit() {
+        let session = SpotifySession::default();
+        let playlist_revision = session.revision();
+        session.invalidate().await;
+
+        assert!(session.commit_revision(playlist_revision).await.is_err());
+    }
+}
