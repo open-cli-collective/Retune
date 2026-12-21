@@ -4215,6 +4215,7 @@ dependencies = [
  "retune-audio",
  "retune-core",
  "retune-spotify",
+ "ring",
  "serde",
  "serde_json",
  "tauri",

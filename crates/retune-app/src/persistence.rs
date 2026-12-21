@@ -131,9 +131,18 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
     }
 
     pub fn new_with_restore_state(current: Library, store: S, restore_mutations: Arc<P>) -> Self {
+        Self::from_checkpoint(current, store, restore_mutations, Default::default())
+    }
+
+    pub fn from_checkpoint(
+        current: Library,
+        store: S,
+        restore_mutations: Arc<P>,
+        fingerprints: retune_core::model::LibraryFingerprint,
+    ) -> Self {
         Self {
             current: Arc::new(Mutex::new(LibrarySession::new(current))),
-            fingerprints: Arc::default(),
+            fingerprints: Arc::new(Mutex::new(fingerprints)),
             store: Arc::new(store),
             write_gate: Arc::new(Mutex::new(())),
             transaction: Arc::new(LibraryTransactionState::default()),

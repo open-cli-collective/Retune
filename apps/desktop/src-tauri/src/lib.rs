@@ -876,6 +876,7 @@ pub(crate) fn emit_main_event<R: tauri::Runtime>(
 
 struct StartupFiles {
     library: Library,
+    fingerprints: retune_core::model::LibraryFingerprint,
     recovery_notice: Option<String>,
     spotify_library: store::SpotifyLibraryState,
     spotify_library_store: FsSpotifyLibraryStore,
@@ -913,7 +914,10 @@ fn load_startup_files(
         .recover()
         .map_err(std::io::Error::other)?;
     let store = FsOverlayStore::new(&app_data_dir);
-    let (library, recovery_notice, needs_save) = match store.load() {
+    let mut fingerprints = Default::default();
+    let (library, recovery_notice, needs_save) = match store
+        .load_with_fingerprints(Some(&mut fingerprints))
+    {
         Ok(Some(library)) => (library, None, false),
         Ok(None) => {
             let library = initial_library(cfg!(debug_assertions));
@@ -945,6 +949,7 @@ fn load_startup_files(
         .map_err(std::io::Error::other)?;
     Ok(StartupFiles {
         library,
+        fingerprints,
         recovery_notice,
         spotify_library,
         spotify_library_store,
@@ -961,6 +966,7 @@ fn finish_startup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let StartupFiles {
         library,
+        fingerprints,
         recovery_notice,
         spotify_library,
         spotify_library_store,
@@ -1057,7 +1063,7 @@ fn finish_startup(
     let lastfm_import_startup = Arc::clone(&lastfm_import);
     let playback_effects = start_effects(app.clone(), Arc::clone(&lastfm));
     let library =
-        LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
+        LibraryState::from_checkpoint(library, store, Arc::clone(&restore_mutations), fingerprints);
     app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,

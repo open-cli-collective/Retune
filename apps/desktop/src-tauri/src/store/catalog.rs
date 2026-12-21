@@ -289,7 +289,11 @@ impl FsOverlayStore {
         Ok(self.journal(generation)?.state)
     }
 
-    pub(super) fn load_catalog(&self, bytes: &[u8]) -> StoreResult<Library> {
+    pub(super) fn load_catalog(
+        &self,
+        bytes: &[u8],
+        seed: Option<&mut retune_core::model::LibraryFingerprint>,
+    ) -> StoreResult<Library> {
         #[derive(Deserialize)]
         struct Catalog {
             retune_state: Option<u64>,
@@ -300,11 +304,25 @@ impl FsOverlayStore {
             return Ok(import(bytes)?);
         }
         let generation = header(bytes)?;
+        let (decoded, blocks) = if seed.is_some()
+            && generation.is_some()
+            && bytes.ends_with(super::fingerprints::END)
+        {
+            std::thread::scope(|scope| {
+                let check = std::thread::Builder::new()
+                    .spawn_scoped(scope, || super::fingerprints::verified(bytes))
+                    .ok();
+                let decoded = serde_json::from_slice(bytes);
+                (decoded, check.and_then(|task| task.join().ok()).flatten())
+            })
+        } else {
+            (serde_json::from_slice(bytes), None)
+        };
         let Ok(Catalog {
             retune_state,
             version: 1..=SCHEMA_VERSION,
             mut library,
-        }) = serde_json::from_slice(bytes)
+        }) = decoded
         else {
             if generation.is_some() {
                 return Err(invalid("Invalid or unsupported library checkpoint").into());
@@ -315,6 +333,10 @@ impl FsOverlayStore {
             return Err(invalid("Unexpected catalog header").into());
         }
         if let Some(generation) = generation {
+            if let (Some(cache), Some(hashes)) = (seed, blocks) {
+                *cache =
+                    retune_core::model::LibraryFingerprint::from_verified_blocks(&library, hashes);
+            }
             let Journal {
                 state: edits,
                 ordered,
@@ -334,12 +356,6 @@ impl FsOverlayStore {
     }
 
     pub(super) fn checkpoint(&self, library: &Library) -> StoreResult<()> {
-        #[derive(Serialize)]
-        struct Catalog<'a> {
-            retune_state: u64,
-            version: u32,
-            library: &'a Library,
-        }
         let previous = self.generation()?;
         let generation = (rand::random::<u64>() & !1) | previous.map_or(0, |g| 1 - g % 2);
         let empty = encode_base(&State {
@@ -348,25 +364,34 @@ impl FsOverlayStore {
             albums: Vec::new(),
         })?;
         let slot = self.slot(generation);
-        // Sync the inactive slot while serializing the checkpoint. Joining
-        // before the catalog write preserves the durable commit order.
-        let bytes = std::thread::scope(|scope| -> StoreResult<_> {
+        // Only the temporary catalog may overlap the inactive slot write.
+        // The slot must be durable before the catalog can be renamed.
+        self.directory_synced.store(false, Ordering::Relaxed);
+        std::thread::scope(|scope| -> io::Result<()> {
             let write = std::thread::Builder::new()
                 .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
-            let result = serde_json::to_vec(&Catalog {
-                retune_state: generation,
-                version: SCHEMA_VERSION,
-                library,
-            });
-            write
-                .join()
-                .map_err(|_| io::Error::other("User state writer panicked"))??;
-            Ok(result?)
+            crate::persistence::atomic_write_stream(&self.path, None, |file| {
+                let mut sink = io::BufWriter::with_capacity(
+                    library
+                        .tracks()
+                        .len()
+                        .saturating_mul(192)
+                        .clamp(8192, 1024 * 1024),
+                    file,
+                );
+                super::fingerprints::write_checkpoint(
+                    library,
+                    generation,
+                    MAX_LIBRARY_BYTES,
+                    &mut sink,
+                )?;
+                sink.flush()?;
+                write
+                    .join()
+                    .map_err(|_| io::Error::other("User state writer panicked"))?
+            })
         })?;
-        if bytes.len() as u64 > MAX_LIBRARY_BYTES {
-            return Err(invalid("Library exceeds checkpoint size limit").into());
-        }
-        self.replace_active(&self.path, &bytes)?;
+        self.directory_synced.store(true, Ordering::Relaxed);
         if let Some(old) = previous {
             let _ = std::fs::remove_file(self.slot(old));
         }
@@ -534,6 +559,113 @@ mod tests {
         let owner = LibraryState::new(next, store.clone());
         owner.record_play(&first, 100).unwrap();
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    fn indexed_fixture() -> Library {
+        let mut library = Library::new();
+        library.add_all((0..1500).map(|i| retune_core::model::NewTrack {
+            uri: format!("track:{i}"),
+            name: format!("Name {i}"),
+            ..Default::default()
+        }));
+        library
+    }
+
+    fn check_startup(store: &FsOverlayStore) -> Library {
+        use retune_core::model::LibraryFingerprint;
+        let mut cached = LibraryFingerprint::default();
+        let reloaded = store
+            .load_with_fingerprints(Some(&mut cached))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cached.digest(&reloaded).unwrap(),
+            LibraryFingerprint::default().digest(&reloaded).unwrap()
+        );
+        reloaded
+    }
+
+    #[tokio::test]
+    async fn indexed_startup_replays_stats_and_structural_changes_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let original = indexed_fixture();
+        let id = original.tracks()[390].id;
+        store.save(&original).unwrap();
+        assert_eq!(check_startup(&store), original);
+        let owner = LibraryState::new(original, store.clone());
+        owner.record_play("track:700", 77).unwrap();
+        owner.set_track_enabled(id, false).unwrap();
+        assert_eq!(check_startup(&store), owner.snapshot());
+        let playback = retune_app::playback::Playback::default();
+        decisions(&owner, &playback)
+            .remove(vec![id.0])
+            .await
+            .unwrap();
+        let mut next = owner.snapshot();
+        let batch = next.apply_play_increments(
+            &[("track:390".into(), 3), ("track:1001".into(), 5)].into(),
+            &Default::default(),
+        );
+        store.save_history(&next, &batch).unwrap();
+        assert_eq!(check_startup(&store), next);
+        store.save(&next).unwrap();
+        assert_eq!(check_startup(&store), next);
+    }
+
+    #[test]
+    fn indexed_startup_ignores_stale_hints_but_rejects_invalid_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let original = indexed_fixture();
+        store.save(&original).unwrap();
+        let bytes = fs::read_to_string(&store.path).unwrap();
+        let edited = bytes.replacen("Name 1000", "Edit 1000", 1);
+        fs::write(&store.path, edited).unwrap();
+        assert_eq!(check_startup(&store).tracks()[1000].name, "Edit 1000");
+        let mut damaged = bytes.into_bytes();
+        let pos = damaged.len() - 6;
+        damaged[pos] = b'!';
+        fs::write(&store.path, damaged).unwrap();
+        assert_eq!(check_startup(&store), original);
+        store.save(&original).unwrap();
+        fs::write(store.slot(store.generation().unwrap().unwrap()), b"invalid").unwrap();
+        assert!(store
+            .load_with_fingerprints(Some(&mut Default::default()))
+            .is_err());
+    }
+
+    #[test]
+    fn indexed_rollover_publishes_only_a_complete_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut original = indexed_fixture();
+        store.save(&original).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let history =
+            original.apply_play_increments(&[("track:250".into(), 4)].into(), &Default::default());
+        store.save_history(&original, &history).unwrap();
+        let mut changed = original.clone();
+        changed.record_play("track:501", 20);
+        for path in [store.slot(generation ^ 1), store.path.clone()] {
+            for stage in [
+                FailureStage::Create,
+                FailureStage::Write,
+                FailureStage::Sync,
+                FailureStage::Rename,
+                FailureStage::ParentSync,
+            ] {
+                fail_next_atomic_write(&path, stage);
+                assert!(store.save(&changed).is_err());
+                let reopened = FsOverlayStore::new(dir.path());
+                if path == store.path && stage == FailureStage::ParentSync {
+                    assert_eq!(check_startup(&reopened), changed);
+                } else {
+                    assert_eq!(reopened.generation().unwrap(), Some(generation));
+                    assert_eq!(check_startup(&reopened), original);
+                }
+            }
+        }
     }
 
     fn decisions<'a>(

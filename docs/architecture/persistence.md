@@ -676,7 +676,22 @@ rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
 replay idempotent. Above 512 KiB the store folds those values into a new
-checkpoint. A Last.fm batch stores absolute play totals and last-played times
+checkpoint. Checkpoints with at least 1,024 tracks can carry a final
+`retune_blocks_v1` string. It contains base64 block hashes and a SHA-256
+checksum over the emitted bytes through the separator before the checksum.
+The desktop uses the existing ring dependency for hardware acceleration.
+The portable model retains its own SHA-256 implementation for replay.
+The desktop streams active rows one logical block at a time into a buffered
+temporary file. Removed tracks and archived merges stream through a 64 KiB
+buffer. For large catalogs a four-entry queue overlaps encoding with the
+file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before
+the catalog writer can publish the new generation.
+The optional index is bounded to 4 MiB and omitted near the file size cap.
+A missing, unrecognized or mismatched index falls back to normal hashing.
+Startup verifies the index alongside deserialization, binds it to the new
+pages before replaying the active slot and transfers the cache into the
+application session. Recovery still computes its own independent digest.
+Portable exports and state slot formats stay unchanged. A Last.fm batch stores absolute play totals and last-played times
 in one checksummed frame. Replay validates every active or removed position
 and track ID before changing any row. A history append that encounters a torn
 tail or exceeds the slot budget rolls over through a full checkpoint. Older
