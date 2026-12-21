@@ -489,8 +489,6 @@ export const contiguousRange = (indices: number[]) => {
     : undefined
 }
 
-export const DRAG_TYPE = 'application/x-retune'
-export const DRAG_LOCAL_TYPE = 'application/x-retune-local'
 export const SYNTHETIC_BASE = 2 ** 40
 
 export const playlistSubjectOf = (tracks: readonly { name: string; uri: string; playlistUri?: string }[]): PlaylistSubject => ({

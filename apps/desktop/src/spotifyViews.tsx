@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
 import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
-import { beginPendingEntity, DRAG_TYPE, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { beginPlaylistDrag } from './playlistDrag.ts'
+import { beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -27,10 +28,7 @@ function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlay
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const subject: PlaylistSubject = { kind: 'album', label: `Album · ${album.name}`, albumUri: album.uri }
-  return <div className={`spotify-row${searchActions ? ' spotify-search-row' : ''}`} aria-current={playing ? 'true' : undefined} draggable onDragStart={(event) => {
-    event.dataTransfer.effectAllowed = 'copy'
-    event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-  }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
+  return <div className={`spotify-row${searchActions ? ' spotify-search-row' : ''} playlist-draggable`} aria-current={playing ? 'true' : undefined} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
     <SpotifyArtwork imageUrl={album.imageUrl} />
     <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{album.name}</strong><small>{showType ? [album.year, album.albumType].filter(Boolean).join(' · ') : <>{album.artist}{album.year && ` · ${album.year}`}</>}</small></button>
     {searchActions ? <SpotifyResultActions name={album.name} onPlay={onPlay} playing={playing} adding={adding} added={added} onAdd={onAdd} onRemove={onRemove} onOpen={onOpen} />
@@ -245,10 +243,7 @@ function SpotifyAlbumPage({ entry, backLabel, adding, membership, playingUri, on
         const subject: PlaylistSubject = { kind: 'tracks', label: `Track · ${track.name}`, uris: [track.uri] }
         const savedIndividually = trackIsSavedIndividually(track)
         const mutating = trackBusy.has(track.uri)
-        return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} draggable aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = 'copy'
-          event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-        }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
+        return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row playlist-draggable ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
         <span>{track.trackNo ?? index + 1}</span>
         <span>{track.name}</span>
         <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={track.trackId === null ? undefined : (stars) => rateTrack(track.trackId!, stars)} />
@@ -520,7 +515,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
         {searchState.groups.tracks.items.slice(0, searchState.visible.tracks).map((track, index) => {
           const open = () => { if (track.albumUri) pushAlbum(track.albumUri, track.uri) }
           const playback = searchTrackPlayback(track, index)
-          return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row" key={track.uri} onDoubleClick={open} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
+          return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row playlist-draggable" key={track.uri} onDoubleClick={open} onPointerDown={(event) => beginPlaylistDrag(event, () => ({ kind: 'tracks', label: `Track · ${track.name}`, uris: [track.uri] }))} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
             <SpotifyArtwork imageUrl={track.imageUrl} />
             <span className="spotify-copy"><strong>{track.name}</strong><small>{track.artist} · {track.alb}</small></span>
             <SpotifyResultActions name={track.name} meta={formatTime(track.durationSecs)} onPlay={() => play(playback.id, [playback])} playing={playingUri === track.uri} adding={adding.has(track.uri)} added={spotifyMembership(track.inLibrary, track.uri, membership)} onAdd={() => { void addTrack(track.uri) }} onRemove={() => { void removeTrack(track.uri) }} onOpen={track.albumUri ? open : undefined} />

@@ -2043,7 +2043,7 @@ describe('mounted native interaction boundaries', () => {
         if (command === 'lastfm_import_state') return idleLastFmImport()
         if (command === 'playlists_list') return [
           { id: 'weekly', name: 'Weekly', owned: false, owner: 'spotify', itemsAvailable: true, trackCount: 3, shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: null } },
-          { id: 'mine', name: 'Mine', owned: true, owner: 'me', contains: false, itemsAvailable: true, trackCount: 0 },
+          { id: 'mine', name: 'Mine', owned: true, owner: 'me', contains: false, itemsAvailable: true, trackCount: 3 },
         ]
         if (command === 'playlist_tracks') return rows()
         return null
@@ -2087,15 +2087,73 @@ describe('mounted native interaction boundaries', () => {
       expect(invokeMock).toHaveBeenCalledWith('add_spotify_tracks', { uris: [songs[2].uri, songs[0].uri] })
     })
 
-    it('drags the selection onto an owned playlist', async () => {
-      const { view, row } = await openShadow(() => ({ revision: 'a', rows: songs }))
-      const data = new Map<string, string>()
-      const dataTransfer = { setData: (type: string, value: string) => { data.set(type, value) }, getData: (type: string) => data.get(type) ?? '', get types() { return [...data.keys()] } }
-      const drag = async (target: Element, type: string) => act(async () => target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer })))
-      expect(row('Three').draggable || row('Three').getAttribute('draggable') === 'true').toBe(true)
-      await drag(row('Three'), 'dragstart')
-      await drag([...view.querySelectorAll('.playlist-row')].find((item) => item.textContent?.includes('Mine'))!, 'drop')
-      expect(invokeMock).toHaveBeenCalledWith('playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] })
+    describe('dragging onto the sidebar', () => {
+      const pointer = (target: EventTarget, type: string, x: number, y: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y })) })
+      const over = (element: Element | null) => { document.elementFromPoint = () => element }
+      const playlistRow = (view: Element, name: string) => [...view.querySelectorAll('.playlist-row')].find((item) => item.textContent?.includes(name))!
+      const added = () => invokeMock.mock.calls.filter(([command]) => command === 'playlist_add')
+      afterEach(() => { Reflect.deleteProperty(document, 'elementFromPoint') })
+
+      it('adds the selection to an owned playlist without opening it', async () => {
+        const { view, row, names } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        over(mine)
+        await pointer(window, 'pointermove', 40, 200)
+        expect(mine.classList.contains('active')).toBe(true)
+        expect(view.querySelector('.playlist-drag-label')?.textContent).toBe('2 tracks')
+        // The release and the click it causes arrive together.
+        await act(async () => {
+          window.dispatchEvent(new MouseEvent('pointerup', { clientX: 40, clientY: 200 }))
+          ;(mine as HTMLButtonElement).click()
+          row('Three').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        })
+        expect(added()).toEqual([['playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] }]])
+        expect(names()).toEqual(['One', 'Three'])
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
+      })
+
+      it('adds from a reorderable playlist without reordering it, even when the selection is split', async () => {
+        const { view, row } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        await act(async () => (mine as HTMLButtonElement).click())
+        await waitFor(() => expect(row('One').classList.contains('reorderable')).toBe(true))
+        await act(async () => row('One').click())
+        await act(async () => row('Three').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+        row('Three').setPointerCapture = vi.fn()
+        over(row('Two'))
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(row('Three'), 'pointermove', 300, 80)
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        over(mine)
+        await pointer(row('Three'), 'pointermove', -40, 200)
+        expect(view.querySelector('.playlist-drag-label')?.textContent).toBe('2 tracks')
+        await pointer(row('Three'), 'pointerup', -40, 200)
+        expect(added()).toEqual([['playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] }]])
+        expect(invokeMock.mock.calls.some(([command]) => command === 'playlist_reorder')).toBe(false)
+        expect(view.textContent).not.toContain('contiguous')
+      })
+
+      it('ignores small movements, Escape, and playlists that cannot be edited', async () => {
+        const { view, row } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        over(mine)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 301, 101)
+        await pointer(window, 'pointerup', 301, 101)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 40, 200)
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        await pointer(window, 'pointerup', 40, 200)
+        const shadow = view.querySelector('.playlist-row.active')!
+        over(shadow)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 40, 200)
+        await pointer(window, 'pointerup', 40, 200)
+        expect(added()).toEqual([])
+      })
     })
 
     it('closes the menu when a refresh removes its track', async () => {

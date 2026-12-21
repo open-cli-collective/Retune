@@ -16,6 +16,9 @@ time-bounded audit, not in a permanent completed-findings ledger.
 - The Rust shell owns native windows, dialogs, drag-and-drop, external URL
   opening, filesystem provenance, persistent stores, credential stores, and
   process lifecycle.
+- The native file-drop handler consumes every drop in the main window, so HTML
+  drag-and-drop never completes there. In-app drags use pointer events
+  (`playlistDrag.ts`, and the reorder handlers in `App.tsx`).
 - React routing is presentation, not authorization. Tauri capabilities and
   application-command permissions are the webview authority boundary.
 - JavaScript never supplies an arbitrary local path to a privileged command.

@@ -2,7 +2,8 @@ import type { TrackProjection } from './libraryData.ts'
 import { positionOf, type TrackSelection } from './trackSelection.ts'
 import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
-import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, playlistSubjectOf, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { browseFacetValues, COLUMN_SPECS, facetLabel, formatTime, isCurrentTrack, labels, moveBefore, playlistSubjectOf, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { beginPlaylistDrag } from './playlistDrag.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
 import { useTrackWindow } from './useTrackWindow.ts'
 
@@ -326,7 +327,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
       {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong>Your library is empty</strong><span>Connect Spotify and sync to pull your saved music into a local overlay.</span><button onClick={onSetup}>Set Up Library…</button></div> : <div className="track-window" role="list" aria-label="Tracks" style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
         const track = tracks[index]
         const isPlaying = isCurrentTrack(playing, track)
-        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} draggable className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
+        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
           if (shouldPreparePlay(event, track)) onPreparePlay?.(track.id)
         }} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
@@ -350,13 +351,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
           setFocusedTrackId(next.id)
           onSelect(next.id, event)
           window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${next.id}"]`)?.focus())
-        }} onDragStart={(event) => {
-          const dragged = selectedIds.has(track.id) ? tracks.filter((candidate) => selectedIds.has(candidate.id)) : [track]
-          event.dataTransfer.effectAllowed = 'copy'
-          const subject = playlistSubjectOf(dragged)
-          event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-          if (hasLocalTracks(subject)) event.dataTransfer.setData(DRAG_LOCAL_TYPE, '')
-        }} onContextMenu={(event) => {
+        }} onPointerDown={(event) => beginPlaylistDrag(event, () => playlistSubjectOf(selectedIds.has(track.id) ? tracks.filter((candidate) => selectedIds.has(candidate.id)) : [track]))} onContextMenu={(event) => {
           event.preventDefault()
           event.currentTarget.focus()
           if (!selectedIds.has(track.id)) onSelect(track.id, event)
