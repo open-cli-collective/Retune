@@ -193,6 +193,50 @@ pub trait ReviewStore<S, I, M> {
 mod tests {
     use super::*;
     #[test]
+    fn recovery_survives_provider_removal_of_highest_id() {
+        let mut before = Library::new();
+        before.add_all(["kept", "gone"].map(|uri| retune_core::model::NewTrack {
+            uri: uri.into(),
+            ..Default::default()
+        }));
+        assert_eq!(before.remove_uris(&["gone".into()]), 1);
+        let checkpoint = serde_json::to_vec(&before).unwrap();
+        let mut after = before.clone();
+        let batch = after.apply_play_increments(&[("kept".into(), 3)].into(), &Default::default());
+        let mut cache = LibraryFingerprint::default();
+        let journal = ApplicationJournal::<(), ()> {
+            library: LibraryTransition::Incremental {
+                history: HistoryV1 {
+                    before: cache.digest(&before).unwrap(),
+                    after: cache.digest(&after).unwrap(),
+                    batch: batch.clone(),
+                },
+            },
+            checkpoint_before: Some(1),
+            checkpoint_after: Some(2),
+            backlog_before: vec![],
+            backlog_after: vec![],
+            consumed_receipts: vec![],
+        };
+        for appended in [false, true] {
+            let mut reopened: Library = serde_json::from_slice(&checkpoint).unwrap();
+            assert_ne!(reopened, before, "reload must rebuild the allocator");
+            if appended {
+                batch.replay(&mut reopened).unwrap();
+            }
+            let expected = if appended {
+                JournalRecovery::AlreadyApplied
+            } else {
+                JournalRecovery::AppliedBefore
+            };
+            assert_eq!(
+                recover_application_journal(&mut reopened, &journal),
+                Ok(expected)
+            );
+            assert_eq!(reopened.tracks()[0].play_count, 3);
+        }
+    }
+    #[test]
     fn replay_verifies_both_images_without_publishing_conflicts() {
         let mut before = Library::new();
         before.add_all(["a", "b"].map(|uri| retune_core::model::NewTrack {

@@ -423,6 +423,8 @@ after state, or exposes a typed conflict. The core can identify a logical
 library using a versioned SHA-256 digest over the non-track fields and ordered
 128-record blocks. Weak references to pages, decisions and album ratings allow reuse without retaining old
 catalogs. Sparse and packed copies of the same library have the same identity.
+The allocator cursor is normalized because reload derives it from surviving
+IDs. Active, removed and archived identities remain covered.
 The application stages mapped plays on a blocking worker and publishes one
 statistics revision with the affected active positions after durable commit.
 Removed survivors participate in storage and recovery without visible rows.

@@ -17,7 +17,6 @@ struct CachedBlock {
 struct CachedHeader {
     decisions: Weak<super::TrackDecisions>,
     ratings: Weak<std::collections::BTreeMap<super::AlbumKey, super::Rating>>,
-    next_id: u64,
     digest: [u8; 32],
 }
 
@@ -33,24 +32,22 @@ impl LibraryFingerprint {
     pub fn digest(&mut self, library: &Library) -> Result<[u8; 32], serde_json::Error> {
         let mut root = Sha256::new();
         root.update(b"retune-library-v1");
-        // Include all non-track state, including removed tracks, merge history,
-        // next ID and album ratings. The ordinary wire format uses ordered maps.
-        if self.header.next_id != library.next_id
-            || !std::ptr::eq(
-                self.header.decisions.as_ptr(),
-                Arc::as_ptr(&library.decisions),
-            )
-            || !std::ptr::eq(
-                self.header.ratings.as_ptr(),
-                Arc::as_ptr(&library.album_ratings),
-            )
-        {
+        // The allocator is derived from surviving IDs on reload. Those IDs
+        // are already covered by the track blocks and decisions. Normalize
+        // this transient high-water mark after provider removals.
+        if !std::ptr::eq(
+            self.header.decisions.as_ptr(),
+            Arc::as_ptr(&library.decisions),
+        ) || !std::ptr::eq(
+            self.header.ratings.as_ptr(),
+            Arc::as_ptr(&library.album_ratings),
+        ) {
             let mut header = library.clone();
             header.tracks = Default::default();
+            header.next_id = 0;
             self.header = CachedHeader {
                 decisions: Arc::downgrade(&library.decisions),
                 ratings: Arc::downgrade(&library.album_ratings),
-                next_id: library.next_id,
                 digest: Sha256::digest(serde_json::to_vec(&header)?).into(),
             };
         }
@@ -106,7 +103,10 @@ fn stable_after_repacking_and_sensitive_to_unrelated_and_hidden_edits() {
     let sparse = cache.digest(&lib).unwrap();
     let mut added = lib.clone();
     added.next_id += 1;
-    assert_ne!(cache.digest(&added).unwrap(), sparse);
+    assert_eq!(
+        LibraryFingerprint::default().digest(&added).unwrap(),
+        sparse
+    );
     assert_eq!(cache.digest(&lib).unwrap(), sparse);
     let packed: Library = serde_json::from_slice(&serde_json::to_vec(&lib).unwrap()).unwrap();
     assert_eq!(
