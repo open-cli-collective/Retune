@@ -104,3 +104,83 @@ fn malformed_input_fails_cleanly() {
         ));
     }
 }
+
+#[test]
+#[ignore = "release CPU timings with no audio device"]
+fn audit_local_pcm() {
+    use std::{hint::black_box, time::Instant};
+    fn median(mut operation: impl FnMut()) -> u128 {
+        operation();
+        let mut runs = [0; 11];
+        for run in &mut runs {
+            let start = Instant::now();
+            operation();
+            *run = start.elapsed().as_nanos();
+        }
+        runs.sort_unstable();
+        runs[5]
+    }
+    for name in FORMATS {
+        let path = fixture(name);
+        let open = || FileSource::open(&path).unwrap();
+        let mut source = open();
+        let output: Vec<_> = source.by_ref().collect();
+        assert!(!output.is_empty() && source.status().take_failure().is_none());
+        if let Some(dir) = std::env::var_os("RETUNE_PCM_DUMP") {
+            let bytes: Vec<_> = output.iter().flat_map(|s| s.to_le_bytes()).collect();
+            std::fs::write(PathBuf::from(dir).join(format!("{name}.pcm")), bytes).unwrap();
+        }
+        let probe_ns = median(|| {
+            black_box(probe(&path).unwrap());
+        });
+        let first = median(|| {
+            black_box(open().next().unwrap());
+        });
+        let resume = if name.ends_with(".aac") {
+            0
+        } else {
+            median(|| {
+                let mut source = FileSource::open_at(&path, Duration::from_secs(1)).unwrap();
+                black_box(source.next().unwrap());
+            })
+        };
+        let decode = median(|| {
+            let mut source = open();
+            let mut n = 0;
+            for s in &mut source {
+                black_box(s);
+                n += 1;
+            }
+            assert_eq!(n, output.len());
+        });
+        let mixed = median(|| {
+            let (mixer, mut out) = rodio::mixer::mixer(2, 48_000);
+            mixer.add(open());
+            let mut n = 0;
+            for s in &mut out {
+                black_box(s);
+                n += 1;
+            }
+            assert!(n > 0);
+        });
+        eprintln!("PCM {name} {probe_ns} {first} {resume} {decode} {mixed}");
+    }
+}
+
+#[test]
+fn resume_matches_an_explicit_seek_including_the_first_frame() {
+    for name in FORMATS.iter().filter(|name| !name.ends_with(".aac")) {
+        let path = fixture(name);
+        for position in [Duration::ZERO, Duration::from_millis(917)] {
+            let mut reference = FileSource::open(&path).unwrap();
+            if !position.is_zero() {
+                reference.try_seek(position).unwrap();
+            }
+            let resumed = FileSource::open_at(&path, position).unwrap();
+            assert!(
+                reference.map(f32::to_bits).eq(resumed.map(f32::to_bits)),
+                "{name} at {position:?}"
+            );
+        }
+    }
+}
