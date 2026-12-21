@@ -113,6 +113,11 @@ above the 32 MiB retained buffer budget use the field-by-field scan.
 
 ## Track removal and merge decisions
 
+The track_edits module in retune-app owns merge previews and stale-history
+checks, mutation sequencing, removal and restoration views, and playback
+exclusions after a successful write. Hosts supply remote metadata lookup and
+publish UI events.
+
 `Library` owns persistent local removal and merge decisions. Removing tracks
 copies only affected storage pages, archives complete records and hides them from browse and ordinary queues.
 Provider refresh cannot recreate those identities. Removed tracks can be
