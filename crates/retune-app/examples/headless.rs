@@ -2,9 +2,36 @@
 use retune_app::lastfm::storage::ImportSessionStore;
 use std::{env, fs, path::Path, time::Instant};
 
+fn sandbox() -> std::io::Result<(tempfile::TempDir, fs::File)> {
+    let mut builder = tempfile::Builder::new();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        options.mode(0o600);
+    }
+    let dir = builder.prefix("retune-").tempdir()?;
+    let file = options.open(dir.path().join("lastfm-import.json"))?;
+    Ok((dir, file))
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_is_private_before_copying() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = sandbox().unwrap();
+    assert_eq!(
+        fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
     // Even loading can quarantine a bad checkpoint. Only ever touch a sandbox.
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let (dir, mut output) = sandbox().map_err(|e| e.to_string())?;
     let copy = dir.path().join("lastfm-import.json");
     use std::io::{self, Read};
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -12,7 +39,6 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
         return Err("Expected a regular file".into());
     }
     let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
-    let mut output = fs::File::create(&copy).map_err(|e| e.to_string())?;
     if io::copy(&mut file.take(limit + 1), &mut output).map_err(|e| e.to_string())? > limit {
         return Err("Checkpoint exceeds size limit".into());
     }
@@ -154,8 +180,15 @@ fn player() -> Result<(), String> {
 }
 
 fn main() -> Result<(), String> {
-    match env::args_os().nth(1) {
-        Some(path) => checkpoint(Path::new(&path), env::args().nth(2)),
+    let mut args = env::args_os().skip(1);
+    match args.next() {
+        Some(path) => {
+            let query = args
+                .next()
+                .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 search text"))
+                .transpose()?;
+            checkpoint(Path::new(&path), query)
+        }
         None => player(),
     }
 }
