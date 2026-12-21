@@ -366,6 +366,7 @@ pub struct LastFmImportSessionV2 {
     pub defaults: ImportDefaults,
     pub batches: Vec<ImportBatch>,
     pub rows: Vec<SourceRow>,
+    #[serde(with = "crate::lastfm::match_records")]
     pub matches: BTreeMap<String, MatchResult>,
     pub decisions: BTreeMap<String, RowDecision>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

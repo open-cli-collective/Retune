@@ -73,8 +73,8 @@ suggestions only for those missing matches.
 
 Rows matched to the same release search share a candidate list in memory.
 Editing candidates detaches just that row. Selections and track overrides
-always belong to individual rows. Saved matches remain self-contained. On
-load, after journal replay, each batch can reuse its first release list for
+always belong to individual rows. Each saved file is self-contained. After
+journal replay, each batch can reuse its first release list for
 rows whose ordered candidates and metadata are equal.
 
 In a serialized detail page the first owner carries the full list. Later

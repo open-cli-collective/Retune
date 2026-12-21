@@ -10,7 +10,7 @@ pub(super) const COMPACT_AT: usize = 256;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct MatchFile<M> {
     pub generation: String,
-    pub results: Vec<M>,
+    pub results: M,
 }
 
 #[derive(Clone, PartialEq)]
@@ -49,14 +49,14 @@ impl ImportSessionStore {
     pub(super) fn restore_journal(
         &self,
         session: &mut LastFmImportSessionV2,
-        file: MatchFile<MatchResult>,
+        file: MatchFile<Decoded>,
         base_size: usize,
     ) -> Result<MatchJournal, String> {
         let generation = file.generation;
         validate_generation(&generation)?;
         let mut journal = MatchJournal {
             generation,
-            compacted: Arc::new(restore_matches(session, file.results)?),
+            compacted: Arc::new(restore_matches(session, file.results.0)?),
             pending: BTreeSet::new(),
         };
         let data = match read_limited(&self.match_journal_path(), MAX_LAYOUT_BYTES as u64) {
@@ -64,7 +64,7 @@ impl ImportSessionStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(journal),
             Err(_) => return Err("Could not read the Last.fm match journal.".into()),
         };
-        let tail: MatchFile<MatchResult> = serde_json::from_slice(&data)
+        let tail: MatchFile<Decoded> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm match journal.".to_string())?;
         validate_generation(&tail.generation)?;
         if tail.generation == journal.generation {
@@ -75,7 +75,7 @@ impl ImportSessionStore {
                 return Err("Oversized Last.fm match journal.".into());
             }
             validate_session_size(base_size + layout_size as usize + data.len())?;
-            journal.pending = restore_matches(session, tail.results)?;
+            journal.pending = restore_matches(session, tail.results.0)?;
         }
         Ok(journal)
     }
@@ -108,7 +108,7 @@ impl ImportSessionStore {
         };
         let bytes = serde_json::to_vec(&MatchFile {
             generation: journal.generation.clone(),
-            results,
+            results: Records::pack(results),
         })
         .map_err(|e| e.to_string())?;
         let layout_size = file.metadata().map_err(|e| e.to_string())?.len();

@@ -267,42 +267,43 @@ pub fn collection_album_summary(album: SearchAlbum) -> CollectionAlbumCandidate 
 }
 
 #[cfg(test)]
+pub(crate) fn release_fixture(count: usize) -> (LastFmImportSessionV2, Vec<AlbumCandidate>) {
+    let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 100);
+    session.phase = ImportPhase::Review;
+    session.rows = (0..count)
+        .map(|n| SourceRow {
+            stable_id: format!("row-{n}"),
+            artist: "Artist".into(),
+            album: "Release".into(),
+            track: format!("Song {n}"),
+            variants: vec![],
+            play_count: 1,
+            earliest: 1,
+            latest: 1,
+        })
+        .collect();
+    session.batches = build_review_batches(&session.rows);
+    let candidates = (0..10)
+        .map(|i| AlbumCandidate {
+            uri: format!("spotify:album:{i}"),
+            name: "Release".into(),
+            artist: "Artist".into(),
+            track_uris: (0..count)
+                .map(|n| format!("spotify:track:{i}-{n}"))
+                .collect(),
+            track_names: session.rows.iter().map(|row| row.track.clone()).collect(),
+            track_artists: vec!["Artist".into(); count],
+            track_albums: vec!["Release".into(); count],
+            track_durations: vec![190; count],
+            ..Default::default()
+        })
+        .collect();
+    (session, candidates)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn release_fixture(count: usize) -> (LastFmImportSessionV2, Vec<AlbumCandidate>) {
-        let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 100);
-        session.phase = ImportPhase::Review;
-        session.rows = (0..count)
-            .map(|n| SourceRow {
-                stable_id: format!("row-{n}"),
-                artist: "Artist".into(),
-                album: "Release".into(),
-                track: format!("Song {n}"),
-                variants: vec![],
-                play_count: 1,
-                earliest: 1,
-                latest: 1,
-            })
-            .collect();
-        session.batches = build_review_batches(&session.rows);
-        let candidates = (0..10)
-            .map(|i| AlbumCandidate {
-                uri: format!("spotify:album:{i}"),
-                name: "Release".into(),
-                artist: "Artist".into(),
-                track_uris: (0..count)
-                    .map(|n| format!("spotify:track:{i}-{n}"))
-                    .collect(),
-                track_names: session.rows.iter().map(|row| row.track.clone()).collect(),
-                track_artists: vec!["Artist".into(); count],
-                track_albums: vec!["Release".into(); count],
-                track_durations: vec![190; count],
-                ..Default::default()
-            })
-            .collect();
-        (session, candidates)
-    }
 
     #[test]
     fn release_lists_share_until_edited_and_rejoin_after_reload() {

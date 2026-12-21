@@ -1,4 +1,6 @@
 //! File-backed Last.fm importer. All disk operations are synchronous.
+#[cfg(test)]
+mod release_tests;
 mod store;
 pub use store::*;
 pub mod checkpoint;
