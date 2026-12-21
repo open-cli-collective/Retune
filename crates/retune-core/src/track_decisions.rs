@@ -245,10 +245,10 @@ impl Library {
     // metadata from a merged-away recording, or resurrect a removed track.
     pub(super) fn inactive_uri_id(&self, uri: &str) -> Option<TrackId> {
         let target = self.canonical_uri(uri);
-        if target != uri {
-            if let Some(track) = self.tracks.iter().find(|track| track.uri == target) {
-                return Some(track.id);
-            }
+        if target != uri
+            && let Some(track) = self.tracks.iter().find(|track| track.uri == target)
+        {
+            return Some(track.id);
         }
         self.decisions
             .removed
