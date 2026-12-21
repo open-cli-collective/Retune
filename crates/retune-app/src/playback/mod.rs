@@ -635,6 +635,9 @@ pub struct Playback {
     receiver: Mutex<Option<mpsc::UnboundedReceiver<NeutralEvent>>>,
     audio_cache: audio_cache::AudioCacheStore,
     audio: Mutex<AudioSettings>,
+    /// Bumped under the backend lock when a session still being prepared
+    /// without that lock would hold old settings or a cleared cache.
+    audio_revision: AtomicU64,
     local_requested: AtomicBool,
     local_active: AtomicBool,
     backend_intent: AtomicU64,
@@ -699,6 +702,7 @@ impl Playback {
             receiver: Mutex::new(Some(receiver)),
             audio_cache: audio_cache::AudioCacheStore::new(cache_dir),
             audio: Mutex::new(audio),
+            audio_revision: AtomicU64::new(0),
             local_requested: AtomicBool::new(false),
             local_active: AtomicBool::new(false),
             backend_intent: AtomicU64::new(0),
@@ -743,13 +747,14 @@ impl Playback {
         self.local_requested.load(Ordering::Relaxed)
     }
 
-    /// Waits for a session that is still starting with the old settings, so
+    /// Waits for a command that is starting a session with the old settings, so
     /// the caller sees it as active. Returns whether the cache limit went down.
     pub async fn set_audio(&self, audio: AudioSettings) -> bool {
         let _backend = self.backend.lock().await;
         let mut current = self.audio.lock().expect("audio settings mutex poisoned");
         let lowered = audio.cache_gb < current.cache_gb;
         *current = audio;
+        self.audio_revision.fetch_add(1, Ordering::AcqRel);
         lowered
     }
 
@@ -771,7 +776,9 @@ impl Playback {
             };
             // Taken before the backend is released, so that a session starting
             // next opens the cache after it has been cleared.
-            (live, self.audio_cache.turn().await)
+            let turn = self.audio_cache.turn().await;
+            self.audio_revision.fetch_add(1, Ordering::AcqRel);
+            (live, turn)
         };
         turn.run(move |dir| {
             audio_cache::clear(dir, live.as_ref())?;
@@ -785,17 +792,20 @@ impl Playback {
     /// Applies a lowered limit when no session has already done so by opening
     /// the cache. A second limiter would desynchronize the live session's.
     pub async fn trim_audio_cache(&self) {
-        // Held so that no session can open the cache while this decides.
         let backend = self.backend.lock().await;
         if matches!(&*backend, PlayerBackend::Local(local) if local.audio_cache().is_some()) {
             return;
         }
+        let turn = self.audio_cache.turn().await;
+        drop(backend);
         let limit_gb = self
             .audio
             .lock()
             .expect("audio settings mutex poisoned")
             .cache_gb;
-        self.audio_cache.open(limit_gb).await;
+        if let Err(error) = turn.run(move |dir| audio_cache::trim(dir, limit_gb)).await {
+            log::warn!("Could not trim the audio cache: {error}");
+        }
     }
 
     pub async fn set_play_threshold_percent(&self, percent: u8) {
@@ -1197,8 +1207,8 @@ impl Playback {
 
     pub async fn switch_to_local(&self, client: &LiveClient, volume: u8) -> Result<(), String> {
         let intent = self.set_requested_backend(PlaybackBackend::Local);
-        let audio = *self.audio.lock().expect("audio settings mutex poisoned");
         self.switch_to_local_with(Some(client), intent, || async {
+            let audio = *self.audio.lock().expect("audio settings mutex poisoned");
             let state = self.state.lock().await;
             let generation = state.generation.wrapping_add(1);
             drop(state);
@@ -1220,15 +1230,27 @@ impl Playback {
         &self,
         client: Option<&LiveClient>,
         intent: u64,
-        prepare: F,
+        mut prepare: F,
     ) -> Result<(), String>
     where
-        F: FnOnce() -> Fut,
+        F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<LocalBackend, String>>,
     {
-        let mut local = prepare().await?;
+        // Prepared without the backend lock to keep other playback responsive.
+        let (mut local, mut backend) = loop {
+            let revision = self.audio_revision.load(Ordering::Acquire);
+            let mut local = prepare().await?;
+            let backend = self.backend.lock().await;
+            if self.audio_revision.load(Ordering::Acquire) == revision {
+                break (local, backend);
+            }
+            drop(backend);
+            local.teardown();
+            if self.backend_intent.load(Ordering::Acquire) != intent {
+                return Ok(());
+            }
+        };
         let volume = local.volume();
-        let mut backend = self.backend.lock().await;
         let state = self.state.lock().await;
         if self.backend_intent.load(Ordering::Acquire) != intent {
             local.teardown();
@@ -3184,7 +3206,7 @@ mod tests {
             let release = Arc::clone(&release);
             async move {
                 playback
-                    .switch_to_local_with(None, intent, || async move {
+                    .switch_to_local_with(None, intent, || async {
                         prepared.wait().await;
                         release.wait().await;
                         Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
@@ -3207,6 +3229,43 @@ mod tests {
             PlayerBackend::Connect(_)
         ));
         assert_eq!(playback.state.lock().await.generation, connect_generation);
+    }
+
+    #[tokio::test]
+    async fn startup_prepares_again_after_an_audio_change_or_clear() {
+        for clear in [false, true] {
+            let playback = Playback::default();
+            let intent = playback.set_requested_backend(PlaybackBackend::Local);
+            let changed = AudioSettings {
+                cache_gb: 1,
+                ..*playback.audio.lock().unwrap()
+            };
+            let prepared = Mutex::new(Vec::new());
+
+            playback
+                .switch_to_local_with(None, intent, || async {
+                    let cache_gb = playback.audio.lock().unwrap().cache_gb;
+                    prepared.lock().unwrap().push(cache_gb);
+                    if prepared.lock().unwrap().len() == 1 {
+                        // Arrives after this attempt has read its settings.
+                        if clear {
+                            playback.clear_audio_cache().await.unwrap();
+                        } else {
+                            playback.set_audio(changed).await;
+                        }
+                    }
+                    Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
+                        file_tracks(1),
+                        0,
+                    )))
+                })
+                .await
+                .unwrap();
+
+            let expected = if clear { [2, 2] } else { [2, 1] };
+            assert_eq!(*prepared.lock().unwrap(), expected);
+            assert!(playback.is_local_active().await);
+        }
     }
 
     #[tokio::test]

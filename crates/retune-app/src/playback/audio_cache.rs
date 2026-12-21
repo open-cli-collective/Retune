@@ -116,7 +116,7 @@ pub(super) fn usage(app_data_dir: &Path) -> io::Result<u64> {
 /// eviction would keep counting them and log an error for each later save.
 pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()> {
     let root = app_data_dir.join(DIRECTORY);
-    if fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_symlink()) {
+    if is_symlink(&root) {
         return Err(io::Error::other(
             "the cache is a symlink, so its target may hold other files",
         ));
@@ -135,6 +135,43 @@ pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()>
             _ => Ok(()),
         }
     })
+}
+
+/// Applies a limit while no session has the cache open. librespot follows
+/// symlinks when it evicts, so a cache holding any is left alone.
+pub(super) fn trim(app_data_dir: &Path, limit_gb: u16) -> io::Result<()> {
+    trim_to(app_data_dir, u64::from(limit_gb) * GIB)
+}
+
+fn trim_to(app_data_dir: &Path, limit: u64) -> io::Result<()> {
+    let root = app_data_dir.join(DIRECTORY);
+    if contains_symlink(&root)? {
+        return Err(io::Error::other("the cache contains a symlink"));
+    }
+    open_with_limit(app_data_dir, limit);
+    Ok(())
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
+fn contains_symlink(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        metadata => metadata?,
+    };
+    if !metadata.is_dir() {
+        return Ok(metadata.is_symlink());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() || (kind.is_dir() && contains_symlink(&entry.path())?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Reads the ID back from librespot's `ab/cdef...` cache layout.
@@ -236,7 +273,7 @@ mod tests {
             .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
             .unwrap();
 
-        open_with_limit(dir.path(), 500).unwrap();
+        trim_to(dir.path(), 500).unwrap();
 
         assert!(recent.exists());
         assert!(!stale.exists());
@@ -267,6 +304,28 @@ mod tests {
         finish.send(()).unwrap();
 
         assert!(open.await.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trimming_leaves_files_behind_symlinks_alone() {
+        for nested in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let kept = outside.path().join("tokens.enc");
+            fs::write(&kept, [0; 100]).unwrap();
+            let mut link = dir.path().join(DIRECTORY);
+            if nested {
+                link.push("ab");
+                fs::create_dir_all(&link).unwrap();
+                link.push("link");
+            }
+            std::os::unix::fs::symlink(outside.path(), link).unwrap();
+
+            assert!(trim_to(dir.path(), 1).is_err());
+
+            assert!(kept.exists());
+        }
     }
 
     #[cfg(unix)]

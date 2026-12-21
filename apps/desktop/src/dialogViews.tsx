@@ -307,7 +307,8 @@ function audioCacheGb({ custom, size, text }: AudioCacheDraft): number | undefin
 function useAudioCacheUsage() {
   const [usage, setUsage] = useState<number>()
   const [clearing, setClearing] = useState(false)
-  const [error, setError] = useState<string>()
+  const [measureError, setMeasureError] = useState<string>()
+  const [clearError, setClearError] = useState<string>()
   const latest = useRef(0)
   const isClearing = useRef(false)
   const measure = useCallback(async () => {
@@ -315,9 +316,11 @@ function useAudioCacheUsage() {
     const request = ++latest.current
     try {
       const bytes = await appGateway.audioCacheUsage()
-      if (request === latest.current) setUsage(bytes)
+      if (request !== latest.current) return
+      setUsage(bytes)
+      setMeasureError(undefined)
     } catch {
-      if (request === latest.current) setError((current) => current ?? 'Couldn’t measure the audio cache.')
+      if (request === latest.current) setMeasureError('Couldn’t measure the audio cache.')
     }
   }, [])
   const clear = async () => {
@@ -325,17 +328,18 @@ function useAudioCacheUsage() {
     latest.current++
     isClearing.current = true
     setClearing(true)
-    setError(undefined)
+    setMeasureError(undefined)
+    setClearError(undefined)
     try {
       setUsage(await appGateway.clearAudioCache())
     } catch {
-      setError('Couldn’t clear the audio cache. Try again.')
+      setClearError('Couldn’t clear the audio cache. Try again.')
     } finally {
       isClearing.current = false
       setClearing(false)
     }
   }
-  return { usage, clearing, error, measure, clear }
+  return { usage, clearing, error: clearError ?? measureError, measure, clear }
 }
 
 function AudioCachePreference({ cache, draft, onDraft, bitrate, builtIn }: {
