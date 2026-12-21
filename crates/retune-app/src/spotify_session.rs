@@ -172,13 +172,12 @@ impl SpotifySession {
             || state.retiring_listener.upgrade().is_some()
         {
             if let Some(playback) = login {
-                if state.active_invalidations == 0
-                    && state.login_client.as_ref() == Some(&identity)
-                    && state
-                        .active_oauth
-                        .as_ref()
-                        .is_some_and(|flag| !flag.load(Ordering::Acquire))
-                {
+                if let Some(flag) = state.active_oauth.as_ref().filter(|flag| {
+                    state.active_invalidations == 0
+                        && state.login_client.as_ref() == Some(&identity)
+                        && !flag.load(Ordering::Acquire)
+                }) {
+                    playback.join_login(flag);
                     return Ok(None);
                 }
                 playback.login_failed();
@@ -187,7 +186,10 @@ impl SpotifySession {
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         state.active_oauth = Some(Arc::clone(&cancelled));
-        state.login_client = login.map(|_| identity.clone());
+        state.login_client = login.map(|playback| {
+            playback.join_login(&cancelled);
+            identity.clone()
+        });
         Ok(Some(SpotifyOAuthAttempt {
             owner: self,
             discard_on_failure: login,
@@ -306,7 +308,7 @@ impl Drop for SpotifyOAuthAttempt<'_> {
             // Admission cannot join this attempt between cleanup and retirement.
             // Dropping a cancelled future uses the same path as an OAuth error.
             if let Some(playback) = self.discard_on_failure {
-                playback.login_failed();
+                playback.discard_login(Some(&self.cancelled));
             }
             state.retiring_listener = Arc::downgrade(&self.cancelled);
             state.active_oauth = None;

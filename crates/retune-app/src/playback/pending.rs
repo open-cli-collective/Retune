@@ -2,6 +2,7 @@
 //! owns the precise prepared occurrence, including shuffle and display order.
 use super::*;
 use crate::playback_resources::{LibraryQueue, PlaybackResource, PlaylistQueue};
+use std::sync::{atomic::AtomicBool, Weak};
 
 pub enum QueueRequest {
     Library(LibraryQueue),
@@ -31,7 +32,7 @@ impl PlaylistRevision {
 }
 
 pub(super) enum Pending {
-    Login(PlayRequest),
+    Login(PlayRequest, Option<Weak<AtomicBool>>),
     Staged(Snapshot),
     Claimed(Snapshot),
     Prompt(Snapshot, PlaybackAuthorizationPrompt),
@@ -40,7 +41,7 @@ pub(super) enum Pending {
 impl Pending {
     pub(super) fn snapshot_mut(&mut self) -> Option<&mut Snapshot> {
         match self {
-            Self::Login(_) => None,
+            Self::Login(..) => None,
             Self::Staged(s) | Self::Prompt(s, _) | Self::Claimed(s) => Some(s),
         }
     }
@@ -91,17 +92,36 @@ impl Playback {
             }
             let mut pending = self.pending.lock().unwrap();
             if self.is_current_play_intent(intent) {
-                *pending = Some(Pending::Login(request));
+                *pending = Some(Pending::Login(request, None));
             }
             return Ok(None);
         }
         Ok(Some((request, intent)))
     }
 
-    /// A failed browser flow must not start music on an unrelated later login.
+    // Admission can lag behind the play command. Tag only the request that
+    // actually joined this flow. A weak identity does not extend the listener.
+    pub(crate) fn join_login(&self, attempt: &Arc<AtomicBool>) {
+        if let Some(Pending::Login(_, owner)) = self.pending.lock().unwrap().as_mut() {
+            *owner = Some(Arc::downgrade(attempt));
+        }
+    }
+
     pub fn login_failed(&self) {
+        self.discard_login(None);
+    }
+
+    pub(crate) fn discard_login(&self, attempt: Option<&Arc<AtomicBool>>) {
         let mut pending = self.pending.lock().unwrap();
-        if matches!(*pending, Some(Pending::Login(_))) {
+        let Some(Pending::Login(_, owner)) = pending.as_ref() else {
+            return;
+        };
+        let matches = match (owner, attempt) {
+            (None, None) => true,
+            (Some(owner), Some(attempt)) => owner.ptr_eq(&Arc::downgrade(attempt)),
+            _ => false,
+        };
+        if matches {
             let old = pending.take();
             drop(pending);
             drop(old);
@@ -162,7 +182,7 @@ impl Playback {
             _ => {}
         }
         match pending.take()? {
-            Pending::Login(request) => Some(PendingRetry::Connected(request, intent)),
+            Pending::Login(request, _) => Some(PendingRetry::Connected(request, intent)),
             Pending::Prompt(snapshot, _) => {
                 let claim = AuthorizedRetry {
                     tracks: Arc::clone(&snapshot.tracks),
@@ -276,6 +296,34 @@ mod tests {
         assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
         login().unwrap().unwrap().finish_login();
         assert!(p.take_retry(true, false).is_some());
+    }
+
+    #[test]
+    fn failed_attempt_cannot_discard_a_new_play_waiting_for_admission() {
+        let session = crate::spotify_session::SpotifySession::default();
+        let p = Playback::default();
+        let login = || session.begin_login("client".into(), &p);
+        let uri = "spotify:track:1";
+        assert!(p.begin_request(request(uri), Some(uri)).unwrap().is_none());
+        let old = login().unwrap().unwrap();
+        let newer = "spotify:track:2";
+        assert!(p
+            .begin_request(request(newer), Some(newer))
+            .unwrap()
+            .is_none());
+        drop(old);
+        login().unwrap().unwrap().finish_login();
+        let Some(PendingRetry::Connected(
+            PlayRequest {
+                queue: QueueRequest::Resources(rows),
+                ..
+            },
+            _,
+        )) = p.take_retry(true, false)
+        else {
+            panic!()
+        };
+        assert_eq!(rows[0].uri, newer);
     }
 
     #[test]
