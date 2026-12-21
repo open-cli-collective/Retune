@@ -6,6 +6,7 @@ provider composes it into sync, search, follows, library membership and
 playback activation. `retune_app::playlist_remote` owns playlist validation,
 Web API requests through the shared client, and cache reconciliation.
 `playlist_lifecycle` sequences edits and sync, checks the Spotify session before publication, and signals changes after durable saves. Failed reads after writes invalidate the cache until sync. Recovery retains same-account local shadows.
+`playlist_shadow` controls discovery timeouts, account visibility, refresh eligibility and partial failure handling. The desktop implements `ShadowReader` with librespot and forwards progress to the requesting window.
 
 `retune_app::playlists::PlaylistSession` publishes immutable cache generations.
 Uncertain writes block fresh reads until a confirmed publication. Recovery can

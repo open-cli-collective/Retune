@@ -409,4 +409,56 @@ mod tests {
         assert!(client.transport().requests().is_empty());
         assert_eq!(*state.read_snapshot().unwrap(), cached());
     }
+
+    #[tokio::test]
+    async fn recovery_retains_local_shadows_but_hides_them_without_credentials() {
+        let mut cache = cached();
+        let mut shadow = cache.playlists[0].clone();
+        shadow.owned = false;
+        shadow.id = "shadow".into();
+        shadow.shadow = Some(crate::playlists::Shadow {
+            account: "user".into(),
+            refreshed_at: 1,
+            attempted_at: 1,
+            error: None,
+        });
+        cache.playlists.push(shadow.clone());
+        let state = PlaylistState::<_, Policy>::new(cache, Store::default());
+        let session = SpotifySession::default();
+        assert_eq!(state.list(&session, &[]).await.unwrap().len(), 1);
+        assert!(state.authorized_playlist(&session, "shadow").await.is_err());
+        let (mut operation, _) = state.begin_mutation().await.unwrap();
+        operation.remote_started();
+        drop(operation);
+        let (_guard, base) = state.begin_sync().await.unwrap();
+        assert_eq!(base.playlists, [shadow]);
+    }
+    #[tokio::test]
+    async fn partial_batch_failure_cannot_publish_a_stale_playlist() {
+        let state = PlaylistState::<_, Policy>::new(cached(), Store::default());
+        let session = SpotifySession::default();
+        let service = PlaylistLifecycle {
+            state: &state,
+            session: &session,
+            changed: || panic!(),
+        };
+        let client = fake_client(
+            [
+                Response::json(200, json!({"snapshot_id":"first"})),
+                Response::json(403, json!({})),
+            ],
+            &retune_spotify::auth::SCOPES,
+        );
+        let edit = Edit::Add {
+            id: "playlist",
+            uris: vec!["spotify:track:3".into(); 101],
+            library: &Library::new(),
+        };
+        assert!(service
+            .execute(&client, session.revision(), edit)
+            .await
+            .is_err());
+        assert!(state.read_snapshot().is_err());
+        assert_eq!(client.transport().requests().len(), 2);
+    }
 }

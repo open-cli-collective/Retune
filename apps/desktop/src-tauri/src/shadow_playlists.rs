@@ -14,27 +14,14 @@ use librespot_protocol::{
     playlist4_external::SelectedListContent,
 };
 use protobuf::Message;
+#[cfg(test)]
+pub(crate) use retune_app::playlist_shadow::apply_refresh;
+use retune_app::playlist_shadow::ShadowReader;
+pub(crate) use retune_app::playlist_shadow::{Candidate, Progress};
 pub(crate) use retune_app::playlists::Shadow;
 use retune_spotify::tokens::PlaybackCredentials;
-use serde::Serialize;
 
 use crate::playlists::{CachedPlaylist, CachedTrack, TRACK_METADATA_VERSION};
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Candidate {
-    pub id: String,
-    pub name: String,
-    pub owner: String,
-    pub account: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Progress {
-    pub completed: usize,
-    pub total: usize,
-}
 
 // A conservative application batch size, not an asserted Spotify API limit.
 const METADATA_BATCH_SIZE: usize = 50;
@@ -130,8 +117,8 @@ impl Drop for Reader {
     }
 }
 
-impl Reader {
-    pub async fn connect(saved: &PlaybackCredentials) -> Result<Self, String> {
+impl ShadowReader for Reader {
+    async fn connect(saved: &PlaybackCredentials) -> Result<Self, String> {
         if saved.auth_data.is_empty() {
             return Err(
                 "Authorize built-in Spotify playback in File → Account to shadow playlists.".into(),
@@ -169,7 +156,7 @@ impl Reader {
         Ok(reader)
     }
 
-    pub async fn discover(&self, account: &str) -> Result<Vec<Candidate>, String> {
+    async fn discover(&self, account: &str) -> Result<Vec<Candidate>, String> {
         let mut result = Vec::new();
         let mut offset = 0;
         let mut revision = None;
@@ -228,12 +215,12 @@ impl Reader {
         Ok(result)
     }
 
-    pub async fn fetch(
+    async fn fetch(
         &self,
         id: &str,
         account: &str,
         cached: Option<&CachedPlaylist>,
-        progress: impl Fn(Progress),
+        progress: impl Fn(Progress) + Send + Sync,
     ) -> Result<CachedPlaylist, String> {
         let uri =
             SpotifyUri::from_uri(&format!("spotify:playlist:{id}")).map_err(|e| e.to_string())?;
@@ -337,28 +324,6 @@ fn validate_complete(
         );
     }
     Ok(())
-}
-
-pub(crate) fn apply_refresh(
-    previous: &mut CachedPlaylist,
-    fetched: Result<CachedPlaylist, String>,
-    now: u64,
-) -> Result<(), String> {
-    match fetched {
-        Ok(fetched) => {
-            *previous = fetched;
-            Ok(())
-        }
-        Err(error) => {
-            let shadow = previous
-                .shadow
-                .as_mut()
-                .ok_or("This playlist is no longer shadowed.")?;
-            shadow.attempted_at = now;
-            shadow.error = Some(error.clone());
-            Err(error)
-        }
-    }
 }
 
 #[cfg(test)]

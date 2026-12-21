@@ -1,7 +1,6 @@
 use crate::{
     playlists::PlaylistCache, restore_latch::RestoreMutationState, store::FsPlaylistStore,
 };
-pub(crate) use retune_app::playlist_state::PlaylistOperation;
 pub(crate) type PlaylistState =
     retune_app::playlist_state::PlaylistState<FsPlaylistStore, RestoreMutationState>;
 impl retune_app::playlist_state::PlaylistStore for FsPlaylistStore {
