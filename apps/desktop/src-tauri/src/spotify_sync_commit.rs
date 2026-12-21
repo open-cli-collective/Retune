@@ -185,9 +185,12 @@ impl JournalStore for Store {
                 "Spotify sync journal exceeds the {MAX_BYTES}-byte safety limit"
             ));
         }
-        self.membership
-            .preflight_checkpoint(&journal.membership.after, bytes.len())
-            .map_err(|e| e.to_string())?;
+        // A Complete marker can be historical. Reflushing it never writes membership.
+        if journal.phase == Phase::Applying {
+            self.membership
+                .preflight_checkpoint(&journal.membership.after, bytes.len())
+                .map_err(|e| e.to_string())?;
+        }
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
     }
 
@@ -326,6 +329,29 @@ mod tests {
             FsSettingsStore::new(dir).load().unwrap(),
             Some(journal.settings.after.clone())
         );
+    }
+
+    #[test]
+    fn completed_legacy_sync_reflush_ignores_historical_checkpoint_size() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::new(dir.path());
+        let mut historical = fixture();
+        historical.phase = Phase::Complete;
+        store.save(&historical).unwrap();
+        let mut current = fixture();
+        current.membership.after.account_id = "newer".into();
+        current.library.after.add(NewTrack {
+            uri: "spotify:track:later".into(),
+            ..Default::default()
+        });
+        current.settings.after.spotify_sync_completed = false;
+        store.roll_forward(&current).unwrap();
+        store.membership.checkpoint_limit = serde_json::to_vec(&historical.membership.after)
+            .unwrap()
+            .len() as u64;
+        store.recover().unwrap();
+        assert!(!store.path.exists());
+        assert_after(dir.path(), &current);
     }
 
     #[test]
