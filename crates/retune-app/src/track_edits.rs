@@ -339,9 +339,122 @@ fn merge_recorded(
     )
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetInfoEdit {
+    pub name: Option<String>,
+    pub art: Option<String>,
+    pub alb: Option<String>,
+    pub cat: Option<String>,
+    /// Present = set (`stars: n`) or clear (`stars: null`) the explicit
+    /// track rating in the same transaction; absent = leave it untouched.
+    pub rating_change: Option<RatingChange>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct RatingChange {
+    pub stars: Option<u8>,
+}
+
+fn validate_track_edit(edit: &GetInfoEdit) -> Result<(), String> {
+    for (label, value) in [
+        ("Track name", edit.name.as_deref()),
+        ("Artist", edit.art.as_deref()),
+        ("Album", edit.alb.as_deref()),
+        ("Genre", edit.cat.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate_metadata(label, value)?;
+        }
+    }
+    Ok(())
+}
+
+fn rating_change(edit: &GetInfoEdit) -> Result<Option<Option<Rating>>, String> {
+    edit.rating_change
+        .as_ref()
+        .map(|change| {
+            change
+                .stars
+                .map(|stars| {
+                    Rating::new(stars).ok_or_else(|| format!("invalid star rating {stars}"))
+                })
+                .transpose()
+        })
+        .transpose()
+}
+
+fn apply_track_info(
+    library: &mut Library,
+    id: u64,
+    edit: &GetInfoEdit,
+    rating_change: Option<Option<Rating>>,
+) -> Result<(), String> {
+    validate_track_edit(edit)?;
+    library
+        .edit(
+            TrackId(id),
+            TrackEdit {
+                name: edit.name.clone(),
+                art: edit.art.clone(),
+                alb: edit.alb.clone(),
+                cat: edit.cat.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    if let Some(rating) = rating_change {
+        library
+            .set_track_rating(TrackId(id), rating)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn apply_track_infos(
+    library: &mut Library,
+    ids: &[u64],
+    edit: &GetInfoEdit,
+) -> Result<(), String> {
+    validate_track_ids(ids)?;
+    validate_track_edit(edit)?;
+    if ids.is_empty() {
+        return Err("at least one track id is required".into());
+    }
+    let rating_change = rating_change(edit)?;
+    let ids = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
+    library
+        .edit_all(
+            &ids,
+            &TrackEdit {
+                name: edit.name.clone(),
+                art: edit.art.clone(),
+                alb: edit.alb.clone(),
+                cat: edit.cat.clone(),
+            },
+            rating_change,
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum GetInfoTargets {
+    One(u64),
+    Batch(Vec<u64>),
+}
+
+impl GetInfoTargets {
+    pub fn apply(&self, library: &mut Library, edit: &GetInfoEdit) -> Result<(), String> {
+        match self {
+            Self::One(id) => apply_track_info(library, *id, edit, rating_change(edit)?),
+            Self::Batch(ids) => apply_track_infos(library, ids, edit),
+        }
+    }
+}
+
 /// Replay only the local decision. Never repeat playback or provider effects.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum StructuralEdit {
+    Metadata(GetInfoTargets, Box<GetInfoEdit>),
     Merge(Box<MergeRecord>),
     Remove(Vec<TrackId>),
     Restore(String, TrackId),
@@ -351,6 +464,7 @@ pub enum StructuralEdit {
 impl StructuralEdit {
     pub fn replay(self, library: &mut Library) -> Result<(), String> {
         match self {
+            Self::Metadata(ids, edit) => ids.apply(library, &edit),
             Self::Merge(record) => record.replay(library),
             Self::Remove(ids) => library.remove_tracks(&ids),
             Self::Restore(uri, id) => {

@@ -952,10 +952,7 @@ function App() {
           <StatusBar view={view} counts={selectedPlaylist ? playlistTotals?.playlistId === selectedPlaylist.id ? playlistTotals.counts : null : undefined} unit={selectedPlaylist ? 'track' : labels[state.source].item} browsePending={!selectedPlaylist && state.browsePending} syncPhase={state.syncPhase} syncProgress={state.syncProgress} importStatus={state.importStatus} spotifySyncStatus={state.spotifySyncStatus} lastfmImport={state.lastfmImport} onSpotifySync={syncSpotify} onLastfmImport={openLastfmImporter} empty={!selectedPlaylist && libraryEmpty} />
         </section>
       </div>
-      {state.info?.kind === 'single' && <GetInfo key={state.info.track.id} track={state.info.track} onCancel={closeInfo} onSaved={() => {
-        closeInfo()
-        dispatch({ type: 'refresh' })
-      }} onError={(error) => dispatch({ type: 'error', error })} />}
+      {state.info?.kind === 'single' && <GetInfo key={state.info.track.id} track={state.info.track} onCancel={closeInfo} onSaved={closeInfo} onError={(error) => dispatch({ type: 'error', error })} />}
       {state.info?.kind === 'multiple' && <MultipleItemInformation tracks={state.info.tracks} onCancel={closeInfo} onSaved={closeInfo} onError={(error) => dispatch({ type: 'error', error })} />}
       {trackDecision?.kind === 'merge' && <TrackMergeDialog ids={trackDecision.ids} onClose={() => setTrackDecision(undefined)} onChanged={(id) => {
         dispatch({ type: 'refresh' })

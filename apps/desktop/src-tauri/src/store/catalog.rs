@@ -8,7 +8,7 @@ use std::{
 };
 
 pub(crate) use retune_app::library::UserEdit;
-use retune_app::track_edits::StructuralEdit;
+use retune_app::track_edits::{GetInfoTargets, StructuralEdit};
 use retune_core::{
     io::{import, SCHEMA_VERSION},
     model::{AlbumKey, Library, Rating, TrackId, TrackState},
@@ -343,6 +343,22 @@ impl FsOverlayStore {
         next: &Library,
         edit: &StructuralEdit,
     ) -> StoreResult<()> {
+        // One shared patch can expand to many copies on replay. Bound the
+        // expanded work as well as the serialized frame.
+        if let StructuralEdit::Metadata(targets, patch) = edit {
+            let count = match targets {
+                GetInfoTargets::One(_) => 1,
+                GetInfoTargets::Batch(ids) => ids.len(),
+            };
+            const MAX_EXPANDED: u64 = 256 * 1024;
+            if (serde_json::to_vec(patch)?.len() * count) as u64 > MAX_EXPANDED
+                || self.path.exists()
+                    && std::fs::metadata(&self.path)?.len()
+                        > MAX_LIBRARY_BYTES - MAX_EXPANDED * MAX_STRUCTURAL as u64
+            {
+                return self.checkpoint(next);
+            }
+        }
         self.persist_entry(Entry::Structural(Box::new(edit.clone())), || {
             self.checkpoint(next)
         })
@@ -430,6 +446,122 @@ mod tests {
             playback,
             membership: || retune_app::spotify_sync::PublishedMembership::new(Default::default()),
         }
+    }
+
+    #[tokio::test]
+    async fn get_info_replays_rating_intent_and_genres_across_removal() {
+        use retune_app::track_edits::{GetInfoEdit, RatingChange};
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let library = fixture::library();
+        let a = library.tracks()[0].clone();
+        let b = library.tracks()[1].clone();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        let batch = GetInfoTargets::Batch(vec![a.id.0, b.id.0]);
+        let edit = GetInfoEdit {
+            cat: Some("Custom".into()),
+            rating_change: Some(RatingChange { stars: Some(5) }),
+            ..Default::default()
+        };
+        owner.save_get_info(batch.clone(), edit.clone()).unwrap();
+        owner.record_play(&b.uri, 123).unwrap();
+        let playback = retune_app::playback::Playback::default();
+        decisions(&owner, &playback)
+            .remove(vec![a.id.0])
+            .await
+            .unwrap();
+        owner
+            .save_get_info(
+                GetInfoTargets::One(b.id.0),
+                GetInfoEdit {
+                    alb: Some("New album".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded, owner.snapshot());
+        assert_eq!(loaded.get(b.id).unwrap().rating, Rating::new(5));
+        assert_eq!(
+            loaded.get(b.id).unwrap().orig_cat.as_ref(),
+            Some(b.orig_cat.as_ref().unwrap_or(&b.cat))
+        );
+        assert!(owner.save_get_info(batch, edit).is_err());
+        owner
+            .save_get_info(
+                GetInfoTargets::One(b.id.0),
+                GetInfoEdit {
+                    rating_change: Some(RatingChange { stars: None }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(store.generation().unwrap(), generation);
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.get(b.id).unwrap().rating, None);
+        assert_eq!(loaded, owner.snapshot());
+    }
+
+    #[test]
+    fn get_info_batch_recovers_all_or_none_and_bounds_expansion() {
+        use retune_app::track_edits::GetInfoEdit;
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = Library::new();
+        library.add_all((0..100).map(|i| retune_core::model::NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let batch = GetInfoTargets::Batch(library.tracks().iter().map(|t| t.id.0).collect());
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let slot = store.slot(generation);
+        let owner = LibraryState::new(library.clone(), store.clone());
+        let save = |name: &str| {
+            owner.save_get_info(
+                batch.clone(),
+                GetInfoEdit {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        fail_next_atomic_write(&slot, FailureStage::Write);
+        assert!(save("first").is_err());
+        assert_eq!(owner.snapshot(), library);
+        fail_next_atomic_write(&slot, FailureStage::Sync);
+        assert!(save("second").is_err());
+        assert!(owner
+            .read_snapshot()
+            .tracks()
+            .iter()
+            .all(|t| t.name == "second"));
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        let committed = fs::read(&slot).unwrap();
+        save("second").unwrap();
+        assert_eq!(fs::read(&slot).unwrap(), committed);
+        save("third").unwrap();
+        let mut bytes = fs::read(&slot).unwrap();
+        bytes.pop();
+        fs::write(&slot, bytes).unwrap();
+        let recovered = store.load().unwrap().unwrap();
+        assert!(recovered.tracks().iter().all(|t| t.name == "second"));
+        fs::write(&slot, committed).unwrap();
+        let reopened = LibraryState::new(recovered.clone(), store.clone());
+        let large = GetInfoEdit {
+            name: Some("x".repeat(4096)),
+            ..Default::default()
+        };
+        fail_next_atomic_write(&store.path, FailureStage::Rename);
+        assert!(reopened
+            .save_get_info(batch.clone(), large.clone())
+            .is_err());
+        assert_eq!(store.load().unwrap().unwrap(), recovered);
+        reopened.save_get_info(batch, large).unwrap();
+        assert_ne!(store.generation().unwrap(), Some(generation));
+        assert_eq!(store.load().unwrap().unwrap(), reopened.snapshot());
     }
 
     #[tokio::test]

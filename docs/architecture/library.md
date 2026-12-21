@@ -51,6 +51,10 @@ same text merges their Retune album group.
 - Projections compute effective ratings from their already-resolved canonical
   track record. Batch Get Info and technical-metadata fills validate every ID
   before mutating, then use one transient ID index for the batch.
+- The application validates and applies single and batch Get Info patches.
+  A single lookup follows merged identities. Batches require active IDs.
+  The desktop emits a library invalidation even on an error if reconciliation
+  published the edit. Rating-only changes preserve the metadata revision.
 - Restoring replaces the library after validating the imported envelope.
 
 For live plays, star clicks, and enabled toggles the owner prepares a small

@@ -65,7 +65,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
       await libraryGateway.editTrack(track.id, { ...edit, ratingChange })
       onSaved()
     } catch {
-      onError('Couldn’t save this track overlay. Your library is unchanged. Try again.')
+      onError('Couldn’t confirm this save. Check the track before trying again.')
     } finally {
       setBusy(false)
     }
@@ -131,7 +131,7 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
     } catch {
       onError(addMissing
         ? 'Couldn’t finish adding the selected tracks to Retune. Refresh your library and try again.'
-        : 'Couldn’t save the selected track overlays. Your library is unchanged. Try again.')
+        : 'Couldn’t confirm this save. Check the selected tracks before trying again.')
     } finally {
       setSaving(false)
     }

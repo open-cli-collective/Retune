@@ -1,6 +1,6 @@
 //! Library mutations and recovery. Only the host knows how to store a checkpoint or journal entry.
 use crate::library::{BrowseSnapshot, LibrarySession, RowChange, UserEdit};
-use crate::track_edits::StructuralEdit;
+use crate::track_edits::{GetInfoEdit, GetInfoTargets, StructuralEdit};
 use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 
@@ -207,31 +207,45 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         )
     }
 
+    pub fn save_get_info(&self, targets: GetInfoTargets, edit: GetInfoEdit) -> Result<(), String> {
+        self.owner()
+            .mutate_recorded(
+                |library| {
+                    targets.apply(library, &edit)?;
+                    Ok(((), Some(StructuralEdit::Metadata(targets, Box::new(edit)))))
+                },
+                Self::overlay_change,
+            )?
+            .finish()
+    }
+
     // Get Info can submit unchanged text alongside a new rating. Inspect
     // the actual saved differences before deciding whether positions are safe.
     pub fn edit_tracks(
         &self,
         edit: impl FnOnce(&mut Library) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.owner().mutate_with_change(edit, |before, after| {
-            let mut positions = Vec::new();
-            if before.tracks().len() != after.tracks().len() {
+        self.owner().mutate_with_change(edit, Self::overlay_change)
+    }
+
+    fn overlay_change(before: &Library, after: &Library) -> Option<RowChange> {
+        let mut positions = Vec::new();
+        if before.tracks().len() != after.tracks().len() {
+            return None;
+        }
+        for (i, (old, new)) in before.tracks().iter().zip(after.tracks()).enumerate() {
+            if old == new {
+                continue;
+            }
+            let mut expected = old.clone();
+            expected.rating = new.rating;
+            expected.enabled = new.enabled;
+            if &expected != new {
                 return None;
             }
-            for (i, (old, new)) in before.tracks().iter().zip(after.tracks()).enumerate() {
-                if old == new {
-                    continue;
-                }
-                let mut expected = old.clone();
-                expected.rating = new.rating;
-                expected.enabled = new.enabled;
-                if &expected != new {
-                    return None;
-                }
-                positions.push(i);
-            }
-            Some(RowChange::Overlay(positions.into()))
-        })
+            positions.push(i);
+        }
+        Some(RowChange::Overlay(positions.into()))
     }
 
     pub fn set_album_rating(&self, key: AlbumKey, rating: Option<Rating>) -> Result<(), String> {
