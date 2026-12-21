@@ -232,7 +232,7 @@ pub struct MatchResult {
     pub search_term: String,
     pub confidence: Option<Confidence>,
     pub selected_uri: Option<String>,
-    pub candidates: Vec<AlbumCandidate>,
+    pub candidates: std::sync::Arc<Vec<AlbumCandidate>>,
     pub track_matches: BTreeMap<String, String>,
 }
 
@@ -652,5 +652,12 @@ impl From<String> for ApplyFailure {
 impl From<&str> for ApplyFailure {
     fn from(message: &str) -> Self {
         Self::apply_failed(message)
+    }
+}
+
+impl MatchResult {
+    /// A release search shares its listings until a row actually needs an edit.
+    pub fn candidates_mut(&mut self) -> &mut Vec<AlbumCandidate> {
+        std::sync::Arc::make_mut(&mut self.candidates)
     }
 }

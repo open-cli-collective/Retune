@@ -228,7 +228,7 @@ impl PickerBatch {
                     search_term: track_search_term(row_artist, row_track),
                     confidence: None,
                     selected_uri: None,
-                    candidates: Vec::new(),
+                    candidates: Default::default(),
                     track_matches: BTreeMap::new(),
                 });
             if !result
@@ -236,7 +236,7 @@ impl PickerBatch {
                 .iter()
                 .any(|existing| existing.uri == candidate.uri)
             {
-                result.candidates.push(candidate.clone());
+                result.candidates_mut().push(candidate.clone());
             }
             let album_uri = session
                 .matches
@@ -374,13 +374,13 @@ fn share_selected_batch_tracks(
             .or_insert_with(|| empty_track_match(&row));
         for candidate in shared {
             if let Some(existing) = result
-                .candidates
+                .candidates_mut()
                 .iter_mut()
                 .find(|existing| existing.uri == candidate.uri)
             {
                 existing.relation = candidate.relation;
             } else {
-                result.candidates.push(candidate);
+                result.candidates_mut().push(candidate);
             }
         }
         let exact = shared_track_candidates(&row, &result.candidates)
@@ -540,7 +540,7 @@ pub fn activate_collection_session(
         for row in &rows {
             if let Some(result) = session.matches.get_mut(&row.stable_id) {
                 result
-                    .candidates
+                    .candidates_mut()
                     .retain(|candidate| !candidate.uri.starts_with("spotify:album:"));
             }
         }
@@ -630,7 +630,7 @@ pub fn rerank_collection_session(
                 search_term: track_search_term(&row.artist, &row.track),
                 confidence: None,
                 selected_uri: None,
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             })
         });

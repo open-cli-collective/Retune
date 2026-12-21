@@ -276,7 +276,7 @@ fn reader_arriving_after_match_save_defers_the_copy_until_after_unlock() {
         search_term: "query".into(),
         selected_uri: None,
         confidence: None,
-        candidates: vec![],
+        candidates: Default::default(),
         track_matches: BTreeMap::new(),
     };
     let change = SessionMutation::matches(

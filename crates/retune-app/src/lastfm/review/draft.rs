@@ -212,7 +212,7 @@ pub fn empty_track_match(row: &SourceRow) -> MatchResult {
         search_term: track_search_term(&row.artist, &row.track),
         confidence: None,
         selected_uri: None,
-        candidates: Vec::new(),
+        candidates: Default::default(),
         track_matches: BTreeMap::new(),
     }
 }
@@ -269,13 +269,13 @@ pub fn review_items(
                     .match_result
                     .get_or_insert_with(|| empty_track_match(row));
                 if let Some(existing) = result
-                    .candidates
+                    .candidates_mut()
                     .iter_mut()
                     .find(|existing| existing.uri == candidate.uri)
                 {
                     existing.relation = candidate.relation;
                 } else {
-                    result.candidates.push(candidate);
+                    result.candidates_mut().push(candidate);
                 }
             }
             items.push(item);

@@ -148,7 +148,7 @@ async fn audit_lastfm_interaction_costs() {
                 let mut matched = template.matches[&original.stable_id].clone();
                 matched.source_id = row.stable_id.clone();
                 matched.selected_uri = matched.selected_uri.map(|uri| format!("{uri}-{index}"));
-                for candidate in &mut matched.candidates {
+                for candidate in matched.candidates_mut() {
                     candidate.uri = format!("{}-{index}", candidate.uri);
                     for uri in &mut candidate.track_uris {
                         *uri = format!("{uri}-{index}");
@@ -468,7 +468,7 @@ fn collection_match(row: &SourceRow) -> MatchResult {
         search_term: track_search_term(&row.artist, &row.track),
         confidence: None,
         selected_uri: None,
-        candidates: Vec::new(),
+        candidates: Default::default(),
         track_matches: BTreeMap::new(),
     }
 }
@@ -553,7 +553,7 @@ fn selected_release_session() -> (LastFmImportSessionV2, Vec<SourceRow>, String)
                 search_term: album_search_term(&row.artist, &row.album),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some(release_uri.clone()),
-                candidates: vec![release.clone()],
+                candidates: vec![release.clone()].into(),
                 track_matches: BTreeMap::from([(
                     row.stable_id.clone(),
                     if explicit {
@@ -752,7 +752,7 @@ async fn converted_collection_rejects_release_match_write_atomically() {
         search_term: album_search_term("Artist", "Release"),
         confidence: Some(Confidence::Exact),
         selected_uri: Some(release.uri.clone()),
-        candidates: vec![release],
+        candidates: vec![release].into(),
         track_matches: BTreeMap::new(),
     };
     let error = service
@@ -1289,7 +1289,7 @@ async fn converted_collection_picker_accepts_cached_track_outside_row_candidates
     let source_id = rows[1].stable_id.clone();
     let mut converted = service.snapshot().await.unwrap();
     let result = converted.matches.get_mut(&source_id).unwrap();
-    result.candidates.clear();
+    result.candidates_mut().clear();
     result.selected_uri = None;
     result.track_matches.clear();
     service.save(converted).await.unwrap();
@@ -3785,7 +3785,8 @@ async fn completed_v2_sessions_backfill_reusable_mappings_idempotently() {
                 track_uris: vec!["spotify:track:song".into()],
                 track_names: vec!["Song".into()],
                 ..AlbumCandidate::default()
-            }],
+            }]
+            .into(),
             track_matches: BTreeMap::from([(row.stable_id.clone(), "spotify:track:song".into())]),
         },
     );
@@ -4078,7 +4079,7 @@ async fn spotify_binding_waits_for_the_first_review_match() {
                 search_term: "track search".into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:target".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             },
         )
@@ -4508,7 +4509,7 @@ fn visible_batch_matching_is_lazy_and_accept_all_is_the_bulk_plan() {
             search_term: "track".into(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:first".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::new(),
         },
     );
@@ -4564,7 +4565,7 @@ async fn large_batch_default_options_include_every_mapped_row_and_commit_once() 
                 search_term: row.track.clone(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:matched".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             },
         );
@@ -4953,7 +4954,7 @@ fn accept_all_entity_counts_are_unique_across_batches() {
                 search_term: "album".into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:album:shared".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([(
                     row.stable_id.clone(),
                     "spotify:track:shared".into(),
@@ -5030,7 +5031,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
                         search_term: row.track.clone(),
                         confidence: Some(Confidence::Exact),
                         selected_uri: Some("spotify:track:shared".into()),
-                        candidates: Vec::new(),
+                        candidates: Default::default(),
                         track_matches: BTreeMap::from([(
                             row.stable_id,
                             "spotify:track:shared".into(),
@@ -5071,7 +5072,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
                         search_term: row.track.clone(),
                         confidence: Some(Confidence::Exact),
                         selected_uri: Some("spotify:track:shared".into()),
-                        candidates: Vec::new(),
+                        candidates: Default::default(),
                         track_matches: BTreeMap::from([(
                             row.stable_id,
                             "spotify:track:shared".into(),
@@ -5148,7 +5149,7 @@ async fn collection_page_open_does_not_refetch_legacy_album_search_rows() {
                 search_term,
                 confidence: None,
                 selected_uri: None,
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             },
         );
@@ -5192,7 +5193,7 @@ async fn collection_page_open_does_not_refetch_legacy_album_search_rows() {
                         search_term: track_search_term(&row.artist, &row.track),
                         confidence: None,
                         selected_uri: None,
-                        candidates: Vec::new(),
+                        candidates: Default::default(),
                         track_matches: BTreeMap::new(),
                     })
                     .collect())
@@ -5373,7 +5374,7 @@ async fn lazy_coordinator_suspends_before_persisting_after_account_mismatch() {
                             search_term: row.track,
                             confidence: Some(Confidence::Exact),
                             selected_uri: Some("spotify:track:target".into()),
-                            candidates: Vec::new(),
+                            candidates: Default::default(),
                             track_matches: BTreeMap::new(),
                         })
                         .collect())
@@ -5427,7 +5428,7 @@ async fn accept_all_preparation_is_sequential_and_dedupes_entities() {
                         search_term: row.track.clone(),
                         confidence: Some(Confidence::Exact),
                         selected_uri: Some("spotify:track:shared".into()),
-                        candidates: Vec::new(),
+                        candidates: Default::default(),
                         track_matches: BTreeMap::from([(
                             row.stable_id.clone(),
                             "spotify:track:shared".into(),
@@ -6413,7 +6414,7 @@ fn picker_rejects_a_later_selection_from_another_batch() {
         .matches
         .get_mut(&rows[0].stable_id)
         .unwrap()
-        .candidates
+        .candidates_mut()
         .push(collection_candidate(uri, "One", "Artist", false));
     let picks = rows
         .each_ref()
@@ -6444,7 +6445,8 @@ fn manual_track_candidate_can_map_multiple_rows_in_one_batch() {
         track_artists: vec!["Artist".into()],
         track_albums: vec!["Release".into()],
         ..AlbumCandidate::default()
-    }];
+    }]
+    .into();
 
     select_match_in_session(&mut session, 1, &rows[1].stable_id, "spotify:track:one").unwrap();
 
@@ -6486,7 +6488,8 @@ async fn chosen_track_shares_exact_variants_and_keeps_near_matches_as_local_sugg
         &rows[0].track,
         "Artist",
         false,
-    )];
+    )]
+    .into();
     session.matches.remove(&rows[1].stable_id);
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
@@ -6598,7 +6601,7 @@ fn shared_track_choices_preserve_ties_existing_mappings_ignored_decisions_and_ba
             .matches
             .get_mut(&rows[index].stable_id)
             .unwrap()
-            .candidates = vec![collection_candidate(uri, "Song", "Artist", false)];
+            .candidates = vec![collection_candidate(uri, "Song", "Artist", false)].into();
     }
     session
         .matches
@@ -6609,7 +6612,8 @@ fn shared_track_choices_preserve_ties_existing_mappings_ignored_decisions_and_ba
         "Song",
         "Artist",
         false,
-    )];
+    )]
+    .into();
     select_match_in_session(&mut session, 1, &rows[3].stable_id, "spotify:track:manual").unwrap();
     session
         .matches
@@ -6765,7 +6769,7 @@ fn collection_match_precedence_preserves_accepted_and_manual_choices() {
     let manual_uri = "spotify:track:manual";
     let mut manual = collection_match(&row);
     manual.selected_uri = Some(manual_uri.into());
-    manual.candidates.push(AlbumCandidate {
+    manual.candidates_mut().push(AlbumCandidate {
         uri: manual_uri.into(),
         name: row.track.clone(),
         artist: row.artist.clone(),
@@ -6851,7 +6855,7 @@ fn previewing_unselected_album_preserves_baseline_automatic_match() {
     let shared_uri = "spotify:track:shared";
     let preview = collection_album("spotify:album:preview", "Artist", &[("One", shared_uri)]);
     let mut baseline = collection_match(&row);
-    baseline.candidates.push(AlbumCandidate {
+    baseline.candidates_mut().push(AlbumCandidate {
         uri: shared_uri.into(),
         name: "One".into(),
         artist: "Artist".into(),
@@ -6898,7 +6902,7 @@ fn selected_album_overlap_with_baseline_candidate_preserves_fallback_after_remov
     let shared_uri = "spotify:track:shared";
     let selected = collection_album("spotify:album:selected", "Artist", &[("One", shared_uri)]);
     let mut baseline = collection_match(&row);
-    baseline.candidates.push(AlbumCandidate {
+    baseline.candidates_mut().push(AlbumCandidate {
         uri: shared_uri.into(),
         name: "One".into(),
         artist: "Artist".into(),
@@ -6989,7 +6993,7 @@ async fn removing_all_collection_albums_drops_old_automatic_matches_but_keeps_du
     );
     let manual = session.matches.get_mut(&rows[1].stable_id).unwrap();
     manual.selected_uri = Some(manual_uri.into());
-    manual.candidates.push(AlbumCandidate {
+    manual.candidates_mut().push(AlbumCandidate {
         uri: manual_uri.into(),
         name: "Manual".into(),
         artist: "Artist".into(),
@@ -7122,7 +7126,7 @@ fn selected_album_exact_title_outweighs_track_artist_credit() {
     manually_selected.track_matches =
         BTreeMap::from([(row.stable_id.clone(), "spotify:track:other".into())]);
     manually_selected.candidates =
-        collection_track_candidates(&[&wrong_artist], &CollectionMembership::default());
+        collection_track_candidates(&[&wrong_artist], &CollectionMembership::default()).into();
     let result = ratify_collection_result_with_selected_albums(
         &row,
         manually_selected,
@@ -7139,7 +7143,7 @@ fn selected_album_exact_title_outweighs_track_artist_credit() {
 
     let mut ordinary_search = collection_match(&row);
     ordinary_search.candidates =
-        collection_track_candidates(&[&wrong_artist], &CollectionMembership::default());
+        collection_track_candidates(&[&wrong_artist], &CollectionMembership::default()).into();
     let result = ratify_collection_result(
         &row,
         ordinary_search,
@@ -7175,7 +7179,7 @@ async fn selecting_match_persists_and_projects_remaining_work_first() {
         .matches
         .get_mut(&rows[1].stable_id)
         .unwrap()
-        .candidates = vec![exact_collection_track(&rows[1], "spotify:track:needs")];
+        .candidates = vec![exact_collection_track(&rows[1], "spotify:track:needs")].into();
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
     service.save(session).await.unwrap();
@@ -7232,7 +7236,7 @@ async fn selecting_suggested_matches_is_atomic_and_projects_the_updated_page() {
     let mut session = collection_session(&rows);
     for (row, uri) in rows.iter().zip(["spotify:track:one", "spotify:track:two"]) {
         session.matches.get_mut(&row.stable_id).unwrap().candidates =
-            vec![exact_collection_track(row, uri)];
+            vec![exact_collection_track(row, uri)].into();
     }
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
@@ -7827,7 +7831,8 @@ fn collection_preview_marginal_matches_preserve_existing_fallback() {
         result.candidates = vec![
             exact_collection_track(row, &format!("spotify:track:search-a-{}", row.track)),
             exact_collection_track(row, &format!("spotify:track:search-b-{}", row.track)),
-        ];
+        ]
+        .into();
     }
     let candidate = collection_album_for_rows("spotify:album:eden", &rows, &[61, 62, 63]);
     session.collection_album_matches.insert(
@@ -7878,7 +7883,8 @@ fn collection_preview_marginal_matches_count_ambiguity_conversion() {
         result.candidates = vec![
             exact_collection_track(row, &format!("spotify:track:search-a-{}", row.track)),
             exact_collection_track(row, &format!("spotify:track:search-b-{}", row.track)),
-        ];
+        ]
+        .into();
     }
     let mut candidate =
         collection_album_for_rows("spotify:album:celtic", &rows, &(3..16).collect::<Vec<_>>());
@@ -8021,7 +8027,7 @@ async fn page_fuzzy_groups_stay_inside_the_requested_batch() {
                 search_term: row.track.clone(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some(target.clone()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([(row.stable_id.clone(), target.clone())]),
             },
         );
@@ -8135,7 +8141,7 @@ async fn page_projects_count_modes_to_visible_fuzzy_targets() {
                 search_term: String::new(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some(target.clone()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([(source_id.clone(), target.clone())]),
             },
         );
@@ -8255,7 +8261,7 @@ async fn count_mode_change_is_rejected_after_target_is_done() {
             search_term: "Track".into(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some(target.into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::from([(source_id.clone(), target.into())]),
         },
     );
@@ -8567,7 +8573,7 @@ async fn first_spotify_match_restores_the_reusable_count_mode() {
                 search_term: String::new(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:target".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([(source_id, "spotify:track:target".into())]),
             }],
             Some(CountMode::Overwrite),
@@ -8602,7 +8608,7 @@ fn selected_count_mode_is_session_scoped_across_pages_and_persisted() {
                 search_term: String::new(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:target".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([((*id).clone(), "spotify:track:target".into())]),
             },
         );
@@ -8764,7 +8770,8 @@ fn spotify_share_links_and_selected_album_tracks_remain_reviewable() {
                 track_albums: vec!["Exact recording".into()],
                 track_durations: Vec::new(),
                 relation: None,
-            }],
+            }]
+            .into(),
             track_matches: BTreeMap::new(),
         },
     );
@@ -9017,7 +9024,7 @@ fn unselected_cached_release() -> LastFmImportSessionV2 {
                 search_term: album_search_term(&row.artist, &row.album),
                 confidence: None,
                 selected_uri: None,
-                candidates: vec![candidate.clone()],
+                candidates: vec![candidate.clone()].into(),
                 track_matches: BTreeMap::new(),
             },
         );
@@ -9140,7 +9147,7 @@ fn collection_result(row: &SourceRow, candidates: Vec<AlbumCandidate>) -> MatchR
         search_term: track_search_term(&row.artist, &row.track),
         confidence: None,
         selected_uri: None,
-        candidates,
+        candidates: candidates.into(),
         track_matches: BTreeMap::new(),
     }
 }
@@ -9543,7 +9550,7 @@ fn collection_cache_requires_track_search_terms_and_literal_singles_is_release_s
         search_term: "album:\"Singles\" artist:\"Artist\"".into(),
         confidence: None,
         selected_uri: None,
-        candidates: Vec::new(),
+        candidates: Default::default(),
         track_matches: BTreeMap::new(),
     };
     assert!(row_needs_match(&collection, Some(&legacy)));
@@ -9572,7 +9579,7 @@ fn fuzzy_strategy_remains_independent_per_target() {
             search_term: String::new(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:one".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::from([(first.clone(), "spotify:track:one".into())]),
         },
     );
@@ -9583,7 +9590,7 @@ fn fuzzy_strategy_remains_independent_per_target() {
             search_term: String::new(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:two".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::from([(second.clone(), "spotify:track:two".into())]),
         },
     );
@@ -9753,7 +9760,7 @@ async fn accepting_mapped_rows_keeps_the_unmapped_tail_for_later() {
                 search_term: "Matched".into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:matched".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([("matched".into(), "spotify:track:matched".into())]),
             },
         );
@@ -9888,7 +9895,7 @@ async fn accept_all_plan_marks_unselected_source_rows_skipped() {
             search_term: "Matched".into(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:matched".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::from([("matched".into(), "spotify:track:matched".into())]),
         },
     );
@@ -10273,7 +10280,7 @@ async fn owned_review_mutations_reject_mismatch_and_suspension() {
                 search_term: "track".into(),
                 confidence: None,
                 selected_uri: None,
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             },
         )
@@ -10493,7 +10500,7 @@ async fn matching_cannot_write_through_suspension() {
                 search_term: "track search".into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:target".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::new(),
             }],
             None,
@@ -10614,7 +10621,8 @@ async fn queue_reports_exact_entity_counts_for_current_page_choices() {
                         track_albums: vec!["Album".into()],
                         track_durations: Vec::new(),
                         relation: Some(AlbumRelation::BestMatch),
-                    }],
+                    }]
+                    .into(),
                     track_matches,
                 },
             )
@@ -10750,7 +10758,7 @@ fn exact_album_match_defaults_to_whole_album_until_user_overrides_it() {
                 search_term: "album".into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some(candidate.uri.clone()),
-                candidates: vec![candidate.clone()],
+                candidates: vec![candidate.clone()].into(),
                 track_matches: BTreeMap::from([(row.stable_id, target.into())]),
             },
         );
@@ -10859,7 +10867,8 @@ async fn collection_whole_album_guard_covers_persist_and_apply_boundaries() {
                     track_durations: Vec::new(),
                     relation: Some(AlbumRelation::BestMatch),
                     ..AlbumCandidate::default()
-                }],
+                }]
+                .into(),
                 track_matches: BTreeMap::from([(row.stable_id, target.into())]),
             },
         );
@@ -10918,7 +10927,8 @@ async fn collection_whole_album_guard_covers_persist_and_apply_boundaries() {
                     track_durations: Vec::new(),
                     relation: Some(AlbumRelation::BestMatch),
                     ..AlbumCandidate::default()
-                }],
+                }]
+                .into(),
                 track_matches: BTreeMap::from([(row.stable_id, target.into())]),
             },
         );
@@ -11022,7 +11032,7 @@ async fn selecting_an_album_candidate_remaps_every_related_source_track() {
                     search_term: "album search".into(),
                     confidence: Some(Confidence::Exact),
                     selected_uri: Some("spotify:album:old".into()),
-                    candidates,
+                    candidates: candidates.into(),
                     track_matches,
                 },
             )
@@ -11113,7 +11123,7 @@ fn picker_candidate_refresh_preserves_selection_until_explicit_choice() {
         search_term: "album search".into(),
         confidence: Some(Confidence::Exact),
         selected_uri: Some(old_album.uri.clone()),
-        candidates: vec![old_album],
+        candidates: vec![old_album].into(),
         track_matches: BTreeMap::from([(String::from("id"), old_track.clone())]),
     };
     let refreshed = match_result_for(
@@ -11153,7 +11163,8 @@ fn picker_candidate_refresh_preserves_selection_until_explicit_choice() {
             uri: "spotify:track:same".into(),
             relation: None,
             ..collection_candidate("spotify:track:same", "Song", "Artist", false)
-        }],
+        }]
+        .into(),
         track_matches: BTreeMap::from([("id".into(), "spotify:track:same".into())]),
         ..previous.clone()
     };
@@ -12281,7 +12292,7 @@ async fn prepared_import_reads_use_cached_state_without_provider_calls_or_writes
             search_term: String::new(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:one-0".into()),
-            candidates: vec![exact_collection_track(&row, "spotify:track:one-0")],
+            candidates: vec![exact_collection_track(&row, "spotify:track:one-0")].into(),
             track_matches: BTreeMap::from([(row.stable_id.clone(), "spotify:track:one-0".into())]),
         },
     );
@@ -12362,7 +12373,7 @@ async fn later_queued_plan_uses_prior_queued_history_for_sum_and_highest_modes()
                     search_term: track.into(),
                     confidence: Some(Confidence::Exact),
                     selected_uri: Some("spotify:track:shared".into()),
-                    candidates: Vec::new(),
+                    candidates: Default::default(),
                     track_matches: BTreeMap::from([(id.into(), "spotify:track:shared".into())]),
                 },
             );
@@ -12432,7 +12443,7 @@ async fn failed_predecessor_retry_ignores_later_queued_shared_target_history() {
                 search_term: track.into(),
                 confidence: Some(Confidence::Exact),
                 selected_uri: Some("spotify:track:shared".into()),
-                candidates: Vec::new(),
+                candidates: Default::default(),
                 track_matches: BTreeMap::from([(id.into(), "spotify:track:shared".into())]),
             },
         );
@@ -13397,7 +13408,7 @@ async fn accept_all_skips_completed_work_and_freezes_the_actual_target_index() {
             search_term: "Song two".into(),
             confidence: Some(Confidence::Exact),
             selected_uri: Some("spotify:track:two".into()),
-            candidates: Vec::new(),
+            candidates: Default::default(),
             track_matches: BTreeMap::from([("source-two".into(), "spotify:track:two".into())]),
         },
     );
@@ -15143,7 +15154,7 @@ fn audit_picker_selection() {
         .matches
         .get_mut(&rows[0].stable_id)
         .unwrap()
-        .candidates
+        .candidates_mut()
         .push(collection_candidate(target, "Choice", "Artist", false));
     let template = session.batches[0].clone();
     for page in 2..=5000 {
@@ -15247,7 +15258,7 @@ fn picker_hints_require_one_supported_artist_and_no_exact_track() {
         ("Artist", Some(AlbumRelation::SameSongs), 1, None),
     ] {
         let mut row = hint_item(0);
-        let candidates = &mut row.match_result.as_mut().unwrap().candidates;
+        let candidates = row.match_result.as_mut().unwrap().candidates_mut();
         candidates[0].in_library = true;
         candidates[0].artist = artist.into();
         candidates[0].relation = relation;
@@ -15269,16 +15280,20 @@ fn picker_hints_rank_distinct_coverage_and_leave_ties_unrecommended() {
     use retune_app::lastfm::review::{model::CollectionAlbumCoverage, project_picker_hints};
     let mut view = hint_collection();
     let mut items = [hint_item(25)];
-    let mut other = hint_item(0).match_result.unwrap().candidates.remove(0);
+    let mut other = hint_item(0)
+        .match_result
+        .unwrap()
+        .candidates_mut()
+        .remove(0);
     let result = items[0].match_result.as_mut().unwrap();
-    result.candidates.push(other.clone());
-    result.candidates.push(other.clone());
+    result.candidates_mut().push(other.clone());
+    result.candidates_mut().push(other.clone());
     project_picker_hints(&mut items, Some(&view));
     assert_eq!(items[0].ambiguous_choices.len(), 2);
     assert_eq!(items[0].ambiguous_choices[0].album, 0);
     assert!(items[0].ambiguous_choices.iter().all(|c| !c.recommended));
     other.relation = Some(AlbumRelation::BestMatch);
-    items[0].match_result.as_mut().unwrap().candidates[1] = other;
+    items[0].match_result.as_mut().unwrap().candidates_mut()[1] = other;
     view.coverage.selected_albums.push(CollectionAlbumCoverage {
         uri: view.selected_album_uris[1].clone(),
         matched: 14,
@@ -17450,7 +17465,7 @@ async fn check_review_receipt(contended: bool) {
     for row in &session.rows {
         let mut matched = collection_match(row);
         matched
-            .candidates
+            .candidates_mut()
             .push(exact_collection_track(row, "spotify:track:shared"));
         matched.confidence = Some(Confidence::Exact);
         matched.selected_uri = Some("spotify:track:shared".into());

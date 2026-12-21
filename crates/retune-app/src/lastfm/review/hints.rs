@@ -125,7 +125,7 @@ pub fn project_picker_hints(
         }
         let mut choices = Vec::new();
         let mut seen = HashSet::new();
-        for candidate in &result.candidates {
+        for candidate in result.candidates.iter() {
             if matches!(
                 candidate.relation,
                 Some(AlbumRelation::BestMatch | AlbumRelation::SameSongs)

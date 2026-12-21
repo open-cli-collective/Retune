@@ -734,6 +734,7 @@ impl ImportSessionStore {
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
         *self.summary_id.lock().unwrap() =
             before.filter(|_| before == super::summary::identity(self));
+        session.share_release_candidates();
         Ok(Some(session))
     }
 
