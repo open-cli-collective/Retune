@@ -109,6 +109,7 @@ impl SpotifyMembership {
         read(&state.state)
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {
         self.inspect(Clone::clone)
     }
@@ -360,13 +361,6 @@ fn spotify_action_failure(
         ambiguous_outcome,
         source: Some(Box::new(error)),
     }
-}
-
-pub(crate) fn spotify_action_error(
-    cooldown_store: &FsCooldownStore,
-    error: retune_spotify::Error,
-) -> SpotifyActionFailure {
-    spotify_action_failure(cooldown_store, error, crate::unix_now())
 }
 
 impl retune_app::spotify_actions::ActionGuard for SpotifyMembershipGuard {

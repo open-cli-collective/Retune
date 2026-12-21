@@ -113,8 +113,17 @@ above the 32 MiB retained buffer budget use the field-by-field scan.
 
 ## Track removal and merge decisions
 
+The `track_edits` module in `retune-app` owns merge previews and stale-history
+checks, mutation sequencing, removal and restoration views, and playback
+exclusions after a successful write. Hosts supply remote metadata lookup and
+publish UI events.
+
 `Library` owns persistent local removal and merge decisions. Removing tracks
-archives complete records and hides them from browse and ordinary queues.
+copies only affected storage pages, archives complete records and hides them
+from browse and ordinary queues. After deletion a page directory maps logical
+positions to the remaining records. The wire format stays a flat sequence.
+An archived source ID can still resolve for playback history, but destructive
+operations require the exact live ID.
 Provider refresh cannot recreate those identities. Removed tracks can be
 restored with their original IDs, metadata, ratings, and history from the
 Library's Removed tracks dialog. An explicit individual Spotify save or local

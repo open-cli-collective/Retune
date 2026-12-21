@@ -1,172 +1,41 @@
-use std::{
-    collections::{HashMap, HashSet},
-    hash::{DefaultHasher, Hash, Hasher},
+use crate::{restore_latch::RestoreMutationState, store::FsOverlayStore, AppState};
+use retune_app::{
+    spotify_actions::ActionErrors,
+    track_edits::{DecisionTrack, MergeEdit, TrackEdits, TrackMergePreview},
 };
-
-use retune_core::model::{
-    EffectiveRating, Library, MergePlayCount, NewTrack, Rating, TrackEdit, TrackId,
-    TrackMergeOptions, TrackMergeTarget, TrackRecord,
-};
-use serde::{Deserialize, Serialize};
+use retune_core::model::NewTrack;
 use tauri::Manager;
 
-use crate::{store::SpotifyLibraryState, AppState};
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LibrarySources {
-    pub saved_track: Option<bool>,
-    pub saved_albums: Vec<String>,
-    pub whole_album: bool,
-    pub membership_known: bool,
-    pub retained: bool,
-    pub local_file: bool,
-}
-
-pub(super) fn library_sources(
-    library: &Library,
-    membership: &SpotifyLibraryState,
-    uri: &str,
-) -> LibrarySources {
-    let local_file = uri.starts_with("file:");
-    LibrarySources {
-        saved_track: if !uri.starts_with("spotify:track:") {
-            Some(false)
-        } else if membership.saved_tracks.contains_key(uri) {
-            Some(true)
-        } else {
-            membership.is_exact().then_some(false)
-        },
-        saved_albums: membership
-            .saved_albums
-            .values()
-            .filter(|album| album.track_uris.iter().any(|track| track == uri))
-            .map(|album| album.name.clone())
-            .collect(),
-        whole_album: membership.saved_albums.values().any(|album| {
-            album.album_type.as_deref() == Some("album")
-                && album.track_uris.iter().any(|track| track == uri)
-        }),
-        membership_known: local_file || membership.is_exact(),
-        retained: library.is_retained(uri),
-        local_file,
+fn edits(
+    state: &AppState,
+) -> TrackEdits<
+    '_,
+    FsOverlayStore,
+    RestoreMutationState,
+    impl Fn() -> std::sync::Arc<retune_app::spotify_sync::PublishedMembership> + '_,
+> {
+    TrackEdits {
+        library: &state.library,
+        membership: || state.spotify_membership.published(),
+        playback: &state.playback,
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct DecisionTrack {
-    id: Option<u64>,
-    uri: String,
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
-    rating: Option<u8>,
-    play_count: u32,
-    added_at: Option<u64>,
-    last_played_at: Option<u64>,
-    duration_secs: u64,
-    enabled: bool,
-    sources: LibrarySources,
-}
-
-impl DecisionTrack {
-    pub(super) fn from_track(
-        library: &Library,
-        membership: &SpotifyLibraryState,
-        track: &TrackRecord,
-    ) -> Self {
-        Self {
-            id: Some(track.id.0),
-            uri: track.uri.clone(),
-            name: track.name.clone(),
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            cat: track.cat.clone(),
-            rating: library.effective_rating(track).map(|rating| match rating {
-                EffectiveRating::Explicit(r) | EffectiveRating::Inherited(r) => r.stars(),
-            }),
-            play_count: track.play_count,
-            added_at: track.added_at,
-            last_played_at: track.last_played_at,
-            duration_secs: track.duration.as_secs(),
-            enabled: track.enabled,
-            sources: library_sources(library, membership, &track.uri),
+async fn lookup(state: &AppState, id: String) -> Result<NewTrack, String> {
+    let provider = crate::provider_from(state)?;
+    let revision = state.spotify_session.revision_for(&provider)?;
+    let track = match provider.track(&id).await {
+        Ok(track) => track,
+        Err(error) => {
+            return Err(state
+                .cooldown_store
+                .failure(error, None)
+                .await
+                .into_message())
         }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TrackMergePreview {
-    tracks: Vec<DecisionTrack>,
-    target: Option<DecisionTrack>,
-    revision: String,
-}
-
-fn selected_tracks<'a>(library: &'a Library, ids: &[u64]) -> Result<Vec<&'a TrackRecord>, String> {
-    crate::library_commands::validate_track_ids(ids)?;
-    if ids.len() < 2 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-        return Err("Select at least two distinct tracks to merge.".into());
-    }
-    let by_id = library
-        .tracks()
-        .iter()
-        .map(|track| (track.id.0, track))
-        .collect::<HashMap<_, _>>();
-    let tracks = ids
-        .iter()
-        .map(|id| {
-            by_id.get(id).copied().ok_or_else(|| {
-                "A selected track is no longer in the library. Reopen the merge dialog.".to_string()
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if tracks.iter().any(|track| track.source != tracks[0].source) {
-        return Err("Choose tracks of the same media type.".into());
-    }
-    Ok(tracks)
-}
-
-fn revision(library: &Library, tracks: &[&TrackRecord], target: Option<&TrackRecord>) -> String {
-    let mut hasher = DefaultHasher::new();
-    for track in tracks.iter().copied().chain(target) {
-        serde_json::to_vec(track)
-            .expect("track serialization")
-            .hash(&mut hasher);
-        serde_json::to_vec(&library.album_rating(&retune_core::model::AlbumKey::of(track)))
-            .expect("rating serialization")
-            .hash(&mut hasher);
-    }
-    format!("{:016x}", hasher.finish())
-}
-
-async fn external_target(
-    app: &tauri::AppHandle,
-    uri: Option<&str>,
-) -> Result<Option<NewTrack>, String> {
-    let Some(uri) = uri else { return Ok(None) };
-    if uri.len() > 2048 {
-        return Err("Recording URI is too long.".into());
-    }
-    let state = app.state::<AppState>();
-    let library = state.library.snapshot();
-    if library.get_by_uri(uri).is_some() {
-        return Ok(None);
-    }
-    if library.known_tracks().any(|track| track.uri == uri) {
-        return Err("Restore this recording to Retune before choosing it for a merge.".into());
-    }
-    let id = crate::track_id(uri).ok_or("Choose an existing library entry or a Spotify track.")?;
-    let track = crate::provider_from(&state)?
-        .track(id)
-        .await
-        .map_err(|error| {
-            crate::spotify_membership::spotify_action_error(&state.cooldown_store, error)
-                .into_message()
-        })?;
-    Ok(Some(retune_spotify::normalize::track(&track, None, None)))
+    };
+    let _grant = state.spotify_session.commit_revision(revision).await?;
+    Ok(retune_spotify::normalize::track(&track, None, None))
 }
 
 #[tauri::command]
@@ -175,114 +44,11 @@ pub(super) async fn get_track_merge(
     ids: Vec<u64>,
     target_uri: Option<String>,
 ) -> Result<TrackMergePreview, String> {
-    crate::library_commands::validate_track_ids(&ids)?;
-    let external = external_target(&app, target_uri.as_deref()).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let membership = state.spotify_membership.snapshot();
-        let library = state.library.snapshot();
-        let tracks = selected_tracks(&library, &ids)?;
-        let mut temporary = Library::new();
-        let external_id = external.map(|track| temporary.add(track));
-        let target = if let Some(uri) = target_uri.as_deref() {
-            library
-                .get_by_uri(uri)
-                .or_else(|| external_id.and_then(|id| temporary.get(id)))
-        } else {
-            tracks.iter().copied().max_by_key(|track| {
-                (
-                    library_sources(&library, &membership, &track.uri).whole_album,
-                    track.play_count,
-                )
-            })
-        };
-        let revision = revision(&library, &tracks, target);
-        let target = target.map(|track| {
-            let mut view = DecisionTrack::from_track(&library, &membership, track);
-            if library.get_by_uri(&track.uri).is_none() {
-                view.id = None;
-            }
-            view
-        });
-        Ok(TrackMergePreview {
-            tracks: tracks
-                .into_iter()
-                .map(|track| DecisionTrack::from_track(&library, &membership, track))
-                .collect(),
-            target,
-            revision,
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MergeEdit {
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
-    rating: Option<u8>,
-    play_count: MergePlayCount,
-}
-
-fn apply_merge(
-    library: &mut Library,
-    ids: &[u64],
-    target_uri: &str,
-    external: Option<NewTrack>,
-    edit: MergeEdit,
-    expected_revision: &str,
-) -> Result<u64, String> {
-    let tracks = selected_tracks(library, ids)?;
-    let mut temporary = Library::new();
-    let external_id = external.clone().map(|track| temporary.add(track));
-    let target = library
-        .get_by_uri(target_uri)
-        .or_else(|| external_id.and_then(|id| temporary.get(id)))
-        .ok_or("The chosen recording is no longer available.")?;
-    if revision(library, &tracks, Some(target)) != expected_revision {
-        return Err("These tracks changed while the dialog was open. Reload the merge preview and review the updated history.".into());
-    }
-    let target = if let Some(track) = library.get_by_uri(target_uri) {
-        TrackMergeTarget::Existing(track.id)
-    } else {
-        TrackMergeTarget::New(Box::new(
-            external.ok_or("The chosen recording is no longer available.")?,
-        ))
-    };
-    let rating = edit
-        .rating
-        .map(|stars| Rating::new(stars).ok_or("Rating must be 1 through 5."))
-        .transpose()?;
-    for (label, value) in [
-        ("Title", &edit.name),
-        ("Artist", &edit.art),
-        ("Album", &edit.alb),
-        ("Genre", &edit.cat),
-    ] {
-        crate::library_commands::validate_metadata(label, value)?;
-    }
-    let ids = ids.iter().map(|id| TrackId(*id)).collect::<Vec<_>>();
-    library
-        .merge_tracks(
-            &ids,
-            target,
-            TrackMergeOptions {
-                edit: TrackEdit {
-                    name: Some(edit.name),
-                    art: Some(edit.art),
-                    alb: Some(edit.alb),
-                    cat: Some(edit.cat),
-                },
-                rating,
-                play_count: edit.play_count,
-                merged_at: crate::unix_now(),
-            },
-        )
-        .map(|id| id.0)
+    let state = app.state::<AppState>();
+    let service = edits(&state);
+    service
+        .preview(ids, target_uri, |id| lookup(&state, id))
+        .await
 }
 
 #[tauri::command]
@@ -293,46 +59,14 @@ pub(super) async fn merge_library_tracks(
     edit: MergeEdit,
     expected_revision: String,
 ) -> Result<u64, String> {
-    crate::library_commands::validate_track_ids(&ids)?;
-    let external = external_target(&app, Some(&target_uri)).await?;
-    let mutation_app = app.clone();
-    let merged_ids = ids.clone();
-    let id = tauri::async_runtime::spawn_blocking(move || {
-        mutation_app.state::<AppState>().library.mutate(|library| {
-            apply_merge(
-                library,
-                &ids,
-                &target_uri,
-                external,
-                edit,
-                &expected_revision,
-            )
+    let state = app.state::<AppState>();
+    let result = edits(&state)
+        .merge(ids, target_uri, edit, expected_revision, |id| {
+            lookup(&state, id)
         })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    for original in merged_ids.into_iter().filter(|original| *original != id) {
-        app.state::<AppState>()
-            .playback
-            .exclude_track(original)
-            .await;
-    }
+        .await?;
     crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(id)
-}
-
-#[tauri::command]
-pub(super) async fn undo_track_merge(app: tauri::AppHandle, id: u64) -> Result<(), String> {
-    let mutation_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        mutation_app
-            .state::<AppState>()
-            .library
-            .mutate(|library| library.undo_track_merge(TrackId(id)).map(|_| ()))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    Ok(result)
 }
 
 #[tauri::command]
@@ -340,19 +74,15 @@ pub(super) async fn remove_retune_tracks(
     app: tauri::AppHandle,
     ids: Vec<u64>,
 ) -> Result<(), String> {
-    crate::library_commands::validate_track_ids(&ids)?;
-    let mutation_app = app.clone();
-    let removed_ids = ids.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        mutation_app.state::<AppState>().library.mutate(|library| {
-            library.remove_tracks(&ids.into_iter().map(TrackId).collect::<Vec<_>>())
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    for id in removed_ids {
-        app.state::<AppState>().playback.exclude_track(id).await;
-    }
+    let state = app.state::<AppState>();
+    edits(&state).remove(ids).await?;
+    crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn undo_track_merge(app: tauri::AppHandle, id: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    edits(&state).undo(id).await?;
     crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
 }
 
@@ -360,18 +90,9 @@ pub(super) async fn remove_retune_tracks(
 pub(super) async fn removed_retune_tracks(
     app: tauri::AppHandle,
 ) -> Result<Vec<DecisionTrack>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let membership = state.spotify_membership.snapshot();
-        let library = state.library.snapshot();
-        library
-            .removed_tracks()
-            .iter()
-            .map(|track| DecisionTrack::from_track(&library, &membership, track))
-            .collect()
-    })
-    .await
-    .map_err(|error| error.to_string())
+    let state = app.state::<AppState>();
+    let service = edits(&state);
+    service.removed().await
 }
 
 #[tauri::command]
@@ -379,23 +100,10 @@ pub(super) async fn restore_retune_track(
     app: tauri::AppHandle,
     uri: String,
 ) -> Result<u64, String> {
-    if uri.len() > 2048 {
-        return Err("Recording URI is too long.".into());
-    }
-    let mutation_app = app.clone();
-    let id = tauri::async_runtime::spawn_blocking(move || {
-        mutation_app.state::<AppState>().library.mutate(|library| {
-            library
-                .restore_track(&uri)
-                .or_else(|| library.get_by_uri(&uri).map(|track| track.id))
-                .map(|id| id.0)
-                .ok_or_else(|| "This track is no longer in Removed tracks.".to_string())
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let state = app.state::<AppState>();
+    let result = edits(&state).restore(uri).await?;
     crate::emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(id)
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -406,6 +114,73 @@ mod tests {
         store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
         sync,
     };
+
+    use crate::store::SpotifyLibraryState;
+    use retune_app::track_edits::{apply_merge, library_sources, preview};
+    use retune_core::model::{Library, MergePlayCount, TrackId};
+    #[tokio::test]
+    #[ignore = "release temporary overlay timings"]
+    async fn audit_track_edit_publication() {
+        let mut library = Library::new();
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: format!("spotify:track:{i}"),
+            name: format!("Song {i}"),
+            art: "Artist".into(),
+            alb: format!("Album {}", i / 10),
+            cat: "Rock".into(),
+            ..Default::default()
+        }));
+        let ids = [library.tracks()[25000].id.0, library.tracks()[25001].id.0];
+        let directory = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(directory.path());
+        store.save(&library).unwrap();
+        let state = LibraryState::new(library, store.clone());
+        let playback = retune_app::playback::Playback::default();
+        let membership = retune_app::spotify_sync::PublishedMembership::new(Default::default());
+        let service = TrackEdits {
+            library: &state,
+            playback: &playback,
+            membership: || membership.clone(),
+        };
+        let lookup = |_| async { panic!("unexpected provider request") };
+        let target = "spotify:track:25000".to_string();
+        let mut samples = [vec![], vec![], vec![], vec![]];
+        for _ in 0..5 {
+            let preview = service
+                .preview(ids.to_vec(), Some(target.clone()), lookup)
+                .await
+                .unwrap();
+            let start = std::time::Instant::now();
+            let id = service
+                .merge(
+                    ids.to_vec(),
+                    target.clone(),
+                    edit(),
+                    preview.revision,
+                    lookup,
+                )
+                .await
+                .unwrap();
+            samples[0].push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.undo(id).await.unwrap();
+            samples[1].push(start.elapsed());
+            let start = std::time::Instant::now();
+            service.remove(vec![id]).await.unwrap();
+            samples[2].push(start.elapsed());
+            let start = std::time::Instant::now();
+            assert_eq!(service.restore(target.clone()).await.unwrap(), id);
+            samples[3].push(start.elapsed());
+        }
+        assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
+        for (label, mut times) in ["merge", "undo", "remove", "restore"]
+            .into_iter()
+            .zip(samples)
+        {
+            times.sort();
+            eprintln!("EDIT durable {label} {:?}", times[2]);
+        }
+    }
 
     fn edit() -> MergeEdit {
         MergeEdit {
@@ -437,11 +212,15 @@ mod tests {
         (library, ids)
     }
     fn token(library: &Library, ids: &[u64]) -> String {
-        revision(
+        preview(
             library,
-            &selected_tracks(library, ids).unwrap(),
-            library.get_by_uri("spotify:track:one"),
+            &SpotifyLibraryState::default(),
+            ids,
+            Some("spotify:track:one".into()),
+            None,
         )
+        .unwrap()
+        .revision
     }
 
     #[test]

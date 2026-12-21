@@ -13,16 +13,35 @@ use std::{
 const PAGE: usize = 128;
 type Page = Arc<Vec<TrackRecord>>;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Tracks {
     pages: Vec<Page>,
+    // Empty for packed catalogs. After deletions, locate each logical block
+    // of 128 records without copying the untouched pages to fill gaps.
+    layout: Option<Arc<Layout>>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Layout {
+    starts: Vec<usize>,
+    blocks: Vec<usize>,
+}
+
+impl PartialEq for Tracks {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
 }
 
 impl Tracks {
     pub fn len(&self) -> usize {
-        self.pages
-            .last()
-            .map_or(0, |last| (self.pages.len() - 1) * PAGE + last.len())
+        self.pages.last().map_or(0, |last| {
+            let i = self.pages.len() - 1;
+            self.layout
+                .as_ref()
+                .map_or(i * PAGE, |layout| layout.starts[i])
+                + last.len()
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -34,7 +53,19 @@ impl Tracks {
     }
 
     pub fn get(&self, i: usize) -> Option<&TrackRecord> {
-        self.pages.get(i / PAGE)?.get(i % PAGE)
+        let (page, slot) = self.locate(i)?;
+        self.pages.get(page)?.get(slot)
+    }
+
+    fn locate(&self, i: usize) -> Option<(usize, usize)> {
+        let Some(layout) = &self.layout else {
+            return Some((i / PAGE, i % PAGE));
+        };
+        let mut page = *layout.blocks.get(i / PAGE)?;
+        while layout.starts.get(page + 1).is_some_and(|&start| start <= i) {
+            page += 1;
+        }
+        Some((page, i - layout.starts[page]))
     }
 
     pub fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
@@ -42,11 +73,23 @@ impl Tracks {
     }
 
     pub(super) fn get_mut(&mut self, i: usize) -> Option<&mut TrackRecord> {
-        Arc::make_mut(self.pages.get_mut(i / PAGE)?).get_mut(i % PAGE)
+        let (page, slot) = self.locate(i)?;
+        Arc::make_mut(self.pages.get_mut(page)?).get_mut(slot)
     }
 
     pub(super) fn push(&mut self, track: TrackRecord) {
-        if self.pages.last().is_none_or(|p| p.len() == PAGE) {
+        let new_page = self.pages.last().is_none_or(|p| p.len() == PAGE);
+        let len = self.len();
+        if let Some(layout) = &mut self.layout {
+            let layout = Arc::make_mut(layout);
+            if new_page {
+                layout.starts.push(len);
+            }
+            if len.is_multiple_of(PAGE) {
+                layout.blocks.push(layout.starts.len() - 1);
+            }
+        }
+        if new_page {
             self.pages.push(Arc::new(Vec::with_capacity(PAGE)));
         }
         Arc::make_mut(self.pages.last_mut().unwrap()).push(track);
@@ -57,14 +100,71 @@ impl Tracks {
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&TrackRecord) -> bool) {
-        *self = std::mem::take(self).into_records().filter(keep).collect();
+        let mut changed = false;
+        self.pages.retain_mut(|page| {
+            let Some(first) = page.iter().position(|record| !keep(record)) else {
+                return true;
+            };
+            changed = true;
+            let mut i = 0;
+            Arc::make_mut(page).retain(|record| {
+                let retain = i < first || (i > first && keep(record));
+                i += 1;
+                retain
+            });
+            !page.is_empty()
+        });
+        if changed {
+            self.rebuild_layout();
+        }
+    }
+
+    /// Positions are distinct and refer to the pre-edit catalog. Extract in
+    /// storage order, matching the archive order of a full partition.
+    pub(super) fn extract(&mut self, mut positions: Vec<usize>) -> Vec<TrackRecord> {
+        positions.sort_unstable();
+        let mut removed = Vec::with_capacity(positions.len());
+        let mut pending = positions.into_iter().peekable();
+        let mut offset = 0;
+        self.pages.retain_mut(|page| {
+            let mut position = offset;
+            offset += page.len();
+            if pending.peek().is_some_and(|&i| i < offset) {
+                removed.extend(Arc::make_mut(page).extract_if(.., |_| {
+                    let take = pending.next_if_eq(&position).is_some();
+                    position += 1;
+                    take
+                }));
+            }
+            !page.is_empty()
+        });
+        debug_assert!(pending.next().is_none());
+        self.rebuild_layout();
+        removed
+    }
+
+    fn rebuild_layout(&mut self) {
+        let mut layout = Layout::default();
+        let mut start = 0;
+        for (i, page) in self.pages.iter().enumerate() {
+            layout.starts.push(start);
+            start += page.len();
+            if layout.blocks.len() * PAGE < start {
+                layout.blocks.push(i);
+            }
+        }
+        self.layout = layout
+            .starts
+            .last()
+            .is_some_and(|&s| s != (layout.starts.len() - 1) * PAGE)
+            .then(|| Arc::new(layout));
     }
 }
 
 impl Index<usize> for Tracks {
     type Output = TrackRecord;
     fn index(&self, i: usize) -> &TrackRecord {
-        &self.pages[i / PAGE][i % PAGE]
+        self.get(i).expect("track index out of range")
     }
 }
 
@@ -142,6 +242,78 @@ mod tests {
         io::{export_json, import},
         model::NewTrack,
     };
+
+    #[test]
+    fn pruning_discards_whole_pages_and_shares_survivors() {
+        let mut library = Library::new();
+        library.add_all((0..(10 * PAGE)).map(|i| NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let original = library.clone();
+        let removed = original
+            .tracks()
+            .iter()
+            .skip(PAGE)
+            .take(9 * PAGE - 1)
+            .map(|t| t.uri.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(library.remove_uris(&removed), removed.len());
+        assert_eq!(library.tracks().len(), PAGE + 1);
+        assert!(Arc::ptr_eq(
+            &original.tracks().pages[0],
+            &library.tracks().pages[0]
+        ));
+        assert_eq!(library.tracks()[PAGE], original.tracks()[10 * PAGE - 1]);
+        assert_eq!(original.tracks().len(), 10 * PAGE);
+        assert!(library.removed_tracks().is_empty());
+    }
+
+    #[test]
+    fn sparse_pages_keep_storage_order_and_share_unmodified_records() {
+        let mut library = Library::new();
+        library.add_all((0..PAGE * 6).map(|i| NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let original = library.clone();
+        let ids = original
+            .tracks()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                *i == 0 || (*i >= PAGE && *i < PAGE * 2) || (*i >= PAGE * 3 && !i.is_multiple_of(5))
+            })
+            .map(|(_, t)| t.id)
+            .collect::<Vec<_>>();
+        library.remove_tracks(&ids).unwrap();
+        assert!(Arc::ptr_eq(
+            &original.tracks().pages[2],
+            &library.tracks().pages[1]
+        ));
+        for round in 0..3 {
+            let tracks = library.tracks();
+            let expected = tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+            assert_eq!(tracks.len(), expected.len());
+            for (i, id) in expected.iter().enumerate() {
+                assert_eq!(tracks[i].id, *id);
+            }
+            assert_eq!(
+                library.active_positions(&expected).unwrap(),
+                (0..expected.len()).collect::<Vec<_>>()
+            );
+            assert!(tracks.get(expected.len()).is_none());
+            assert!(tracks.get(usize::MAX).is_none());
+            assert_eq!(import(&export_json(&library)).unwrap(), library);
+            library
+                .remove_tracks(&[expected[5], expected[2], expected[5]])
+                .unwrap();
+            library.add_all((0..PAGE * 2).map(|i| NewTrack {
+                uri: format!("extra:{round}:{i}"),
+                ..Default::default()
+            }));
+        }
+    }
 
     #[test]
     fn editing_across_page_boundaries_preserves_older_snapshots_and_wire_order() {

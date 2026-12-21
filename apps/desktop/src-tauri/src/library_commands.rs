@@ -32,8 +32,9 @@ use tauri::Manager;
 
 use crate::{localfiles, notify_error, AppState};
 
-const MAX_LIBRARY_METADATA_BYTES: usize = 4 * 1024;
-const MAX_LIBRARY_BATCH_IDS: usize = 10_000;
+use retune_app::track_edits::{validate_metadata, validate_track_ids};
+#[cfg(test)]
+use retune_app::track_edits::{MAX_LIBRARY_BATCH_IDS, MAX_LIBRARY_METADATA_BYTES};
 const MAX_LIBRARY_SELECTION_ITEMS: usize = 1024;
 
 pub(super) fn project_library<T>(
@@ -116,8 +117,8 @@ pub(super) struct TrackInfoView {
     play_count: u32,
     added_at: Option<u64>,
     last_played_at: Option<u64>,
-    sources: crate::library_track_commands::LibrarySources,
-    merged_sources: Vec<crate::library_track_commands::DecisionTrack>,
+    sources: retune_app::track_edits::LibrarySources,
+    merged_sources: Vec<retune_app::track_edits::DecisionTrack>,
     latest_merge_at: Option<u64>,
 }
 
@@ -132,14 +133,12 @@ impl TrackInfoView {
             play_count: track.play_count,
             added_at: track.added_at,
             last_played_at: track.last_played_at,
-            sources: crate::library_track_commands::library_sources(
-                library, membership, &track.uri,
-            ),
+            sources: retune_app::track_edits::library_sources(library, membership, &track.uri),
             merged_sources: library
                 .merge_sources(track.id)
                 .into_iter()
                 .map(|original| {
-                    crate::library_track_commands::DecisionTrack::from_track(
+                    retune_app::track_edits::DecisionTrack::from_track(
                         library, membership, original,
                     )
                 })
@@ -189,13 +188,6 @@ struct RatingChangeDto {
     stars: Option<u8>,
 }
 
-pub(super) fn validate_metadata(label: &str, value: &str) -> Result<(), String> {
-    if value.len() > MAX_LIBRARY_METADATA_BYTES {
-        return Err(format!("{label} is too long."));
-    }
-    Ok(())
-}
-
 fn validate_track_edit(edit: &TrackEditDto) -> Result<(), String> {
     for (label, value) in [
         ("Track name", edit.name.as_deref()),
@@ -206,13 +198,6 @@ fn validate_track_edit(edit: &TrackEditDto) -> Result<(), String> {
         if let Some(value) = value {
             validate_metadata(label, value)?;
         }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_track_ids(ids: &[u64]) -> Result<(), String> {
-    if ids.len() > MAX_LIBRARY_BATCH_IDS {
-        return Err("Too many track IDs were supplied.".into());
     }
     Ok(())
 }
@@ -646,12 +631,16 @@ pub(super) async fn set_album_rating(
 pub(super) async fn get_track(app: tauri::AppHandle, id: u64) -> Result<TrackInfoView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let membership = state.spotify_membership.snapshot();
-        let library = state.library.lock().expect("library mutex poisoned");
+        let membership = state.spotify_membership.published();
+        let library = state.library.read_snapshot();
         let track = library
             .get(TrackId(id))
             .ok_or_else(|| format!("unknown track id {id}"))?;
-        Ok(TrackInfoView::from_track(&library, track, &membership))
+        Ok(TrackInfoView::from_track(
+            &library,
+            track,
+            &membership.state,
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
