@@ -805,7 +805,11 @@ impl Playback {
             .expect("audio settings mutex poisoned")
             .cache_gb;
         if let Err(error) = turn
-            .run(move |dir| Ok(audio_cache::open(dir, limit_gb)))
+            .run(move |dir| {
+                // Dropped here, as freeing a large index is slow.
+                drop(audio_cache::open(dir, limit_gb));
+                Ok(())
+            })
             .await
         {
             log::warn!("Could not trim the audio cache: {error}");

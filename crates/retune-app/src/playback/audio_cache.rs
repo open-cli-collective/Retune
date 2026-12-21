@@ -138,8 +138,13 @@ fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
 }
 
 pub(super) fn usage(app_data_dir: &Path) -> io::Result<u64> {
+    let root = app_data_dir.join(DIRECTORY);
+    if is_symlink(&root) {
+        // Not used as a cache, so its target holds no cached audio.
+        return Ok(0);
+    }
     let mut bytes = 0;
-    visit_files(&app_data_dir.join(DIRECTORY), &mut |entry| {
+    visit_files(&root, &mut |entry| {
         match entry.metadata() {
             Ok(metadata) => bytes += metadata.len(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -355,7 +360,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn clearing_refuses_a_symlinked_cache_directory() {
+    fn a_symlinked_cache_directory_is_neither_cleared_nor_measured() {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let kept = outside.path().join("kept");
@@ -363,6 +368,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY)).unwrap();
 
         assert!(clear(dir.path(), None).is_err());
+        assert_eq!(usage(dir.path()).unwrap(), 0);
 
         assert!(kept.exists());
     }
