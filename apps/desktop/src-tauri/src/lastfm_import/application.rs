@@ -398,7 +398,7 @@ where
             &selections,
         )
         .await
-        .map(|(page, _)| self.with_library_metadata(page))
+        .map(|page| self.with_library_metadata(page))
     }
 
     pub(super) async fn search_collection_albums(
@@ -497,7 +497,7 @@ where
         id: &str,
         query: &str,
     ) -> Result<(Option<ImportPageView>, bool), String> {
-        let ((page, _), source) = super::change_import_track_with_source(
+        let (page, source) = super::change_import_track_with_source(
             self.service,
             self.lastfm,
             self.membership,
@@ -521,8 +521,8 @@ where
         batch_id: u32,
         id: &str,
         query: &str,
-    ) -> Result<(ImportStateView, bool), String> {
-        let (view, source) = super::change_import_album_with_source(
+    ) -> Result<(Option<ImportPageView>, bool), String> {
+        let (page, source) = super::change_import_album_with_source(
             self.service,
             self.lastfm,
             self.membership,
@@ -535,7 +535,7 @@ where
         .await?;
         super::clear_search_quota(self.cooldown_store, source)?;
         Ok((
-            view,
+            self.with_library_metadata(page),
             source == retune_spotify::client::SearchSource::Network,
         ))
     }

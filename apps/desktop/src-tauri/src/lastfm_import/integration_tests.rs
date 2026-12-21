@@ -1298,6 +1298,7 @@ async fn converted_collection_picker_accepts_cached_track_outside_row_candidates
         .select_match("user", "spotify", 1, &source_id, "spotify:track:two")
         .await
         .unwrap();
+    service.wait_for_queued_writes().await;
     let selected = service.snapshot().await.unwrap();
     let result = &selected.matches[&source_id];
     assert_eq!(result.selected_uri.as_deref(), Some("spotify:track:two"));
@@ -5651,7 +5652,7 @@ async fn track_picker_preserves_spotify_order_and_duration_through_cache_and_rer
         retune_spotify::client::SearchSource::Network,
         retune_spotify::client::SearchSource::Cache,
     ] {
-        let ((page, _), source) = change_import_track_with_source(
+        let (page, source) = change_import_track_with_source(
             &service,
             &lastfm,
             &state.spotify_membership,
@@ -6494,6 +6495,7 @@ async fn chosen_track_shares_exact_variants_and_keeps_near_matches_as_local_sugg
         .select_match("user", "spotify", 1, &rows[0].stable_id, target)
         .await
         .unwrap();
+    service.wait_for_queued_writes().await;
     let selected = service.snapshot().await.unwrap();
     let automatic = &selected.matches[&rows[1].stable_id];
     assert_eq!(automatic.track_matches[&rows[1].stable_id], target);
@@ -17728,6 +17730,313 @@ fn pending_batch_lookup_preserves_ambiguity_and_moved_source_identity() {
         assert_eq!(
             page.items.iter().map(|item| item.page).collect::<Vec<_>>(),
             remaining
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "release picker search and correction with synthetic Spotify responses"]
+async fn audit_manual_correction() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let mut session = collection_edit_fixture(5000);
+    let batch = session.batches.last().unwrap().page;
+    let row = session.rows.last().unwrap().clone();
+    session.matches.remove(&row.stable_id);
+    service.save(session).await.unwrap();
+    let tracks = (0..10)
+        .map(|n| {
+            serde_json::json!({
+                "id":format!("t{n}"),"uri":format!("spotify:track:t{n}"), "name":row.track,
+                "artists":[{"id":"artist","name":row.artist}], "duration_ms":180000+n*1000,
+                "album":{"id":"album","name":format!("Release {n}"),"uri":"spotify:album:album"}
+            })
+        })
+        .collect::<Vec<_>>();
+    let client = Arc::new(fake_client(
+        [Response::json(
+            200,
+            serde_json::json!({
+                "tracks":{"items":tracks,"next":null,"total":10}
+            }),
+        )],
+        "",
+    ));
+    let provider = || Ok(client.clone());
+    let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for n in 0..10 {
+        let start = Instant::now();
+        let (page, _) = change_import_track_with_source(
+            &service,
+            &lastfm,
+            &state.spotify_membership,
+            &state.library,
+            &provider,
+            &|| Ok(true),
+            batch,
+            &row.stable_id,
+            "manual query",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.unwrap().rows[0]
+                .match_result
+                .as_ref()
+                .unwrap()
+                .candidates
+                .len(),
+            10
+        );
+        let search = start.elapsed().as_nanos();
+        let uri = format!("spotify:track:t{}", n % 2);
+        for repeat in [false, true] {
+            let start = Instant::now();
+            let page = select_import_matches(
+                &service,
+                &lastfm,
+                &state.spotify_membership,
+                &provider,
+                || Ok(true),
+                batch,
+                &[(row.stable_id.clone(), uri.clone())],
+            )
+            .await
+            .unwrap();
+            let mut page = page.unwrap();
+            review::project_snapshot_matches(
+                &mut page,
+                &review::collection_membership_from(&state.library, &state.spotify_membership),
+            );
+            std::hint::black_box(serde_json::to_vec(&page).unwrap());
+            let visible = start.elapsed().as_nanos();
+            assert_eq!(
+                matched_track_uri(page.rows[0].match_result.as_ref().unwrap(), &row.stable_id)
+                    .as_ref(),
+                Some(&uri)
+            );
+            while service.has_queued_writer() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let drained = start.elapsed().as_nanos();
+            if n > 0 {
+                if repeat {
+                    samples[3].push(visible);
+                } else {
+                    samples[0].push(search);
+                    samples[1].push(visible);
+                    samples[2].push(drained);
+                }
+            }
+        }
+    }
+    assert_eq!(client.transport().requests().len(), 1);
+    let restored = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert_eq!(
+        matched_track_uri(&restored.matches[&row.stable_id], &row.stable_id).as_deref(),
+        Some("spotify:track:t1")
+    );
+    for (stage, mut times) in ["search", "correct", "drain", "repeat"]
+        .into_iter()
+        .zip(samples)
+    {
+        times.sort_unstable();
+        eprintln!("CORRECT {stage} median_ns={}", times[4]);
+    }
+}
+
+#[tokio::test]
+async fn manual_corrections_replay_on_restart_and_sync_failure_blocks_new_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = collection_edit_fixture(20);
+    let batch = session.batches.last().unwrap();
+    let id = &batch.source_ids[0];
+    let candidates = &session.matches[id].candidates;
+    service.save(session.clone()).await.unwrap();
+    let base = fs::read(service.store.path()).unwrap();
+    let choose = |index: usize| {
+        service.select_match("user", "spotify", batch.page, id, &candidates[index].uri)
+    };
+    choose(1).await.unwrap();
+    service.wait_for_queued_writes().await;
+    assert_eq!(fs::read(service.store.path()).unwrap(), base);
+    let restored = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    assert_eq!(
+        matched_track_uri(&restored.matches[id], id).as_ref(),
+        Some(&candidates[1].uri)
+    );
+    service.store.fail_next_overlay_parent_sync();
+    choose(2).await.unwrap();
+    service.wait_for_queued_writes().await;
+    assert!(choose(3).await.unwrap_err().contains("recovery"));
+}
+
+#[tokio::test]
+async fn manual_correction_rejects_an_already_accepted_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let session = apply_test_session();
+    service.save(session.clone()).await.unwrap();
+    service
+        .enqueue_apply_plan(apply_test_plan(&session), None)
+        .await
+        .unwrap();
+    let reason = service
+        .select_match(
+            "lastfm-user",
+            "spotify-user",
+            1,
+            "source",
+            "spotify:track:other",
+        )
+        .await
+        .unwrap_err();
+    assert!(reason.contains("pending or failed"), "{reason}");
+}
+
+#[tokio::test]
+async fn cold_release_open_and_manual_search_keep_the_chosen_edition_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(dir.path(), Library::new(), &[]);
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify".into(),
+        complete: true,
+        ..Default::default()
+    });
+    let (mut session, rows, _) = selected_release_session();
+    session.matches.clear();
+    service.save(session).await.unwrap();
+    let client = Arc::new(fake_client(
+        [
+            album_search_response(vec![]),
+            album_search_response(vec![
+                album_summary_json("first", "Release", "Artist", 3),
+                album_summary_json("second", "Release", "Artist", 3),
+            ]),
+            album_response("first", "Release", "Artist", &["One", "Two", "Three"]),
+            album_response("second", "Release", "Artist", &["One", "Two", "Three"]),
+        ],
+        "",
+    ));
+    let provider = || Ok(client.clone());
+    let key = ReviewBatchKey {
+        batch_id: 1,
+        artist: "Artist".into(),
+        album: "Release".into(),
+    };
+    let (cold, changed, _) = lazy_match_page(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &state.library,
+        &state.cooldown_store,
+        &provider,
+        &|| Ok(true),
+        key,
+        DetailIntent::Open,
+    )
+    .await
+    .unwrap();
+    assert!(changed);
+    assert_eq!(cold.unwrap().rows.len(), 3);
+    let (page, _) = change_import_album_with_source(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &provider,
+        &|| Ok(true),
+        1,
+        &rows[0].stable_id,
+        "artist release alternate",
+    )
+    .await
+    .unwrap();
+    let page = page.unwrap();
+    assert!(page
+        .rows
+        .iter()
+        .all(|row| row.match_result.as_ref().unwrap().candidates.len() == 2));
+    let picked = select_import_matches(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &provider,
+        || Ok(true),
+        1,
+        &[(rows[0].stable_id.clone(), "spotify:album:second".into())],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(client.transport().requests().len(), 4);
+    service.wait_for_queued_writes().await;
+    let restored = ImportSessionStore::new(dir.path()).load().unwrap().unwrap();
+    for row in picked.rows {
+        let result = row.match_result.unwrap();
+        assert_eq!(result.selected_uri.as_deref(), Some("spotify:album:second"));
+        assert_eq!(
+            restored.matches[&row.source.stable_id].selected_uri,
+            result.selected_uri
+        );
+    }
+}
+
+#[tokio::test]
+async fn accept_all_selects_a_pending_release_under_the_existing_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let (mut session, rows, uri) = selected_release_session();
+    for result in session.matches.values_mut() {
+        result.selected_uri = None;
+        result.track_matches.clear();
+        result.confidence = None;
+    }
+    let cursor = AcceptAllCursor {
+        session_id: session.cache_id.clone(),
+        lastfm_username: session.lastfm_username.clone(),
+        spotify_account_id: session.spotify_account_id.clone().unwrap(),
+        next_batch_index: 0,
+    };
+    service.save(session).await.unwrap();
+    service
+        .mutate_sync(|sync| {
+            sync.accept_all = Some(cursor);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(service
+        .select_match("user", "spotify", 1, &rows[0].stable_id, &uri)
+        .await
+        .unwrap_err()
+        .contains("Accept All"));
+    assert!(tokio::time::timeout(
+        Duration::from_secs(5),
+        enqueue_next_accept_all_job(&service)
+    )
+    .await
+    .expect("Accept All must not reacquire its transition")
+    .unwrap());
+    service.wait_for_queued_writes().await;
+    let persisted = service.incremental_store.load().unwrap();
+    assert_eq!(persisted.accept_all.unwrap().next_batch_index, 1);
+    assert_eq!(persisted.apply_queue.len(), 1);
+    assert_eq!(
+        persisted.apply_queue[0].plan.committed_ids.len(),
+        rows.len()
+    );
+    let saved = service.store.load().unwrap().unwrap();
+    for row in rows {
+        assert_eq!(
+            saved.matches[&row.stable_id].selected_uri.as_ref(),
+            Some(&uri)
         );
     }
 }

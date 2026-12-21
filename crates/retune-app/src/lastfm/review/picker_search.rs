@@ -94,6 +94,7 @@ pub struct AlbumPickerSearch<'a> {
     session: &'a LastFmImportSessionV2,
     row: &'a SourceRow,
     related_rows: Vec<SourceRow>,
+    projection: BatchProjection,
     search_term: String,
     direct_uri: Option<String>,
 }
@@ -110,7 +111,8 @@ impl<'a> AlbumPickerSearch<'a> {
             .cloned()
             .collect::<Vec<_>>();
         let related_refs = related_rows.iter().collect::<Vec<_>>();
-        if batch_projection(&batch, &related_refs).collection_shaped
+        let projection = batch_projection(&batch, &related_refs);
+        if projection.collection_shaped
             || is_converted_collection_batch(session, batch_id, &row.album)
         {
             return Err(
@@ -129,6 +131,7 @@ impl<'a> AlbumPickerSearch<'a> {
             session,
             row,
             related_rows,
+            projection,
             search_term,
             direct_uri,
         })
@@ -138,6 +141,9 @@ impl<'a> AlbumPickerSearch<'a> {
     }
     pub fn direct_uri(&self) -> Option<&str> {
         self.direct_uri.as_deref()
+    }
+    pub fn projection(&self) -> &BatchProjection {
+        &self.projection
     }
     pub fn related_titles(&self) -> Vec<String> {
         self.related_rows.iter().map(|r| r.track.clone()).collect()

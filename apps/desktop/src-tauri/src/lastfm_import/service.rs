@@ -40,10 +40,7 @@ pub(super) use retune_app::lastfm::reconciliation::ImportOwnerPhase;
 pub(super) use retune_app::lastfm::residency::QueueEdit;
 type SessionResidency = retune_app::lastfm::residency::SessionResidency<crate::store::Cooldown>;
 
-enum SessionWrite {
-    Checkpoint,
-    Draft,
-}
+use mutation::SessionWrite;
 
 pub(crate) struct SessionSnapshot {
     pub(super) session: Arc<LastFmImportSessionV2>,
@@ -91,7 +88,7 @@ pub(crate) struct Service {
     review_transition: Mutex<()>,
     pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
     persistence_gate: Arc<Mutex<()>>,
-    session_writes: Arc<DirtyWriteQueue>,
+    session_writes: Arc<DirtyWriteQueue<Option<SessionWrite>>>,
     review_writes: Arc<DirtyWriteQueue>,
     pub(super) reconciliation_lock: Mutex<()>,
     pub(super) lazy_match_lock: Mutex<()>,
@@ -112,8 +109,8 @@ impl retune_app::lastfm::worker::RunnerOwner for Service {
 }
 
 // ponytail: one coalescing writer is enough for local importer metadata.
-struct DirtyWriteQueue {
-    pending: Arc<Mutex<bool>>,
+struct DirtyWriteQueue<T = bool> {
+    pending: Arc<Mutex<T>>,
     running: Arc<AtomicBool>,
 }
 
@@ -123,10 +120,10 @@ fn request_park_after_write(service: &std::sync::Weak<Service>) {
     }
 }
 
-impl DirtyWriteQueue {
+impl<T: Default> DirtyWriteQueue<T> {
     fn new() -> Self {
         Self {
-            pending: Arc::new(Mutex::new(false)),
+            pending: Arc::new(Mutex::new(T::default())),
             running: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -280,7 +277,7 @@ impl Service {
         )
     }
 
-    fn has_queued_writer(&self) -> bool {
+    pub(super) fn has_queued_writer(&self) -> bool {
         self.session_writes.running.load(Ordering::Acquire)
             || self.review_writes.running.load(Ordering::Acquire)
     }
@@ -288,7 +285,7 @@ impl Service {
     #[cfg(test)]
     pub(super) async fn wait_for_queued_writes(&self) {
         loop {
-            let session_pending = *self.session_writes.pending.lock().await;
+            let session_pending = self.session_writes.pending.lock().await.is_some();
             let review_pending = *self.review_writes.pending.lock().await;
             if !session_pending
                 && !review_pending
@@ -311,7 +308,7 @@ impl Service {
             return Ok(());
         }
         self.restore_mutations.ensure_allowed()?;
-        let session_pending = *self.session_writes.pending.lock().await;
+        let session_pending = self.session_writes.pending.lock().await.is_some();
         let review_pending = *self.review_writes.pending.lock().await;
         if session_pending
             || review_pending
@@ -1134,12 +1131,12 @@ impl Service {
                     let mut pending = queue.pending.lock().await;
                     std::mem::take(&mut *pending)
                 };
-                if !dirty {
+                let Some(write) = dirty else {
                     queue.running.store(false, Ordering::Release);
                     drop(persistence_gate);
                     request_park_after_write(&service);
                     return;
-                }
+                };
                 let next = {
                     let current = current.lock().await;
                     match &*current {
@@ -1162,7 +1159,7 @@ impl Service {
                 };
                 let result = tauri::async_runtime::spawn_blocking({
                     let store = store.clone();
-                    move || store.save_drafts_or_checkpoint(&next)
+                    move || write.persist(&store, &next)
                 })
                 .await;
                 match result {
@@ -1381,7 +1378,12 @@ impl Service {
             let has_session = {
                 let mut slot = self.session.lock().await;
                 let write = commit(&mut slot);
-                if matches!(write, SessionWrite::Checkpoint)
+                if matches!(&*slot, SessionResidency::Resident(Some(_), _)) {
+                    write.queue(&mut pending);
+                } else {
+                    self.store.require_full_checkpoint();
+                }
+                if matches!(*pending, Some(SessionWrite::Checkpoint))
                     || self.review_writes.running.load(Ordering::Acquire)
                 {
                     self.store.require_full_checkpoint();
@@ -1389,7 +1391,6 @@ impl Service {
                 matches!(&*slot, SessionResidency::Resident(Some(_), _))
             };
             if has_session {
-                *pending = true;
                 self.start_session_writer();
             }
         }
@@ -1965,7 +1966,7 @@ impl Service {
         .await
     }
 
-    async fn begin_collection_edit(
+    pub(super) async fn begin_collection_edit(
         &self,
         batch_id: u32,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
@@ -2490,11 +2491,14 @@ impl Service {
             artist,
             album,
         )? {
-            if binding || self.review_writes.running.load(Ordering::Acquire) {
+            SessionWrite::Draft.queue(&mut pending);
+            if binding
+                || matches!(*pending, Some(SessionWrite::Checkpoint))
+                || self.review_writes.running.load(Ordering::Acquire)
+            {
                 self.store.require_full_checkpoint();
             }
             changes.display_changed(batch_id);
-            *pending = true;
             self.start_session_writer();
         }
         Ok(())
@@ -2651,6 +2655,7 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn select_match(
         &self,
         username: &str,
@@ -2678,13 +2683,53 @@ impl Service {
         if selections.is_empty() {
             return Err("No Spotify matches were selected.".into());
         }
-        self.mutate_owned_session(
+        let transition = self.begin_collection_edit(batch_id).await?;
+        self.select_under_transition(
+            &transition,
             username,
             spotify_account_id,
-            review_phase_allowed,
-            QueueEdit::Display(batch_id),
-            |session| select_matches_in_session(session, batch_id, selections),
+            batch_id,
+            selections,
         )
+        .await
+    }
+
+    // Accept All already owns the transition and its active cursor excludes
+    // manual edits. Both paths use the same atomic batch patch.
+    pub(super) async fn select_under_transition(
+        &self,
+        _transition: &tokio::sync::MutexGuard<'_, ()>,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        selections: &[(String, String)],
+    ) -> Result<(String, String), String> {
+        self.queue_session_change(|current| {
+            let current =
+                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let (patch, identity) = CollectionPatch::stage(
+                current,
+                username,
+                spotify_account_id,
+                batch_id,
+                None,
+                |session| select_matches_in_session(session, batch_id, selections),
+            )?;
+            Ok((
+                patch.map(|patch| {
+                    let write = patch.picker_write(current);
+                    move |slot: &mut SessionResidency| {
+                        let SessionResidency::Resident(Some(session), changes) = slot else {
+                            unreachable!("picker pinned under persistence gate")
+                        };
+                        patch.apply(Arc::make_mut(session));
+                        changes.display_changed(batch_id);
+                        write
+                    }
+                }),
+                identity,
+            ))
+        })
         .await
     }
 

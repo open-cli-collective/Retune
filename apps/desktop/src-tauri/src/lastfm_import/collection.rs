@@ -315,7 +315,7 @@ pub(super) async fn select_import_matches<T>(
     connection_state: impl FnOnce() -> Result<bool, String>,
     batch_id: u32,
     selections: &[(String, String)],
-) -> Result<(Option<ImportPageView>, ImportStateView), String>
+) -> Result<Option<ImportPageView>, String>
 where
     T: retune_spotify::client::Transport,
 {
@@ -341,10 +341,8 @@ where
             selections,
         )
         .await?;
-    let page = service.page_for_work(batch_id, &artist, &album).await?;
-    drop(membership_guard);
-    let view = current_import_view(service, lastfm).await?;
-    Ok((page, view))
+    check_progress_owner(service, lastfm).await?;
+    service.page_for_work(batch_id, &artist, &album).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -690,13 +688,7 @@ pub(super) async fn change_import_track_with_source<T>(
     batch_id: u32,
     id: &str,
     query: &str,
-) -> Result<
-    (
-        (Option<ImportPageView>, ImportStateView),
-        retune_spotify::client::SearchSource,
-    ),
-    String,
->
+) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
 where
     T: retune_spotify::client::Transport,
 {
@@ -795,6 +787,7 @@ where
     )
     .await?
     .0;
+    let _transition = service.begin_collection_edit(batch_id).await?;
     service
         .set_match(
             &binding.lastfm_username,
@@ -803,6 +796,8 @@ where
             result,
         )
         .await?;
+    drop(_transition);
+    check_progress_owner(service, lastfm).await?;
     let page = service
         .page_for_work(
             batch_id,
@@ -810,9 +805,7 @@ where
             &projection.representative_album,
         )
         .await?;
-    drop(guard);
-    let view = current_import_view(service, lastfm).await?;
-    Ok(((page, view), source))
+    Ok((page, source))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -825,7 +818,7 @@ pub(super) async fn change_import_album_with_source<T>(
     batch_id: u32,
     id: &str,
     query: &str,
-) -> Result<(ImportStateView, retune_spotify::client::SearchSource), String>
+) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
 where
     T: retune_spotify::client::Transport,
 {
@@ -870,6 +863,7 @@ where
         )
         .await?
     };
+    let projection = plan.projection().clone();
     let matches = plan.finish(candidates);
     let _lease = session.into_lease();
     let guard = spotify_membership.lock().await;
@@ -885,6 +879,7 @@ where
     )
     .await?
     .0;
+    let _transition = service.begin_collection_edit(batch_id).await?;
     service
         .set_matches(
             &binding.lastfm_username,
@@ -894,6 +889,14 @@ where
             None,
         )
         .await?;
-    drop(guard);
-    Ok((current_import_view(service, lastfm).await?, source))
+    drop(_transition);
+    check_progress_owner(service, lastfm).await?;
+    let page = service
+        .page_for_work(
+            batch_id,
+            &projection.representative_artist,
+            &projection.representative_album,
+        )
+        .await?;
+    Ok((page, source))
 }

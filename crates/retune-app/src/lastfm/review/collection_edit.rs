@@ -323,6 +323,25 @@ impl CollectionPatch {
         ))
     }
 
+    pub fn picker_write(
+        &self,
+        current: &LastFmImportSessionV2,
+    ) -> crate::lastfm::mutation::SessionWrite {
+        use crate::lastfm::mutation::SessionWrite;
+        if current.spotify_account_id.as_deref() != Some(&self.account)
+            || self.state.is_some()
+            || !self.options.is_empty()
+            || self.matches.is_empty()
+            || (current
+                .collection_album_matches
+                .contains_key(&self.batch_id)
+                && self.matches.values().any(MatchResult::includes_release))
+        {
+            return SessionWrite::Checkpoint;
+        }
+        SessionWrite::Matches(self.matches.keys().cloned().collect())
+    }
+
     /// The overlay can only carry toggles on existing selections. Compare
     /// every other collection field explicitly so new fields require review.
     pub fn is_choice_only(&self, current: &LastFmImportSessionV2) -> bool {

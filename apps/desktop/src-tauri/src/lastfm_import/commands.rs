@@ -605,16 +605,16 @@ pub(crate) async fn lastfm_import_change_album(
     batch_id: u32,
     id: String,
     query: String,
-) -> Result<ImportStateView, String> {
+) -> Result<Option<ImportPageView>, String> {
     let state = app.state::<crate::AppState>();
-    let (view, network_search) = use_cases(&state)
+    let (page, network_search) = use_cases(&state)
         .change_album(batch_id, &id, &query)
         .await?;
     if network_search {
         crate::spotify_commands::emit_spotify_sync_status(&app)?;
     }
     emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    Ok(page)
 }
 
 #[tauri::command(rename_all = "camelCase")]
