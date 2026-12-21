@@ -446,6 +446,7 @@ mod tests {
             [
                 Response::json(200, json!({"snapshot_id":"first"})),
                 Response::json(403, json!({})),
+                Response::json(403, json!({})),
             ],
             &retune_spotify::auth::SCOPES,
         );
@@ -459,6 +460,8 @@ mod tests {
             .await
             .is_err());
         assert!(state.read_snapshot().is_err());
-        assert_eq!(client.transport().requests().len(), 2);
+        let requests = client.transport().requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].method, retune_spotify::client::Method::Get);
     }
 }

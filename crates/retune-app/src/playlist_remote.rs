@@ -254,17 +254,7 @@ pub async fn add<T: Transport>(
     if !cache.playlists[index].owned {
         return Err(PlaylistAddError::ReadOnly);
     }
-    let snapshot_id = client
-        .add_playlist_tracks(id, &uris, None)
-        .await
-        .map_err(|error| {
-            // A rejected later batch can follow a successful write.
-            if uris.len() > 100 && !matches!(error, Error::AmbiguousMutation { .. }) {
-                PlaylistAddError::Refresh(error)
-            } else {
-                PlaylistAddError::Spotify(error)
-            }
-        })?;
+    let snapshot_id = client.add_playlist_tracks(id, &uris, None).await?;
     let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id)
         .await
         .map_err(PlaylistAddError::Refresh)?;
@@ -480,12 +470,6 @@ pub async fn remove<T: Transport>(
         .collect::<Vec<_>>();
     let snapshot_id = playlist.snapshot_id.clone();
     let result = client.remove_playlist_tracks(id, &uris, &snapshot_id).await;
-    if uris.len() > 100 && result.is_err() {
-        refresh_one(client, cache, id)
-            .await
-            .map_err(PlaylistMutationError::Refresh)?;
-        return Err(PlaylistMutationError::Reloaded);
-    }
     let new_snapshot = recover_stale_snapshot(client, cache, id, result).await?;
     let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id)
         .await
