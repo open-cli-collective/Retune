@@ -3,14 +3,49 @@ use std::{
     fs::{self, File, FileTimes},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use md5::{Digest, Md5};
 use retune_audio::Artwork;
 
-use crate::persistence;
+use crate::durable_file as persistence;
+use retune_core::model::Library;
+
+pub async fn spotify_cover<T: retune_spotify::client::Transport>(
+    client: &retune_spotify::client::SpotifyClient<T>,
+    id: &str,
+    min_width: u32,
+) -> Option<String> {
+    let uri = format!("spotify:track:{id}");
+    if let Some(images) = client
+        .catalog()
+        .lock()
+        .expect("Spotify catalog mutex poisoned")
+        .complete_track_images(&uri)
+    {
+        return crate::spotify_browse::select_image(
+            images.iter().map(|image| (image.width, image.url.as_str())),
+            min_width,
+        );
+    }
+    crate::spotify_browse::image_url_at_least(&client.track_images(id).await, min_width)
+}
+
+pub fn authorized_local_artwork_path(
+    library: &Library,
+    uri: &str,
+) -> Result<Option<PathBuf>, String> {
+    if !uri.starts_with("file:") {
+        return Ok(None);
+    }
+    let canonical_uri = library
+        .get_by_uri(uri)
+        .map(|track| track.uri.as_str())
+        .ok_or_else(|| "Local artwork resource is not in the library.".to_string())?;
+    retune_audio::path_from_file_uri(canonical_uri).map(Some)
+}
 
 const MAGIC: &[u8; 8] = b"RTNART01";
 const FIXED_HEADER_BYTES: usize = 40;
@@ -18,8 +53,8 @@ const MAX_MIME_BYTES: usize = 255;
 const MAX_CACHE_ENTRY_BYTES: u64 =
     FIXED_HEADER_BYTES as u64 + MAX_MIME_BYTES as u64 + MAX_LOCAL_ARTWORK_BYTES as u64;
 
-pub(crate) const CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
-pub(crate) const MAX_LOCAL_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
+pub const CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_LOCAL_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SourceStamp {
@@ -79,15 +114,83 @@ impl CacheBudget {
     }
 }
 
+const PREVIEW_EDGE: u32 = 512;
+
+#[cfg(target_os = "macos")]
+fn jpeg_preview(bytes: &[u8]) -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        fn retune_jpeg_preview(
+            bytes: *const u8,
+            length: usize,
+            edge: i32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> usize;
+    }
+    let mut result = Vec::with_capacity(bytes.len().min(256 * 1024));
+    // SAFETY: ImageIO borrows the input only until return. The shim writes at
+    // most capacity bytes and returns the initialized prefix length.
+    unsafe {
+        let length = retune_jpeg_preview(
+            bytes.as_ptr(),
+            bytes.len(),
+            PREVIEW_EDGE as i32,
+            result.as_mut_ptr(),
+            result.capacity(),
+        );
+        if length == 0 {
+            return None;
+        }
+        result.set_len(length);
+    }
+    Some(result.into_boxed_slice().into_vec())
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct AlbumPreviews(VecDeque<(ring::digest::Digest, Vec<u8>)>);
+
+#[cfg(target_os = "macos")]
+impl AlbumPreviews {
+    fn get(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let key = ring::digest::digest(&ring::digest::SHA256, bytes);
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|(id, _)| id.as_ref() == key.as_ref())
+        {
+            let hit = self.0.remove(i)?;
+            self.0.push_front(hit);
+        } else {
+            let preview = jpeg_preview(bytes)?;
+            // At most 16 encoded images of at most 256 KiB each.
+            self.0.truncate(15);
+            self.0.push_front((key, preview));
+        }
+        Some(self.0[0].1.clone())
+    }
+}
+
+// Only the most recently requested preview is retained. Requests for another
+// track never wait on this cell, even if its decoder is still working.
+struct Preview {
+    uri: String,
+    stamp: SourceStamp,
+    result: OnceLock<Result<Option<Artwork>, String>>,
+}
+
 #[derive(Clone)]
-pub(crate) struct LocalArtworkCache {
+pub struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
+    #[cfg(target_os = "macos")]
+    albums: Arc<Mutex<AlbumPreviews>>,
+    preview: Arc<Mutex<Option<Arc<Preview>>>>,
     io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
 
 impl LocalArtworkCache {
-    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
         Self::with_max_bytes(root, CACHE_LIMIT_BYTES)
     }
 
@@ -95,11 +198,87 @@ impl LocalArtworkCache {
         Self {
             root: root.into(),
             max_bytes,
+            #[cfg(target_os = "macos")]
+            albums: Arc::default(),
+            preview: Arc::default(),
             io_gate: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) fn get_or_load<F>(
+    fn prepare_preview(&self, original: Artwork) -> Artwork {
+        #[cfg(target_os = "macos")]
+        if original.bytes.len() > 64 * 1024 && original.bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            // Serialize native decodes to bound scratch memory during rapid
+            // skips. Neither the disk cache nor the current URI lock is held.
+            let mut albums = self.albums.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(bytes) = albums.get(&original.bytes) {
+                return Artwork {
+                    mime: Some("image/jpeg".into()),
+                    bytes,
+                };
+            }
+        }
+        original
+    }
+
+    pub fn read(&self, uri: &str, path: &Path, width: u32) -> Result<Option<Artwork>, String> {
+        let load = || {
+            self.get_or_load(uri, path, |path| {
+                retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
+            })
+        };
+        if width > PREVIEW_EDGE {
+            return load();
+        }
+        self.preview(uri, path, || {
+            load().map(|art| art.map(|image| self.prepare_preview(image)))
+        })
+    }
+
+    fn preview(
+        &self,
+        uri: &str,
+        path: &Path,
+        load: impl FnOnce() -> Result<Option<Artwork>, String>,
+    ) -> Result<Option<Artwork>, String> {
+        let Ok(stamp) = SourceStamp::read(path) else {
+            return load();
+        };
+        let entry = {
+            let mut slot = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|entry| entry.uri != uri || entry.stamp != stamp)
+            {
+                *slot = None;
+            }
+            slot.get_or_insert_with(|| {
+                Arc::new(Preview {
+                    uri: uri.to_owned(),
+                    stamp,
+                    result: OnceLock::new(),
+                })
+            })
+            .clone()
+        };
+        let result = entry.result.get_or_init(load);
+        let changed = SourceStamp::read(path).ok() != Some(stamp);
+        if changed || result.is_err() {
+            let mut slot = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &entry))
+            {
+                *slot = None;
+            }
+        }
+        if changed {
+            return Err("Artwork source changed during read.".into());
+        }
+        result.clone()
+    }
+
+    fn get_or_load<F>(
         &self,
         uri: &str,
         source_path: &Path,
@@ -404,6 +583,165 @@ mod tests {
         path
     }
 
+    use super::spotify_cover;
+
+    #[tokio::test]
+    async fn overlapping_sizes_share_one_request_and_retry_failures() {
+        let client = spotify_fixture();
+        let (small, large) = tokio::join!(
+            spotify_cover(&client, "test", 64),
+            spotify_cover(&client, "test", 640)
+        );
+        assert_eq!(small.as_deref(), Some("a"));
+        assert_eq!(large.as_deref(), Some("c"));
+        assert_eq!(
+            spotify_cover(&client, "test", 129).await.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            spotify_cover(&client, "test", 900).await.as_deref(),
+            Some("c")
+        );
+        assert_eq!(client.transport().requests().len(), 1);
+        let failed = retune_spotify::client::fake_client([], "");
+        assert_eq!(spotify_cover(&failed, "test", 64).await, None);
+        assert_eq!(spotify_cover(&failed, "test", 300).await, None);
+        assert_eq!(failed.transport().requests().len(), 2);
+    }
+
+    fn spotify_fixture(
+    ) -> retune_spotify::client::SpotifyClient<retune_spotify::client::FakeTransport> {
+        use retune_spotify::client::{fake_client, Response};
+        let track = serde_json::json!({"uri":"spotify:track:test","name":"song","artists":[{"id":"artist","name":"artist"}],"album":{"uri":"spotify:album:a","id":"a","name":"album","images":[{"url":"a","width":64},{"url":"b","width":300},{"url":"c","width":640}]}});
+        fake_client((0..3).map(|_| Response::json(200, track.clone())), "")
+    }
+
+    #[tokio::test]
+    #[ignore = "release Spotify artwork resolution"]
+    async fn audit_cover_spotify() {
+        let client = spotify_fixture();
+        let lookup = |width| spotify_cover(&client, "test", width);
+        let result = tokio::join!(lookup(64), lookup(300), lookup(640));
+        assert_eq!(
+            result,
+            (Some("a".into()), Some("b".into()), Some("c".into()))
+        );
+        let mut times = Vec::new();
+        for _ in 0..101 {
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(lookup(300).await);
+            }
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "COVER spotify concurrent_requests={} 1000 hits={:?}",
+            client.transport().requests().len(),
+            times[50]
+        );
+    }
+
+    #[test]
+    fn preview_preserves_unsupported_and_invalid_data() {
+        for prefix in [b"PNG".as_slice(), &[255, 216, 255]] {
+            let mut bytes = prefix.to_vec();
+            bytes.resize(70_000, 0);
+            assert_eq!(
+                LocalArtworkCache::new("unused").prepare_preview(artwork(&bytes)),
+                artwork(&bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn preview_keeps_original_for_the_lightbox() {
+        // Synthetic 1024x768 solid teal JPEG with a large comment segment.
+        let jpg = include_bytes!("artwork/test-cover.jpg");
+        let mut bytes = vec![255, 216, 255, 254, 255, 255];
+        bytes.resize(6 + 65533, b' ');
+        bytes.extend_from_slice(&jpg[2..]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "audio", b"track");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        cache
+            .get_or_load("uri", &path, |_| Ok(Some(artwork(&bytes))))
+            .unwrap();
+        let small = cache.read("uri", &path, 128).unwrap().unwrap();
+        assert_eq!(cache.read("uri", &path, 300).unwrap().unwrap(), small);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(small.bytes.len() < bytes.len());
+            cache
+                .get_or_load("second", &path, |_| Ok(Some(artwork(&bytes))))
+                .unwrap();
+            assert_eq!(cache.read("second", &path, 128).unwrap().unwrap(), small);
+            assert_eq!(cache.albums.lock().unwrap().0.len(), 1);
+            assert!(
+                small
+                    .bytes
+                    .windows(5)
+                    .any(|window| window == [8, 1, 128, 2, 0]),
+                "expected 512x384"
+            );
+            assert_eq!(small.mime.as_deref(), Some("image/jpeg"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(small.bytes, bytes);
+        assert_eq!(cache.read("uri", &path, 640).unwrap().unwrap().bytes, bytes);
+    }
+
+    #[test]
+    #[ignore = "set RETUNE_COVER to a JPEG for release measurements"]
+    fn audit_cover() {
+        let bytes = fs::read(std::env::var_os("RETUNE_COVER").unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path(), "audio", b"stamp");
+        let cache = LocalArtworkCache::new(dir.path().join("cache"));
+        let original = Artwork {
+            mime: Some("image/jpeg".into()),
+            bytes,
+        };
+        cache
+            .get_or_load("uri", &path, |_| Ok(Some(original.clone())))
+            .unwrap();
+        for (scenario, width) in [
+            ("transport", 128),
+            ("sidebar", 300),
+            ("original", 640),
+            ("same_album", 128),
+            ("new_album", 128),
+        ] {
+            let mut samples = vec![];
+            for iteration in 0..102 {
+                if scenario.ends_with("_album") {
+                    cache.preview.lock().unwrap().take();
+                    #[cfg(target_os = "macos")]
+                    if scenario == "new_album" {
+                        cache.albums.lock().unwrap().0.clear();
+                    }
+                }
+                let start = std::time::Instant::now();
+                let response = cache.read("uri", &path, width).unwrap().unwrap().bytes;
+                let elapsed = start.elapsed();
+                if iteration == 0 {
+                    eprintln!(
+                        "COVER {scenario} bytes={} first={elapsed:?}",
+                        response.len()
+                    );
+                } else {
+                    samples.push(elapsed);
+                }
+                std::hint::black_box(response);
+            }
+            samples.sort();
+            eprintln!(
+                "COVER {scenario} p50={:?} p95={:?}",
+                samples[50], samples[95]
+            );
+        }
+    }
+
     #[test]
     #[ignore = "release local artwork cache writes"]
     fn audit_artwork_writes() {
@@ -652,6 +990,57 @@ mod tests {
         assert!(!entry
             .windows(b"data:image/test;base64".len())
             .any(|window| window == b"data:image/test;base64"));
+    }
+
+    #[test]
+    fn previews_share_success_and_absence_but_retry_errors_and_recheck_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = LocalArtworkCache::new(dir.path());
+        let path = source(dir.path(), "audio", b"1");
+        assert!(cache
+            .preview("a", &path, || Err("read error".into()))
+            .is_err());
+        assert_eq!(cache.preview("a", &path, || Ok(None)).unwrap(), None);
+        assert_eq!(
+            cache.clone().preview("a", &path, || panic!()).unwrap(),
+            None
+        );
+        fs::write(&path, b"12").unwrap();
+        assert!(cache
+            .preview("a", &path, || {
+                fs::write(&path, b"123").unwrap();
+                Ok(None)
+            })
+            .is_err());
+        let cover = Some(artwork(b"jpeg"));
+        assert_eq!(
+            cache.preview("a", &path, || Ok(cover.clone())).unwrap(),
+            cover
+        );
+        assert_eq!(cache.preview("a", &path, || panic!()).unwrap(), cover);
+        assert_eq!(cache.preview("b", &path, || Ok(None)).unwrap(), None);
+    }
+
+    #[test]
+    fn local_artwork_errors_are_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("oversized.mp3");
+        fs::write(&source, b"audio source").unwrap();
+        let cache_dir = dir.path().join("artwork-cache");
+        let cache = LocalArtworkCache::new(&cache_dir);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        for _ in 0..2 {
+            let reader_reads = Arc::clone(&reads);
+            let result = cache.get_or_load("file:///oversized.mp3", &source, move |_| {
+                reader_reads.fetch_add(1, Ordering::SeqCst);
+                Err("embedded artwork exceeds the byte limit".into())
+            });
+            assert!(result.is_err());
+        }
+
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert!(!cache_dir.exists());
     }
 
     #[test]

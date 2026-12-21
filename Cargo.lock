@@ -4153,15 +4153,18 @@ dependencies = [
 name = "retune-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "librespot-audio",
  "librespot-core",
  "librespot-playback",
  "librespot-protocol",
  "log",
+ "md-5",
  "rand 0.9.5",
  "retune-audio",
  "retune-core",
  "retune-spotify",
+ "ring",
  "rodio",
  "serde",
  "serde_json",

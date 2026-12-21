@@ -448,7 +448,24 @@ export const beginPendingEntity = (pending: Set<string>, key: string) => {
 
 export const pendingEntities = (pending: Set<string>) => new Set(pending)
 
-export async function loadArtwork(load: () => Promise<string | null>) {
+export function subscribeArtwork(load: () => Promise<string | ArrayBuffer | number[] | null>, show: (url: string | null) => void) {
+  let active = true
+  let owned: string | undefined
+  void loadArtwork(load).then(value => {
+    if (!active) return
+    if (value === null || typeof value === 'string') return show(value)
+    // Tauri's message fallback can deliver a byte array instead of an ArrayBuffer.
+    const bytes = Array.isArray(value) ? new Uint8Array(value) : value
+    owned = URL.createObjectURL(new Blob([bytes]))
+    show(owned)
+  })
+  return () => {
+    active = false
+    if (owned) URL.revokeObjectURL(owned)
+  }
+}
+
+export async function loadArtwork<T>(load: () => Promise<T>) {
   try {
     return await load()
   } catch {
