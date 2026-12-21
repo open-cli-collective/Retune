@@ -197,6 +197,7 @@ struct AlbumIndex {
 }
 
 struct AlbumLink {
+    hash: u64,
     album: usize,
     track: usize,
     next: usize,
@@ -216,9 +217,15 @@ impl AlbumIndex {
         let mut links = Vec::with_capacity(count);
         for (album, record) in albums.iter().enumerate().rev() {
             for (track, uri) in record.track_uris.iter().enumerate() {
-                let bucket = hash.hash_one(uri.as_str()) as usize % heads.len();
+                let tag = hash.hash_one(uri.as_str());
+                let bucket = tag as usize % heads.len();
                 let next = std::mem::replace(&mut heads[bucket], links.len());
-                links.push(AlbumLink { album, track, next });
+                links.push(AlbumLink {
+                    hash: tag,
+                    album,
+                    track,
+                    next,
+                });
             }
         }
         Self {
@@ -230,11 +237,15 @@ impl AlbumIndex {
     }
 
     fn matching<'a>(&'a self, uri: &'a str) -> impl Iterator<Item = &'a SavedAlbumRecord> {
-        let mut position = self.heads[self.hash.hash_one(uri) as usize % self.heads.len()];
+        let tag = self.hash.hash_one(uri);
+        let mut position = self.heads[tag as usize % self.heads.len()];
         let mut last = None;
         std::iter::from_fn(move || {
             while let Some(link) = self.links.get(position) {
                 position = link.next;
+                if link.hash != tag {
+                    continue;
+                }
                 let album = &self.albums[link.album];
                 if last != Some(link.album) && album.track_uris[link.track] == uri {
                     last = Some(link.album);
