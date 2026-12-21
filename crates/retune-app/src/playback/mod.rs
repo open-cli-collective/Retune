@@ -1,4 +1,6 @@
 mod connect;
+mod effects;
+pub use effects::{PlaybackDurableEffect, PlaybackEffects, PlaybackWorker};
 mod file;
 mod local;
 mod queue;
