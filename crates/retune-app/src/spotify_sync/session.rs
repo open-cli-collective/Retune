@@ -223,14 +223,19 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
             .map_err(std::io::Error::other)?;
         let gate = self.take_gate();
         // Cancellation of the awaiting host cannot release either owner during I/O.
-        let (gate, owner) = tokio::task::spawn_blocking(move || {
-            save_membership_candidate(&inner.store, &inner.current, update, inner.policy.as_ref())?;
-            Ok::<_, S::Error>((gate, owner))
+        let (gate, owner, result) = tokio::task::spawn_blocking(move || {
+            let result = save_membership_candidate(
+                &inner.store,
+                &inner.current,
+                update,
+                inner.policy.as_ref(),
+            );
+            (gate, owner, result)
         })
         .await
-        .map_err(|e| std::io::Error::other(e.to_string()))??;
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.restore_gate(gate);
-        Ok(owner)
+        result.map(|()| owner)
     }
 }
 

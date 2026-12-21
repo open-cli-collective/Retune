@@ -519,6 +519,86 @@ mod tests {
         assert_eq!(control.load().unwrap(), membership.snapshot());
     }
 
+    #[tokio::test]
+    async fn failed_appends_reconcile_old_and_new_snapshots_before_retry() {
+        use crate::persistence::{fail_next_atomic_write, FailureStage};
+        use retune_app::spotify_sync::MembershipEdit::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let path = dir.path().join("spotify-library.json");
+        let state = SpotifyLibraryState {
+            account_id: "alice".into(),
+            complete: true,
+            ..Default::default()
+        };
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(store.load().unwrap(), store.clone());
+        let mut guard = owner.lock().await;
+        let edit = SaveAlbum(album(5));
+        for stage in [FailureStage::ParentSync, FailureStage::Write] {
+            fail_next_atomic_write(&path, stage);
+            assert!(guard.edit(edit.clone()).await.is_err());
+            assert_eq!(owner.snapshot(), state);
+            assert_eq!(store.load().unwrap(), state);
+        }
+        fail_next_atomic_write(&path, FailureStage::Sync);
+        assert!(guard.edit(edit.clone()).await.is_err());
+        assert_eq!(owner.snapshot(), edit.candidate(&state));
+        assert_eq!(store.load().unwrap(), owner.snapshot());
+        guard.edit(RemoveAlbum(album(5).uri)).await.unwrap();
+        assert_eq!(store.load().unwrap(), state);
+    }
+
+    #[tokio::test]
+    async fn cancelled_edit_keeps_its_gate_and_pinned_readers_keep_their_index() {
+        use retune_app::spotify_sync::MembershipEdit::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let mut state = SpotifyLibraryState {
+            account_id: "alice".into(),
+            complete: true,
+            ..Default::default()
+        };
+        state.add_saved_album(album(5));
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(state, store.clone());
+        let held = owner.published();
+        let uri = &album(5).track_uris[0];
+        assert!(held.album_contains(uri));
+        let hook = crate::store::SaveHook::new(false);
+        store.arm_save(hook.clone());
+        let writer = owner.clone();
+        let task = tokio::spawn(async move {
+            writer
+                .lock()
+                .await
+                .edit(SaveTracks {
+                    uris: vec!["new".into()],
+                    added_at: 2,
+                })
+                .await
+        });
+        while !hook.is_reached() {
+            tokio::task::yield_now().await;
+        }
+        hook.wait_until_reached();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let blocked = tokio::time::timeout(Duration::from_millis(10), owner.lock())
+            .await
+            .is_err();
+        hook.release();
+        assert!(blocked);
+        let mut guard = owner.lock().await;
+        assert!(held.state().saved_tracks.is_empty());
+        assert!(owner.published().album_index_ready());
+        assert!(owner.snapshot().saved_tracks.contains_key("new"));
+        guard.edit(RemoveAlbum(album(5).uri)).await.unwrap();
+        assert!(!owner.published().album_contains(uri));
+        assert!(held.album_contains(uri));
+        assert_eq!(store.load().unwrap(), owner.snapshot());
+    }
+
     fn attach_library_store(
         state: &mut crate::AppState,
         path: &std::path::Path,
