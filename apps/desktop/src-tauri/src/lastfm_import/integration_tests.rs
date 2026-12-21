@@ -2354,8 +2354,23 @@ async fn audit_incremental_transaction() {
         }));
         use crate::store::{FsOverlayStore, OverlayStore};
         let store = FsOverlayStore::new(directory.path());
+        let start = std::time::Instant::now();
         store.save(&library).unwrap();
-        let (_, service, state) = test_app_state(directory.path(), library, &[]);
+        let save = start.elapsed().as_nanos();
+        let bytes = fs::metadata(directory.path().join("library.json"))
+            .unwrap()
+            .len();
+        let prior = crate::library_state::LibraryState::new(library, store.clone());
+        assert!(prior.record_play("spotify:track:500", 5).unwrap());
+        drop(prior);
+        let start = std::time::Instant::now();
+        let files = crate::load_startup_files(directory.path().to_owned()).unwrap();
+        let load = start.elapsed().as_nanos();
+        let (_, service, state) = test_app_state(directory.path(), files.library, &[]);
+        assert_eq!(state.library.read_snapshot().tracks()[500].play_count, 1);
+        eprintln!(
+            "RESTART tracks={tracks} plays={plays} save_ns={save} load_ns={load} bytes={bytes}"
+        );
         service
             .save_mappings_for(
                 "user",
