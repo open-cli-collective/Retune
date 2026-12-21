@@ -267,42 +267,43 @@ pub fn collection_album_summary(album: SearchAlbum) -> CollectionAlbumCandidate 
 }
 
 #[cfg(test)]
+pub(crate) fn release_fixture(count: usize) -> (LastFmImportSessionV2, Vec<AlbumCandidate>) {
+    let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 100);
+    session.phase = ImportPhase::Review;
+    session.rows = (0..count)
+        .map(|n| SourceRow {
+            stable_id: format!("row-{n}"),
+            artist: "Artist".into(),
+            album: "Release".into(),
+            track: format!("Song {n}"),
+            variants: vec![],
+            play_count: 1,
+            earliest: 1,
+            latest: 1,
+        })
+        .collect();
+    session.batches = build_review_batches(&session.rows);
+    let candidates = (0..10)
+        .map(|i| AlbumCandidate {
+            uri: format!("spotify:album:{i}"),
+            name: "Release".into(),
+            artist: "Artist".into(),
+            track_uris: (0..count)
+                .map(|n| format!("spotify:track:{i}-{n}"))
+                .collect(),
+            track_names: session.rows.iter().map(|row| row.track.clone()).collect(),
+            track_artists: vec!["Artist".into(); count],
+            track_albums: vec!["Release".into(); count],
+            track_durations: vec![190; count],
+            ..Default::default()
+        })
+        .collect();
+    (session, candidates)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn release_fixture(count: usize) -> (LastFmImportSessionV2, Vec<AlbumCandidate>) {
-        let mut session = LastFmImportSessionV2::new("listener".into(), "spotify".into(), 100);
-        session.phase = ImportPhase::Review;
-        session.rows = (0..count)
-            .map(|n| SourceRow {
-                stable_id: format!("row-{n}"),
-                artist: "Artist".into(),
-                album: "Release".into(),
-                track: format!("Song {n}"),
-                variants: vec![],
-                play_count: 1,
-                earliest: 1,
-                latest: 1,
-            })
-            .collect();
-        session.batches = build_review_batches(&session.rows);
-        let candidates = (0..10)
-            .map(|i| AlbumCandidate {
-                uri: format!("spotify:album:{i}"),
-                name: "Release".into(),
-                artist: "Artist".into(),
-                track_uris: (0..count)
-                    .map(|n| format!("spotify:track:{i}-{n}"))
-                    .collect(),
-                track_names: session.rows.iter().map(|row| row.track.clone()).collect(),
-                track_artists: vec!["Artist".into(); count],
-                track_albums: vec!["Release".into(); count],
-                track_durations: vec![190; count],
-                ..Default::default()
-            })
-            .collect();
-        (session, candidates)
-    }
 
     #[test]
     fn release_lists_share_until_edited_and_rejoin_after_reload() {
@@ -343,122 +344,6 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(rows[2]["matchResult"]["sourceId"], "row-2");
-    }
-
-    #[test]
-    #[ignore = "sparse release audit"]
-    fn audit_sparse_storage() {
-        let (mut session, candidates) = release_fixture(12);
-        session.matches = release_matches("Release", &session.rows, "query".into(), candidates)
-            .into_iter()
-            .map(|m| (m.source_id.clone(), m))
-            .collect();
-        let mut single = session.matches["row-0"].clone();
-        single.candidates_mut().truncate(1);
-        single.candidates_mut()[0].uri = "spotify:track:solo".into();
-        for n in 0..12000 {
-            let mut m = single.clone();
-            m.source_id = format!("single-{n}");
-            session.matches.insert(m.source_id.clone(), m);
-        }
-        for legacy in [false, true] {
-            if legacy {
-                for m in session.matches.values_mut() {
-                    m.candidates_mut();
-                }
-            }
-            let bytes = serde_json::to_vec(&session).unwrap();
-            let mut elapsed = vec![];
-            for _ in 0..7 {
-                let start = std::time::Instant::now();
-                let decoded = crate::lastfm::storage::checkpoint::decode(&bytes).unwrap();
-                elapsed.push(start.elapsed());
-                assert_eq!(decoded.matches.len(), session.matches.len());
-            }
-            elapsed.sort();
-            eprintln!(
-                "median legacy={legacy} bytes={} decode={:?}",
-                bytes.len(),
-                elapsed[3]
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "durable release storage audit"]
-    fn audit_release_storage() {
-        use crate::lastfm::storage::ImportSessionStore;
-        use std::time::Instant;
-        for (count, editions, batches) in [(12, 3, 1), (30, 10, 1), (30, 10, 10)] {
-            let dir = tempfile::tempdir().unwrap();
-            let store = ImportSessionStore::new(dir.path());
-            let (mut session, mut candidates) = release_fixture(count);
-            candidates.truncate(editions);
-            let template = session.rows.clone();
-            session.rows.clear();
-            for i in 0..batches {
-                let mut rows = template.clone();
-                for row in &mut rows {
-                    row.stable_id = format!("{i}-{}", row.stable_id);
-                    row.album = format!("Release {i}");
-                }
-                let mut batch = session.batches[0].clone();
-                batch.page = i + 1;
-                batch.source_ids = rows.iter().map(|r| r.stable_id.clone()).collect();
-                batch.representative_album = Some(rows[0].album.clone());
-                let results =
-                    release_matches(&rows[0].album, &rows, "query".into(), candidates.clone());
-                session
-                    .matches
-                    .extend(results.into_iter().map(|m| (m.source_id.clone(), m)));
-                session.rows.extend(rows);
-                if i == 0 {
-                    session.batches.clear();
-                }
-                session.batches.push(batch);
-            }
-            let mut times = [vec![], vec![], vec![], vec![]];
-            let mut sizes = (0, 0);
-            let updates = session
-                .matches
-                .iter()
-                .map(|(id, m)| {
-                    let mut next = m.clone();
-                    next.search_term = "edit".into();
-                    (id.clone(), next)
-                })
-                .collect::<BTreeMap<_, _>>();
-            for _ in 0..11 {
-                let start = Instant::now();
-                store.save(&session).unwrap();
-                times[0].push(start.elapsed());
-                let start = Instant::now();
-                let restored = store.load().unwrap().unwrap();
-                times[1].push(start.elapsed());
-                assert_eq!(restored, session);
-                drop(restored);
-                let start = Instant::now();
-                assert!(store.save_matches(&session, &updates).unwrap());
-                times[2].push(start.elapsed());
-                let start = Instant::now();
-                let restored = store.load().unwrap().unwrap();
-                times[3].push(start.elapsed());
-                assert_eq!(restored.matches, updates);
-                sizes = (
-                    std::fs::metadata(dir.path().join("lastfm-import.json"))
-                        .unwrap()
-                        .len(),
-                    std::fs::metadata(store.layout_path()).unwrap().len(),
-                );
-            }
-            eprintln!(
-                "median {count}x{editions}x{batches} {:?} bytes {sizes:?}",
-                times.map(|mut t| {
-                    t.sort();
-                    t[5]
-                })
-            );
-        }
     }
 
     #[test]
