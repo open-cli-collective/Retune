@@ -342,8 +342,10 @@ function useAudioCacheUsage() {
   return { usage, clearing, error: clearError ?? measureError, measure, clear }
 }
 
-function AudioCachePreference({ cache, draft, onDraft, bitrate, builtIn }: {
+function AudioCachePreference({ cache, limit, draft, onDraft, bitrate, builtIn }: {
   cache: ReturnType<typeof useAudioCacheUsage>
+  /** The saved limit, which applies until OK. */
+  limit: number
   draft: AudioCacheDraft
   onDraft: (draft: AudioCacheDraft) => void
   bitrate: number
@@ -365,7 +367,7 @@ function AudioCachePreference({ cache, draft, onDraft, bitrate, builtIn }: {
     </div>
     {size === undefined ? <small className="error-text" role="alert">Enter a whole number from 1 to {maxAudioCacheGb}.</small> : <small>{hint}</small>}
     <div className="preference-row">
-      {usage !== undefined && <span>{usage === 0 ? 'Empty' : usage < bytesPerGb / 10 ? 'Less than 0.1 GB in use' : `${(usage / bytesPerGb).toFixed(1)} GB in use`}</span>}
+      {usage !== undefined && <span>{usage === 0 ? 'Empty' : `${usage < bytesPerGb / 10 ? 'Less than 0.1' : (usage / bytesPerGb).toFixed(1)} of ${limit} GB used`}</span>}
       <button type="button" className="preference-pill" disabled={clearing || usage === 0} onClick={() => void clear()}>{clearing ? 'Clearing…' : 'Clear now'}</button>
     </div>
     {error && <small className="error-text" role="alert">{error}</small>}
@@ -532,7 +534,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
             </div></PreferenceLine>
           </PreferenceSection>
           <PreferenceSection>
-            <AudioCachePreference cache={cacheUsage} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
+            <AudioCachePreference cache={cacheUsage} limit={settings.audioCacheGb} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
           </PreferenceSection>
         </>}
         {tab === 'bug' && <BugPreferences />}

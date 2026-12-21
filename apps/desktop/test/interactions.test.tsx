@@ -3994,7 +3994,7 @@ describe('native Preferences window', () => {
       await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
     }
     await openTab('audio')
-    await waitFor(() => expect(view.textContent).toContain('2.0 GB in use'))
+    await waitFor(() => expect(view.textContent).toContain('2.0 of 2 GB used'))
 
     await enter('1')
     expect(view.textContent).toContain('Least recently played tracks are removed when you click OK.')
@@ -4046,7 +4046,7 @@ describe('native Preferences window', () => {
     await act(async () => failClearing(new Error('busy')))
     await openTab('audio')
     expect(view.textContent).toContain('Couldn’t clear the audio cache. Try again.')
-    expect(view.textContent).toContain('2.0 GB in use')
+    expect(view.textContent).toContain('2.0 of 2 GB used')
 
     await clickText(view, 'OK')
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 2 }))
@@ -4066,7 +4066,7 @@ describe('native Preferences window', () => {
     expect(view.textContent).toContain('Couldn’t measure the audio cache.')
     await openTab('library')
     await openTab('audio')
-    expect(view.textContent).toContain('2.0 GB in use')
+    expect(view.textContent).toContain('2.0 of 2 GB used')
     expect(view.textContent).not.toContain('Couldn’t measure')
   })
 
