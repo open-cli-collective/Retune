@@ -10,7 +10,22 @@ use std::{
 use md5::{Digest, Md5};
 use retune_audio::Artwork;
 
-use crate::persistence;
+use crate::durable_file as persistence;
+use retune_core::model::Library;
+
+pub fn authorized_local_artwork_path(
+    library: &Library,
+    uri: &str,
+) -> Result<Option<PathBuf>, String> {
+    if !uri.starts_with("file:") {
+        return Ok(None);
+    }
+    let canonical_uri = library
+        .get_by_uri(uri)
+        .map(|track| track.uri.as_str())
+        .ok_or_else(|| "Local artwork resource is not in the library.".to_string())?;
+    retune_audio::path_from_file_uri(canonical_uri).map(Some)
+}
 
 const MAGIC: &[u8; 8] = b"RTNART01";
 const FIXED_HEADER_BYTES: usize = 40;
@@ -18,8 +33,8 @@ const MAX_MIME_BYTES: usize = 255;
 const MAX_CACHE_ENTRY_BYTES: u64 =
     FIXED_HEADER_BYTES as u64 + MAX_MIME_BYTES as u64 + MAX_LOCAL_ARTWORK_BYTES as u64;
 
-pub(crate) const CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
-pub(crate) const MAX_LOCAL_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
+pub const CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_LOCAL_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SourceStamp {
@@ -80,14 +95,14 @@ impl CacheBudget {
 }
 
 #[derive(Clone)]
-pub(crate) struct LocalArtworkCache {
+pub struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
     io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
 
 impl LocalArtworkCache {
-    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
         Self::with_max_bytes(root, CACHE_LIMIT_BYTES)
     }
 
@@ -99,7 +114,13 @@ impl LocalArtworkCache {
         }
     }
 
-    pub(crate) fn get_or_load<F>(
+    pub fn read(&self, uri: &str, path: &Path) -> Result<Option<Artwork>, String> {
+        self.get_or_load(uri, path, |path| {
+            retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
+        })
+    }
+
+    fn get_or_load<F>(
         &self,
         uri: &str,
         source_path: &Path,
@@ -652,6 +673,28 @@ mod tests {
         assert!(!entry
             .windows(b"data:image/test;base64".len())
             .any(|window| window == b"data:image/test;base64"));
+    }
+
+    #[test]
+    fn local_artwork_errors_are_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("oversized.mp3");
+        fs::write(&source, b"audio source").unwrap();
+        let cache_dir = dir.path().join("artwork-cache");
+        let cache = LocalArtworkCache::new(&cache_dir);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        for _ in 0..2 {
+            let reader_reads = Arc::clone(&reads);
+            let result = cache.get_or_load("file:///oversized.mp3", &source, move |_| {
+                reader_reads.fetch_add(1, Ordering::SeqCst);
+                Err("embedded artwork exceeds the byte limit".into())
+            });
+            assert!(result.is_err());
+        }
+
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert!(!cache_dir.exists());
     }
 
     #[test]

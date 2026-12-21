@@ -4158,6 +4158,7 @@ dependencies = [
  "librespot-playback",
  "librespot-protocol",
  "log",
+ "md-5",
  "rand 0.9.5",
  "retune-audio",
  "retune-core",

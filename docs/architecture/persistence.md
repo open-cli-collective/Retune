@@ -158,7 +158,7 @@ URL is rebuilt when an image is requested. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 
-The single desktop cache owner shares a byte estimate across clones. It
+The frontend-independent retune-app artwork service checks library membership and owns the disk cache. The desktop host supplies its directory and schedules blocking reads. The single cache owner shares a byte estimate across clones. It
 recounts on the first write, after invalidation, a failed write or a directory
 timestamp change, and at least every 64 writes. When eviction requires a
 scan, it remembers the next 64 candidates in oldest-first order. Before removing a

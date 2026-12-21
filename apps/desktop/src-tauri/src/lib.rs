@@ -1,4 +1,3 @@
-mod artwork_cache;
 mod backup;
 mod diagnostics;
 mod external_links;
@@ -40,9 +39,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use artwork_cache::{LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use library_state::LibraryState;
+use retune_app::artwork::{
+    authorized_local_artwork_path, LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES,
+};
 
 #[cfg(test)]
 use playback::RepeatMode;
@@ -494,10 +495,7 @@ async fn resolve_track_artwork<T: Transport>(
     let local_uri = uri.to_owned();
     resolve_track_artwork_with(client, local_path, uri, min_width, move |path| {
         local_cache
-            .get_or_load(&local_uri, &path, |path| {
-                retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES)
-                    .map_err(|error| error.to_string())
-            })
+            .read(&local_uri, &path)
             .and_then(|artwork| artwork.map(local_artwork_data_url).transpose())
     })
     .await
@@ -548,17 +546,6 @@ fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, Stri
     let mut data_url = format!("data:{mime};base64,");
     BASE64_STANDARD.encode_string(&artwork.bytes, &mut data_url);
     Ok(data_url)
-}
-
-fn authorized_local_artwork_path(library: &Library, uri: &str) -> Result<Option<PathBuf>, String> {
-    if !uri.starts_with("file:") {
-        return Ok(None);
-    }
-    let canonical_uri = library
-        .get_by_uri(uri)
-        .map(|track| track.uri.as_str())
-        .ok_or_else(|| "Local artwork resource is not in the library.".to_string())?;
-    localfiles::path_from_file_uri(canonical_uri).map(Some)
 }
 
 pub(crate) async fn publish_media_artwork(app: tauri::AppHandle, event: PlayerStateEvent) {
@@ -2503,28 +2490,6 @@ mod tests {
         .await;
 
         assert!(result.is_err());
-        assert!(!cache_dir.exists());
-    }
-
-    #[test]
-    fn local_artwork_errors_are_not_cached() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("oversized.mp3");
-        fs::write(&source, b"audio source").unwrap();
-        let cache_dir = dir.path().join("artwork-cache");
-        let cache = LocalArtworkCache::new(&cache_dir);
-        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-        for _ in 0..2 {
-            let reader_reads = Arc::clone(&reads);
-            let result = cache.get_or_load("file:///oversized.mp3", &source, move |_| {
-                reader_reads.fetch_add(1, Ordering::SeqCst);
-                Err("embedded artwork exceeds the byte limit".into())
-            });
-            assert!(result.is_err());
-        }
-
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(!cache_dir.exists());
     }
 
