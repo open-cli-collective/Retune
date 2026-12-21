@@ -433,6 +433,88 @@ mod tests {
     };
     use crate::store::{FsCooldownStore, FsOverlayStore, OverlayStore, SpotifyLibraryState};
 
+    fn album(i: usize) -> crate::store::SavedAlbumRecord {
+        crate::store::SavedAlbumRecord {
+            uri: format!("spotify:album:{i:022}"),
+            name: format!("Album {i}"),
+            artists: vec!["Artist".into()],
+            release_date: None,
+            album_type: Some("album".into()),
+            added_at: Some(1),
+            track_uris: (i * 10..i * 10 + 10)
+                .map(|j| format!("spotify:track:{j:022}"))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "temporary exact membership, release storage audit"]
+    async fn audit_membership_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
+        let mut state = SpotifyLibraryState {
+            complete: true,
+            account_id: "test".into(),
+            ..Default::default()
+        };
+        for i in 0..50_000 {
+            state.add_saved_track(format!("spotify:track:{i:022}"), Some(1));
+        }
+        for i in 0..5000 {
+            state.add_saved_album(album(i));
+        }
+        store.save(&state).unwrap();
+        let owner = SpotifyMembership::new(state, store.clone());
+        let mut guard = owner.lock().await;
+        let mut times: [Vec<_>; 6] = Default::default();
+        let uri = format!("spotify:track:{:022}", 60000);
+        let probe = format!("spotify:track:{:022}", 1);
+        let extra = album(6000);
+        assert!(owner.published().album_contains(&probe));
+        for _ in 0..7 {
+            for op in 0..5 {
+                let held = (op == 4).then(|| owner.published());
+                let start = Instant::now();
+                let mut next = guard.snapshot();
+                match op {
+                    0 | 4 => next.add_saved_track(uri.clone(), Some(5)),
+                    1 => {
+                        next.saved_tracks.remove(&uri);
+                    }
+                    2 => next.add_saved_album(extra.clone()),
+                    _ => {
+                        next.saved_albums.remove(&extra.uri);
+                    }
+                }
+                guard.replace(next).await.unwrap();
+                times[op].push(start.elapsed().as_nanos());
+                drop(held);
+                let start = Instant::now();
+                assert!(owner.published().album_contains(&probe));
+                if op == 0 {
+                    times[5].push(start.elapsed().as_nanos());
+                }
+                if op == 4 {
+                    let mut next = guard.snapshot();
+                    next.saved_tracks.remove(&uri);
+                    guard.replace(next).await.unwrap();
+                    assert!(owner.published().album_contains(&probe));
+                }
+            }
+        }
+        for (name, mut samples) in ["save", "remove", "album", "unAlbum", "pinned", "index"]
+            .into_iter()
+            .zip(times)
+        {
+            samples.sort();
+            eprintln!("MEMBER {name} {}", samples[3]);
+        }
+        let start = Instant::now();
+        let loaded = store.load().unwrap();
+        eprintln!("MEMBER reload {}", start.elapsed().as_nanos());
+        assert_eq!(loaded, owner.snapshot());
+    }
+
     #[tokio::test]
     async fn album_index_is_lazy_and_shared_only_until_replacement() {
         let directory = tempfile::tempdir().unwrap();
