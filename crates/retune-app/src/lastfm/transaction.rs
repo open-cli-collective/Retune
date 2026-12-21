@@ -169,8 +169,10 @@ pub async fn apply_completed_range<S: OverlayStore, P: WritePolicy>(
             (before, after)
         };
         let journal = LastFmApplicationJournal {
-            before_library,
-            after_library: after_library.clone(),
+            library: crate::lastfm::LibraryTransition::Full {
+                before_library,
+                after_library: after_library.clone(),
+            },
             checkpoint_before: sync_before.synced_through,
             checkpoint_after: Some(range.to),
             backlog_before: sync_before.backlog.clone(),
@@ -334,8 +336,10 @@ pub async fn sweep_backlog<S: OverlayStore, P: WritePolicy>(
         (before, after)
     };
     let journal = LastFmApplicationJournal {
-        before_library,
-        after_library: after_library.clone(),
+        library: crate::lastfm::LibraryTransition::Full {
+            before_library,
+            after_library: after_library.clone(),
+        },
         checkpoint_before: before.synced_through,
         checkpoint_after: before.synced_through,
         backlog_before: before.backlog.clone(),

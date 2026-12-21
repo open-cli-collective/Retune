@@ -279,8 +279,10 @@ fn owner_changes_block_both_mapping_journal_transitions_without_mutation() {
         ..Default::default()
     };
     let journal = LastFmApplicationJournal {
-        before_library: Library::new(),
-        after_library: Library::new(),
+        library: crate::lastfm::LibraryTransition::Full {
+            before_library: Library::new(),
+            after_library: Library::new(),
+        },
         checkpoint_before: before.synced_through,
         checkpoint_after: before.synced_through,
         backlog_before: before.backlog.clone(),

@@ -19,14 +19,38 @@ pub mod storage;
 pub mod sync;
 pub mod transaction;
 pub mod worker;
-use retune_core::model::Library;
+use retune_core::model::{Library, LibraryFingerprint, PlayBatch};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum LibraryTransition {
+    Full {
+        #[serde(rename = "beforeLibrary")]
+        before_library: Library,
+        #[serde(rename = "afterLibrary")]
+        after_library: Library,
+    },
+    Incremental {
+        #[serde(rename = "historyV1")]
+        history: HistoryV1,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryV1 {
+    before: [u8; 32],
+    after: [u8; 32],
+    batch: PlayBatch,
+}
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationJournal<Event, Receipt> {
-    pub before_library: Library,
-    pub after_library: Library,
+    #[serde(flatten)]
+    pub library: LibraryTransition,
     pub checkpoint_before: Option<u64>,
     pub checkpoint_after: Option<u64>,
     pub backlog_before: Vec<Event>,
@@ -61,12 +85,39 @@ pub fn recover_application_journal<Event, Receipt>(
     library: &mut Library,
     journal: &ApplicationJournal<Event, Receipt>,
 ) -> Result<JournalRecovery, JournalRecoveryError> {
-    if *library == journal.before_library {
-        *library = journal.after_library.clone();
-        return Ok(JournalRecovery::AppliedBefore);
-    }
-    if *library == journal.after_library {
-        return Ok(JournalRecovery::AlreadyApplied);
+    match &journal.library {
+        LibraryTransition::Full {
+            before_library,
+            after_library,
+        } => {
+            if library == before_library {
+                *library = after_library.clone();
+                return Ok(JournalRecovery::AppliedBefore);
+            }
+            if library == after_library {
+                return Ok(JournalRecovery::AlreadyApplied);
+            }
+        }
+        LibraryTransition::Incremental { history } => {
+            let mut cache = LibraryFingerprint::default();
+            let current = cache
+                .digest(library)
+                .map_err(|_| JournalRecoveryError::Conflict)?;
+            if current == history.after {
+                return Ok(JournalRecovery::AlreadyApplied);
+            }
+            if current == history.before {
+                let mut next = library.clone();
+                history
+                    .batch
+                    .replay(&mut next)
+                    .map_err(|_| JournalRecoveryError::Conflict)?;
+                if cache.digest(&next).ok() == Some(history.after) {
+                    *library = next;
+                    return Ok(JournalRecovery::AppliedBefore);
+                }
+            }
+        }
     }
     Err(JournalRecoveryError::Conflict)
 }
@@ -142,16 +193,74 @@ pub trait ReviewStore<S, I, M> {
 mod tests {
     use super::*;
     #[test]
+    fn replay_verifies_both_images_without_publishing_conflicts() {
+        let mut before = Library::new();
+        before.add_all(["a", "b"].map(|uri| retune_core::model::NewTrack {
+            uri: uri.into(),
+            ..Default::default()
+        }));
+        let mut after = before.clone();
+        let batch = after.apply_play_increments(&[("a".into(), 3)].into(), &Default::default());
+        let mut cache = LibraryFingerprint::default();
+        let journal = ApplicationJournal::<u8, ()> {
+            library: LibraryTransition::Incremental {
+                history: HistoryV1 {
+                    before: cache.digest(&before).unwrap(),
+                    after: cache.digest(&after).unwrap(),
+                    batch,
+                },
+            },
+            checkpoint_before: Some(1),
+            checkpoint_after: Some(2),
+            backlog_before: vec![],
+            backlog_after: vec![],
+            consumed_receipts: vec![],
+        };
+        let bytes = serde_json::to_vec(&journal).unwrap();
+        let mut journal: ApplicationJournal<u8, ()> = serde_json::from_slice(&bytes).unwrap();
+        let mut current = before.clone();
+        assert_eq!(
+            recover_application_journal(&mut current, &journal),
+            Ok(JournalRecovery::AppliedBefore)
+        );
+        assert_eq!(current, after);
+        assert_eq!(
+            recover_application_journal(&mut current, &journal),
+            Ok(JournalRecovery::AlreadyApplied)
+        );
+        current.record_play("b", 44);
+        let unrelated = current.clone();
+        assert!(recover_application_journal(&mut current, &journal).is_err());
+        assert_eq!(current, unrelated);
+        let LibraryTransition::Incremental { history } = &mut journal.library else {
+            panic!()
+        };
+        history.after[0] ^= 1;
+        current = before.clone();
+        assert!(recover_application_journal(&mut current, &journal).is_err());
+        assert_eq!(current, before);
+    }
+    #[test]
     fn checkpoint_and_backlog_must_both_match() {
         let journal = ApplicationJournal::<u8, ()> {
-            before_library: Library::new(),
-            after_library: Library::new(),
+            library: crate::lastfm::LibraryTransition::Full {
+                before_library: Library::new(),
+                after_library: Library::new(),
+            },
             checkpoint_before: Some(10),
             checkpoint_after: Some(20),
             backlog_before: vec![1, 2],
             backlog_after: vec![],
             consumed_receipts: vec![],
         };
+        let mut value = serde_json::to_value(&journal).unwrap();
+        assert!(value.get("beforeLibrary").is_some() && value.get("afterLibrary").is_some());
+        assert_eq!(
+            serde_json::from_value::<ApplicationJournal<u8, ()>>(value.clone()).unwrap(),
+            journal
+        );
+        value["historyV1"] = serde_json::json!({});
+        assert!(serde_json::from_value::<ApplicationJournal<u8, ()>>(value).is_err());
         assert!(journal.matches_checkpoint(Some(10), &[1, 2]));
         assert!(!journal.matches_checkpoint(Some(20), &[1, 2]));
         assert!(!journal.matches_checkpoint(Some(10), &[2, 1]));

@@ -2462,8 +2462,10 @@ async fn recover_persisted_journal(library: Library) -> (Library, Value) {
             });
             sync.backlog = backlog_before.clone();
             sync.journal = Some(LastFmApplicationJournal {
-                before_library: before.clone(),
-                after_library: after.clone(),
+                library: retune_app::lastfm::LibraryTransition::Full {
+                    before_library: before.clone(),
+                    after_library: after.clone(),
+                },
                 checkpoint_before: Some(10),
                 checkpoint_after: Some(20),
                 backlog_before,
@@ -11423,8 +11425,10 @@ async fn enqueue_does_not_recover_or_mutate_an_incremental_journal() {
     service
         .mutate_sync(|sync| {
             sync.journal = Some(LastFmApplicationJournal {
-                before_library: Library::new(),
-                after_library: Library::new(),
+                library: retune_app::lastfm::LibraryTransition::Full {
+                    before_library: Library::new(),
+                    after_library: Library::new(),
+                },
                 checkpoint_before: None,
                 checkpoint_after: None,
                 backlog_before: Vec::new(),

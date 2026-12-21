@@ -422,7 +422,7 @@ first activation records `syncedThrough=now` and does not backfill. A range is
 locally filtered to `[syncedThrough, cutoff)` and is not applied until every
 page is cached. The `retune-app` transaction module commits windows without
 library changes directly to the sync file. For mapped plays it retires receipts
-only after the final checkpoint is durable. The journal records library values plus
+only after the final checkpoint is durable. The journal accepts legacy beforeLibrary/afterLibrary snapshots or a historyV1 batch with SHA-256 identities for both complete logical library states. Recovery on the before state verifies the replayed result before publishing it. Finish pending syncs before downgrading. Both formats record
 checkpoint, backlog, and receipt effects before `library.json` changes. Recovery
 finalizes only an exact before or after match and reports a typed conflict for
 anything else. Disconnect or Last.fm account replacement clears this machine
