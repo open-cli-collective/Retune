@@ -62,11 +62,20 @@ pub fn validate_playlist_indices(indices: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
+fn by_id(cache: &PlaylistCache) -> HashMap<&str, &CachedPlaylist> {
+    let mut index = HashMap::with_capacity(cache.playlists.len());
+    for p in &cache.playlists {
+        index.entry(p.id.as_str()).or_insert(p);
+    }
+    index
+}
+
 pub async fn sync<T: Transport>(
     client: &SpotifyClient<T>,
     current: &PlaylistCache,
 ) -> retune_spotify::Result<PlaylistCache> {
     let user_id = client.me().await?.id;
+    let index = by_id(current);
     let mut refreshed = HashMap::new();
     let mut spotify_order = vec![];
     let mut offset = 0;
@@ -78,10 +87,9 @@ pub async fn sync<T: Transport>(
         incomplete |= page.skipped > 0;
         let count = (page.items.len() + page.skipped) as u32;
         for summary in page.items {
-            let cached = current
-                .playlists
-                .iter()
-                .find(|playlist| playlist.id == summary.id)
+            let cached = index
+                .get(summary.id.as_str())
+                .copied()
                 .filter(|p| p.shadow.as_ref().is_none_or(|s| s.account == user_id));
             spotify_order.push(summary.id.clone());
             if let Some(shadow) =
@@ -157,22 +165,28 @@ pub async fn sync<T: Transport>(
 
 pub fn reorder_playlists(cache: &mut PlaylistCache, ids: &[String]) -> Result<(), String> {
     validate_playlist_ids(ids)?;
-    if ids.len() != cache.playlists.len()
-        || ids.iter().collect::<HashSet<_>>().len() != ids.len()
-        || ids
-            .iter()
-            .any(|id| !cache.playlists.iter().any(|playlist| &playlist.id == id))
-    {
-        return Err("Playlist reorder must contain every playlist exactly once.".into());
+    const INVALID: &str = "Playlist reorder must contain every playlist exactly once.";
+    if ids.len() != cache.playlists.len() {
+        return Err(INVALID.into());
     }
-    let mut by_id = std::mem::take(&mut cache.playlists)
-        .into_iter()
-        .map(|playlist| (playlist.id.clone(), playlist))
-        .collect::<HashMap<_, _>>();
-    cache.playlists = ids
+    let mut positions: HashMap<_, _> = ids
         .iter()
-        .map(|id| by_id.remove(id).expect("validated playlist id"))
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
         .collect();
+    // Validate the complete permutation before touching the candidate.
+    let mut destinations = cache
+        .playlists
+        .iter()
+        .map(|p| positions.remove(p.id.as_str()).ok_or(INVALID))
+        .collect::<Result<Vec<_>, _>>()?;
+    for i in 0..destinations.len() {
+        while destinations[i] != i {
+            let j = destinations[i];
+            cache.playlists.swap(i, j);
+            destinations.swap(i, j);
+        }
+    }
     Ok(())
 }
 
@@ -650,24 +664,16 @@ mod measurements {
             next
         });
         measure("summaries", || {
+            let index = by_id(&cache);
             ids.iter()
-                .map(|id| {
-                    cache
-                        .playlists
-                        .iter()
-                        .find(|p| &p.id == id)
-                        .unwrap()
-                        .track_count
-                })
+                .map(|id| index[id.as_str()].track_count)
                 .sum::<usize>()
         });
         measure("created", || {
-            crate::playlist_view::playlist_list_views(&cache, &[])
-                .pop()
-                .unwrap()
+            crate::playlist_view::playlist_list_view(cache.playlists.last().unwrap(), &[])
         });
         let session = crate::playlists::PlaylistSession::new(cache);
-        measure("sync_base", || session.snapshot().unwrap().cache().clone());
+        measure("sync_base", || session.snapshot().unwrap().into_cache());
         let mut lib = Library::new();
         lib.add_all((0..50000).map(|i| retune_core::model::NewTrack {
             uri: format!("spotify:track:{i}"),

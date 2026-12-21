@@ -2139,7 +2139,7 @@ mod tests {
         assert!(state.snapshot().is_err());
         assert!(state.begin_mutation().await.is_err());
         let (_guard, refresh_base) = state.begin_sync().await.unwrap();
-        assert_eq!(refresh_base, playlists::PlaylistCache::default());
+        assert_eq!(*refresh_base, playlists::PlaylistCache::default());
         assert_eq!(
             FsPlaylistStore::new(directory.path()).load().unwrap(),
             before

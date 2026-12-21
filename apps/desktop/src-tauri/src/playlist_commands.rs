@@ -366,8 +366,10 @@ pub(super) async fn playlist_create(
         );
     }
     operation.remote_resolved();
-    let created = playlist_list_views(&cache, &[])
-        .pop()
+    let created = cache
+        .playlists
+        .last()
+        .map(|p| retune_app::playlist_view::playlist_list_view(p, &[]))
         .expect("create inserted playlist");
     save_playlists(&app, operation, cache, true).await?;
     Ok(created)

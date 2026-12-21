@@ -153,7 +153,9 @@ impl PlaylistState {
         ))
     }
 
-    pub(crate) async fn begin_sync(&self) -> Result<(PlaylistOperation, PlaylistCache), String> {
+    pub(crate) async fn begin_sync(
+        &self,
+    ) -> Result<(PlaylistOperation, Arc<PlaylistCache>), String> {
         let guard = Arc::clone(&self.mutation_gate).lock_owned().await;
         self.restore_mutations.ensure_allowed()?;
         Ok((
@@ -162,7 +164,7 @@ impl PlaylistState {
                 current: Arc::clone(&self.current),
                 remote_outcome_uncertain: false,
             },
-            self.snapshot().unwrap_or_default(),
+            self.read_snapshot().unwrap_or_default(),
         ))
     }
 
