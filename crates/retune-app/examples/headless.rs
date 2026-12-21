@@ -1,0 +1,199 @@
+//! Offline native host. No desktop state, credentials or output device required.
+use retune_app::lastfm::storage::ImportSessionStore;
+use std::{env, fs, path::Path, time::Instant};
+
+fn sandbox() -> std::io::Result<(tempfile::TempDir, fs::File)> {
+    let mut builder = tempfile::Builder::new();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        options.mode(0o600);
+    }
+    let dir = builder.prefix("retune-").tempdir()?;
+    let file = options.open(dir.path().join("lastfm-import.json"))?;
+    Ok((dir, file))
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_is_private_before_copying() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = sandbox().unwrap();
+    assert_eq!(
+        fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
+    // Even loading can quarantine a bad checkpoint. Only ever touch a sandbox.
+    let (dir, mut output) = sandbox().map_err(|e| e.to_string())?;
+    let copy = dir.path().join("lastfm-import.json");
+    use std::io::{self, Read};
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Expected a regular file".into());
+    }
+    let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
+    if io::copy(&mut file.take(limit + 1), &mut output).map_err(|e| e.to_string())? > limit {
+        return Err("Checkpoint exceeds size limit".into());
+    }
+    drop(output);
+    let store = ImportSessionStore::new(dir.path());
+    let start = Instant::now();
+    let session = store.load()?.ok_or("No valid standalone checkpoint")?;
+    println!("load {:?}", start.elapsed());
+    if let Some(query) = query {
+        // Simulate the original owner only inside the disposable offline copy.
+        let mut session = session;
+        session.resume_history(&session.lastfm_username.clone())?;
+        if !retune_app::lastfm::review::review_phase_allowed(session.phase) {
+            return Err("Expected a completed download for review".into());
+        }
+        use retune_app::lastfm::review::{QueueRequest, QueueRowHints, QueueSort, ReviewSession};
+        let start = Instant::now();
+        let page = QueueRowHints::default().all(&session, &[])?;
+        let mut review = ReviewSession::default();
+        let sort = QueueSort::Plays;
+        let window = review.open(&session, page.items, sort, "", false, None);
+        println!("review open {:?}", start.elapsed());
+        let start = Instant::now();
+        let result = review.read(
+            &session,
+            QueueRequest::Filter {
+                selected: None,
+                sort,
+                archived: false,
+                revision: window.revision,
+                query,
+            },
+        )?;
+        println!(
+            "filter {:?}, hits {:?}",
+            start.elapsed(),
+            result.matches.map(|ids| ids.len())
+        );
+        return Ok(());
+    }
+    for _ in 0..5 {
+        let start = Instant::now();
+        store.save(&session)?;
+        println!("save {:?}", start.elapsed());
+    }
+    println!(
+        "bytes {}",
+        fs::metadata(copy).map_err(|e| e.to_string())?.len()
+    );
+    Ok(())
+}
+
+fn player() -> Result<(), String> {
+    use retune_app::{
+        library::LibrarySession,
+        library_view::{BrowseTracks, Projection},
+        playback_resources::{LibraryOrder, LibraryQueue},
+        track_selection::TrackSelection,
+        Application, BrowseRequest, NavigationTarget,
+    };
+    use retune_core::model::{Library, NewTrack, SourceId, TrackId};
+    let mut library = Library::new();
+    library.add_all((0..50_000).rev().map(|i| NewTrack {
+        uri: format!("file:///song-{i}"),
+        art: format!("Artist {i:05}", i = i / 100),
+        alb: "Album".into(),
+        track_no: Some(i % 100 + 1),
+        name: format!("Song {i}"),
+        ..Default::default()
+    }));
+    let session = LibrarySession::new(library);
+    let snapshot = session.browse_snapshot(Some(0));
+    let start = Instant::now();
+    let (app, initial) = Application::with_initial_music(session.browse_snapshot(None));
+    let catalog = initial.project();
+    let revision = catalog.view.queue_revision.ok_or("No queue revision")?;
+    let BrowseTracks::Tracks(rows) = &catalog.view.tracks else {
+        return Err("Expected full catalog".into());
+    };
+    let source = catalog.view.source_order().ok_or("No source order")?;
+    println!("catalog + source positions {:?}", start.elapsed());
+    let start = Instant::now();
+    let result = app
+        .navigate(
+            &snapshot,
+            BrowseRequest {
+                source: SourceId::Music,
+                query: Some("Artist 00234".into()),
+                known_revision: Some(revision),
+                known_stats: Some(catalog.stats_revision),
+            },
+            NavigationTarget::Explicit(Default::default()),
+            None,
+            None,
+        )
+        .map_err(|_| "Navigation failed")?;
+    let Projection::Matches(matches) = result.view else {
+        return Err("Expected cached search".into());
+    };
+    let visible = source.matching_rows(&matches).ok_or("Stale query")?;
+    let order: Vec<_> = visible
+        .iter()
+        .map(|&i| TrackId(rows.get(i).unwrap().id))
+        .collect();
+    if order.len() != 100 {
+        return Err("Unexpected search results".into());
+    }
+    let mut stale = matches;
+    stale.revision += 1;
+    if source.matching_rows(&stale).is_some() {
+        return Err("Accepted stale hits".into());
+    }
+    let mut selected = TrackSelection::default();
+    selected.select(&order, order[7], false, false);
+    let clicked = selected.anchor.ok_or("Selection lost")?;
+    let row = order
+        .iter()
+        .position(|&id| id == clicked)
+        .ok_or("Track missing")?;
+    println!("search + selection {:?}", start.elapsed());
+    let start = Instant::now();
+    let queue = LibraryQueue {
+        revision,
+        order: LibraryOrder::Positions(visible),
+    };
+    let (tracks, index) =
+        app.pin_library_queue(session.browse_snapshot(None), queue, Some(row))?()?;
+    let storage = tracks
+        .library_positions()
+        .ok_or("Expected indexed playback")?;
+    if snapshot.library().tracks()[storage[index]].track_no != Some(8)
+        || storage.len() != order.len()
+        || snapshot.library().tracks()[storage[index]].id != clicked
+    {
+        return Err("Queue lost the selected track".into());
+    }
+    println!("queue {:?}", start.elapsed());
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    let mut args = env::args_os().skip(1);
+    match args.next() {
+        Some(path) => {
+            let query = args
+                .next()
+                .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 search text"))
+                .transpose()?;
+            checkpoint(Path::new(&path), query)
+        }
+        None => player(),
+    }
+}
+
+#[test]
+fn search_to_queue_without_ipc() {
+    player().unwrap();
+}

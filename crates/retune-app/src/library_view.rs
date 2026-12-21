@@ -89,6 +89,53 @@ pub struct BrowseView<'a> {
     pub counts: CountsView,
 }
 
+/// Build once per complete source in a native host. Revision numbers are
+/// local to an Application. Keep this lookup with its originating view.
+pub struct SourceOrder {
+    revision: u64,
+    positions: HashMap<u64, usize>,
+}
+
+impl BrowseView<'_> {
+    pub fn source_order(&self) -> Option<SourceOrder> {
+        let revision = self.queue_revision?;
+        let BrowseTracks::Tracks(rows) = &self.tracks else {
+            return None;
+        };
+        let positions = rows
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.0, i))
+            .collect();
+        Some(SourceOrder {
+            revision,
+            positions,
+        })
+    }
+}
+
+impl SourceOrder {
+    /// Return source rows for rendering and LibraryOrder::Positions. Even
+    /// narrow storage-ordered hits and custom display hits use source order.
+    pub fn matching_rows(&self, matches: &QueryMatches) -> Option<Vec<usize>> {
+        if matches.revision != self.revision {
+            return None;
+        }
+        let Some(ids) = &matches.matching_ids else {
+            return Some((0..self.positions.len()).collect());
+        };
+        let mut rows = ids
+            .iter()
+            .map(|id| self.positions.get(id).copied())
+            .collect::<Option<Vec<_>>>()?;
+        if !matches.source_ordered {
+            rows.sort_unstable();
+        }
+        Some(rows)
+    }
+}
+
 #[derive(Serialize)]
 pub struct FacetsView {
     #[serde(skip_serializing_if = "Option::is_none")]

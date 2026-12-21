@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, BufWriter, Seek, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -118,6 +119,67 @@ fn checkpoint_id(bytes: &[u8]) -> Option<u128> {
     let header = bytes.strip_prefix(CHECKPOINT_PREFIX)?;
     let digits = std::str::from_utf8(header.get(..32)?).ok()?;
     u128::from_str_radix(digits, 16).ok()
+}
+
+// Bound the temporary file as well as memory. Buffer outside the limiter
+// so JSON punctuation does not incur per-byte accounting or system calls.
+struct LimitedFile<'a> {
+    file: &'a mut fs::File,
+    remaining: usize,
+}
+impl Write for LimitedFile<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.remaining {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let n = self.file.write(data)?;
+        self.remaining -= n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn stream_checkpoint(
+    file: &mut fs::File,
+    session: &LastFmImportSessionV2,
+    id: u128,
+    limit: usize,
+) -> io::Result<bool> {
+    #[derive(serde::Serialize)]
+    struct Tagged<'a> {
+        #[serde(rename = "reviewCheckpoint")]
+        id: String,
+        #[serde(flatten)]
+        session: &'a LastFmImportSessionV2,
+    }
+    fn encode(file: &mut fs::File, value: &impl serde::Serialize, limit: usize) -> io::Result<()> {
+        let mut out = BufWriter::with_capacity(
+            128 * 1024,
+            LimitedFile {
+                file,
+                remaining: limit,
+            },
+        );
+        serde_json::to_writer(&mut out, value)?;
+        out.flush()
+    }
+    let tagged = Tagged {
+        id: format!("{id:032x}"),
+        session,
+    };
+    match encode(file, &tagged, limit) {
+        Ok(()) => Ok(true),
+        // A session right at the cap may only fit without the optional tag.
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+            file.set_len(0)?;
+            file.rewind()?;
+            encode(file, session, limit)?;
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 const MAX_INCREMENTAL_STATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -253,7 +315,6 @@ impl ReviewTransactionStore {
         transaction: &EncodedReview,
         limit: u64,
     ) -> Result<(), String> {
-        use std::io::{BufWriter, Write};
         // Stream the envelope around the already serialized components. Never
         // allocate a second session-sized buffer or publish an unreadable record.
         crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
@@ -954,29 +1015,47 @@ impl ImportSessionStore {
     }
 
     pub fn save(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
-        self.write_encoded(Self::encode(session)?.get().as_bytes())
+        validate_snapshot_cache_id(session)?;
+        self.publish(|file, id| stream_checkpoint(file, session, id, MAX_SERIALIZED_SESSION_BYTES))
     }
+
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
+        self.publish(|file, id| {
+            let header = format!("{{\"reviewCheckpoint\":\"{id:032x}\",");
+            let tagged = bytes.len() + header.len() - 1 <= MAX_SERIALIZED_SESSION_BYTES;
+            if tagged {
+                file.write_all(header.as_bytes())?;
+                file.write_all(&bytes[1..])?;
+            } else {
+                file.write_all(bytes)?;
+            }
+            Ok(tagged)
+        })
+    }
+
+    fn publish(
+        &self,
+        write: impl FnOnce(&mut fs::File, u128) -> io::Result<bool>,
+    ) -> Result<(), String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
 
-        use std::io::Write;
         let id = rand::random::<u128>();
-        let header = format!("{{\"reviewCheckpoint\":\"{id:032x}\",");
-        // A full write commits a fresh generation before retiring the old
-        // layout. Any leftover layout is therefore inert after a crash.
-        let tagged = bytes.len() + header.len() - 1 <= MAX_SERIALIZED_SESSION_BYTES;
+        let mut tagged = false;
+        // Publish a fresh generation before retiring the old layout.
         crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
-            if tagged {
-                file.write_all(header.as_bytes())?;
-                file.write_all(&bytes[1..])
-            } else {
-                file.write_all(bytes)
-            }
+            tagged = write(file, id)?;
+            Ok(())
         })
-        .map_err(|_| "Could not save the Last.fm import session.".to_string())?;
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::FileTooLarge {
+                "The Last.fm import session exceeds the 512 MiB safety limit.".to_string()
+            } else {
+                "Could not save the Last.fm import session.".to_string()
+            }
+        })?;
         *self.checkpoint.lock().unwrap() = tagged.then_some(Checkpoint {
             id,
             overlay: Overlay::Base,
@@ -1497,6 +1576,35 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .starts_with("lastfm-import.json.quarantine-")));
+    }
+
+    #[test]
+    fn streaming_keeps_exact_wire_bytes_and_respects_tag_boundary() {
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.lastfm_username = "🎵".repeat(70_000);
+        let bytes = serde_json::to_vec(&session).unwrap();
+        let mut tagged = format!("{{\"reviewCheckpoint\":\"{:032x}\",", 123).into_bytes();
+        tagged.extend_from_slice(&bytes[1..]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session");
+        for (limit, expected) in [
+            (tagged.len(), &tagged),
+            (tagged.len() - 1, &bytes),
+            (bytes.len(), &bytes),
+        ] {
+            let mut file = fs::File::create(&path).unwrap();
+            assert_eq!(
+                stream_checkpoint(&mut file, &session, 123, limit).unwrap(),
+                limit == tagged.len()
+            );
+            assert_eq!(fs::read(&path).unwrap(), *expected);
+        }
+        let error = crate::durable_file::atomic_write_stream(&path, Some(0o600), |file| {
+            stream_checkpoint(file, &session, 123, bytes.len() - 1).map(|_| ())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

@@ -22,6 +22,19 @@ library navigation, display registration, playlist reuse and library queue
 preparation. Each host supplies immutable snapshots and chooses its worker
 and rendering model. Native callers can consume borrowed rows directly.
 
+Run `cargo run --release -p retune-app --example headless` for an offline
+50,000-track search, selection and queue check. The native host keeps a
+source order per complete browse revision and uses it for filtered rows.
+It stops before opening an audio device. Run `cargo test -p retune-app
+--example headless` to check the same path including stale hit rejection.
+
+Append `-- /path/to/checkpoint.json` to the run command for five isolated
+saves or `-- /path/to/checkpoint.json query` for review and search. Use a
+standalone V2 checkpoint with completed history for search. The example
+copies the file to temporary storage, simulates the original owner offline
+for review and prints aggregate results. It ignores sidecars, credentials
+and live account state. It is a benchmark, not a recovery or backup tool.
+
 Settings and library mutation sessions in `retune-app` coordinate writes,
 publication and recovery through host-provided stores. The same crate owns
 cross-file commit and recovery decisions for Spotify library sync and backup
