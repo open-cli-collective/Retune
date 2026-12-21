@@ -154,6 +154,10 @@ impl BrowseSnapshot {
         &self.positions.playlist
     }
 
+    pub(crate) fn has_uri_index(&self) -> bool {
+        self.positions.uris.get().is_some()
+    }
+
     // A single play should not pay to build a catalog index. Reuse the
     // playlist lookup when available, and leave cold libraries unindexed.
     pub(crate) fn play_position(&self, uri: &str) -> Option<usize> {

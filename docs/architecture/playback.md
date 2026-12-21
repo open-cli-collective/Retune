@@ -35,6 +35,8 @@ The host authorizes playlist access and supplies pinned snapshots to
 and catalog revision, then applies display order and current enabled flags.
 The shared resource resolver fills missing track metadata through the Spotify client and checks the returned URI before playback.
 
+Resource requests reuse the catalog URI index when present. Cold multi-row requests scan once and single requests skip temporary lookup maps.
+
 Each catalog keeps one validated playlist-to-library mapping in playlist order.
 It holds a weak reference to the playlist cache and one storage position per
 occurrence. Overlay changes reuse the mapping. Playback always checks the

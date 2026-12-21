@@ -223,7 +223,7 @@ fn first_matches<'a, T>(
 pub async fn resolve_resources<T: Transport>(
     resources: Vec<PlaybackResource>,
     start_index: Option<usize>,
-    library: Arc<Library>,
+    library: crate::library::BrowseSnapshot,
     playlists: Arc<crate::playlists::PlaylistCache>,
     catalog: Arc<Mutex<SpotifyCatalog>>,
     client: Option<&SpotifyClient<T>>,
@@ -275,11 +275,23 @@ pub async fn finish_resources<T: Transport>(
 pub fn resolve_cached(
     resources: &[PlaybackResource],
     start_index: usize,
-    library: &Library,
+    view: &crate::library::BrowseSnapshot,
     playlists: &PlaylistCache,
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PreparedRows, String> {
     validate_request(resources, start_index)?;
+    let library = view.library();
+    // Single requests need no temporary maps. For multiple cold lookups
+    // keep the one-pass scan instead of walking the library once per row.
+    if resources.len() == 1 || view.has_uri_index() {
+        let rows = resources.iter().map(|resource| {
+            let track = view
+                .play_position(&resource.uri)
+                .map(|i| &library.tracks()[i]);
+            (resource.id, resource.uri.as_str(), track)
+        });
+        return prepare_rows(rows, playlists, catalog);
+    }
     let requested = resources
         .iter()
         .map(|resource| library.canonical_uri(&resource.uri))
@@ -584,6 +596,7 @@ mod tests {
     fn local_resources_require_exact_membership_and_use_canonical_metadata() {
         let mut library = Library::new();
         add(&mut library, "file:///music/song.flac", "canonical name");
+        let library = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let resolved = resolve_cached(
             &[resource(999, "file:///music/song.flac")],
             0,
@@ -636,6 +649,7 @@ mod tests {
     fn queue_validation_preserves_duplicates_and_rejects_bad_kinds_and_bounds() {
         let mut library = Library::new();
         add(&mut library, "spotify:track:abc123", "one");
+        let library = crate::library::LibrarySession::new(library).browse_snapshot(None);
         let resources = vec![
             resource(1, "spotify:track:abc123"),
             resource(2, "spotify:track:abc123"),
@@ -806,6 +820,37 @@ mod tests {
     }
 
     #[test]
+    fn indexed_and_cold_requests_keep_duplicates_misses_and_explicit_ids() {
+        let mut library = Library::new();
+        add(&mut library, "spotify:track:a", "A");
+        let view = crate::library::LibrarySession::new(library).browse_snapshot(None);
+        let input = [
+            resource(7, "spotify:track:a"),
+            resource(8, "spotify:track:b"),
+            resource(9, "spotify:track:a"),
+        ];
+        let resolve = || {
+            resolve_cached(
+                &input,
+                2,
+                &view,
+                &PlaylistCache::default(),
+                &Mutex::default(),
+            )
+            .unwrap()
+        };
+        let cold = resolve();
+        assert!(!view.has_uri_index());
+        assert_eq!(view.position_at_uri("spotify:track:a"), Some(0));
+        for rows in [cold, resolve()] {
+            assert_eq!(rows.tracks[0].as_ref().unwrap().id, 7);
+            assert_eq!(rows.tracks[2].as_ref().unwrap().id, 9);
+            assert_eq!(rows.missing.len(), 1);
+            assert_eq!(rows.missing[0].0, 1);
+        }
+    }
+
+    #[test]
     fn cached_resolution_uses_the_first_playlist_match() {
         let playlist = |id: &str, name: &str| CachedPlaylist {
             id: id.into(),
@@ -836,7 +881,7 @@ mod tests {
         let resolved = resolve_cached(
             &[resource(1, "spotify:track:same")],
             0,
-            &Library::new(),
+            &crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
             &playlists,
             &Mutex::default(),
         )
@@ -962,7 +1007,7 @@ mod tests {
             let run = || {
                 let PreparedRows {
                     tracks, enabled, ..
-                } = resolve_cached(&resources, 0, view.library(), &playlists, &catalog).unwrap();
+                } = resolve_cached(&resources, 0, &view, &playlists, &catalog).unwrap();
                 let tracks = tracks.into_iter().collect::<Option<Vec<_>>>().unwrap();
                 finish(tracks, Some(0), &enabled).unwrap().0
             };
@@ -1123,7 +1168,7 @@ mod provider_tests {
                 resource(3, "spotify:track:b"),
             ],
             Some(0),
-            Library::new().into(),
+            crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
             playlist_track("spotify:track:a", "Playlist").into(),
             Arc::new(Mutex::new(catalog)),
             Some(&client),
@@ -1150,7 +1195,7 @@ mod provider_tests {
             let (tracks, index) = resolve_resources(
                 vec![resource(7, uri)],
                 Some(0),
-                Library::new().into(),
+                crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
                 playlist_track(uri, name).into(),
                 Default::default(),
                 Some(&client),
@@ -1180,7 +1225,7 @@ mod provider_tests {
         let (tracks, _) = resolve_resources(
             vec![resource(8, "spotify:track:track2")],
             Some(0),
-            Library::new().into(),
+            crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
             PlaylistCache::default().into(),
             Default::default(),
             Some(&client),
@@ -1209,7 +1254,7 @@ mod provider_tests {
         let (tracks, index) = resolve_resources(
             resources.to_vec(),
             Some(1),
-            library.into(),
+            crate::library::LibrarySession::new(library).browse_snapshot(None),
             playlist_track("spotify:track:track3", "Spotify").into(),
             Default::default(),
             Some(&client),

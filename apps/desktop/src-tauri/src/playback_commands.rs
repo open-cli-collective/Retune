@@ -239,7 +239,7 @@ async fn play_request(
             (tracks.with_playlist_revision(revision), start)
         }
         QueueRequest::Resources(resources) => {
-            let library = state.library.read_snapshot();
+            let library = state.library.browse_snapshot(None);
             let playlists = state.playlists.read_snapshot()?;
             let (tracks, start) = resolve_resources(
                 resources,
