@@ -231,6 +231,36 @@ mod tests {
     }
 
     #[test]
+    fn merge_decisions_win_over_earlier_slot_matches() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = Library::new();
+        library.add(track("spotify:track:earlier", "Song"));
+        let chosen = library.add(track("spotify:track:chosen", "Song"));
+        let alias = track("spotify:track:alias", "Song");
+        let old = library.add(alias.clone());
+        library
+            .merge_tracks(
+                &[chosen, old],
+                TrackMergeTarget::Existing(chosen),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        let incoming = [alias, track("spotify:track:chosen", "Song")];
+        for aliases in [
+            spotify_track_aliases(&library, &incoming),
+            apply_in_memory_with_aliases(&mut library, incoming.to_vec()),
+        ] {
+            assert_eq!(aliases["spotify:track:alias"], "spotify:track:chosen");
+            assert_eq!(aliases["spotify:track:chosen"], "spotify:track:chosen");
+        }
+    }
+
+    #[test]
     fn indexed_sync_preserves_first_match_and_updates_batch_identity() {
         let mut library = Library::new();
         let mut original = track("spotify:track:original", "Song");

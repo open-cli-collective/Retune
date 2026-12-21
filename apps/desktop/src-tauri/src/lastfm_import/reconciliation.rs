@@ -1,8 +1,10 @@
 pub(crate) use retune_app::lastfm::review::{resolved_timestamps, source_album_key};
 #[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::collections::BTreeSet;
 
+#[cfg(test)]
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
 #[cfg(test)]
@@ -10,6 +12,7 @@ pub(crate) use retune_app::lastfm::reconciliation::apply_incremental_updates;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::reconciliation::reconcile_incremental;
 
+#[cfg(test)]
 use super::model::HistoryUpdate;
 #[cfg(test)]
 use super::model::{ExternalScrobble, LastFmMappings};
@@ -21,68 +24,75 @@ use super::source::source_id;
 #[cfg(test)]
 pub(crate) use retune_app::lastfm::recover_application_journal;
 
-pub(crate) fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
-    for update in updates {
-        library.merge_history_absolute(
-            &update.uri,
-            update.play_count,
-            update.earliest,
-            update.latest,
-        );
-    }
-}
-
-pub(crate) fn apply_metadata(
-    library: &mut Library,
-    tracks: &[String],
-    whole_album: bool,
-    genre: Option<&str>,
-    rating: Option<u8>,
-) -> Result<(), String> {
-    let by_uri = library.tracks_by_uri();
-    let ids = tracks
-        .iter()
-        .filter_map(|uri| by_uri.get(uri.as_str()).map(|track| track.id))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    if let Some(genre) = genre.map(str::trim).filter(|genre| !genre.is_empty()) {
-        for id in &ids {
-            library
-                .edit(
-                    *id,
-                    TrackEdit {
-                        cat: Some(genre.to_owned()),
-                        ..TrackEdit::default()
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    let Some(stars) = rating else {
-        return Ok(());
-    };
-    let rating = Rating::new(stars).ok_or_else(|| "Rating must be between 1 and 5.".to_string())?;
-    if whole_album {
-        let Some(first) = ids.first().and_then(|id| library.get(*id)) else {
-            return Ok(());
-        };
-        library.set_album_rating(AlbumKey::of(first), Some(rating));
-    } else {
-        for id in ids {
-            library
-                .set_track_rating(id, Some(rating))
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+pub(crate) use retune_app::lastfm::reconciliation::{apply_history_updates, apply_metadata};
 
 #[cfg(test)]
 mod tests {
     use retune_core::model::{NewTrack, SourceId};
 
     use super::*;
+
+    #[test]
+    #[ignore = "release alias and history timings"]
+    fn audit_alias_history() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = Library::new();
+        let uri = |i: usize| format!("spotify:track:{i:022}");
+        library.add_all((0..50_000).map(|i| NewTrack {
+            uri: uri(i),
+            ..Default::default()
+        }));
+        let ids = [library.tracks()[49998].id, library.tracks()[49999].id];
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        for count in [1, 12, 500] {
+            let tracks = (50_000 - count..50_000).map(uri).collect::<Vec<_>>();
+            let updates = tracks
+                .iter()
+                .map(|uri| HistoryUpdate {
+                    uri: uri.clone(),
+                    play_count: Some(3),
+                    earliest: Some(2),
+                    latest: Some(8),
+                })
+                .collect::<Vec<_>>();
+            let increments = tracks.iter().cloned().map(|uri| (uri, 3)).collect();
+            let latest = tracks.iter().cloned().map(|uri| (uri, 8)).collect();
+            for kind in ["increment", "absolute", "metadata"] {
+                let mut samples = Vec::new();
+                for _ in 0..7 {
+                    let mut next = library.clone();
+                    let start = std::time::Instant::now();
+                    match kind {
+                        "increment" => apply_incremental_updates(&mut next, &increments, &latest),
+                        "absolute" => apply_history_updates(&mut next, &updates),
+                        _ => apply_metadata(&mut next, &tracks, false, Some("Rock"), Some(4))
+                            .unwrap(),
+                    }
+                    samples.push(start.elapsed().as_nanos());
+                    let target = next.get(ids[0]).unwrap();
+                    match kind {
+                        "metadata" => assert_eq!(target.rating, Rating::new(4)),
+                        "increment" if count > 1 => assert_eq!(target.play_count, 6),
+                        _ => assert_eq!(target.play_count, 3),
+                    }
+                }
+                samples.sort_unstable();
+                eprintln!("ALIAS {kind}{count} {}", samples[3]);
+            }
+        }
+    }
 
     fn event(artist: &str, album: &str, track: &str, timestamp: u64) -> ExternalScrobble {
         ExternalScrobble {

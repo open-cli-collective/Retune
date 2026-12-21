@@ -100,12 +100,14 @@ use model::{
     RawCacheManifest, RetryableError,
 };
 #[cfg(test)]
+use reconciliation::apply_history_updates;
+#[cfg(test)]
 use reconciliation::apply_incremental_updates;
 #[cfg(test)]
 use reconciliation::reconcile_incremental;
-use reconciliation::source_album_key;
 #[allow(unused_imports)]
-pub(crate) use reconciliation::{apply_history_updates, apply_metadata, resolved_timestamps};
+pub(crate) use reconciliation::resolved_timestamps;
+use reconciliation::source_album_key;
 #[cfg(test)]
 use retune_app::lastfm::worker::apply_failure_event;
 use review::*;

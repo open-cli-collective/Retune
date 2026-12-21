@@ -241,25 +241,28 @@ impl Library {
         self.decisions.retained.contains(uri)
     }
 
-    pub(super) fn inactive_uri_ids(&self) -> HashMap<String, TrackId> {
-        let mut ids = self
-            .decisions
+    // Single insertions need just one ID. Never refresh the survivor with
+    // metadata from a merged-away recording, or resurrect a removed track.
+    pub(super) fn inactive_uri_id(&self, uri: &str) -> Option<TrackId> {
+        let target = self.canonical_uri(uri);
+        if target != uri
+            && let Some(track) = self.tracks.iter().find(|track| track.uri == target)
+        {
+            return Some(track.id);
+        }
+        self.decisions
             .removed
             .iter()
-            .map(|track| (track.uri.clone(), track.id))
-            .collect::<HashMap<_, _>>();
-        let targets = self
-            .tracks
+            .find(|track| track.uri == target)
+            .map(|track| track.id)
+    }
+
+    pub(super) fn inactive_uris(&self) -> impl Iterator<Item = &String> {
+        self.decisions
+            .removed
             .iter()
-            .chain(&self.decisions.removed)
-            .map(|track| (track.uri.as_str(), track.id))
-            .collect::<HashMap<_, _>>();
-        for (source, target) in &self.decisions.aliases {
-            if let Some(&id) = targets.get(target.as_str()) {
-                ids.insert(source.clone(), id);
-            }
-        }
-        ids
+            .map(|track| &track.uri)
+            .chain(self.decisions.aliases.keys())
     }
 
     /// Match only active IDs. An archived ID that resolves to a merge

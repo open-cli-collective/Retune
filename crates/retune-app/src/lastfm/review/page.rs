@@ -183,7 +183,7 @@ impl ImportPageView {
         use retune_core::{AlbumKey, Rating, TrackRecord, UNCATEGORIZED};
         let library = catalog.library();
 
-        let local = |uri: &str| catalog.track_at_uri(library.canonical_uri(uri));
+        let local = |uri: &str| catalog.resolved_track(uri);
 
         let albums = if let Some(collection) = &page.collection {
             collection
@@ -233,7 +233,7 @@ impl ImportPageView {
         let mut matches = BTreeMap::new();
         for (uri, album) in &albums {
             let uris = album.track_uris.iter().collect::<BTreeSet<_>>();
-            let tracks = uris
+            let mut tracks = uris
                 .iter()
                 .filter_map(|uri| local(uri.as_str()))
                 .collect::<Vec<_>>();
@@ -245,6 +245,10 @@ impl ImportPageView {
             if in_library {
                 album_tracks.extend(album.track_uris.iter().cloned());
             }
+            // Coverage is per provider URI. Listening history belongs to each
+            // surviving recording, even when several album slots point at it.
+            tracks.sort_unstable_by_key(|track| track.id);
+            tracks.dedup_by_key(|track| track.id);
             let keys = tracks
                 .iter()
                 .map(|track| AlbumKey::of(track))
