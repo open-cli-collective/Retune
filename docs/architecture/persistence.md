@@ -33,7 +33,10 @@ memory to the verified candidate and still report the original error.
 
 Play-count writes canonicalize merged URIs and reuse a warm catalog URI
 index. A cold source keeps its linear lookup without allocating a new index.
-Removed recordings still use the checkpoint path.
+Plays on removed recordings still use the checkpoint path. For structural
+changes the application supplies the validated candidate and the local edit
+to the store under the same write gate. The default store implementation
+saves a complete checkpoint.
 
 ## Files
 

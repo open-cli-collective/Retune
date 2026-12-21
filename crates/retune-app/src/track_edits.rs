@@ -329,6 +329,29 @@ pub fn apply_merge(
         .map(|id| id.0)
 }
 
+/// Replay only the local decision. Never repeat playback or provider effects.
+#[derive(Clone, Serialize, Deserialize)]
+pub enum StructuralEdit {
+    Remove(Vec<TrackId>),
+    Restore(String, TrackId),
+    Undo(TrackId),
+}
+
+impl StructuralEdit {
+    pub fn replay(self, library: &mut Library) -> Result<(), String> {
+        match self {
+            Self::Remove(ids) => library.remove_tracks(&ids),
+            Self::Restore(uri, id) => {
+                if library.restore_track(&uri) != Some(id) {
+                    return Err("Invalid restored track identity".into());
+                }
+                Ok(())
+            }
+            Self::Undo(id) => library.undo_track_merge(id).map(|_| ()),
+        }
+    }
+}
+
 pub struct TrackEdits<'a, S, P, M> {
     pub library: &'a LibraryState<S, P>,
     pub membership: M,
@@ -422,7 +445,12 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     pub async fn undo(&self, id: u64) -> Result<(), String> {
         let restored = self
             .library
-            .mutate_async(move |library| library.undo_track_merge(TrackId(id)))
+            .structural_async(move |library| {
+                Ok((
+                    library.undo_track_merge(TrackId(id))?,
+                    Some(StructuralEdit::Undo(TrackId(id))),
+                ))
+            })
             .await?;
         if !restored.contains(&TrackId(id)) {
             self.playback.exclude_track(id).await;
@@ -434,9 +462,10 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         validate_track_ids(&ids)?;
         let removed = self
             .library
-            .mutate_async(move |library| {
-                library.remove_tracks(&ids.iter().copied().map(TrackId).collect::<Vec<_>>())?;
-                Ok(ids)
+            .structural_async(move |library| {
+                let selected = ids.iter().copied().map(TrackId).collect::<Vec<_>>();
+                library.remove_tracks(&selected)?;
+                Ok((ids, Some(StructuralEdit::Remove(selected))))
             })
             .await?;
         self.playback.exclude_tracks(&removed).await;
@@ -454,11 +483,13 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     pub async fn restore(&self, uri: String) -> Result<u64, String> {
         validate_uri(&uri)?;
         self.library
-            .mutate_async(move |library| {
+            .structural_async(move |library| {
+                if let Some(id) = library.restore_track(&uri) {
+                    return Ok((id.0, Some(StructuralEdit::Restore(uri, id))));
+                }
                 library
-                    .restore_track(&uri)
-                    .or_else(|| library.get_by_uri(&uri).map(|track| track.id))
-                    .map(|id| id.0)
+                    .get_by_uri(&uri)
+                    .map(|track| (track.id.0, None))
                     .ok_or_else(|| "This track is no longer in Removed tracks.".to_string())
             })
             .await

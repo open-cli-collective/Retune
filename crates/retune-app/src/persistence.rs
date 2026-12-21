@@ -1,5 +1,6 @@
 //! Library mutations and recovery. Only the host knows how to store a checkpoint or journal entry.
 use crate::library::{BrowseSnapshot, LibrarySession, RowChange, UserEdit};
+use crate::track_edits::StructuralEdit;
 use retune_core::model::{AlbumKey, Library, Rating, TrackId, TrackState, UnknownTrack};
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 
@@ -20,6 +21,11 @@ pub trait OverlayStore: Send + Sync + 'static {
 
     fn save_edit(&self, before: &Library, edit: &UserEdit) -> Result<(), Self::Error> {
         self.save(&edit.candidate(before))
+    }
+
+    /// Hosts without an ordered journal can persist the verified candidate.
+    fn save_structural(&self, next: &Library, _edit: &StructuralEdit) -> Result<(), Self::Error> {
+        self.save(next)
     }
 
     fn exists(&self) -> Result<bool, Self::Error> {
@@ -264,6 +270,18 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         self.owner().mutate_async(mutation).await
     }
 
+    pub(crate) async fn structural_async<T: Send + 'static>(
+        &self,
+        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>
+            + Send
+            + 'static,
+    ) -> Result<T, String> {
+        let writer = self.owner();
+        tokio::task::spawn_blocking(move || writer.mutate_recorded(mutation, |_, _| None))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
     pub async fn replace_in_transaction<T: Send + 'static>(
         &self,
         transaction: LibraryTransactionGuard,
@@ -329,6 +347,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
                 &self.current,
                 next,
                 self.restore_mutations.as_ref(),
+                None,
                 |current, saved| {
                     current.publish_change(saved, RowChange::Play(None));
                 },
@@ -366,6 +385,17 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
         mutation: impl FnOnce(&mut Library) -> Result<T, String>,
         classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
     ) -> Result<T, String> {
+        self.mutate_recorded(
+            |library| mutation(library).map(|value| (value, None)),
+            classify,
+        )
+    }
+
+    fn mutate_recorded<T>(
+        &self,
+        mutation: impl FnOnce(&mut Library) -> Result<(T, Option<StructuralEdit>), String>,
+        classify: impl FnOnce(&Library, &Library) -> Option<RowChange>,
+    ) -> Result<T, String> {
         let _transaction_state = wait_for_transaction(self.0.transaction.as_ref())?;
         let write_gate = self
             .0
@@ -375,7 +405,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
         self.0.restore_mutations.ensure_allowed()?;
         let current = published_library(&self.0.current);
         let mut next = current.as_ref().clone();
-        let value = mutation(&mut next)?;
+        let (value, record) = mutation(&mut next)?;
         if *current == next {
             return Ok(value);
         }
@@ -385,6 +415,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryOwner<S, P> {
             &self.0.current,
             next,
             self.0.restore_mutations.as_ref(),
+            record.as_ref(),
             |published, saved| match change {
                 Some(change) => published.publish_change(saved, change),
                 None => published.replace(saved),
@@ -486,6 +517,7 @@ fn save_library_candidate(
         current,
         next,
         restore_mutations,
+        None,
         LibrarySession::replace,
     )
 }
@@ -495,13 +527,17 @@ fn save_and_publish(
     current: &Mutex<LibrarySession>,
     next: Library,
     restore_mutations: &impl WritePolicy,
+    record: Option<&StructuralEdit>,
     publish: impl FnOnce(&mut LibrarySession, Library),
 ) -> Result<(), String> {
     commit(
         store,
         current,
         restore_mutations,
-        || store.save(&next),
+        || match record {
+            Some(edit) => store.save_structural(&next, edit),
+            None => store.save(&next),
+        },
         || next.clone(),
     )?;
     publish(&mut current.lock().expect("library mutex poisoned"), next);
