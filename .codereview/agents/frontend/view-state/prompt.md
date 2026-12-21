@@ -35,8 +35,9 @@ Check the changed UI for:
   style. When a diff adds or overrides one, or removes an outline, read the
   surrounding CSS: flush rows and `overflow` containers cut off a ring drawn
   outside the element, a more specific rule in another stylesheet can win, and
-  the ring needs contrast with the control's fill in both themes. Removing the
-  ring is fine only where something else marks focus, such as selection fill.
+  the ring needs contrast with the control's fill in both themes. Do not
+  accept selection fill as a substitute for the ring: it stays when focus
+  leaves, and it cannot show which of several selected rows has focus.
 - Regression tests cover the changed state transition or stale-result race
   with deterministic fixtures and no live Spotify, timing dependence, or real
   user state. Add only the smallest test that would fail without the fix.
