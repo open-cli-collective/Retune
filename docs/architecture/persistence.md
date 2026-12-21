@@ -679,6 +679,8 @@ replay idempotent. Above 512 KiB the store folds those values into a new
 checkpoint. Checkpoints with at least 1,024 tracks can carry a final
 `retune_blocks_v1` string. It contains base64 block hashes and a SHA-256
 checksum over the emitted bytes through the separator before the checksum.
+The desktop uses the existing ring dependency for hardware acceleration.
+The portable model retains its own SHA-256 implementation for replay.
 The optional index is bounded to 4 MiB and omitted near the file size cap.
 A missing, unrecognized or mismatched index falls back to normal hashing.
 Startup verifies the index alongside deserialization, binds it to the new

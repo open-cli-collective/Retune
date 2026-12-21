@@ -35,6 +35,7 @@ impl LibraryFingerprint {
     pub fn append_indexed_json(
         library: &Library,
         out: &mut Vec<u8>,
+        sha256: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Vec<[u8; 32]>, serde_json::Error> {
         let mut header = library.clone();
         header.tracks = Default::default();
@@ -59,7 +60,7 @@ impl LibraryFingerprint {
             }
             let start = out.len();
             serde_json::to_writer(&mut *out, &block)?;
-            hashes.push(Sha256::digest(&out[start..]).into());
+            hashes.push(sha256(&out[start..]));
             // Join [a,b] and [c,d] as [a,b,c,d] after hashing each
             // self-contained array in the existing v1 format.
             if hashes.len() > 1 {
@@ -211,7 +212,9 @@ fn indexed_wire_matches_ordinary_serialization_and_replay_detaches_only_changed_
             lib.remove_tracks(&[lib.tracks()[5].id]).unwrap();
         }
         let mut bytes = vec![0];
-        let hashes = LibraryFingerprint::append_indexed_json(&lib, &mut bytes).unwrap();
+        let hashes =
+            LibraryFingerprint::append_indexed_json(&lib, &mut bytes, |s| Sha256::digest(s).into())
+                .unwrap();
         assert_eq!(bytes[1..], serde_json::to_vec(&lib).unwrap());
         let mut packed: Library = serde_json::from_slice(&bytes[1..]).unwrap();
         let mut cached = LibraryFingerprint::from_verified_blocks(&packed, hashes);

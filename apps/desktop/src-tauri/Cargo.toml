@@ -19,7 +19,7 @@ tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
 base64 = "0.22"
-sha2 = "0.10"
+ring = "0.17"
 retune-audio = { path = "../../../crates/retune-audio" }
 retune-app = { path = "../../../crates/retune-app" }
 retune-core = { path = "../../../crates/retune-core" }

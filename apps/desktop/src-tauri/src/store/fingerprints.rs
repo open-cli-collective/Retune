@@ -5,7 +5,14 @@ use retune_core::{
     io::SCHEMA_VERSION,
     model::{Library, LibraryFingerprint},
 };
-use sha2::{Digest, Sha256};
+// Use the desktop's existing hardware-dispatched SHA-256 implementation.
+// The standalone model keeps its portable implementation for replay.
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 has 32 bytes")
+}
 
 const FIELD: &[u8] = br#","retune_blocks_v1":""#;
 pub(super) const END: &[u8] = br#""}"#;
@@ -22,14 +29,14 @@ pub(super) fn encode(
     if library.tracks().len() < MIN_TRACKS {
         serde_json::to_writer(&mut out, library)?;
     } else {
-        let hashes = LibraryFingerprint::append_indexed_json(library, &mut out)?;
+        let hashes = LibraryFingerprint::append_indexed_json(library, &mut out, sha256)?;
         let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
         let overhead = FIELD.len() + size + 1 + 43 + END.len();
         if !hashes.is_empty() && size <= MAX_INDEX && (out.len() + overhead) as u64 <= limit {
             out.extend_from_slice(FIELD);
             out.extend_from_slice(BASE64.encode(hashes.as_flattened()).as_bytes());
             out.push(b'.');
-            let seal = Sha256::digest(&out);
+            let seal = sha256(&out);
             out.extend_from_slice(BASE64.encode(seal).as_bytes());
             out.extend_from_slice(END);
             return Ok(out);
@@ -48,7 +55,7 @@ pub(super) fn verified(bytes: &[u8]) -> Option<Vec<[u8; 32]>> {
     let colon = field.iter().rposition(|&b| b == b':')?;
     let start = (colon + 2).checked_sub(FIELD.len())?;
     let encoded = field.get(start..)?.strip_prefix(FIELD)?;
-    if encoded.len() > MAX_INDEX || BASE64.decode(seal).ok()? != Sha256::digest(prefix)[..] {
+    if encoded.len() > MAX_INDEX || BASE64.decode(seal).ok()? != sha256(prefix)[..] {
         return None;
     }
     let raw = BASE64.decode(encoded).ok()?;
