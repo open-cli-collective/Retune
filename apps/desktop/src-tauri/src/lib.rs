@@ -49,7 +49,6 @@ use retune_app::artwork::{
 use playback::RepeatMode;
 use playback::{AudioSettings, Playback, PlaybackBackend, PlayerStateEvent};
 use playlist_state::PlaylistState;
-use provider::image_url_at_least;
 #[cfg(test)]
 use provider::SyncBatch;
 use retune_app::spotify_sync::SyncOrchestrator;
@@ -522,13 +521,13 @@ where
             .await
             .map_err(|error| error.to_string())??
     } else {
-        client
-            .ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?
-            .track(id.expect("validated Spotify track URI"))
-            .await
-            .ok()
-            .and_then(|track| track.album)
-            .and_then(|album| image_url_at_least(&album.images, min_width))
+        let client = client.ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?;
+        retune_app::artwork::spotify_cover(
+            client,
+            id.expect("validated Spotify track URI"),
+            min_width,
+        )
+        .await
     };
     Ok(artwork)
 }

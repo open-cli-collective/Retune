@@ -1,11 +1,14 @@
 use super::*;
 
+type CoverRequest = tokio::sync::OnceCell<Arc<[Image]>>;
+
 pub struct SpotifyClient<T> {
     pub(super) client_id: String,
     pub(super) transport: T,
     pub(super) tokens: Arc<dyn TokenStore>,
     pub(super) catalog: Arc<Mutex<SpotifyCatalog>>,
     pub(super) request_counts: Mutex<BTreeMap<String, u64>>,
+    cover_requests: Mutex<HashMap<String, std::sync::Weak<CoverRequest>>>,
     pub(super) refresh_lock: AsyncMutex<()>,
     pub(super) request_not_before: AsyncMutex<Option<Instant>>,
 }
@@ -36,9 +39,40 @@ impl<T: Transport> SpotifyClient<T> {
             tokens: Arc::new(tokens),
             catalog,
             request_counts: Mutex::default(),
+            cover_requests: Mutex::default(),
             refresh_lock: AsyncMutex::new(()),
             request_not_before: AsyncMutex::new(None),
         }
+    }
+
+    /// Share only overlapping artwork misses. No cached error, detached task,
+    /// account crossover or second lifetime for the catalog's image list.
+    pub async fn track_images(&self, id: &str) -> Arc<[Image]> {
+        let request = {
+            let mut requests = self
+                .cover_requests
+                .lock()
+                .expect("cover requests mutex poisoned");
+            requests.retain(|_, request| request.strong_count() != 0);
+            let slot = requests.entry(id.to_owned()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let active = Arc::new(CoverRequest::new());
+                *slot = Arc::downgrade(&active);
+                active
+            })
+        };
+        request
+            .get_or_init(|| async {
+                self.track(id)
+                    .await
+                    .ok()
+                    .and_then(|track| track.album)
+                    .map(|album| album.images)
+                    .unwrap_or_default()
+                    .into()
+            })
+            .await
+            .clone()
     }
 
     pub fn catalog(&self) -> Arc<Mutex<SpotifyCatalog>> {

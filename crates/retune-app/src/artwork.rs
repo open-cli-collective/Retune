@@ -13,6 +13,14 @@ use retune_audio::Artwork;
 use crate::durable_file as persistence;
 use retune_core::model::Library;
 
+pub async fn spotify_cover<T: retune_spotify::client::Transport>(
+    client: &retune_spotify::client::SpotifyClient<T>,
+    id: &str,
+    min_width: u32,
+) -> Option<String> {
+    crate::spotify_browse::image_url_at_least(&client.track_images(id).await, min_width)
+}
+
 pub fn authorized_local_artwork_path(
     library: &Library,
     uri: &str,
@@ -561,6 +569,57 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    use super::spotify_cover;
+
+    #[tokio::test]
+    async fn overlapping_sizes_share_one_request_and_retry_failures() {
+        let client = spotify_fixture();
+        let (small, large) = tokio::join!(
+            spotify_cover(&client, "test", 64),
+            spotify_cover(&client, "test", 640)
+        );
+        assert_eq!(small.as_deref(), Some("a"));
+        assert_eq!(large.as_deref(), Some("c"));
+        assert_eq!(client.transport().requests().len(), 1);
+        let failed = retune_spotify::client::fake_client([], "");
+        assert_eq!(spotify_cover(&failed, "test", 64).await, None);
+        assert_eq!(spotify_cover(&failed, "test", 300).await, None);
+        assert_eq!(failed.transport().requests().len(), 2);
+    }
+
+    fn spotify_fixture(
+    ) -> retune_spotify::client::SpotifyClient<retune_spotify::client::FakeTransport> {
+        use retune_spotify::client::{fake_client, Response};
+        let track = serde_json::json!({"uri":"spotify:track:test","name":"song","artists":[{"id":"artist","name":"artist"}],"album":{"uri":"spotify:album:a","id":"a","name":"album","images":[{"url":"a","width":64},{"url":"b","width":300},{"url":"c","width":640}]}});
+        fake_client((0..3).map(|_| Response::json(200, track.clone())), "")
+    }
+
+    #[tokio::test]
+    #[ignore = "release Spotify artwork resolution"]
+    async fn audit_cover_spotify() {
+        let client = spotify_fixture();
+        let lookup = |width| spotify_cover(&client, "test", width);
+        let result = tokio::join!(lookup(64), lookup(300), lookup(640));
+        assert_eq!(
+            result,
+            (Some("a".into()), Some("b".into()), Some("c".into()))
+        );
+        let mut times = Vec::new();
+        for _ in 0..101 {
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(lookup(300).await);
+            }
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "COVER spotify concurrent_requests={} 1000 hits={:?}",
+            client.transport().requests().len(),
+            times[50]
+        );
     }
 
     #[test]
