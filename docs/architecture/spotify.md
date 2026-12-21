@@ -195,7 +195,10 @@ runs the provider, validates account identity independently of partial or exact 
 The desktop supplies the provider, clock, Last.fm migration callback, event
 sink and file adapters. Membership snapshots share immutable saved-album records, including their
 track URI lists. Changing an album date detaches only that record.
-Published state is read-only. Each publication lazily indexes album and track positions. Get Info, merge
+Published state is read-only. After a durable edit, the writer updates an
+unshared snapshot in place. With outstanding readers it detaches outside
+the publication lock. Track edits preserve the album index, while album
+edits and account replacements discard it. Each album generation lazily indexes album and track positions. Get Info, merge
 previews, removed tracks and Last.fm reuse the same index. Hash collisions
 are checked against the full URI. Album names retain map order and duplicate
 occurrences within one album count once. Partial snapshots can display known

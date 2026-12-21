@@ -12,12 +12,45 @@ pub trait MembershipStore: Send + Sync + 'static {
     fn exists(&self) -> Result<bool, Self::Error>;
     fn load(&self) -> Result<SpotifyLibraryState, Self::Error>;
     fn save(&self, state: &SpotifyLibraryState) -> Result<(), Self::Error>;
+    fn save_edit(
+        &self,
+        before: &SpotifyLibraryState,
+        edit: &MembershipEdit,
+    ) -> Result<(), Self::Error> {
+        self.save(&edit.candidate(before))
+    }
+}
+
+enum Update {
+    Replace(SpotifyLibraryState),
+    Edit(MembershipEdit),
+}
+
+impl Update {
+    fn publish(self, current: &Mutex<Arc<PublishedMembership>>) {
+        let mut live = current.lock().expect("Spotify library mutex poisoned");
+        match self {
+            Self::Replace(next) => *live = PublishedMembership::new(next),
+            Self::Edit(edit) => {
+                if let Some(unique) = Arc::get_mut(&mut live) {
+                    unique.apply(edit);
+                } else {
+                    // Keep the old revision readable while preparing a detached copy.
+                    let pinned = live.clone();
+                    drop(live);
+                    let mut next = (*pinned).clone();
+                    next.apply(edit);
+                    *current.lock().expect("Spotify library mutex poisoned") = Arc::new(next);
+                }
+            }
+        }
+    }
 }
 
 fn save_membership_candidate<S: MembershipStore>(
     store: &S,
     current: &Mutex<Arc<PublishedMembership>>,
-    next: SpotifyLibraryState,
+    update: Update,
     restore_mutations: &impl WritePolicy,
 ) -> Result<(), S::Error> {
     let existed_before = match store.exists() {
@@ -27,10 +60,25 @@ fn save_membership_candidate<S: MembershipStore>(
             return Err(error);
         }
     };
-    match store.save(&next) {
+    let before = current
+        .lock()
+        .expect("Spotify library mutex poisoned")
+        .clone();
+    let result = match &update {
+        Update::Replace(next) => store.save(next),
+        Update::Edit(edit) => {
+            if !before.state().is_exact() {
+                return Err(
+                    std::io::Error::other("Membership edits require an exact snapshot").into(),
+                );
+            }
+            store.save_edit(before.state(), edit)
+        }
+    };
+    match result {
         Ok(()) => {
-            *current.lock().expect("Spotify library mutex poisoned") =
-                PublishedMembership::new(next);
+            drop(before);
+            update.publish(current);
             Ok(())
         }
         Err(error) => {
@@ -40,12 +88,12 @@ fn save_membership_candidate<S: MembershipStore>(
                 Ok(false) => {
                     Err(std::io::Error::other("Spotify library file disappeared after save").into())
                 }
-                Err(error) => Err(error.into()),
+                Err(error) => Err(error),
             };
-            let before = current
-                .lock()
-                .expect("Spotify library mutex poisoned")
-                .clone();
+            let next = match update {
+                Update::Replace(next) => next,
+                Update::Edit(edit) => edit.candidate(before.state()),
+            };
             match disk {
                 Ok(Some(actual)) if actual == next => {
                     *current.lock().expect("Spotify library mutex poisoned") =
@@ -155,8 +203,7 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
         self.session.install(next);
     }
     pub async fn edit(&mut self, edit: MembershipEdit) -> Result<(), S::Error> {
-        let next = edit.candidate(self.published().state());
-        self.replace(next).await
+        self.commit(Update::Edit(edit), ()).await
     }
     pub async fn replace(&mut self, next: SpotifyLibraryState) -> Result<(), S::Error> {
         self.replace_owned(next, ()).await
@@ -166,6 +213,9 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
         next: SpotifyLibraryState,
         owner: T,
     ) -> Result<T, S::Error> {
+        self.commit(Update::Replace(next), owner).await
+    }
+    async fn commit<T: Send + 'static>(&mut self, update: Update, owner: T) -> Result<T, S::Error> {
         let inner = self.session.0.clone();
         inner
             .policy
@@ -174,7 +224,7 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
         let gate = self.take_gate();
         // Cancellation of the awaiting host cannot release either owner during I/O.
         let (gate, owner) = tokio::task::spawn_blocking(move || {
-            save_membership_candidate(&inner.store, &inner.current, next, inner.policy.as_ref())?;
+            save_membership_candidate(&inner.store, &inner.current, update, inner.policy.as_ref())?;
             Ok::<_, S::Error>((gate, owner))
         })
         .await

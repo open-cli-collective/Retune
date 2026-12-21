@@ -292,10 +292,10 @@ impl AlbumIndex {
 
 /// Saved album tracks are indexed once per published provider snapshot.
 /// Readers can retain this revision without holding the membership gate.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PublishedMembership {
     state: SpotifyLibraryState,
-    album_tracks: std::sync::OnceLock<AlbumIndex>,
+    album_tracks: Arc<std::sync::OnceLock<AlbumIndex>>,
 }
 
 impl PublishedMembership {
@@ -318,6 +318,16 @@ impl PublishedMembership {
         index.heads.capacity() * std::mem::size_of::<usize>()
             + index.links.capacity() * std::mem::size_of::<AlbumLink>()
             + index.albums.capacity() * std::mem::size_of::<Arc<SavedAlbumRecord>>()
+    }
+
+    pub(super) fn apply(&mut self, edit: MembershipEdit) {
+        if matches!(
+            &edit,
+            MembershipEdit::SaveAlbum(_) | MembershipEdit::RemoveAlbum(_)
+        ) {
+            self.album_tracks = Default::default();
+        }
+        edit.apply(&mut self.state);
     }
 
     pub fn album_index_ready(&self) -> bool {
