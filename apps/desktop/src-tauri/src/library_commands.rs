@@ -653,6 +653,7 @@ mod tests {
                 state.save_get_info(targets, edit).unwrap();
                 times.push(start.elapsed());
             }
+            eprintln!("SAMPLES {count} {times:?}");
             times.sort();
             eprintln!("INFO {count} {:?}", times[2]);
             assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
@@ -999,19 +1000,13 @@ mod tests {
             rating_change: Some(RatingChangeDto { stars: None }),
         };
         state
-            .edit_tracks(|lib| {
-                apply_track_infos(
-                    lib,
-                    &[id.0, other.0],
-                    &TrackEditDto {
-                        name: None,
-                        art: None,
-                        alb: None,
-                        cat: None,
-                        rating_change: Some(RatingChangeDto { stars: Some(5) }),
-                    },
-                )
-            })
+            .save_get_info(
+                GetInfoTargets::Batch(vec![id.0, other.0]),
+                TrackEditDto {
+                    rating_change: Some(RatingChangeDto { stars: Some(5) }),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(browse(2, "ella")["overlay"]["overlayEdits"], 2);
         state

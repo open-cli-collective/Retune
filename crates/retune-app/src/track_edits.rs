@@ -440,13 +440,50 @@ pub fn apply_track_infos(
 pub enum GetInfoTargets {
     One(u64),
     Batch(Vec<u64>),
+    Consecutive { first: u64, count: u16 },
 }
 
 impl GetInfoTargets {
+    // Only compact a validated selection. Never infer a range from endpoints alone.
+    pub(crate) fn compact(self) -> Self {
+        let Self::Batch(ids) = &self else {
+            return self;
+        };
+        if ids.len() >= 8
+            && ids.len() <= MAX_LIBRARY_BATCH_IDS
+            && ids
+                .windows(2)
+                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
+        {
+            return Self::Consecutive {
+                first: ids[0],
+                count: ids.len() as u16,
+            };
+        }
+        self
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Batch(ids) => ids.len(),
+            Self::Consecutive { count, .. } => usize::from(*count),
+        }
+    }
+
     pub fn apply(&self, library: &mut Library, edit: &GetInfoEdit) -> Result<(), String> {
         match self {
             Self::One(id) => apply_track_info(library, *id, edit, rating_change(edit)?),
             Self::Batch(ids) => apply_track_infos(library, ids, edit),
+            Self::Consecutive { first, count } => {
+                if *count == 0 || self.count() > MAX_LIBRARY_BATCH_IDS {
+                    return Err("Invalid Get Info range length".into());
+                }
+                let last = first
+                    .checked_add(u64::from(*count) - 1)
+                    .ok_or("Invalid Get Info range")?;
+                apply_track_infos(library, &(*first..=last).collect::<Vec<_>>(), edit)
+            }
         }
     }
 }
@@ -700,6 +737,24 @@ mod tests {
     }
     async fn offline(_: String) -> Result<NewTrack, String> {
         panic!("local decision made a remote request")
+    }
+
+    #[test]
+    fn get_info_ranges_never_fill_gaps_or_overflow() {
+        for ids in [
+            vec![1, 2, 3, 4, 5, 6, 8, 9],
+            vec![8, 7, 6, 5, 4, 3, 2, 1],
+            vec![1, 2, 3, 4, 4, 6, 7, 8],
+        ] {
+            assert!(
+                matches!(GetInfoTargets::Batch(ids.clone()).compact(),GetInfoTargets::Batch(actual) if actual==ids)
+            );
+        }
+        for (first, count) in [(0, 0), (u64::MAX, 2), (1, 10_001)] {
+            assert!(GetInfoTargets::Consecutive { first, count }
+                .apply(&mut Library::new(), &GetInfoEdit::default())
+                .is_err());
+        }
     }
 
     #[tokio::test]

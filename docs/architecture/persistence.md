@@ -672,7 +672,10 @@ backup before downgrading.
 
 Get Info journals one shared metadata patch and its target IDs, including
 explicit rating sets or clears. It uses the same ordered replay and limits
-as structural edits. Patches above 256 KiB when repeated per target and
+as structural edits. Consecutive selections store a first ID and count after
+checking every ID. Sparse selections preserve their exact list. A journal
+holds up to 20,000 Get Info target rows across all edits. New escaped text
+above 256 KiB when repeated per target and
 catalogs within 16 MiB of the checkpoint limit use full checkpoints.
 Backup restore and sync still use full checkpoints. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the

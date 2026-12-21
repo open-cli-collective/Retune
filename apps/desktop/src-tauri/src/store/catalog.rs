@@ -8,7 +8,7 @@ use std::{
 };
 
 pub(crate) use retune_app::library::UserEdit;
-use retune_app::track_edits::{GetInfoTargets, StructuralEdit};
+use retune_app::track_edits::{GetInfoEdit, GetInfoTargets, StructuralEdit};
 use retune_core::{
     io::{import, SCHEMA_VERSION},
     model::{AlbumKey, Library, Rating, TrackId, TrackState},
@@ -72,6 +72,8 @@ struct State {
 const MAX_JOURNAL: usize = 32 * 1024;
 // A short removal can require a scan of a large, sparse catalog on replay.
 const MAX_STRUCTURAL: usize = 64;
+const MAX_METADATA_ROWS: usize = 20_000;
+const MAX_EXPANDED: u64 = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
 enum Entry {
@@ -81,6 +83,36 @@ enum Entry {
 }
 
 impl Entry {
+    fn metadata(&self) -> Option<(&GetInfoTargets, &GetInfoEdit)> {
+        let Self::Structural(record) = self else {
+            return None;
+        };
+        match record.as_ref() {
+            StructuralEdit::Metadata(targets, edit) => Some((targets, edit)),
+            _ => None,
+        }
+    }
+
+    fn metadata_rows(&self) -> usize {
+        self.metadata().map_or(0, |(targets, _)| targets.count())
+    }
+
+    fn exceeds_text_limit(&self) -> StoreResult<bool> {
+        if let Some((targets, patch)) = self.metadata() {
+            // Bound new text even when a short range expands to thousands of rows.
+            // A genre override moves the previous genre to orig_cat. A rating
+            // uses no more space than the existing null or single digit.
+            let text = [&patch.name, &patch.art, &patch.alb, &patch.cat]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            return Ok(
+                serde_json::to_vec(&text)?.len() as u64 * targets.count() as u64 > MAX_EXPANDED,
+            );
+        }
+        Ok(false)
+    }
+
     fn replay(self, library: &mut Library) -> StoreResult<()> {
         match self {
             Self::Album(key, rating) => library.set_album_rating(key, rating),
@@ -124,6 +156,7 @@ struct Journal {
     // the original position map, even if that edit is an ordinary play.
     ordered: Vec<Entry>,
     structural: usize,
+    metadata_rows: usize,
     size: usize,
     journal_size: usize,
     incomplete: bool,
@@ -150,6 +183,7 @@ impl Journal {
         }
         let mut ordered = Vec::new();
         let mut structural = 0;
+        let mut metadata_rows = 0;
         let mut offset = base.len();
         for line in lines {
             let Some(frame) = line.strip_suffix(b"\n") else {
@@ -165,6 +199,10 @@ impl Journal {
             }
             let entry = serde_json::from_slice::<Entry>(payload)?;
             if matches!(entry, Entry::Structural(_)) {
+                metadata_rows += entry.metadata_rows();
+                if metadata_rows > MAX_METADATA_ROWS || entry.exceeds_text_limit()? {
+                    return Err(invalid("Get Info journal limit exceeded").into());
+                }
                 structural += 1;
                 if structural > MAX_STRUCTURAL {
                     return Err(invalid("Too many structural records").into());
@@ -181,6 +219,7 @@ impl Journal {
             state,
             ordered,
             structural,
+            metadata_rows,
             size: bytes.len(),
             journal_size,
             incomplete: offset != bytes.len() || !base.ends_with(b"\n"),
@@ -343,22 +382,6 @@ impl FsOverlayStore {
         next: &Library,
         edit: &StructuralEdit,
     ) -> StoreResult<()> {
-        // One shared patch can expand to many copies on replay. Bound the
-        // expanded work as well as the serialized frame.
-        if let StructuralEdit::Metadata(targets, patch) = edit {
-            let count = match targets {
-                GetInfoTargets::One(_) => 1,
-                GetInfoTargets::Batch(ids) => ids.len(),
-            };
-            const MAX_EXPANDED: u64 = 256 * 1024;
-            if (serde_json::to_vec(patch)?.len() * count) as u64 > MAX_EXPANDED
-                || self.path.exists()
-                    && std::fs::metadata(&self.path)?.len()
-                        > MAX_LIBRARY_BYTES - MAX_EXPANDED * MAX_STRUCTURAL as u64
-            {
-                return self.checkpoint(next);
-            }
-        }
         self.persist_entry(Entry::Structural(Box::new(edit.clone())), || {
             self.checkpoint(next)
         })
@@ -372,6 +395,13 @@ impl FsOverlayStore {
         let Some(generation) = self.generation()? else {
             return checkpoint();
         };
+        if entry.metadata_rows() > 0
+            && (entry.exceeds_text_limit()?
+                || std::fs::metadata(&self.path)?.len()
+                    > MAX_LIBRARY_BYTES - MAX_EXPANDED * MAX_STRUCTURAL as u64)
+        {
+            return checkpoint();
+        }
         let mut journal = self.journal(generation)?;
         let payload = serde_json::to_vec(&entry)?;
         let size = payload.len() + 9;
@@ -379,6 +409,7 @@ impl FsOverlayStore {
         // Legacy bases lack a newline. Repair torn tails and compact full
         // journals by switching atomically, never truncating the live file.
         if journal.incomplete
+            || journal.metadata_rows + entry.metadata_rows() > MAX_METADATA_ROWS
             || (matches!(entry, Entry::Structural(_)) && journal.structural >= MAX_STRUCTURAL)
             || journal.journal_size + size > MAX_JOURNAL
             || (journal.size + size) as u64 > MAX_STATE_BYTES
@@ -450,7 +481,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_info_replays_rating_intent_and_genres_across_removal() {
-        use retune_app::track_edits::{GetInfoEdit, RatingChange};
+        use retune_app::track_edits::RatingChange;
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
         let library = fixture::library();
@@ -505,8 +536,48 @@ mod tests {
     }
 
     #[test]
+    fn get_info_limits_range_replay_and_rolls_over_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsOverlayStore::new(dir.path());
+        let mut library = Library::new();
+        library.add_all((0..10_000).map(|i| retune_core::model::NewTrack {
+            uri: format!("song:{i}"),
+            ..Default::default()
+        }));
+        let ids = library.tracks().iter().map(|t| t.id.0).collect::<Vec<_>>();
+        store.save(&library).unwrap();
+        let generation = store.generation().unwrap().unwrap();
+        let owner = LibraryState::new(library, store.clone());
+        for name in ["one", "two"] {
+            owner
+                .save_get_info(
+                    GetInfoTargets::Batch(ids.clone()),
+                    GetInfoEdit {
+                        name: Some(name.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let journal = store.journal(generation).unwrap();
+        assert_eq!(journal.metadata_rows, MAX_METADATA_ROWS);
+        assert!(journal.journal_size < 1024);
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+        owner
+            .save_get_info(
+                GetInfoTargets::One(ids[0]),
+                GetInfoEdit {
+                    name: Some("third".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(store.generation().unwrap(), Some(generation));
+        assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());
+    }
+
+    #[test]
     fn get_info_batch_recovers_all_or_none_and_bounds_expansion() {
-        use retune_app::track_edits::GetInfoEdit;
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
         let mut library = Library::new();

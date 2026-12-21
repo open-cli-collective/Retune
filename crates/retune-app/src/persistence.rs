@@ -212,7 +212,10 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
             .mutate_recorded(
                 |library| {
                     targets.apply(library, &edit)?;
-                    Ok(((), Some(StructuralEdit::Metadata(targets, Box::new(edit)))))
+                    Ok((
+                        (),
+                        Some(StructuralEdit::Metadata(targets.compact(), Box::new(edit))),
+                    ))
                 },
                 Self::overlay_change,
             )?
