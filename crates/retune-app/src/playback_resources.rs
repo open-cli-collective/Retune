@@ -252,7 +252,15 @@ pub async fn finish_resources<T: Transport>(
         enabled,
         missing,
     } = prepared;
-    for (i, resource) in missing {
+    // Keep duplicate occurrences and caller IDs, but hydrate each exact URI once.
+    let mut fetched_rows = HashMap::<&str, usize>::new();
+    for (i, resource) in &missing {
+        if let Some(&first) = fetched_rows.get(resource.uri.as_str()) {
+            let mut track = resolved[first].clone().expect("validated response");
+            track.id = resource.id;
+            resolved[*i] = Some(track);
+            continue;
+        }
         let id = retune_spotify::spotify_id(&resource.uri, "track")
             .map_err(|_| "Spotify episode metadata is unavailable.".to_string())?;
         let fetched = client
@@ -263,7 +271,10 @@ pub async fn finish_resources<T: Transport>(
         if fetched.uri != resource.uri {
             return Err("Spotify returned a different playback resource.".into());
         }
-        resolved[i] = Some(from_spotify(&resource, &fetched));
+        resolved[*i] = Some(from_spotify(resource, &fetched));
+        if missing.len() > 1 {
+            fetched_rows.insert(&resource.uri, *i);
+        }
     }
     let tracks = resolved
         .into_iter()
@@ -1222,9 +1233,12 @@ mod provider_tests {
             )],
             "",
         );
-        let (tracks, _) = resolve_resources(
-            vec![resource(8, "spotify:track:track2")],
-            Some(0),
+        let (tracks, index) = resolve_resources(
+            vec![
+                resource(8, "spotify:track:track2"),
+                resource(9, "spotify:track:track2"),
+            ],
+            Some(1),
             crate::library::LibrarySession::new(Library::new()).browse_snapshot(None),
             PlaylistCache::default().into(),
             Default::default(),
@@ -1233,6 +1247,8 @@ mod provider_tests {
         .await
         .unwrap();
         assert_eq!((tracks[0].id, tracks[0].name.as_str()), (8, "Remote Track"));
+        assert_eq!(index, 1);
+        assert_eq!((tracks[1].id, tracks[1].name.as_str()), (9, "Remote Track"));
         assert_eq!(client.transport().requests().len(), 1);
     }
 
