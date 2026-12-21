@@ -257,6 +257,10 @@ impl Drop for Invalidation<'_> {
 impl SpotifyOAuthAttempt<'_> {
     /// Consume the successful attempt and release admission before retrying.
     pub fn finish_login(mut self) -> Option<crate::playback::PendingRetry> {
+        self.claim_and_close_login()
+    }
+
+    fn claim_and_close_login(&mut self) -> Option<crate::playback::PendingRetry> {
         let state = self
             .owner
             .state
@@ -265,6 +269,9 @@ impl SpotifyOAuthAttempt<'_> {
         if state.active_invalidations != 0 || self.cancelled.load(Ordering::Acquire) {
             return None;
         }
+        // Close admission before extracting the request. A caller arriving
+        // before Drop retires the listener must never join a consumed flow.
+        self.cancelled.store(true, Ordering::Release);
         let claim = self.discard_on_failure.take()?.claim_login(&self.cancelled);
         drop(state);
         claim
@@ -401,6 +408,29 @@ mod tests {
         assert!(session.begin_oauth("next".into()).is_err());
         drop(listener);
         assert!(session.begin_oauth("next".into()).is_ok());
+    }
+
+    #[test]
+    fn consumed_login_cannot_be_joined_before_drop() {
+        use crate::playback::{PlayRequest, Playback, QueueRequest};
+        use crate::playback_resources::PlaybackResource;
+        let session = SpotifySession::default();
+        let player = Playback::default();
+        let login = || session.begin_login("client".into(), &player);
+        let mut attempt = login().unwrap().unwrap();
+        assert!(attempt.claim_and_close_login().is_none());
+        let uri = "spotify:track:2";
+        let request = PlayRequest {
+            queue: QueueRequest::Resources(vec![PlaybackResource {
+                id: 2,
+                uri: uri.into(),
+            }]),
+            start: None,
+        };
+        assert!(player.begin_request(request, Some(uri)).unwrap().is_none());
+        assert!(login().is_err());
+        drop(attempt);
+        assert!(login().unwrap().unwrap().finish_login().is_none());
     }
 
     #[test]
