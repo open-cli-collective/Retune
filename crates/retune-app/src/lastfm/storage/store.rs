@@ -26,13 +26,15 @@ use crate::durable_file::{durable_remove, read_limited, sync_parent};
 use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
 mod match_journal;
+mod records;
 use match_journal::{MatchFile, MatchJournal};
+use records::{Decoded, Records};
 
 const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct StoredLayout<T, M = MatchResult> {
+struct StoredLayout<T, M = Decoded> {
     checkpoint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     compacted: Option<MatchFile<M>>,
@@ -40,7 +42,7 @@ struct StoredLayout<T, M = MatchResult> {
     #[serde(skip_serializing_if = "Option::is_none")]
     drafts: Option<ReviewDrafts>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    matches: Option<Vec<M>>,
+    matches: Option<M>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -719,7 +721,7 @@ impl ImportSessionStore {
                 compacted: None,
                 layout: None,
                 drafts: None,
-                matches: Some(results),
+                matches: Some(Decoded(results)),
                 ..
             }) => Overlay::Matches(restore_matches(&mut session, results)?),
             Some(StoredLayout {
@@ -861,7 +863,7 @@ impl ImportSessionStore {
             compacted: None,
             layout,
             drafts,
-            matches,
+            matches: matches.map(Records::pack),
         };
         let overlay = match overlay {
             Overlay::Matches(keys) if keys.len() >= match_journal::COMPACT_AT => {

@@ -346,6 +346,83 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "durable release storage audit"]
+    fn audit_release_storage() {
+        use crate::lastfm::storage::ImportSessionStore;
+        use std::time::Instant;
+        for (count, editions, batches) in [(12, 3, 1), (30, 10, 1), (30, 10, 10)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ImportSessionStore::new(dir.path());
+            let (mut session, mut candidates) = release_fixture(count);
+            candidates.truncate(editions);
+            let template = session.rows.clone();
+            session.rows.clear();
+            for i in 0..batches {
+                let mut rows = template.clone();
+                for row in &mut rows {
+                    row.stable_id = format!("{i}-{}", row.stable_id);
+                    row.album = format!("Release {i}");
+                }
+                let mut batch = session.batches[0].clone();
+                batch.page = i + 1;
+                batch.source_ids = rows.iter().map(|r| r.stable_id.clone()).collect();
+                batch.representative_album = Some(rows[0].album.clone());
+                let results =
+                    release_matches(&rows[0].album, &rows, "query".into(), candidates.clone());
+                session
+                    .matches
+                    .extend(results.into_iter().map(|m| (m.source_id.clone(), m)));
+                session.rows.extend(rows);
+                if i == 0 {
+                    session.batches.clear();
+                }
+                session.batches.push(batch);
+            }
+            let mut times = [vec![], vec![], vec![], vec![]];
+            let mut sizes = (0, 0);
+            let updates = session
+                .matches
+                .iter()
+                .map(|(id, m)| {
+                    let mut next = m.clone();
+                    next.search_term = "edit".into();
+                    (id.clone(), next)
+                })
+                .collect::<BTreeMap<_, _>>();
+            for _ in 0..11 {
+                let start = Instant::now();
+                store.save(&session).unwrap();
+                times[0].push(start.elapsed());
+                let start = Instant::now();
+                let restored = store.load().unwrap().unwrap();
+                times[1].push(start.elapsed());
+                assert_eq!(restored, session);
+                drop(restored);
+                let start = Instant::now();
+                assert!(store.save_matches(&session, &updates).unwrap());
+                times[2].push(start.elapsed());
+                let start = Instant::now();
+                let restored = store.load().unwrap().unwrap();
+                times[3].push(start.elapsed());
+                assert_eq!(restored.matches, updates);
+                sizes = (
+                    std::fs::metadata(dir.path().join("lastfm-import.json"))
+                        .unwrap()
+                        .len(),
+                    std::fs::metadata(store.layout_path()).unwrap().len(),
+                );
+            }
+            eprintln!(
+                "median {count}x{editions}x{batches} {:?} bytes {sizes:?}",
+                times.map(|mut t| {
+                    t.sort();
+                    t[5]
+                })
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "release candidate sharing audit"]
     fn audit_release_sharing() {
         use std::time::Instant;
