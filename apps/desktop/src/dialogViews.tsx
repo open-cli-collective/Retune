@@ -489,7 +489,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
         {tab === 'audio' && <>
           <PreferenceSection>
             <PreferenceLine label="Streaming quality"><div className="preference-row">
-              {streamingQualities.map(([label, bitrate]) => <label className="preference-choice" key={label}><input type="radio" name="streaming-quality" checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span>{label}</span></label>)}
+              {streamingQualities.map(([label, bitrate]) => <label className="preference-choice" key={label}><input type="radio" name="streaming-quality" aria-label={`${label}, ${bitrate} kbps`} checked={streamingBitrate === bitrate} onChange={() => setStreamingBitrate(bitrate)} /><span>{label}</span></label>)}
               <small>{streamingBitrate} kbps</small>
             </div></PreferenceLine>
           </PreferenceSection>
