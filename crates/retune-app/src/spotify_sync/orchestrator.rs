@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct SyncOrchestrator {
     gate: Arc<Mutex<Gate>>,
-    retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
 struct Gate {
     running: bool,
     rerun_pending: bool,
+    retry: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct SyncRun {
@@ -18,7 +18,18 @@ pub struct SyncRun {
 }
 
 impl SyncRun {
-    pub fn finish(&mut self) -> bool {
+    pub async fn until_idle<T, F: std::future::Future<Output = T>>(
+        mut self,
+        mut execute: impl FnMut() -> F,
+    ) -> T {
+        loop {
+            let result = execute().await;
+            if !self.finish() {
+                return result;
+            }
+        }
+    }
+    fn finish(&mut self) -> bool {
         let mut gate = self.gate.lock().expect("sync gate mutex poisoned");
         if gate.rerun_pending {
             gate.rerun_pending = false;
@@ -48,31 +59,68 @@ impl SyncOrchestrator {
 
     pub fn begin(&self) -> Option<SyncRun> {
         let mut gate = self.gate.lock().expect("sync gate mutex poisoned");
+        if let Some(retry) = gate.retry.take() {
+            retry.abort();
+        }
+        Self::admit(&self.gate, &mut gate)
+    }
+    fn admit(owner: &Arc<Mutex<Gate>>, gate: &mut Gate) -> Option<SyncRun> {
         if gate.running {
             gate.rerun_pending = true;
             None
         } else {
             gate.running = true;
             Some(SyncRun {
-                gate: Arc::clone(&self.gate),
+                gate: Arc::clone(owner),
                 finished: false,
             })
         }
     }
-
     pub fn cancel_retry(&self) {
-        if let Some(retry) = self.retry.lock().expect("sync retry mutex poisoned").take() {
+        if let Some(retry) = self
+            .gate
+            .lock()
+            .expect("sync gate mutex poisoned")
+            .retry
+            .take()
+        {
             retry.abort();
         }
     }
 
-    pub fn replace_retry(&self, retry: tokio::task::JoinHandle<()>) {
-        self.cancel_retry();
-        *self.retry.lock().expect("sync retry mutex poisoned") = Some(retry);
+    pub fn schedule_retry<F: std::future::Future<Output = ()> + Send + 'static>(
+        &self,
+        delay: std::time::Duration,
+        execute: impl FnOnce(SyncRun) -> F + Send + 'static,
+    ) {
+        let mut gate = self.gate.lock().expect("sync gate mutex poisoned");
+        let owner = Arc::downgrade(&self.gate);
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            // A replaced timer may already be awake. Only its current owner can claim admission.
+            let run = {
+                let mut gate = owner.lock().expect("sync gate mutex poisoned");
+                if gate.retry.as_ref().map(|task| task.id()) != Some(tokio::task::id()) {
+                    return;
+                }
+                gate.retry.take();
+                Self::admit(&owner, &mut gate)
+            };
+            if let Some(run) = run {
+                execute(run).await;
+            }
+        });
+        if let Some(previous) = gate.retry.replace(task) {
+            previous.abort();
+        }
     }
-
-    pub fn retry_fired(&self) {
-        self.retry.lock().expect("sync retry mutex poisoned").take();
+}
+impl Drop for SyncOrchestrator {
+    fn drop(&mut self) {
+        self.cancel_retry();
     }
 }
 
@@ -159,6 +207,24 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn only_the_latest_retry_can_run() {
+        let owner = SyncOrchestrator::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        for n in 1..=2 {
+            let calls = calls.clone();
+            owner.schedule_retry(std::time::Duration::ZERO, move |run| async move {
+                run.until_idle(|| async {
+                    calls.fetch_add(n, Ordering::Relaxed);
+                })
+                .await;
+            });
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(!owner.running());
+    }
+
     #[tokio::test]
     async fn cancelling_a_retry_aborts_the_owned_task() {
         struct Dropped(Arc<std::sync::atomic::AtomicBool>);
@@ -171,10 +237,10 @@ mod tests {
         let orchestrator = SyncOrchestrator::default();
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let task_dropped = Arc::clone(&dropped);
-        orchestrator.replace_retry(tokio::spawn(async move {
-            let _dropped = Dropped(task_dropped);
-            std::future::pending::<()>().await;
-        }));
+        let guard = Dropped(task_dropped);
+        orchestrator.schedule_retry(std::time::Duration::from_secs(60), move |_| async move {
+            drop(guard);
+        });
         tokio::task::yield_now().await;
 
         orchestrator.cancel_retry();

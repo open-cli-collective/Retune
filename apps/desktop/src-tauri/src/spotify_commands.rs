@@ -72,7 +72,6 @@ pub(super) struct ArtistPageView {
 
 pub(super) async fn sync_spotify(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.sync_orchestrator.cancel_retry();
     let Some(run) = state.sync_orchestrator.begin() else {
         return Ok(());
     };
@@ -91,36 +90,36 @@ fn translate_spotify_sync_result<T>(result: Result<T, String>) -> Result<(), Str
 
 async fn run_sync_loop(
     app: &tauri::AppHandle,
-    mut run: crate::sync_orchestrator::SyncRun,
+    run: retune_app::spotify_sync::SyncRun,
 ) -> Result<(), String> {
-    loop {
-        let result = sync_spotify_inner(app).await;
-        if !result.as_ref().is_ok_and(|completion| completion.partial) {
-            let _ = emit_main(app, "sync-progress", "");
-        }
-        if run.finish() {
-            continue;
-        }
-        let fallback_deadline = if result.is_err() {
-            record_failed_sync_schedule(app).await
-        } else {
-            None
-        };
-        let _ = emit_spotify_sync_status(app);
-        if let Ok(SyncCompletion {
-            auto_resume: Some(deadline),
-            ..
-        }) = &result
-        {
-            schedule_auto_resume(app, *deadline);
-        } else if let Some(deadline) = fallback_deadline {
-            schedule_auto_resume(app, deadline);
-        }
-        if result.is_err() {
-            log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
-        }
-        return translate_spotify_sync_result(result);
+    let result = run
+        .until_idle(|| async {
+            let result = sync_spotify_inner(app).await;
+            if !result.as_ref().is_ok_and(|completion| completion.partial) {
+                let _ = emit_main(app, "sync-progress", "");
+            }
+            result
+        })
+        .await;
+    let fallback_deadline = if result.is_err() {
+        record_failed_sync_schedule(app).await
+    } else {
+        None
+    };
+    let _ = emit_spotify_sync_status(app);
+    if let Ok(SyncCompletion {
+        auto_resume: Some(deadline),
+        ..
+    }) = &result
+    {
+        schedule_auto_resume(app, *deadline);
+    } else if let Some(deadline) = fallback_deadline {
+        schedule_auto_resume(app, deadline);
     }
+    if result.is_err() {
+        log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
+    }
+    translate_spotify_sync_result(result)
 }
 
 async fn record_failed_sync_schedule(app: &tauri::AppHandle) -> Option<u64> {
@@ -177,20 +176,14 @@ pub(super) fn schedule_auto_resume(app: &tauri::AppHandle, deadline: u64) {
     let now = unix_now();
     let delay = Duration::from_secs(deadline.saturating_sub(now));
     let handle = app.clone();
-    let retry = tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        let state = handle.state::<AppState>();
-        state.sync_orchestrator.retry_fired();
-        if let Some(run) = state.sync_orchestrator.begin() {
+    app.state::<AppState>()
+        .sync_orchestrator
+        .schedule_retry(delay, move |run| async move {
             let _ = emit_spotify_sync_status(&handle);
             if Box::pin(run_sync_loop(&handle, run)).await.is_err() {
                 crate::notify_spotify_sync_error(&handle);
             }
-        }
-    });
-    app.state::<AppState>()
-        .sync_orchestrator
-        .replace_retry(retry);
+        });
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

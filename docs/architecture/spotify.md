@@ -148,8 +148,10 @@ policy.
 
 ## Sync and caching
 
-The desktop sync loop starts the application service and translates progress
-into window events. It owns timers, membership presentation, artist cooldown
+The desktop starts the application service and translates progress into window
+events. The application coalesces concurrent runs and owns a single retry timer.
+Timer replacement and admission share one gate so an obsolete timer cannot
+clear its replacement. The desktop owns membership presentation, artist cooldown
 outcomes and Spotify navigation commands.
 
 Saved tracks, albums, shows, episodes, and audiobooks are fetched sequentially.

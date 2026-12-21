@@ -28,7 +28,6 @@ mod spotify_membership;
 mod spotify_sync_commit;
 mod store;
 mod sync;
-mod sync_orchestrator;
 
 use std::{
     fs,
@@ -51,6 +50,7 @@ use playlist_state::PlaylistState;
 #[cfg(test)]
 use provider::SyncBatch;
 use provider::{image_url, image_url_at_least, spotify_id};
+use retune_app::spotify_sync::SyncOrchestrator;
 use retune_core::model::Library;
 #[cfg(test)]
 use retune_core::model::{AlbumKey, Rating, SourceId};
@@ -81,7 +81,6 @@ use store::{
     FsSpotifyCatalogStore, FsSpotifyLibraryStore, OverlayStore, Settings, SettingsState,
     StoreError, Theme,
 };
-use sync_orchestrator::SyncOrchestrator;
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     Emitter, Manager,
