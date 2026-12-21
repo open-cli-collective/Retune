@@ -42,7 +42,7 @@ fn save_membership_candidate(
                     *current.lock().expect("Spotify library mutex poisoned") =
                         PublishedMembership::new(actual);
                 }
-                Ok(Some(actual)) if actual == before.state => {}
+                Ok(Some(actual)) if &actual == before.state() => {}
                 Ok(None) if !existed_before => {}
                 _ => restore_mutations.mark_recovery_required(),
             }
@@ -106,7 +106,7 @@ impl SpotifyMembership {
 
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(&state.state)
+        read(state.state())
     }
 
     #[cfg(test)]
@@ -151,7 +151,7 @@ impl retune_app::spotify_sync::MembershipGuard for SpotifyMembershipGuard {
 impl SpotifyMembershipGuard {
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
-        read(&state.state)
+        read(state.state())
     }
 
     pub(crate) fn snapshot(&self) -> SpotifyLibraryState {

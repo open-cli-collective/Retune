@@ -540,10 +540,10 @@ pub async fn search_page<F: std::future::Future<Output = Result<(), String>>>(
     let mut results = response.results;
     mark_album_membership(
         library.library(),
-        &membership.state,
+        membership.state(),
         &mut results.albums.items,
     );
-    mark_track_membership(&library, &membership.state, &mut results.tracks.items);
+    mark_track_membership(&library, membership.state(), &mut results.tracks.items);
     Ok(results)
 }
 
@@ -560,7 +560,7 @@ pub async fn album_page(
         .map_err(|error| error.to_string())?;
     let _grant = session.commit_revision(revision).await?;
     let (library, membership) = snapshot();
-    Ok(album_page_view(&library, &membership.state, album))
+    Ok(album_page_view(&library, membership.state(), album))
 }
 
 pub fn mark_album_membership(

@@ -216,8 +216,8 @@ pub async fn save_album_locked<T: Transport, G: ActionGuard>(
     if let Err(error) = provider.save_to_library(&album_uris).await {
         return Err(cooldown_store.failure(error, None).await);
     }
-    if current.state.is_exact() {
-        let mut next = current.state.clone();
+    if current.state().is_exact() {
+        let mut next = current.state().clone();
         next.add_saved_album(album_record);
         membership.replace(next).await?;
     }
@@ -409,8 +409,8 @@ async fn commit_tracks<T: Transport, G: ActionGuard>(
         return Ok(vec![]);
     }
     let current = membership.published();
-    let next = if current.state.is_exact() {
-        let mut next = current.state.clone();
+    let next = if current.state().is_exact() {
+        let mut next = current.state().clone();
         for uri in &requested_uris {
             next.add_saved_track(uri.clone(), Some(added_at));
         }
@@ -461,7 +461,7 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
 ) -> Result<(), G::Error> {
     album_id(&uri).ok_or_else(|| "Expected a Spotify album URI".to_string())?;
     let current = membership.published();
-    if !current.state.is_exact() {
+    if !current.state().is_exact() {
         remove_from_library(
             provider,
             cooldown_store,
@@ -485,7 +485,7 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
     let aliases = library_owner.read(|library| sync::spotify_track_aliases(library, &tracks))?;
     let album_uris = album_library_uris(&album.uri);
     remove_from_library(provider, cooldown_store, &album_uris, unix_now()).await?;
-    let mut next = current.state.clone();
+    let mut next = current.state().clone();
     next.saved_albums.remove(&album.uri);
     membership.replace(next).await?;
     let published = membership.published();
@@ -495,7 +495,7 @@ pub async fn remove_album<T: Transport, G: ActionGuard>(
             move |library| {
                 sync::prune_unreferenced_spotify_tracks_with_aliases(
                     library,
-                    &published.state,
+                    published.state(),
                     &uris,
                     &aliases,
                 );
@@ -517,7 +517,7 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
 ) -> Result<Option<u64>, G::Error> {
     let id = track_id(&uri).ok_or_else(|| "Expected a Spotify track URI".to_string())?;
     let current = membership.published();
-    if !current.state.is_exact() {
+    if !current.state().is_exact() {
         return Err("Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.".to_string().into());
     }
     let needs_alias = library_owner.read(|library| {
@@ -550,8 +550,8 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
         )
         .await?;
     membership.restore_gate(gate);
-    if current.state.saved_tracks.contains_key(&uri) {
-        let mut next = current.state.clone();
+    if current.state().saved_tracks.contains_key(&uri) {
+        let mut next = current.state().clone();
         next.saved_tracks.remove(&uri);
         remove_from_library(
             provider,
@@ -567,7 +567,11 @@ pub async fn remove_track<T: Transport, G: ActionGuard>(
     let (excluded, gate) = library_owner
         .mutate_async_owned(
             move |library| {
-                apply_track_removal(library, &published.state, aliases.get(&uri).unwrap_or(&uri))
+                apply_track_removal(
+                    library,
+                    published.state(),
+                    aliases.get(&uri).unwrap_or(&uri),
+                )
             },
             gate,
         )

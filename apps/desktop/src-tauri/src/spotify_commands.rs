@@ -1017,7 +1017,7 @@ pub(super) async fn spotify_artist_albums(
     let mut page = outcome?;
     mark_album_membership(
         &state.library.read_snapshot(),
-        &state.spotify_membership.published().state,
+        state.spotify_membership.published().state(),
         &mut page.albums,
     );
     Ok(page)
@@ -1377,13 +1377,13 @@ mod tests {
             std::hint::black_box((albums, tracks));
         };
         measure("exact", || {
-            search(&membership.clone().state, &mut albums, &mut tracks)
+            search(membership.clone().state(), &mut albums, &mut tracks)
         });
         measure("fallback", || {
             search(&SpotifyLibraryState::default(), &mut albums, &mut tracks)
         });
         measure("album-cold", || {
-            super::album_page_view(&library, &membership.clone().state, album.clone())
+            super::album_page_view(&library, membership.clone().state(), album.clone())
         });
         for hit in [true, false] {
             if !hit {
@@ -1394,7 +1394,7 @@ mod tests {
             measure(if hit { "album-hit" } else { "album-miss" }, || {
                 retune_app::spotify_browse::album_page_view(
                     &session.browse_snapshot(None),
-                    &membership.clone().state,
+                    membership.clone().state(),
                     album.clone(),
                 )
             });

@@ -62,7 +62,7 @@ impl LibrarySources {
 }
 
 fn base_sources(library: &Library, membership: &PublishedMembership, uri: &str) -> LibrarySources {
-    let membership = &membership.state;
+    let membership = membership.state();
     let local_file = uri.starts_with("file:");
     LibrarySources {
         saved_track: if !uri.starts_with("spotify:track:") {
@@ -942,17 +942,17 @@ mod tests {
             });
         }
         let published = crate::spotify_sync::PublishedMembership::new(state);
-        measure("snapshot-clone", || (), |_| published.state.clone());
+        measure("snapshot-clone", || (), |_| published.state().clone());
         let hit = uri(25_000);
         let missing = uri(60_000);
         measure(
             "source-first",
-            || PublishedMembership::new(published.state.clone()),
+            || PublishedMembership::new(published.state().clone()),
             |fresh| library_sources(&library, fresh, &hit),
         );
         measure(
             "index-build",
-            || PublishedMembership::new(published.state.clone()),
+            || PublishedMembership::new(published.state().clone()),
             |fresh| fresh.album_contains(&hit),
         );
         assert!(published.album_contains(&hit));
@@ -967,6 +967,22 @@ mod tests {
             || (),
             |_| library_sources(&library, &published, &missing),
         );
+        // Batch sub-microsecond lookups to stay above the timer resolution.
+        for (name, uri) in [("hit-1000", &hit), ("miss-1000", &missing)] {
+            measure(
+                name,
+                || (),
+                |_| {
+                    for _ in 0..1000 {
+                        std::hint::black_box(library_sources(
+                            &library,
+                            &published,
+                            std::hint::black_box(uri),
+                        ));
+                    }
+                },
+            );
+        }
         let queries = (0..1000)
             .map(|i| uri((i * 127) % 100_000))
             .collect::<Vec<_>>();

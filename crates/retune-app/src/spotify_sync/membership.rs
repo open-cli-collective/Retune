@@ -261,11 +261,17 @@ impl AlbumIndex {
 /// Readers can retain this revision without holding the membership gate.
 #[derive(Default)]
 pub struct PublishedMembership {
-    pub state: SpotifyLibraryState,
+    state: SpotifyLibraryState,
     album_tracks: std::sync::OnceLock<AlbumIndex>,
 }
 
 impl PublishedMembership {
+    /// Replace the entire publication to change membership. The reverse
+    /// index is valid for exactly this set of immutable records.
+    pub fn state(&self) -> &SpotifyLibraryState {
+        &self.state
+    }
+
     pub fn new(state: SpotifyLibraryState) -> Arc<Self> {
         Arc::new(Self {
             state,
@@ -298,6 +304,66 @@ impl PublishedMembership {
     pub fn album_contains(&self, uri: &str) -> bool {
         self.state.is_exact() && self.albums_for_track(uri).next().is_some()
     }
+}
+
+#[test]
+fn album_index_agrees_with_scans_across_collisions_and_replacement() {
+    let mut state = SpotifyLibraryState::default();
+    for i in (0..32).rev() {
+        state.add_saved_album(SavedAlbumRecord {
+            uri: format!("album:{i}"),
+            name: "Same display name".into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: None,
+            track_uris: vec![
+                format!("track:{}", i % 5),
+                format!("track:{}", i % 7),
+                format!("track:{}", i % 5),
+            ],
+        });
+    }
+    let partial = PublishedMembership::new(state.clone());
+    assert!(!partial.album_contains("track:0"));
+    assert!(!partial.album_index_ready());
+    let mut index = AlbumIndex::build(&state);
+    // Force every candidate through the equality check, including a miss.
+    for i in 0..8 {
+        let uri = format!("track:{i}");
+        let tag = index.hash.hash_one(uri.as_str());
+        index.heads = vec![index.links.len() - 1];
+        for (i, link) in index.links.iter_mut().enumerate() {
+            link.hash = tag;
+            link.next = i.wrapping_sub(1);
+        }
+        let expected = state
+            .saved_albums
+            .values()
+            .filter(|a| a.track_uris.contains(&uri))
+            .map(|a| &a.uri)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            index.matching(&uri).map(|a| &a.uri).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            partial
+                .albums_for_track(&uri)
+                .map(|a| &a.uri)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    state.complete = true;
+    state.account_id = "one".into();
+    let exact = PublishedMembership::new(state.clone());
+    assert!(exact.album_contains("track:0"));
+    state.saved_albums.clear();
+    state.account_id = "two".into();
+    let next = PublishedMembership::new(state);
+    assert!(!next.album_contains("track:0"));
+    assert!(exact.album_contains("track:0"));
 }
 
 pub fn immutable_account_id(profile: &Profile) -> Result<&str, String> {

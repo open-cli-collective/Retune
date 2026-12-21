@@ -58,13 +58,13 @@ pub(super) struct CollectionSnapshot {
 
 impl CollectionSnapshot {
     pub(super) fn matches_owner(&self, expected: &str) -> bool {
-        super::cached_spotify_identity_matches(expected, &self.spotify.state) == Some(true)
+        super::cached_spotify_identity_matches(expected, self.spotify.state()) == Some(true)
     }
 }
 
 impl CollectionLookup for CollectionSnapshot {
     fn contains(&self, uri: &str) -> bool {
-        let spotify = &self.spotify.state;
+        let spotify = self.spotify.state();
         self.catalog
             .track_at_uri(self.catalog.library().canonical_uri(uri))
             .is_some()
@@ -73,7 +73,7 @@ impl CollectionLookup for CollectionSnapshot {
     }
 
     fn contains_album(&self, uri: &str) -> bool {
-        self.spotify.state.is_exact() && self.spotify.state.saved_albums.contains_key(uri)
+        self.spotify.state().is_exact() && self.spotify.state().saved_albums.contains_key(uri)
     }
 }
 
