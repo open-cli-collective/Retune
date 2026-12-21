@@ -1479,6 +1479,47 @@ mod tests {
     }
 
     #[test]
+    fn hidden_merged_recordings_do_not_supply_stale_album_ids() {
+        use retune_core::model::{MergePlayCount, TrackMergeOptions, TrackMergeTarget};
+        let mut library = Library::new();
+        let ids = ["spotify:track:one", "spotify:track:two"]
+            .map(|uri| library.add(metadata_track(uri, "Rock", "Artist", "Album")));
+        library
+            .merge_tracks(
+                &ids,
+                TrackMergeTarget::Existing(ids[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: Rating::new(5),
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+        library.remove_tracks(&ids[..1]).unwrap();
+        let mut membership = SpotifyLibraryState {
+            account_id: "account".into(),
+            complete: true,
+            ..Default::default()
+        };
+        membership.add_saved_track("spotify:track:two".into(), Some(1));
+        let page = album_page_view(&library, &membership, spotify_album());
+        assert!(!page.content_complete);
+        assert!(page
+            .tracks
+            .iter()
+            .all(|track| track.track_id.is_none() && track.rating.is_none()));
+        assert!(!page.tracks[0].saved_individually);
+        assert!(page.tracks[1].saved_individually);
+        library.restore_track("spotify:track:two").unwrap();
+        let page = album_page_view(&library, &membership, spotify_album());
+        assert!(page
+            .tracks
+            .iter()
+            .all(|track| track.track_id == Some(ids[0].0)));
+    }
+
+    #[test]
     fn album_page_resolves_library_ids_ratings_and_completeness() {
         let mut library = Library::new();
         let mut first = metadata_track("spotify:track:one", "Rock", "Artist", "Album");

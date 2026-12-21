@@ -220,7 +220,7 @@ coherent. A committed library change schedules Library invalidation before
 later progress reporting or playlist work can fail.
 
 Playlist rows and incomplete Spotify search results resolve merged URI aliases
-against the active library. An exact Spotify saved-track check still uses the
+against the active library. Album pages only expose active track IDs and ratings, including when matching an alternate release. An exact Spotify saved-track check still uses the
 provider URI, so saving one edition never claims another is saved.
 
 The shell records exact music membership in the account-scoped

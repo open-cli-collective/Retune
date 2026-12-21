@@ -642,16 +642,23 @@ pub fn album_page_view(
         .unwrap_or_default();
     let mut matches = items
         .iter()
-        .map(|track| view.track_at_uri(library.canonical_uri(&track.uri)))
+        .map(|track| view.resolved_track(&track.uri))
         .collect::<Vec<_>>();
     // Only unresolved tracks need the alternate-release match. Preserve the
     // first known record for each URI or complete Spotify identity.
     if matches.iter().any(Option::is_none) {
+        let hidden = library
+            .removed_tracks()
+            .iter()
+            .map(|track| track.uri.as_str())
+            .collect::<std::collections::HashSet<_>>();
         let candidates = items
             .iter()
             .zip(&matches)
             .map(|(track, m)| {
-                m.is_none()
+                // An explicitly hidden recording cannot fall through to a
+                // similar active release. Its provider membership stays exact.
+                (m.is_none() && !hidden.contains(library.canonical_uri(&track.uri)))
                     .then(|| retune_spotify::normalize::track(track, None, Some(&album)))
             })
             .collect::<Vec<_>>();
@@ -671,6 +678,9 @@ pub fn album_page_view(
             }
         }
         for record in library.known_tracks() {
+            if hidden.contains(library.canonical_uri(&record.uri)) {
+                continue;
+            }
             let exact = uris.remove(record.uri.as_str());
             let alias = if names.contains(record.name.as_str()) {
                 crate::spotify_sync::spotify_track_identity(record)
@@ -679,10 +689,9 @@ pub fn album_page_view(
                 None
             };
             for i in exact.into_iter().chain(alias).flatten() {
-                matches[i].get_or_insert_with(|| {
-                    view.track_at_uri(library.canonical_uri(&record.uri))
-                        .unwrap_or(record)
-                });
+                if matches[i].is_none() {
+                    matches[i] = view.resolved_track(&record.uri);
+                }
             }
         }
     }
