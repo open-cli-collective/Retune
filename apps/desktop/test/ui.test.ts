@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
+import { infoSelection } from '../src/trackSelection.ts'
 import { createOrderCache, createOrderedView, displayPositions, prepareOrder } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
@@ -1460,4 +1461,12 @@ test('completion preserves first longer prefix across case ties and different so
       assert.equal(completePrefix(values, typed), expected)
     }
   }
+})
+
+test('Get Info skips the single-click scan and keeps visible selection order for batches', () => {
+  const rows = [{ id: 3 }, { id: 1 }, { id: 2 }]
+  assert.deepEqual(infoSelection(rows, new Set([3]), 3), [])
+  assert.deepEqual(infoSelection(rows, new Set([1])), [rows[1]])
+  assert.deepEqual(infoSelection(rows, new Set([4])), [])
+  assert.deepEqual(infoSelection(rows, new Set([1, 4, 3]), 1), [rows[0], rows[1]])
 })

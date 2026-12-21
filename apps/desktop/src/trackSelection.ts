@@ -48,6 +48,16 @@ export function positionOf(rows: Rows, id: number) {
   }
 }
 
+// Only a multi-selection needs the full display order. A keyboard request
+// still verifies that a single selected ID belongs to the current view.
+export function infoSelection<T extends { id: number }>(rows: readonly T[], ids: SelectedIds, clicked?: number) {
+  if (ids.size > 1) return rows.filter((row) => ids.has(row.id))
+  if (clicked !== undefined || !ids.size) return []
+  const [id] = ids
+  const index = positionOf(rows, id)
+  return index === undefined ? [] : [rows[index]]
+}
+
 function range(order: Order, lo: number, hi: number, removed = new Set<number>(), added = new Set<number>()) {
   return {
     size: hi - lo + 1 - removed.size + added.size,
