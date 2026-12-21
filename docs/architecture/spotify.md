@@ -315,6 +315,7 @@ pagination facts rather than duplicate payloads. Full artist, album, and track r
 catalog records before token loading, request gating, and request counting;
 incomplete records fetch normally and then accrete.
 Overlapping track artwork lookups on one client share one track request by ID.
+Complete catalog hits borrow the album images and copy only the selected URL.
 The app selects an unchanged Spotify URL for each requested width. Only the
 existing catalog survives completion, so a failed fetch can be retried. Search, saved-library,
 artist-album, album, track, and playlist-track responses write observations

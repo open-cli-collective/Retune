@@ -18,6 +18,18 @@ pub async fn spotify_cover<T: retune_spotify::client::Transport>(
     id: &str,
     min_width: u32,
 ) -> Option<String> {
+    let uri = format!("spotify:track:{id}");
+    if let Some(images) = client
+        .catalog()
+        .lock()
+        .expect("Spotify catalog mutex poisoned")
+        .complete_track_images(&uri)
+    {
+        return crate::spotify_browse::select_image(
+            images.iter().map(|image| (image.width, image.url.as_str())),
+            min_width,
+        );
+    }
     crate::spotify_browse::image_url_at_least(&client.track_images(id).await, min_width)
 }
 
@@ -582,6 +594,14 @@ mod tests {
         );
         assert_eq!(small.as_deref(), Some("a"));
         assert_eq!(large.as_deref(), Some("c"));
+        assert_eq!(
+            spotify_cover(&client, "test", 129).await.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            spotify_cover(&client, "test", 900).await.as_deref(),
+            Some("c")
+        );
         assert_eq!(client.transport().requests().len(), 1);
         let failed = retune_spotify::client::fake_client([], "");
         assert_eq!(spotify_cover(&failed, "test", 64).await, None);
