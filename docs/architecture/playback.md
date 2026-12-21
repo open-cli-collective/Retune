@@ -168,7 +168,9 @@ translation. The runtime backend can differ from the saved preference.
 settings session before applying them to the player. Hosts supply settings
 and shuffle notifications. Save failures stop live application. If the live
 device fails, the preference stays saved and the caller receives an error
-that distinguishes this from a persistence failure.
+that distinguishes this from a persistence failure. Reapplying a saved value
+checks the recovery policy and writer gate, skips the settings copy and
+write, then retries the live operation after releasing the gate.
 
 Ordinary queues omit overlay tracks disabled by the user. Explicitly starting a
 disabled track includes that track for the run while later advancement still skips

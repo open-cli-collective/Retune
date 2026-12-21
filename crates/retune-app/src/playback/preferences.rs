@@ -26,19 +26,33 @@ impl Playback {
         publish: impl FnOnce(PlayerStateEvent) -> Result<(), String>,
     ) -> Result<(), String> {
         use TransportPreference::*;
-        settings
-            .mutate(
-                |s| {
-                    match preference {
-                        Volume(value) => s.volume = value,
-                        Repeat(value) => s.repeat = value,
-                        Shuffle(value) => s.shuffle = value,
-                    }
-                    Ok(())
-                },
-                committed,
-            )
-            .await?;
+        // Test equality behind the same recovery check and writer gate as
+        // a real edit. A device may still need to retry the live operation.
+        let transaction = settings.begin_transaction().await?;
+        let current = settings.shared();
+        let unchanged = match preference {
+            Volume(value) => current.volume == value,
+            Repeat(value) => current.repeat == value,
+            Shuffle(value) => current.shuffle == value,
+        };
+        drop(current);
+        if unchanged {
+            drop(transaction);
+        } else {
+            transaction
+                .mutate(
+                    |s| {
+                        match preference {
+                            Volume(value) => s.volume = value,
+                            Repeat(value) => s.repeat = value,
+                            Shuffle(value) => s.shuffle = value,
+                        }
+                        Ok(())
+                    },
+                    committed,
+                )
+                .await?;
+        }
         match preference {
             Volume(value) => self
                 .set_volume(session.provider().ok().as_deref(), value)

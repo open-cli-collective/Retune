@@ -262,3 +262,44 @@ async fn transport_save_failure_never_publishes_or_applies() {
         .unwrap_err();
     assert!(error.contains("between 0 and 100"));
 }
+
+#[tokio::test]
+async fn unchanged_transport_retries_device_without_saving_and_obeys_recovery() {
+    let player = Playback::default();
+    let spotify = SpotifySession::default();
+    let prefs = session(Outcome::Before);
+    let before = prefs.shared();
+    let retry = player
+        .set_preference(
+            &prefs,
+            &spotify,
+            TransportPreference::Volume(before.volume),
+            |_, _| panic!("unchanged preference published"),
+            |_| panic!("volume published shuffle"),
+        )
+        .await;
+    assert!(retry
+        .unwrap_err()
+        .starts_with("Volume was saved, but could not be applied:"));
+    assert!(Arc::ptr_eq(&before, &prefs.shared()));
+    let policy = Arc::new(Policy::default());
+    policy.mark_recovery_required();
+    let blocked = SettingsSession::new_with_restore_state(
+        Settings::default(),
+        Store {
+            disk: Mutex::default(),
+            outcome: Outcome::Success,
+        },
+        policy,
+    );
+    let result = player
+        .set_preference(
+            &blocked,
+            &spotify,
+            TransportPreference::Shuffle(false),
+            |_, _| panic!("blocked write"),
+            |_| panic!("blocked player"),
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), "recovery required");
+}
