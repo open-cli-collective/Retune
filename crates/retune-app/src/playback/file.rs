@@ -4,7 +4,7 @@ use std::{
 };
 
 use retune_audio::{FileSource, FileSourceStatus};
-use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{OutputStream, OutputStreamBuilder, Sink};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use super::NeutralEvent;
@@ -425,13 +425,9 @@ fn load(
     volume: u8,
 ) -> Result<Active, String> {
     let path = retune_audio::path_from_file_uri(&uri)?;
-    let mut source = FileSource::open(path).map_err(|error| error.to_string())?;
+    let source = FileSource::open_at(path, Duration::from_millis(u64::from(position_ms)))
+        .map_err(|error| error.to_string())?;
     let source_status = source.status();
-    if position_ms != 0 {
-        source
-            .try_seek(Duration::from_millis(u64::from(position_ms)))
-            .map_err(|error| error.to_string())?;
-    }
     if stream.is_none() {
         let mut output =
             OutputStreamBuilder::open_default_stream().map_err(|error| error.to_string())?;

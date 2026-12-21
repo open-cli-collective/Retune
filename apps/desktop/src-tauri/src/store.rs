@@ -31,6 +31,7 @@ pub use retune_app::settings::{
 };
 
 mod catalog;
+mod fingerprints;
 mod membership;
 pub(crate) use catalog::UserEdit;
 
@@ -752,6 +753,17 @@ impl FsOverlayStore {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
+    pub(crate) fn load_with_fingerprints(
+        &self,
+        seed: Option<&mut retune_core::model::LibraryFingerprint>,
+    ) -> StoreResult<Option<Library>> {
+        match read_limited(&self.path, MAX_LIBRARY_BYTES) {
+            Ok(bytes) => self.load_catalog(&bytes, seed).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn quarantine_corrupt(&self) -> StoreResult<PathBuf> {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let corrupt = self
@@ -773,11 +785,7 @@ impl OverlayStore for FsOverlayStore {
     }
 
     fn load(&self) -> StoreResult<Option<Library>> {
-        match read_limited(&self.path, MAX_LIBRARY_BYTES) {
-            Ok(bytes) => self.load_catalog(&bytes).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        self.load_with_fingerprints(None)
     }
 
     fn save(&self, library: &Library) -> StoreResult<()> {
@@ -786,6 +794,18 @@ impl OverlayStore for FsOverlayStore {
             hook.pause()?;
         }
         self.checkpoint(library)
+    }
+
+    fn save_history(
+        &self,
+        next: &Library,
+        batch: &retune_core::model::PlayBatch,
+    ) -> StoreResult<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.save_hook.lock().unwrap().take() {
+            hook.pause()?;
+        }
+        self.persist_history(next, batch)
     }
 
     fn save_structural(

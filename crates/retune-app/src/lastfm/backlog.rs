@@ -29,6 +29,20 @@ impl LastFmSyncState {
         self.lastfm_username.as_deref() == Some(username)
             && self.spotify_account_id.as_deref() == account
     }
+    pub(super) fn commit_ignored_sweep(
+        &mut self,
+        before: &Self,
+        unresolved: Vec<super::reconciliation::ExternalScrobble>,
+    ) -> Result<(), String> {
+        self.validate_mapping_sweep(before)?;
+        if self.journal.is_some() || before.journal.is_some() {
+            return Err("Recover pending Last.fm history before removing ignored events.".into());
+        }
+        self.backlog = unresolved;
+        self.sync_problem = None;
+        Ok(())
+    }
+
     pub fn stage_mapping_sweep(
         &mut self,
         before: &Self,
@@ -278,9 +292,15 @@ fn owner_changes_block_both_mapping_journal_transitions_without_mutation() {
         }],
         ..Default::default()
     };
+    let mut ignored = before.clone();
+    ignored.commit_ignored_sweep(&before, vec![]).unwrap();
+    assert!(ignored.backlog.is_empty() && ignored.journal.is_none());
+    assert_eq!(ignored.synced_through, before.synced_through);
     let journal = LastFmApplicationJournal {
-        before_library: Library::new(),
-        after_library: Library::new(),
+        library: crate::lastfm::LibraryTransition::Full {
+            before_library: Library::new(),
+            after_library: Library::new(),
+        },
         checkpoint_before: before.synced_through,
         checkpoint_after: before.synced_through,
         backlog_before: before.backlog.clone(),
@@ -295,6 +315,7 @@ fn owner_changes_block_both_mapping_journal_transitions_without_mutation() {
         let mut stale = before.clone();
         change(&mut stale);
         let expected = stale.clone();
+        assert!(stale.commit_ignored_sweep(&before, vec![]).is_err());
         assert!(stale.stage_mapping_sweep(&before, journal.clone()).is_err());
         assert_eq!(stale, expected);
 
@@ -302,6 +323,7 @@ fn owner_changes_block_both_mapping_journal_transitions_without_mutation() {
         pending
             .stage_mapping_sweep(&before, journal.clone())
             .unwrap();
+        assert!(pending.commit_ignored_sweep(&before, vec![]).is_err());
         change(&mut pending);
         let expected = pending.clone();
         assert!(pending.finish_mapping_sweep(&before, vec![]).is_err());

@@ -4153,15 +4153,18 @@ dependencies = [
 name = "retune-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "librespot-audio",
  "librespot-core",
  "librespot-playback",
  "librespot-protocol",
  "log",
+ "md-5",
  "rand 0.9.5",
  "retune-audio",
  "retune-core",
  "retune-spotify",
+ "ring",
  "rodio",
  "serde",
  "serde_json",
@@ -4190,6 +4193,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.19",
 ]
 
@@ -4214,6 +4218,7 @@ dependencies = [
  "retune-audio",
  "retune-core",
  "retune-spotify",
+ "ring",
  "serde",
  "serde_json",
  "tauri",

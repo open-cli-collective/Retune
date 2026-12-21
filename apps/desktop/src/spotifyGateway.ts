@@ -87,7 +87,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     addTrack: (uri: string) => invoke<void>('add_spotify_track', { uri }),
     addTracks: (uris: string[]) => invoke<number[]>('add_spotify_tracks', { uris }),
     removeTrack: (uri: string) => invoke<void>('remove_spotify_track', { uri }),
-    artwork: (uri: string, minWidth: number) => invoke<string | null>('track_artwork', { uri, minWidth }),
+    artwork: (uri: string, minWidth: number) => invoke<string | ArrayBuffer | number[] | null>('track_artwork', { uri, minWidth }),
     resolveTrackDestination: (uri: string, destination: 'album' | 'artist') => invoke<SpotifyNavEntry>('resolve_spotify_track_destination', { uri, destination }),
     playlists: (uris?: string[]) => uris === undefined
       ? invoke<PlaylistListView[]>('playlists_list')

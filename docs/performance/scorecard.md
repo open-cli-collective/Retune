@@ -1,8 +1,8 @@
 # Retune performance scorecard
 
-Through [#184](https://github.com/open-cli-collective/Retune/pull/184) · 90 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#191](https://github.com/open-cli-collective/Retune/pull/191) · 94 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
-The original goal was to halve frontend latency. Applying 500 Last.fm play increments in memory takes **0.76 ms**, down from **56.80 ms**. Saving a Spotify track locally between checkpoints takes **4.09 ms**, down from **14.47 ms**. A warm two-track merge preview with 5,000 saved albums takes **1.42 µs**, down from **175.46 µs**. Reopening Get Info with unchanged metadata returns **4 bytes** of suggestion JSON, down from **418,898**. A single-track Get Info save takes **4.24 ms**, down from **25.99 ms**. Durable local merges, undos, removals and restores now take **4.55–4.97 ms** between checkpoints. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. Excluding 500 IDs from a 50,000-entry playback order takes **0.79 ms**, down from **50.83 ms**. Projecting a previously unseen 12-track Spotify album against a warm library takes **1.38 ms**, down from **70.38 ms**. Reordering 5,000 sidebar playlists takes **0.87 ms** locally, down from **19.30 ms**. Predictive playlist hints reuse the warm library index, and stepping no longer loads full track metadata to choose a preload target. A durable track toggle during an unchanged 10,000-track Spotify sync takes **15.36 ms**, down from **105.61 ms**. Streaming full Last.fm checkpoints cut peak footprint from **691 to 289 MiB** in an isolated five-save run. A suspended review stayed parked through all **25** background refreshes. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**. Loading ten such releases with their saved edits takes **2.94 ms**, down from **29.93 ms**.
+The original goal was to halve frontend latency. A 2,400 px local JPEG now reaches the macOS transport in **29,484 bytes**, down from **1,442,921**. Three simultaneous Spotify cover sizes share one track request. Decoding ten local audio fixtures through a 48 kHz stereo mixer takes **37.07 ms**, down from **42.21 ms**. After reopening an indexed 50,000-track checkpoint, the first mapped Last.fm sync takes **24.68 ms**, down from **50.20 ms**. Committing three mapped Last.fm plays to a warm 50,000-track library takes **30.97 ms**, down from **76.52 ms**. Applying 500 Last.fm play increments in memory takes **0.76 ms**, down from **56.80 ms**. Saving a Spotify track locally between checkpoints takes **4.09 ms**, down from **14.47 ms**. A warm two-track merge preview with 5,000 saved albums takes **1.42 µs**, down from **175.46 µs**. Reopening Get Info with unchanged metadata returns **4 bytes** of suggestion JSON, down from **418,898**. A single-track Get Info save takes **4.24 ms**, down from **25.99 ms**. Durable local merges, undos, removals and restores now take **4.55–4.97 ms** between checkpoints. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. Excluding 500 IDs from a 50,000-entry playback order takes **0.79 ms**, down from **50.83 ms**. Projecting a previously unseen 12-track Spotify album against a warm library takes **1.38 ms**, down from **70.38 ms**. Reordering 5,000 sidebar playlists takes **0.87 ms** locally, down from **19.30 ms**. Predictive playlist hints reuse the warm library index, and stepping no longer loads full track metadata to choose a preload target. A durable track toggle during an unchanged 10,000-track Spotify sync takes **15.36 ms**, down from **105.61 ms**. Streaming full Last.fm checkpoints cut peak footprint from **691 to 289 MiB** in an isolated five-save run. A suspended review stayed parked through all **25** background refreshes. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**. Loading ten such releases with their saved edits takes **2.94 ms**, down from **29.93 ms**.
 
 ## Cumulative results
 
@@ -109,6 +109,50 @@ Release `audit_artwork_writes` uses distinct cache misses, synthetic 4 KiB cover
 | 5,000 | 89.86 → 9.94 | 96.98 → 11.92 | 90.71 → 11.72 | 88.9% |
 
 Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic covers and forces one eviction per write. Each row covers 129 consecutive misses after the initial scan, including two scheduled recounts, atomic replacement and sync. At 5,000 entries the first write took 100.99 → 98.11 ms and the maximum subsequent write took 100.66 → 131.13 ms. Full scans still cost time. This workload excludes image decoding and presentation and stays separate from the under-budget measurements in #142.
+
+### [#191](https://github.com/open-cli-collective/Retune/pull/191) · Artwork delivery and reuse
+
+| Component | Before | After |
+| --- | ---: | ---: |
+| Local transport or sidebar response | 1,442,921 B | 29,484 B |
+| Full-resolution lightbox response | 1,442,921 B | 1,082,171 B |
+| Warm transport lookup through response preparation | 1.100 ms | 0.058 ms |
+| Warm sidebar lookup through response preparation | 0.998 ms | 0.067 ms |
+| Full-size lookup through response preparation | 0.995 ms | 0.369 ms |
+| New cover, disk hit through response preparation | 1.100 ms | 11.609 ms |
+| Repeated album art, current track evicted | 1.100 ms | 0.954 ms |
+| WebKit decode and 128 px canvas draw with readback | 39 ms | 3 ms |
+| Spotify requests for three simultaneous sizes | 3 | 1 |
+| 1,000 warm Spotify cover lookups | 294.13 µs | 52.33 µs |
+
+Medians of three runs on macOS with concurrent workstation activity. Release Rust measured 101 samples per case with the original on disk. The first ImageIO call took 15.9–22.0 ms. Clearing the current preview isolates reuse by album content. A separate hidden WKWebView decoded the original data URL or thumbnail blob and drew to canvas (31 samples per case, input already in JS). Full-size blob decode and draw took 35 ms. These measurements exclude IPC transit and window paint. Spotify uses a yielding fake transport and 101 batches of 1,000 catalog hits. These overlapping components stay outside the cumulative totals.
+
+The local fixture was a 2,400 × 2,400 JPEG. The thumbnail path uses macOS ImageIO. Windows and Linux keep the binary original. The full-resolution lightbox uses the original on every platform.
+
+### [#189](https://github.com/open-cli-collective/Retune/pull/189) · Local audio conversion and playback
+
+| Local audio workload | Before (ms) | After (ms) | Change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Probe all ten files | 1.360 | 1.194 | −12.3% | 7/10 |
+| Open through first sample, ten files | 1.247 | 1.152 | −7.6% | 7/10 |
+| Resume at 1 s through first sample, nine seekable files | 1.397 | 1.238 | −11.4% | 7/10 |
+| Decode all ten files through EOF | 20.231 | 17.868 | −11.7% | 10/10 |
+| Decode through 48 kHz stereo mixer, ten files | 42.215 | 37.066 | −12.2% | 10/10 |
+| WAV through mixer | 2.926 | 2.385 | −18.5% | 10/10 |
+| FLAC through mixer | 3.239 | 2.842 | −12.3% | 10/10 |
+| AAC in M4A through mixer | 3.866 | 3.393 | −12.2% | 10/10 |
+| MP3 through mixer | 4.232 | 4.185 | −1.1% | 8/10 |
+| Vorbis resume | 0.334 | 0.356 | +6.8% | 3/10 |
+
+Ten alternating macOS ARM64 release pairs of `audit_local_pcm` comparing ef76431 and 504725b. Each process warmed up each operation and timed it 11 times per CC0 fixture. Totals are medians of per-run sums of the file medians. The last five rows are individual examples. The mixer runs without an audio device. These measure offline elapsed time, excluding output hardware, UI and Spotify. Probe, opening and resume are noisier than full playback. No interactive scorecard totals change.
+
+| Stereo conversion, 1,024 frames (ns) | Original buffer + copy | Reused Symphonia buffer | Direct interleaving | Change vs original |
+| --- | ---: | ---: | ---: | ---: |
+| Signed 16-bit | 872.44 | 672.06 | 111.81 | −87.2% |
+| Signed 32-bit | 919.23 | 714.10 | 234.33 | −74.5% |
+| Float 32-bit | 1,178.62 | 873.60 | 108.31 | −90.8% |
+
+Release `audit_conversion` rotates three implementations over 21 timed batches of 2,000 packets after warmup. Each value is the median batch time divided by 2,000. The isolated numbers include conversion and output storage only.
 
 ### [#184](https://github.com/open-cli-collective/Retune/pull/184) · Catalog ingestion and sync
 
@@ -372,6 +416,42 @@ In an earlier run, an experiment with concurrent component writes reduced the ch
 The review benchmarks used isolated copies of a 38,319-row session with 20,445 batches. They measure local work. Accept ends at durable enqueue, before Spotify calls. The filter row comes from the earlier frontend fixture. For mapped plays, three remote listens now add three plays directly to the library without opening review. Polling and the submission grace period still affect when the change appears ([#109](https://github.com/open-cli-collective/Retune/pull/109)).
 
 † These two comparisons span releases of the same backlog audit. The runs start with 800 plays across 400 sources. Later runs process seven repeats before adding a new title instead of one. Treat these as directional endpoint comparisons. The repeat fell from 6,170 → 156.6 → 4.61 → 4.34 ms. The new title fell from 6,108 → 1,974 → 302.07 → 93.29 ms. Both exclude the separate sync checkpoint.
+
+### [#188](https://github.com/open-cli-collective/Retune/pull/188) · Reusing recovery fingerprints after restart
+
+| Local operation | Before (ms) | After (ms) | Change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| 10k first mapped sync | 28.86 | 23.27 | −19.4% | 8/8 |
+| 50k first mapped sync | 50.20 | 24.68 | −50.8% | 8/8 |
+| 50k warm mapped sync | 26.33 | 25.00 | −5.1% | 4/8 |
+| 50k first empty sync | 9.64 | 9.68 | +0.5% | 4/8 |
+| 10k full checkpoint | 19.00 | 18.24 | −4.0% | 13/16 |
+| 50k full checkpoint | 21.21 | 27.73 | +30.8% | 0/16 |
+| 10k startup file load | 12.83 | 12.86 | +0.2% | 5/16 |
+| 50k startup file load | 30.04 | 30.05 | <0.1% | 7/16 |
+| 50k file load + first mapped sync | 80.48 | 54.57 | −32.2% | 8/8 |
+| 50k save + file load + first mapped sync | 101.76 | 81.74 | −19.7% | 8/8 |
+
+Eight alternating macOS release pairs of `audit_incremental_transaction`, d6da082 and 71893d9. Each fixture writes a full checkpoint, records a local play in another block, drops the owner and reopens startup files. Cold means the first sync of that new session with a completed cached page. Three mapped listens update one recording. The test checks counts and reloads durable state. No network, UI, OS cache flush or fixture setup is timed. Other workstation activity continued.
+
+Save and file load pool the empty and mapped fixtures. Combined timings are medians of per-fixture sums. Warm timings use 11 subsequent windows per run. Percentages use unrounded samples. The 50k index adds about 16.4 KiB. Full saves consistently cost more, while startup file loading and warm sync showed no consistent change.
+
+In a separate 100k-track writer experiment, streaming reduced median peak process footprint from **98.63 to 46.17 MiB** (−53.2%). Five alternating process pairs of `audit_indexed_checkpoint_sink` with macOS `/usr/bin/time -l` compared buffering and streaming the same indexed format. Each process wrote three 19,400,191-byte checkpoints. This isolates the writer. Background transactions remain outside the interactive totals.
+
+### [#185](https://github.com/open-cli-collective/Retune/pull/185) · Incremental mapped play transactions
+
+| Completed Last.fm window | Before (ms) | After (ms) | Change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Three mapped plays, 10,000 tracks, first | 47.83 | 35.98 | −24.8% | 5/6 |
+| Three mapped plays, 10,000 tracks, warm | 56.42 | 30.13 | −46.6% | 6/6 |
+| Three mapped plays, 50,000 tracks, first | 72.09 | 60.93 | −15.5% | 5/6 |
+| Three mapped plays, 50,000 tracks, warm | 76.52 | 30.97 | −59.5% | 6/6 |
+| Empty, 10,000 tracks, warm | 13.27 | 13.49 | +1.7% | 3/6 |
+| Empty, 50,000 tracks, warm | 12.59 | 13.31 | +5.8% | 1/6 |
+
+Release `audit_incremental_transaction` on macOS, comparing 2f5095e and bc17548. Six alternating pairs after excluding the initial pair that overlapped the headless build. Other workstation activity continued. First is the median first window per fresh fixture, including initial fingerprint construction. Warm is the median of six run medians with 11 subsequent windows each. Percentages use unrounded timings.
+
+Each synthetic window starts with a completed cached page and an existing durable library. Timing includes validation, reconciliation, persistence, receipt pruning, cache cleanup and review refresh. Network and fixture setup are excluded. The audit checks counts, cleared journals, no review work and library equality after reload. Empty windows bypass history persistence and showed a small slowdown. As in [#151](https://github.com/open-cli-collective/Retune/pull/151), background transactions stay separate from interactive totals.
 
 ### [#184](https://github.com/open-cli-collective/Retune/pull/184) · Applying history to merged tracks
 

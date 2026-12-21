@@ -4,6 +4,7 @@
 mod application;
 pub use application::{Application, BrowseRequest, HistoryMiss, InitialMusic, NavigationTarget};
 
+pub mod artwork;
 pub mod browse;
 pub mod durable_file;
 pub mod lastfm;

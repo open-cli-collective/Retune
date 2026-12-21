@@ -218,7 +218,10 @@ async fn interrupted_recovery(journal_start: u64) {
             .await
             .unwrap();
     }
-    assert_eq!(*writes.0.lock().unwrap(), vec![3]);
+    // Reassert durability of the after-image once. A second recovery must
+    // neither rewrite it again nor apply the three plays a second time.
+    assert_eq!(*writes.0.lock().unwrap(), vec![3, 3]);
+    assert_eq!(library.read_snapshot().tracks()[0].play_count, 3);
     assert_eq!(*host.pruned.lock().unwrap(), vec![Some(20)]);
     assert_eq!(
         host.store.read_manifest(&session).unwrap().is_none(),
