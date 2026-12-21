@@ -5,6 +5,7 @@ use retune_core::{
     io::SCHEMA_VERSION,
     model::{Library, LibraryFingerprint},
 };
+use std::io::{self, Write};
 // Use the desktop's existing hardware-dispatched SHA-256 implementation.
 // The standalone model keeps its portable implementation for replay.
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -18,8 +19,6 @@ const FIELD: &[u8] = br#","retune_blocks_v1":""#;
 pub(super) const END: &[u8] = br#""}"#;
 const MAX_INDEX: usize = 4 * 1024 * 1024;
 const MIN_TRACKS: usize = 1024;
-
-use std::io::{self, Write};
 
 struct Checkpoint<W> {
     sink: W,
@@ -51,30 +50,38 @@ pub(super) fn write_checkpoint(
     limit: u64,
     sink: impl Write,
 ) -> io::Result<()> {
+    let prefix = format!(r#"{{"retune_state":{generation},"version":{SCHEMA_VERSION},"library":"#);
+    let mut sink = sink;
+    if library.tracks().len() < MIN_TRACKS {
+        // Small catalogs have no index. Avoid updating SHA for each JSON token.
+        let mut out = prefix.into_bytes();
+        serde_json::to_writer(&mut out, library)?;
+        out.push(b'}');
+        if out.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Library exceeds checkpoint size limit",
+            ));
+        }
+        return sink.write_all(&out);
+    }
     let mut out = Checkpoint {
         sink,
         remaining: limit,
         hash: ring::digest::Context::new(&ring::digest::SHA256),
     };
-    write!(
-        out,
-        r#"{{"retune_state":{generation},"version":{SCHEMA_VERSION},"library":"#
-    )?;
-    if library.tracks().len() < MIN_TRACKS {
-        serde_json::to_writer(&mut out, library)?;
-    } else {
-        let hashes = LibraryFingerprint::append_indexed_json(library, &mut out, sha256)?;
-        let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
-        let overhead = FIELD.len() + size + 1 + 43 + END.len();
-        if !hashes.is_empty() && size <= MAX_INDEX && overhead as u64 <= out.remaining {
-            out.write_all(FIELD)?;
-            out.write_all(BASE64.encode(hashes.as_flattened()).as_bytes())?;
-            out.write_all(b".")?;
-            let seal = out.hash.finish();
-            out.sink
-                .write_all(BASE64.encode(seal.as_ref()).as_bytes())?;
-            return out.sink.write_all(END);
-        }
+    out.write_all(prefix.as_bytes())?;
+    let hashes = LibraryFingerprint::append_indexed_json(library, &mut out, sha256)?;
+    let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
+    let overhead = FIELD.len() + size + 1 + 43 + END.len();
+    if !hashes.is_empty() && size <= MAX_INDEX && overhead as u64 <= out.remaining {
+        out.write_all(FIELD)?;
+        out.write_all(BASE64.encode(hashes.as_flattened()).as_bytes())?;
+        out.write_all(b".")?;
+        let seal = out.hash.finish();
+        out.sink
+            .write_all(BASE64.encode(seal.as_ref()).as_bytes())?;
+        return out.sink.write_all(END);
     }
     out.write_all(b"}")
 }
@@ -142,4 +149,41 @@ fn hints_are_optional_and_bound_to_the_entire_envelope() {
             assert!(verified(&full[..cut]).is_none());
         }
     }
+}
+
+#[test]
+#[ignore = "release process peak memory with RETUNE_CHECKPOINT_SINK=buffer or stream"]
+fn audit_indexed_checkpoint_sink() {
+    let mut library = Library::new();
+    library.add_all((0..100_000).map(|i| retune_core::model::NewTrack {
+        uri: format!("spotify:track:{i}"),
+        name: format!("Track {i}"),
+        art: "Artist".into(),
+        alb: "Album".into(),
+        ..Default::default()
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let kind = std::env::var("RETUNE_CHECKPOINT_SINK").unwrap();
+    for _ in 0..3 {
+        match kind.as_str() {
+            "buffer" => crate::persistence::atomic_write(
+                &path,
+                &encode(&library, 1, u64::MAX).unwrap(),
+                None,
+            )
+            .unwrap(),
+            "stream" => crate::persistence::atomic_write_stream(&path, None, |file| {
+                let mut sink = io::BufWriter::with_capacity(1024 * 1024, file);
+                write_checkpoint(&library, 1, u64::MAX, &mut sink)?;
+                sink.flush()
+            })
+            .unwrap(),
+            _ => panic!("select buffer or stream"),
+        }
+    }
+    eprintln!(
+        "CHECKPOINT_SINK kind={kind} bytes={}",
+        std::fs::metadata(path).unwrap().len()
+    );
 }

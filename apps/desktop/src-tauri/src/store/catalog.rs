@@ -371,7 +371,14 @@ impl FsOverlayStore {
             let write = std::thread::Builder::new()
                 .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
             crate::persistence::atomic_write_stream(&self.path, None, |file| {
-                let mut sink = io::BufWriter::with_capacity(128 * 1024, file);
+                let mut sink = io::BufWriter::with_capacity(
+                    library
+                        .tracks()
+                        .len()
+                        .saturating_mul(192)
+                        .clamp(8192, 1024 * 1024),
+                    file,
+                );
                 super::fingerprints::write_checkpoint(
                     library,
                     generation,
