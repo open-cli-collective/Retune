@@ -13,9 +13,9 @@ to architecture:seams.
 
 Check the changed UI for:
 
-- React owns view selection, navigation, dialog state, and transient gestures;
-  the core library remains the source of library data and the playback
-  controller remains the source of the active queue/state. Navigation,
+- React handles immediate gestures and presentation. Check local selection
+  and pending input against the relevant retune-app session's reconciliation
+  rules. The library and playback controller remain authoritative. Navigation,
   resolved projections, and view refreshes must not replace or mutate an
   existing playback queue.
 - Async effects cannot let a stale search, facet, source, scope, or projection

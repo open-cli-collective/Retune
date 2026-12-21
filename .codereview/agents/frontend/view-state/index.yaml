@@ -3,8 +3,11 @@ description: Reviews Retune React state and effects for stale async results, nav
 model_tier: medium
 effort: high
 file_globs:
+  - "apps/desktop/src/*.tsx"
   - "apps/desktop/src/**/*.tsx"
+  - "apps/desktop/src/*.ts"
   - "apps/desktop/src/**/*.ts"
+  - "apps/desktop/src/*.css"
   - "apps/desktop/src/**/*.css"
   - "apps/desktop/test/**"
   - "apps/desktop/**/*.test.*"

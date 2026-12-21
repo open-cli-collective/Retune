@@ -16,9 +16,10 @@ Check the changed code for:
 - Async and locks: no blocking filesystem, keyring, process, or heavy work on
   an async worker; no .await while holding a synchronous lock; cancellation,
   lock ordering, channels, and task shutdown are deliberate and bounded.
-- Persistence: new or changed state writes preserve the atomic temporary-file
-  then rename contract; corrupt, restart, rollback, and migration behavior
-  match the owning persistence documentation and tests.
+- Persistence: check the owning store's durability contract, including
+  atomic replacement for snapshots and compaction, and the documented commit
+  and replay rules for journals. Check sync failures, corruption, restart,
+  rollback and migration where relevant.
 - Playback: generation/request/URI identity rejects late backend events; the
   controller/reducer, not a backend, owns queue advancement, play counts, and
   visible state; transitions and cancellation cannot affect a newer track.
@@ -26,8 +27,8 @@ Check the changed code for:
   error paths and boundary conditions covered when relevant. Tests are
   hermetic: use temporary paths, fake providers/backends, deterministic data,
   and no real user state, credentials, network, or audio device.
-- Unsafe code and allocations are justified by a real invariant or hot path;
-  avoid clever state transitions that obscure ownership or failure handling.
+- Unsafe code has a sound safety argument. Check ownership and failure
+  handling in complex transitions. Leave runtime cost to rust:performance.
 
 Severity calibration: blocking for memory unsafety, data races, deadlocks, or
 durable corruption; major for reachable panics, wrong lifecycle/error
