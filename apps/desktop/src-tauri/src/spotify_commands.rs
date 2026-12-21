@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -25,10 +24,7 @@ use crate::{
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
 use retune_core::model::{AlbumKey, Library, Rating, SourceId};
 use retune_spotify::{
-    client::{
-        Album, HttpTransport, Profile, SearchSource, SpotifyClient, Track as SpotifyTrack,
-        Transport,
-    },
+    client::{Album, HttpTransport, SearchSource, SpotifyClient, Track as SpotifyTrack, Transport},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
@@ -283,54 +279,7 @@ pub(super) fn effective_sync_deadline(
         .or_else(|| next_sync.filter(|deadline| *deadline > now))
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub(super) struct SyncProgressCount {
-    pub(super) tracks: u64,
-    pub(super) fraction: f64,
-}
-
-#[derive(Default)]
-pub(super) struct SyncProgressState {
-    tracks: u64,
-    sections: [(u32, Option<u32>); 5],
-    high_water: f64,
-}
-
-impl SyncProgressState {
-    pub(super) fn update(&mut self, batch: &SyncBatch) -> SyncProgressCount {
-        self.tracks += batch.tracks.len() as u64;
-        let index = provider::LibraryKind::ALL
-            .iter()
-            .position(|kind| kind.label() == batch.section)
-            .expect("unknown sync section");
-        self.sections[index] = (batch.done, batch.total);
-        let fraction = self
-            .sections
-            .iter()
-            .enumerate()
-            .map(|(section, (done, total))| {
-                if section < index {
-                    1.0
-                } else {
-                    total.map_or(0.0, |total| {
-                        if total == 0 {
-                            1.0
-                        } else {
-                            f64::from(*done) / f64::from(total)
-                        }
-                    })
-                }
-            })
-            .sum::<f64>()
-            / provider::LibraryKind::ALL.len() as f64;
-        self.high_water = self.high_water.max(fraction.clamp(0.0, 1.0));
-        SyncProgressCount {
-            tracks: self.tracks,
-            fraction: self.high_water,
-        }
-    }
-}
-
+pub(super) use retune_app::spotify_sync::{SyncProgressCount, SyncProgressState};
 const GENRES_DEGRADED_MSG: &str =
     "Imported without genres (Spotify rate limit) — genres will fill in on a later sync.";
 
@@ -609,51 +558,12 @@ impl SpotifySyncApplication<'_> {
 }
 
 fn prepare_sync_library(
-    current_library: &Library,
-    first_sync: bool,
+    library: &Library,
+    first: bool,
     tracks: Vec<retune_core::model::NewTrack>,
-    spotify_library: Option<SpotifyLibraryState>,
+    membership: Option<SpotifyLibraryState>,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    // The candidate builder resolves its own aliases, including new tracks.
-    // Only missing album dates need a second index of the pre-sync catalog.
-    let needs_dates = spotify_library.as_ref().is_some_and(|state| {
-        state
-            .saved_albums
-            .values()
-            .any(|album| album.added_at.is_none())
-    });
-    let aliases = needs_dates.then(|| sync::spotify_track_aliases(current_library, &tracks));
-    let candidate = sync::candidate_from_snapshot(
-        current_library,
-        first_sync,
-        tracks,
-        spotify_library.as_ref(),
-    )?;
-    let Some(aliases) = aliases else {
-        return Ok((candidate, spotify_library));
-    };
-    let spotify_library = spotify_library.map(|mut merged| {
-        let added_times = candidate
-            .tracks()
-            .iter()
-            .map(|track| (track.uri.as_str(), track.added_at))
-            .collect::<HashMap<_, _>>();
-        for album in merged.saved_albums.values_mut() {
-            if album.added_at.is_none() {
-                album.added_at = album
-                    .track_uris
-                    .iter()
-                    .filter_map(|uri| {
-                        let local_uri = aliases.get(uri).unwrap_or(uri);
-                        added_times.get(local_uri.as_str()).copied().flatten()
-                    })
-                    .min()
-                    .or_else(|| Some(unix_now()));
-            }
-        }
-        merged
-    });
-    Ok((candidate, spotify_library))
+    retune_app::spotify_sync::prepare_sync_library(library, first, tracks, membership, unix_now)
 }
 
 // Keep both metadata probes off the executor. Missing or uncertain data
@@ -769,80 +679,10 @@ struct SyncCommitReceipt {
     library_changed: bool,
 }
 
-fn immutable_account_id(profile: &Profile) -> Result<&str, String> {
-    profile.account_id().ok_or_else(|| {
-        "Spotify did not return an immutable account ID. Reconnect Spotify before continuing."
-            .into()
-    })
-}
-
-pub(super) fn reconcile_spotify_account(
-    mut current: SpotifyLibraryState,
-    profile: &Profile,
-) -> Result<(SpotifyLibraryState, bool), String> {
-    let account_id = immutable_account_id(profile)?;
-    if current.account_id == profile.id {
-        current.account_id = account_id.to_owned();
-        Ok((current, false))
-    } else if !current.account_id.is_empty() && current.account_id != account_id {
-        Ok((
-            SpotifyLibraryState {
-                account_id: account_id.to_owned(),
-                ..SpotifyLibraryState::default()
-            },
-            true,
-        ))
-    } else {
-        Ok((current, false))
-    }
-}
-
-fn rebase_sync_membership(
-    baseline: &SpotifyLibraryState,
-    current: &SpotifyLibraryState,
-    mut incoming: SpotifyLibraryState,
-) -> SpotifyLibraryState {
-    if !baseline.is_exact()
-        || !current.is_exact()
-        || baseline.account_id != current.account_id
-        || current.account_id != incoming.account_id
-    {
-        return current.clone().merge_earliest_times(incoming);
-    }
-    for uri in baseline.saved_tracks.keys() {
-        if !current.saved_tracks.contains_key(uri) {
-            incoming.saved_tracks.remove(uri);
-        }
-    }
-    for (uri, added_at) in &current.saved_tracks {
-        if baseline.saved_tracks.get(uri) != Some(added_at) {
-            incoming.saved_tracks.insert(uri.clone(), *added_at);
-        }
-    }
-    for uri in baseline.saved_albums.keys() {
-        if !current.saved_albums.contains_key(uri) {
-            incoming.saved_albums.remove(uri);
-        }
-    }
-    for (uri, album) in &current.saved_albums {
-        if baseline.saved_albums.get(uri) != Some(album) {
-            incoming.saved_albums.insert(uri.clone(), album.clone());
-        }
-    }
-    current.clone().merge_earliest_times(incoming)
-}
-
-fn normalize_sync_baseline(
-    mut baseline: SpotifyLibraryState,
-    profile_id: &str,
-    account_id: &str,
-) -> SpotifyLibraryState {
-    if baseline.account_id == profile_id {
-        baseline.account_id = account_id.to_owned();
-    }
-    baseline
-}
-
+pub(super) use retune_app::spotify_sync::{
+    immutable_account_id, normalize_sync_baseline, rebase_sync_membership,
+    reconcile_spotify_account,
+};
 #[cfg(test)]
 pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, now: u64) -> bool {
     record_sync_schedule(settings, partial, now, None)
@@ -1886,6 +1726,27 @@ mod tests {
             saved_tracks: tracks.iter().map(|t| (t.uri.clone(), None)).collect(),
             ..Default::default()
         };
+        for edits in [0, 10] {
+            let mut current = saved.clone();
+            for n in 0..edits {
+                current
+                    .saved_tracks
+                    .remove(&format!("spotify:track:{n:022}"));
+                current
+                    .saved_tracks
+                    .insert(format!("spotify:track:new{n}"), Some(20));
+            }
+            let mut timings = Vec::new();
+            for _ in 0..21 {
+                let incoming = saved.clone();
+                let start = Instant::now();
+                let result = rebase_sync_membership(&saved, &current, incoming);
+                timings.push(start.elapsed());
+                assert_eq!(result, current);
+            }
+            timings.sort();
+            eprintln!("REBASE edits={edits} median={:?}", timings[10]);
+        }
         let prefs = Settings {
             spotify_sync_completed: true,
             ..Default::default()

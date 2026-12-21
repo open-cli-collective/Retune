@@ -166,6 +166,9 @@ sync and explicit album adds, preserving the existing overlay record. This
 fallback cannot depend on `linked_from`, which Spotify no longer returns in
 Development Mode track responses.
 
+`retune_app::spotify_sync` owns membership records, account reconciliation,
+progress aggregation, candidate construction and pruning. The desktop supplies
+the provider and persists these records without a format change.
 `MediaProvider` exposes one complete snapshot run. The provider owns sequential
 section progress and explicitly finalizes buffered music after the section loop;
 section order and the last section kind are not finalization signals.

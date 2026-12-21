@@ -22,46 +22,7 @@ const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
 #[cfg(not(test))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum LibraryKind {
-    Tracks,
-    Albums,
-    Shows,
-    Episodes,
-    Audiobooks,
-}
-
-impl LibraryKind {
-    /// Default order for a complete library snapshot.
-    pub const ALL: [Self; 5] = [
-        Self::Tracks,
-        Self::Albums,
-        Self::Shows,
-        Self::Episodes,
-        Self::Audiobooks,
-    ];
-
-    pub const fn phase(self) -> &'static str {
-        match self {
-            Self::Tracks => "Syncing saved tracks…",
-            Self::Albums => "Syncing saved albums…",
-            Self::Shows => "Syncing saved shows…",
-            Self::Episodes => "Syncing saved episodes…",
-            Self::Audiobooks => "Syncing saved audiobooks…",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Shows => "podcasts",
-            Self::Episodes => "episodes",
-            Self::Audiobooks => "audiobooks",
-        }
-    }
-}
-
+pub use retune_app::spotify_sync::LibraryKind;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchArtist {
@@ -115,46 +76,7 @@ pub struct SearchResultsWithSource {
     pub source: SearchSource,
 }
 
-pub struct Snapshot {
-    pub batches: Vec<Vec<NewTrack>>,
-    pub genres_degraded: bool,
-    pub partial: bool,
-    pub quota_exhausted: bool,
-    pub progress: Option<SectionProgress>,
-    pub account_id: Option<String>,
-    pub saved_tracks: Option<BTreeMap<String, Option<u64>>>,
-    pub saved_albums: Option<BTreeMap<String, SavedAlbumRecord>>,
-    section_progress: SectionProgress,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SectionProgress {
-    pub label: &'static str,
-    pub done: u32,
-    pub total: Option<u32>,
-}
-
-pub struct SyncBatch {
-    pub tracks: Vec<NewTrack>,
-    pub done: u32,
-    pub total: Option<u32>,
-    pub section: &'static str,
-}
-
-pub trait MediaProvider: Send + Sync {
-    async fn complete_snapshot(
-        &self,
-        on_section: &mut (dyn FnMut(LibraryKind) + Send),
-        on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-    ) -> Result<Vec<Snapshot>, String>;
-    fn earliest_cooldown(&self) -> Option<u64> {
-        None
-    }
-    fn request_counts(&self) -> BTreeMap<String, u64> {
-        BTreeMap::new()
-    }
-}
-
+pub use retune_app::spotify_sync::{MediaProvider, SectionProgress, Snapshot, SyncBatch};
 pub struct SpotifySyncProvider<'a, T> {
     client: &'a SpotifyClient<T>,
     run: SyncRun<'a>,
@@ -1052,16 +974,6 @@ async fn spotify_library_snapshots<'a, T: Transport>(
         }
     }
     Ok(snapshots)
-}
-
-impl<T: Transport> MediaProvider for SpotifyClient<T> {
-    async fn complete_snapshot(
-        &self,
-        on_section: &mut (dyn FnMut(LibraryKind) + Send),
-        on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-    ) -> Result<Vec<Snapshot>, String> {
-        spotify_library_snapshots(self, None, None, &LibraryKind::ALL, on_section, on_batch).await
-    }
 }
 
 fn search_group<T, U>(page: Page<T>, offset: u32, map: impl FnMut(T) -> U) -> SearchGroup<U> {
