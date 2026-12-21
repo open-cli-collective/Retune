@@ -5,7 +5,7 @@ use retune_core::model::Library;
 use super::SnapshotTrack;
 
 #[derive(Debug)]
-pub struct QueueTracks(Rows);
+pub struct QueueTracks(Rows, Option<super::PlaylistRevision>);
 
 #[derive(Debug)]
 enum Rows {
@@ -19,11 +19,19 @@ enum Rows {
 
 impl From<Vec<SnapshotTrack>> for QueueTracks {
     fn from(value: Vec<SnapshotTrack>) -> Self {
-        Self(Rows::Explicit(value))
+        Self(Rows::Explicit(value), None)
     }
 }
 
 impl QueueTracks {
+    pub fn with_playlist_revision(mut self, revision: super::PlaylistRevision) -> Self {
+        self.1 = Some(revision);
+        self
+    }
+    pub(super) fn playlist_revision(&self) -> Option<&super::PlaylistRevision> {
+        self.1.as_ref()
+    }
+
     /// Pin the catalog that owns these storage positions. Repeated
     /// occurrences are valid, but a foreign position must fail before play.
     pub fn indexed(library: Arc<Library>, positions: Vec<usize>) -> Result<Self, &'static str> {
@@ -32,11 +40,14 @@ impl QueueTracks {
             return Err("Invalid playback queue position.");
         }
         let loaded = (0..positions.len()).map(|_| OnceLock::new()).collect();
-        Ok(Self(Rows::Library {
-            library,
-            positions,
-            loaded,
-        }))
+        Ok(Self(
+            Rows::Library {
+                library,
+                positions,
+                loaded,
+            },
+            None,
+        ))
     }
 
     pub fn library_positions(&self) -> Option<&[usize]> {
