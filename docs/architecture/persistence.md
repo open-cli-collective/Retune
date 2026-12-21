@@ -235,7 +235,12 @@ Its narrow filesystem store is composed with the in-memory state and async
 mutation gate by the Spotify membership owner; cooldown and artist-genre
 persistence remain separately owned.
 
-A successful complete or partial Spotify sync writes a mode-0600
+After a completed first sync, if the next library and membership exactly
+equal their published snapshots and both backing files exist, only the
+schedule needs publication. The host releases the library transaction
+before saving the schedule through the settings owner. The catalog,
+browse generation and membership indexes remain live.
+Other complete or partial Spotify syncs write a mode-0600
 `spotify-sync-journal.json` containing exact before/after membership, library,
 and settings values before changing any of those files. Each current value must
 match its recorded before or after value during recovery; a valid mixture rolls

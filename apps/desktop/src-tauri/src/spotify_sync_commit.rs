@@ -336,23 +336,23 @@ mod tests {
 
     #[test]
     fn startup_recovery_rolls_every_mixed_boundary_forward() {
-        for durable in 0..=3 {
+        for durable in 0..8 {
             let dir = tempdir().unwrap();
             let journal = fixture();
             seed(dir.path(), &journal);
             let store = Store::new(dir.path());
             store.save(&journal).unwrap();
-            if durable >= 1 {
+            if durable & 1 != 0 {
                 FsSpotifyLibraryStore::new(dir.path())
                     .save(&journal.membership.after)
                     .unwrap();
             }
-            if durable >= 2 {
+            if durable & 2 != 0 {
                 FsOverlayStore::new(dir.path())
                     .save(&journal.library.after)
                     .unwrap();
             }
-            if durable >= 3 {
+            if durable & 4 != 0 {
                 FsSettingsStore::new(dir.path())
                     .save(&journal.settings.after)
                     .unwrap();
