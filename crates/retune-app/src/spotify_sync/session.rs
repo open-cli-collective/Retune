@@ -161,16 +161,13 @@ impl<S: MembershipStore, P: WritePolicy> MembershipSession<S, P> {
             gate: Some(self.0.gate.clone().lock_owned().await),
         }
     }
-    fn install(&self, next: SpotifyLibraryState) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_for_test(&self, next: SpotifyLibraryState) {
         *self
             .0
             .current
             .lock()
             .expect("Spotify library mutex poisoned") = PublishedMembership::new(next);
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_for_test(&self, state: SpotifyLibraryState) {
-        self.install(state);
     }
 }
 
@@ -203,10 +200,6 @@ impl<S: MembershipStore, P: WritePolicy> MembershipWriter<S, P> {
     }
     pub fn snapshot(&self) -> SpotifyLibraryState {
         self.session.snapshot()
-    }
-    pub fn install(&self, next: SpotifyLibraryState) {
-        assert!(self.gate.is_some(), "membership guard is active");
-        self.session.install(next);
     }
     pub async fn edit(&mut self, edit: MembershipEdit) -> Result<(), S::Error> {
         self.commit(Update::Edit(edit), ()).await
@@ -257,5 +250,62 @@ impl<S: MembershipStore, P: WritePolicy> ActionGuard for MembershipWriter<S, P> 
     fn restore_gate(&mut self, gate: Self::Gate) {
         debug_assert!(self.gate.is_none());
         self.gate = Some(gate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[derive(Default)]
+    struct Policy(AtomicBool);
+    impl WritePolicy for Policy {
+        fn ensure_allowed(&self) -> Result<(), String> {
+            if self.0.load(Ordering::SeqCst) {
+                Err("recovery required".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn mark_recovery_required(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    struct ConflictingStore;
+    impl MembershipStore for ConflictingStore {
+        type Error = std::io::Error;
+        type ActionError = Box<dyn std::error::Error + Send + Sync>;
+        fn exists(&self) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+        fn load(&self) -> Result<SpotifyLibraryState, Self::Error> {
+            Ok(SpotifyLibraryState::default())
+        }
+        fn save(&self, _: &SpotifyLibraryState) -> Result<(), Self::Error> {
+            Err(std::io::Error::other("ambiguous write"))
+        }
+    }
+    #[tokio::test]
+    async fn unknown_disk_image_fences_further_writes_in_a_headless_host() {
+        let initial = SpotifyLibraryState {
+            account_id: "alice".into(),
+            complete: true,
+            ..Default::default()
+        };
+        let owner = MembershipSession::<_, Policy>::new(initial.clone(), ConflictingStore);
+        let mut writer = owner.lock().await;
+        let edit = MembershipEdit::SaveTracks {
+            uris: vec!["one".into()],
+            added_at: 1,
+        };
+        assert_eq!(
+            writer.edit(edit.clone()).await.unwrap_err().to_string(),
+            "ambiguous write"
+        );
+        assert_eq!(
+            writer.edit(edit).await.unwrap_err().to_string(),
+            "recovery required"
+        );
+        assert_eq!(owner.snapshot(), initial);
     }
 }
