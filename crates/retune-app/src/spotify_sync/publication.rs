@@ -71,7 +71,7 @@ pub async fn commit_sync_state<P: WritePolicy>(
         let mut next_settings = before_settings.clone();
         record_sync_schedule(&mut next_settings, partial, committed_at, cooldown_deadline);
         if schedule_only(&before_settings, library_changed, || {
-            membership.published().state == next_membership
+            membership.published().state() == &next_membership
         }) && files_present(store.clone()).await
         {
             // No library publication follows this point. Edits can now persist
@@ -85,7 +85,7 @@ pub async fn commit_sync_state<P: WritePolicy>(
                 library_changed,
             });
         }
-        let before_membership = membership.published().state.clone();
+        let before_membership = membership.published().state().clone();
         let journal = Changes::new(
             Change {
                 before: before_membership,

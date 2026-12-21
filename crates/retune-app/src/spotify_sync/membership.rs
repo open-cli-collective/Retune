@@ -1,7 +1,8 @@
 use retune_core::model::{NewTrack, TrackRecord};
 use retune_spotify::client::Profile;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct SpotifyLibraryState {
@@ -12,7 +13,7 @@ pub struct SpotifyLibraryState {
     #[serde(default)]
     pub saved_tracks: BTreeMap<String, Option<u64>>,
     #[serde(default)]
-    pub saved_albums: BTreeMap<String, SavedAlbumRecord>,
+    pub saved_albums: BTreeMap<String, Arc<SavedAlbumRecord>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -42,7 +43,7 @@ impl SpotifyLibraryState {
         if let Some(existing) = self.saved_albums.get(&album.uri) {
             album.added_at = earliest_added_at(existing.added_at, album.added_at);
         }
-        self.saved_albums.insert(album.uri.clone(), album);
+        self.saved_albums.insert(album.uri.clone(), Arc::new(album));
     }
 
     pub fn merge_earliest_times(&self, incoming: Self) -> Self {
@@ -60,7 +61,11 @@ impl SpotifyLibraryState {
             &self.saved_albums,
             &mut merged.saved_albums,
             |a| a.added_at,
-            |a, date| a.added_at = date,
+            |a, date| {
+                if a.added_at != date {
+                    Arc::make_mut(a).added_at = date;
+                }
+            },
         );
         merged
     }
@@ -151,14 +156,122 @@ pub fn spotify_new_track_identity(track: &NewTrack) -> Option<SpotifyTrackIdenti
         })
 }
 
+#[test]
+fn shared_album_dates_detach_only_on_change() {
+    let mut original = SpotifyLibraryState::default();
+    for key in ["a", "b"] {
+        original.add_saved_album(SavedAlbumRecord {
+            uri: key.into(),
+            name: key.into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: Some(5),
+            track_uris: vec!["one".into()],
+        });
+    }
+    let mut old = original.clone();
+    Arc::make_mut(old.saved_albums.get_mut("a").unwrap()).added_at = Some(1);
+    let merged = old.merge_earliest_times(original.clone());
+    assert_eq!(original.saved_albums["a"].added_at, Some(5));
+    assert_eq!(merged.saved_albums["a"].added_at, Some(1));
+    assert!(Arc::ptr_eq(
+        &original.saved_albums["b"],
+        &merged.saved_albums["b"]
+    ));
+    let json = serde_json::to_value(&merged).unwrap();
+    assert_eq!(json["saved_albums"]["a"]["track_uris"][0], "one");
+    assert_eq!(
+        serde_json::from_value::<SpotifyLibraryState>(json).unwrap(),
+        merged
+    );
+}
+
+// Chain positions into the existing records, never copies of track URIs.
+// Insert in reverse map order so a walk yields the original album order.
+struct AlbumIndex {
+    albums: Vec<Arc<SavedAlbumRecord>>,
+    hash: RandomState,
+    heads: Vec<usize>,
+    links: Vec<AlbumLink>,
+}
+
+struct AlbumLink {
+    hash: u64,
+    album: usize,
+    track: usize,
+    next: usize,
+}
+
+impl AlbumIndex {
+    fn build(state: &SpotifyLibraryState) -> Self {
+        let albums: Vec<_> = state
+            .saved_albums
+            .values()
+            .filter(|a| !a.track_uris.is_empty())
+            .cloned()
+            .collect();
+        let count = albums.iter().map(|a| a.track_uris.len()).sum::<usize>();
+        let hash = RandomState::new();
+        let mut heads = vec![count; count.max(1)];
+        let mut links = Vec::with_capacity(count);
+        for (album, record) in albums.iter().enumerate().rev() {
+            for (track, uri) in record.track_uris.iter().enumerate() {
+                let tag = hash.hash_one(uri.as_str());
+                let bucket = tag as usize % heads.len();
+                let next = std::mem::replace(&mut heads[bucket], links.len());
+                links.push(AlbumLink {
+                    hash: tag,
+                    album,
+                    track,
+                    next,
+                });
+            }
+        }
+        Self {
+            albums,
+            hash,
+            heads,
+            links,
+        }
+    }
+
+    fn matching<'a>(&'a self, uri: &'a str) -> impl Iterator<Item = &'a SavedAlbumRecord> {
+        let tag = self.hash.hash_one(uri);
+        let mut position = self.heads[tag as usize % self.heads.len()];
+        let mut last = None;
+        std::iter::from_fn(move || {
+            while let Some(link) = self.links.get(position) {
+                position = link.next;
+                if link.hash != tag {
+                    continue;
+                }
+                let album = &self.albums[link.album];
+                if last != Some(link.album) && album.track_uris[link.track] == uri {
+                    last = Some(link.album);
+                    return Some(album.as_ref());
+                }
+            }
+            None
+        })
+    }
+}
+
 /// Saved album tracks are indexed once per published provider snapshot.
 /// Readers can retain this revision without holding the membership gate.
+#[derive(Default)]
 pub struct PublishedMembership {
-    pub state: SpotifyLibraryState,
-    album_tracks: std::sync::OnceLock<HashSet<String>>,
+    state: SpotifyLibraryState,
+    album_tracks: std::sync::OnceLock<AlbumIndex>,
 }
 
 impl PublishedMembership {
+    /// Replace the entire publication to change membership. The reverse
+    /// index is valid for exactly this set of immutable records.
+    pub fn state(&self) -> &SpotifyLibraryState {
+        &self.state
+    }
+
     pub fn new(state: SpotifyLibraryState) -> Arc<Self> {
         Arc::new(Self {
             state,
@@ -166,22 +279,91 @@ impl PublishedMembership {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn index_storage(&self) -> usize {
+        let index = self.album_tracks.get().unwrap();
+        index.heads.capacity() * std::mem::size_of::<usize>()
+            + index.links.capacity() * std::mem::size_of::<AlbumLink>()
+            + index.albums.capacity() * std::mem::size_of::<Arc<SavedAlbumRecord>>()
+    }
+
     pub fn album_index_ready(&self) -> bool {
         self.album_tracks.get().is_some()
     }
-    pub fn album_contains(&self, uri: &str) -> bool {
-        self.state.is_exact()
-            && self
-                .album_tracks
-                .get_or_init(|| {
-                    self.state
-                        .saved_albums
-                        .values()
-                        .flat_map(|album| album.track_uris.iter().cloned())
-                        .collect()
-                })
-                .contains(uri)
+    // Known album sources remain useful on a partial snapshot. Only an exact
+    // snapshot can answer the importer’s authoritative membership question.
+    pub(crate) fn albums_for_track<'a>(
+        &'a self,
+        uri: &'a str,
+    ) -> impl Iterator<Item = &'a SavedAlbumRecord> {
+        self.album_tracks
+            .get_or_init(|| AlbumIndex::build(&self.state))
+            .matching(uri)
     }
+
+    pub fn album_contains(&self, uri: &str) -> bool {
+        self.state.is_exact() && self.albums_for_track(uri).next().is_some()
+    }
+}
+
+#[test]
+fn album_index_agrees_with_scans_across_collisions_and_replacement() {
+    let mut state = SpotifyLibraryState::default();
+    for i in (0..32).rev() {
+        state.add_saved_album(SavedAlbumRecord {
+            uri: format!("album:{i}"),
+            name: "Same display name".into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: None,
+            track_uris: vec![
+                format!("track:{}", i % 5),
+                format!("track:{}", i % 7),
+                format!("track:{}", i % 5),
+            ],
+        });
+    }
+    let partial = PublishedMembership::new(state.clone());
+    assert!(!partial.album_contains("track:0"));
+    assert!(!partial.album_index_ready());
+    let mut index = AlbumIndex::build(&state);
+    // Force every candidate through the equality check, including a miss.
+    for i in 0..8 {
+        let uri = format!("track:{i}");
+        let tag = index.hash.hash_one(uri.as_str());
+        index.heads = vec![index.links.len() - 1];
+        for (i, link) in index.links.iter_mut().enumerate() {
+            link.hash = tag;
+            link.next = i.wrapping_sub(1);
+        }
+        let expected = state
+            .saved_albums
+            .values()
+            .filter(|a| a.track_uris.contains(&uri))
+            .map(|a| &a.uri)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            index.matching(&uri).map(|a| &a.uri).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            partial
+                .albums_for_track(&uri)
+                .map(|a| &a.uri)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    state.complete = true;
+    state.account_id = "one".into();
+    let exact = PublishedMembership::new(state.clone());
+    assert!(exact.album_contains("track:0"));
+    state.saved_albums.clear();
+    state.account_id = "two".into();
+    let next = PublishedMembership::new(state);
+    assert!(!next.album_contains("track:0"));
+    assert!(exact.album_contains("track:0"));
 }
 
 pub fn immutable_account_id(profile: &Profile) -> Result<&str, String> {

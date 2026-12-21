@@ -290,7 +290,8 @@ mod tests {
                     album_type: Some("album".into()),
                     added_at: Some(1),
                     track_uris: vec!["spotify:track:alias".into()],
-                },
+                }
+                .into(),
             )]),
         };
         let store = RecordingStore::default();
@@ -593,7 +594,8 @@ mod tests {
                     album_type: None,
                     added_at: Some(1),
                     track_uris: vec!["spotify:track:album".into()],
-                },
+                }
+                .into(),
             )]
             .into_iter()
             .collect(),
@@ -654,7 +656,8 @@ mod tests {
                     album_type: None,
                     added_at: None,
                     track_uris: track_uris.into_iter().map(String::from).collect(),
-                },
+                }
+                .into(),
             );
         }
 

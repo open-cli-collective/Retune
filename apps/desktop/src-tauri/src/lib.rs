@@ -2670,7 +2670,8 @@ mod tests {
                         album_type: Some("album".into()),
                         added_at: Some(11),
                         track_uris: vec!["spotify:track:one".into(), "spotify:track:two".into()],
-                    },
+                    }
+                    .into(),
                 );
             }
 

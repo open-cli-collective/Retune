@@ -1017,7 +1017,7 @@ pub(super) async fn spotify_artist_albums(
     let mut page = outcome?;
     mark_album_membership(
         &state.library.read_snapshot(),
-        &state.spotify_membership.published().state,
+        state.spotify_membership.published().state(),
         &mut page.albums,
     );
     Ok(page)
@@ -1377,13 +1377,13 @@ mod tests {
             std::hint::black_box((albums, tracks));
         };
         measure("exact", || {
-            search(&membership.clone().state, &mut albums, &mut tracks)
+            search(membership.clone().state(), &mut albums, &mut tracks)
         });
         measure("fallback", || {
             search(&SpotifyLibraryState::default(), &mut albums, &mut tracks)
         });
         measure("album-cold", || {
-            super::album_page_view(&library, &membership.clone().state, album.clone())
+            super::album_page_view(&library, membership.clone().state(), album.clone())
         });
         for hit in [true, false] {
             if !hit {
@@ -1394,7 +1394,7 @@ mod tests {
             measure(if hit { "album-hit" } else { "album-miss" }, || {
                 retune_app::spotify_browse::album_page_view(
                     &session.browse_snapshot(None),
-                    &membership.clone().state,
+                    membership.clone().state(),
                     album.clone(),
                 )
             });
@@ -1689,7 +1689,7 @@ mod tests {
             album.track_uris.push(alias.uri.clone());
             album.added_at = date;
             let state = SpotifyLibraryState {
-                saved_albums: BTreeMap::from([(album.uri.clone(), album)]),
+                saved_albums: BTreeMap::from([(album.uri.clone(), album.into())]),
                 ..Default::default()
             };
             let (_, result) =
@@ -1726,11 +1726,11 @@ mod tests {
                 saved_albums: BTreeMap::from([
                     (
                         "spotify:album:kept".into(),
-                        saved_album("spotify:album:kept"),
+                        saved_album("spotify:album:kept").into(),
                     ),
                     (
                         "spotify:album:removed".into(),
-                        saved_album("spotify:album:removed"),
+                        saved_album("spotify:album:removed").into(),
                     ),
                 ]),
             },
@@ -1746,7 +1746,7 @@ mod tests {
         current.saved_albums.remove("spotify:album:removed");
         current.saved_albums.insert(
             "spotify:album:added".into(),
-            saved_album("spotify:album:added"),
+            saved_album("spotify:album:added").into(),
         );
         let mut incoming = baseline.clone();
         incoming
@@ -1754,7 +1754,7 @@ mod tests {
             .insert("spotify:track:remote".into(), Some(3));
         incoming.saved_albums.insert(
             "spotify:album:remote".into(),
-            saved_album("spotify:album:remote"),
+            saved_album("spotify:album:remote").into(),
         );
 
         let rebased = rebase_sync_membership(&baseline, &current, incoming);

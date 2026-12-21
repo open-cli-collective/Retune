@@ -2044,7 +2044,8 @@ mod tests {
                     album_type: Some("album".into()),
                     added_at: Some(11),
                     track_uris: vec!["spotify:track:one".into()],
-                },
+                }
+                .into(),
             )]),
         };
         let store = FsSpotifyLibraryStore::new(dir.path());
@@ -2090,7 +2091,8 @@ mod tests {
                     album_type: None,
                     added_at: Some(400),
                     track_uris: vec![],
-                },
+                }
+                .into(),
             )]),
         };
 

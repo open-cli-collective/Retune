@@ -143,8 +143,8 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         let (candidate, next_membership, library_transaction, membership, session_commit) =
             tokio::task::spawn_blocking(move || {
                 let baseline =
-                    normalized_baseline(&baseline_membership.state, &profile.id, &account_id);
-                let reconciled = reconciled_account(&current.state, &profile)?.0;
+                    normalized_baseline(baseline_membership.state(), &profile.id, &account_id);
+                let reconciled = reconciled_account(current.state(), &profile)?.0;
                 let spotify_library = spotify_library
                     .map(|incoming| rebase_sync_membership(&baseline, &reconciled, incoming));
                 let (candidate, merged) = prepare_sync_library(

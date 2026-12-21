@@ -53,7 +53,7 @@ pub struct Snapshot {
     pub progress: Option<SectionProgress>,
     pub account_id: Option<String>,
     pub saved_tracks: Option<BTreeMap<String, Option<u64>>>,
-    pub saved_albums: Option<BTreeMap<String, SavedAlbumRecord>>,
+    pub saved_albums: Option<BTreeMap<String, std::sync::Arc<SavedAlbumRecord>>>,
     pub section_progress: SectionProgress,
 }
 
@@ -476,6 +476,7 @@ pub fn prepare_sync_library(
             .collect::<HashMap<_, _>>();
         for album in merged.saved_albums.values_mut() {
             if album.added_at.is_none() {
+                let album = std::sync::Arc::make_mut(album);
                 album.added_at = album
                     .track_uris
                     .iter()

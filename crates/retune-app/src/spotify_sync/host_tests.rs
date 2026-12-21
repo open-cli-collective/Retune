@@ -61,7 +61,7 @@ impl SyncStore<Host> for Host {
         c: Changes,
         _: &Host,
     ) -> Result<(SpotifyLibraryState, Library, Settings), String> {
-        assert!(Membership::published(&self).state.saved_tracks.is_empty());
+        assert!(Membership::published(&self).state().saved_tracks.is_empty());
         assert_eq!(c.membership.after.saved_tracks.len(), 1);
         assert_eq!(c.library.after.tracks().len(), 1);
         assert_eq!(c.settings.after.last_full_sync, Some(123));
@@ -171,7 +171,7 @@ async fn only_the_active_account_reaches_migration_and_publication() {
         let success = id == "account" && !stale;
         assert_eq!(result.is_ok(), success, "{:?}", result.err());
         assert_eq!(migrated.load(Ordering::Relaxed), success);
-        assert_eq!(Membership::published(&host).state.is_exact(), success);
+        assert_eq!(Membership::published(&host).state().is_exact(), success);
         assert_eq!(settings.shared().spotify_sync_completed, success);
         assert_eq!(library.snapshot().tracks().len(), usize::from(success));
         if success {
