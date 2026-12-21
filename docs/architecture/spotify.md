@@ -2,8 +2,9 @@
 
 `retune-spotify` owns authentication, Web API transport, retry policy,
 normalization, and the install-local Spotify music catalog. The desktop
-provider composes it into sync, search, follows, library membership, playlists,
-and playback activation.
+provider composes it into sync, search, follows, library membership and
+playback activation. `retune_app::playlist_remote` owns playlist validation,
+Web API requests through the shared client, and cache reconciliation.
 
 `retune_app::playlists::PlaylistSession` publishes immutable cache generations.
 Uncertain writes block fresh reads until a confirmed publication. Recovery can
