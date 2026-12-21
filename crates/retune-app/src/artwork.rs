@@ -126,17 +126,29 @@ fn jpeg_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(result.into_boxed_slice().into_vec())
 }
 
-fn prepare_preview(original: Artwork) -> Artwork {
-    #[cfg(target_os = "macos")]
-    if original.bytes.len() > 64 * 1024 && original.bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        if let Some(bytes) = jpeg_preview(&original.bytes) {
-            return Artwork {
-                mime: Some("image/jpeg".into()),
-                bytes,
-            };
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct AlbumPreviews(VecDeque<(ring::digest::Digest, Vec<u8>)>);
+
+#[cfg(target_os = "macos")]
+impl AlbumPreviews {
+    fn get(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let key = ring::digest::digest(&ring::digest::SHA256, bytes);
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|(id, _)| id.as_ref() == key.as_ref())
+        {
+            let hit = self.0.remove(i)?;
+            self.0.push_front(hit);
+        } else {
+            let preview = jpeg_preview(bytes)?;
+            // At most 16 encoded images of at most 256 KiB each.
+            self.0.truncate(15);
+            self.0.push_front((key, preview));
         }
+        Some(self.0[0].1.clone())
     }
-    original
 }
 
 // Only the most recently requested preview is retained. Requests for another
@@ -151,6 +163,8 @@ struct Preview {
 pub struct LocalArtworkCache {
     root: PathBuf,
     max_bytes: u64,
+    #[cfg(target_os = "macos")]
+    albums: Arc<Mutex<AlbumPreviews>>,
     preview: Arc<Mutex<Option<Arc<Preview>>>>,
     io_gate: Arc<Mutex<Option<CacheBudget>>>,
 }
@@ -164,9 +178,27 @@ impl LocalArtworkCache {
         Self {
             root: root.into(),
             max_bytes,
+            #[cfg(target_os = "macos")]
+            albums: Arc::default(),
             preview: Arc::default(),
             io_gate: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn prepare_preview(&self, original: Artwork) -> Artwork {
+        #[cfg(target_os = "macos")]
+        if original.bytes.len() > 64 * 1024 && original.bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            // Serialize native decodes to bound scratch memory during rapid
+            // skips. Neither the disk cache nor the current URI lock is held.
+            let mut albums = self.albums.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(bytes) = albums.get(&original.bytes) {
+                return Artwork {
+                    mime: Some("image/jpeg".into()),
+                    bytes,
+                };
+            }
+        }
+        original
     }
 
     pub fn read(&self, uri: &str, path: &Path, width: u32) -> Result<Option<Artwork>, String> {
@@ -178,7 +210,9 @@ impl LocalArtworkCache {
         if width > PREVIEW_EDGE {
             return load();
         }
-        self.preview(uri, path, || load().map(|art| art.map(prepare_preview)))
+        self.preview(uri, path, || {
+            load().map(|art| art.map(|image| self.prepare_preview(image)))
+        })
     }
 
     fn preview(
@@ -534,7 +568,10 @@ mod tests {
         for prefix in [b"PNG".as_slice(), &[255, 216, 255]] {
             let mut bytes = prefix.to_vec();
             bytes.resize(70_000, 0);
-            assert_eq!(super::prepare_preview(artwork(&bytes)), artwork(&bytes));
+            assert_eq!(
+                LocalArtworkCache::new("unused").prepare_preview(artwork(&bytes)),
+                artwork(&bytes)
+            );
         }
     }
 
@@ -556,6 +593,11 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             assert!(small.bytes.len() < bytes.len());
+            cache
+                .get_or_load("second", &path, |_| Ok(Some(artwork(&bytes))))
+                .unwrap();
+            assert_eq!(cache.read("second", &path, 128).unwrap().unwrap(), small);
+            assert_eq!(cache.albums.lock().unwrap().0.len(), 1);
             assert!(
                 small
                     .bytes
@@ -584,15 +626,28 @@ mod tests {
         cache
             .get_or_load("uri", &path, |_| Ok(Some(original.clone())))
             .unwrap();
-        for width in [128, 300, 640] {
+        for (scenario, width) in [
+            ("transport", 128),
+            ("sidebar", 300),
+            ("original", 640),
+            ("same_album", 128),
+            ("new_album", 128),
+        ] {
             let mut samples = vec![];
             for iteration in 0..102 {
+                if scenario.ends_with("_album") {
+                    cache.preview.lock().unwrap().take();
+                    #[cfg(target_os = "macos")]
+                    if scenario == "new_album" {
+                        cache.albums.lock().unwrap().0.clear();
+                    }
+                }
                 let start = std::time::Instant::now();
                 let response = cache.read("uri", &path, width).unwrap().unwrap().bytes;
                 let elapsed = start.elapsed();
                 if iteration == 0 {
                     eprintln!(
-                        "COVER width={width} bytes={} first={elapsed:?}",
+                        "COVER {scenario} bytes={} first={elapsed:?}",
                         response.len()
                     );
                 } else {
@@ -602,7 +657,7 @@ mod tests {
             }
             samples.sort();
             eprintln!(
-                "COVER width={width} p50={:?} p95={:?}",
+                "COVER {scenario} p50={:?} p95={:?}",
                 samples[50], samples[95]
             );
         }

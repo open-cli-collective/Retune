@@ -24,6 +24,9 @@ librespot-playback = { version = "0.8", default-features = false, features = ["r
 rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
 rand = "0.9"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+ring = "0.17"
+
 [build-dependencies]
 cc = "1"
 
