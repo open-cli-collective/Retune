@@ -286,15 +286,34 @@ pub async fn recover_pending_journal<S: OverlayStore, P: WritePolicy>(
     }
     let library_transaction = library.begin_transaction()?;
     let mut recovered = library.snapshot();
-    let outcome =
-        recover_application_journal(&mut recovered, journal).map_err(|error| error.to_string())?;
-    let library_transaction = if outcome == JournalRecovery::AppliedBefore {
-        let (transaction, ()) = library
-            .replace_in_transaction(library_transaction, recovered, ())
-            .await?;
-        transaction
-    } else {
-        library_transaction
+    let saved = Arc::clone(&state);
+    let (outcome, recovered) = tokio::task::spawn_blocking(move || {
+        let outcome = recover_application_journal(
+            &mut recovered,
+            saved.journal.as_ref().expect("checked journal"),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok::<_, String>((outcome, recovered))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let library_transaction = match (outcome, &journal.library) {
+        (JournalRecovery::AlreadyApplied, _) => library_transaction,
+        (JournalRecovery::AppliedBefore, LibraryTransition::Incremental { history }) => {
+            library
+                .persist_history_in_transaction(
+                    library_transaction,
+                    recovered,
+                    history.batch.clone(),
+                )
+                .await?
+        }
+        (JournalRecovery::AppliedBefore, LibraryTransition::Full { .. }) => {
+            library
+                .replace_in_transaction(library_transaction, recovered, ())
+                .await?
+                .0
+        }
     };
     host.mutate(|sync| {
         if sync.journal.as_ref() != Some(journal)
