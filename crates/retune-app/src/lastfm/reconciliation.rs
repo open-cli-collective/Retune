@@ -4,7 +4,7 @@ use super::review::{
     normalize_for_match, record_variant, source_album_key, source_id, QueueChanges,
     ReviewClusterCache,
 };
-use retune_core::model::Library;
+use retune_core::model::{HistoryChange, HistoryCount, Library};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -223,9 +223,16 @@ pub fn apply_incremental_updates(
     increments: &BTreeMap<String, u64>,
     latest: &BTreeMap<String, u64>,
 ) {
-    for (uri, increment) in increments {
-        library.merge_history_additive(uri, *increment, None, latest.get(uri).copied());
-    }
+    let changes = increments
+        .iter()
+        .map(|(uri, count)| HistoryChange {
+            uri,
+            count: HistoryCount::Add(*count),
+            earliest: None,
+            latest: latest.get(uri).copied(),
+        })
+        .collect::<Vec<_>>();
+    library.apply_history(&changes);
 }
 
 fn incremental_source_id(source_key: &str) -> String {

@@ -160,7 +160,7 @@ another provider request. Undo and restore replay locally without queue effects.
 The core keeps before/after records for each merge and resolves source URIs and
 old local IDs to the target. Sync matches original identities without
 re-materializing them or applying their provider metadata to the chosen
-recording. Manual Last.fm backlog sweeps resolve aliases to active survivors only.
+recording. Batched history resolves only requested URIs, preserving input order and distinct plays that share a survivor. Manual Last.fm backlog sweeps resolve aliases to active survivors only.
 Downloaded history also follows removed survivors, without restoring them.
 Future local plays and Last.fm updates follow these aliases,
 including into archived records, without restoring hidden entries. Explicitly
