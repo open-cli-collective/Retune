@@ -330,6 +330,7 @@ where
 
 async fn select_best_matches_for_batch(
     service: &Service,
+    transition: &tokio::sync::MutexGuard<'_, ()>,
     username: &str,
     spotify_account_id: &str,
     batch_id: u32,
@@ -368,12 +369,12 @@ async fn select_best_matches_for_batch(
             continue;
         }
         service
-            .select_match(
+            .select_under_transition(
+                transition,
                 username,
                 spotify_account_id,
                 batch_id,
-                &item.source.stable_id,
-                &candidate.uri,
+                &[(item.source.stable_id, candidate.uri.clone())],
             )
             .await?;
     }
@@ -382,7 +383,7 @@ async fn select_best_matches_for_batch(
 
 async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> {
     loop {
-        let _transition = service.begin_review_transition().await?;
+        let transition = service.begin_review_transition().await?;
         let cursor = match service
             .inspect_sync(|s| next_bulk_step(&s.apply_queue, s.accept_all.as_ref()))
             .await
@@ -401,6 +402,7 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
         };
         select_best_matches_for_batch(
             service,
+            &transition,
             &cursor.lastfm_username,
             &cursor.spotify_account_id,
             target.batch.page,

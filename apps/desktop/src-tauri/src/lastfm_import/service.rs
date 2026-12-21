@@ -2655,6 +2655,7 @@ impl Service {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn select_match(
         &self,
         username: &str,
@@ -2682,7 +2683,27 @@ impl Service {
         if selections.is_empty() {
             return Err("No Spotify matches were selected.".into());
         }
-        let _transition = self.begin_collection_edit(batch_id).await?;
+        let transition = self.begin_collection_edit(batch_id).await?;
+        self.select_under_transition(
+            &transition,
+            username,
+            spotify_account_id,
+            batch_id,
+            selections,
+        )
+        .await
+    }
+
+    // Accept All already owns the transition and its active cursor excludes
+    // manual edits. Both paths use the same atomic batch patch.
+    pub(super) async fn select_under_transition(
+        &self,
+        _transition: &tokio::sync::MutexGuard<'_, ()>,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        selections: &[(String, String)],
+    ) -> Result<(String, String), String> {
         self.queue_session_change(|current| {
             let current =
                 current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;

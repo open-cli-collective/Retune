@@ -17987,3 +17987,56 @@ async fn cold_release_open_and_manual_search_keep_the_chosen_edition_after_resta
         );
     }
 }
+
+#[tokio::test]
+async fn accept_all_selects_a_pending_release_under_the_existing_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let (mut session, rows, uri) = selected_release_session();
+    for result in session.matches.values_mut() {
+        result.selected_uri = None;
+        result.track_matches.clear();
+        result.confidence = None;
+    }
+    let cursor = AcceptAllCursor {
+        session_id: session.cache_id.clone(),
+        lastfm_username: session.lastfm_username.clone(),
+        spotify_account_id: session.spotify_account_id.clone().unwrap(),
+        next_batch_index: 0,
+    };
+    service.save(session).await.unwrap();
+    service
+        .mutate_sync(|sync| {
+            sync.accept_all = Some(cursor);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(service
+        .select_match("user", "spotify", 1, &rows[0].stable_id, &uri)
+        .await
+        .unwrap_err()
+        .contains("Accept All"));
+    assert!(tokio::time::timeout(
+        Duration::from_secs(5),
+        enqueue_next_accept_all_job(&service)
+    )
+    .await
+    .expect("Accept All must not reacquire its transition")
+    .unwrap());
+    service.wait_for_queued_writes().await;
+    let persisted = service.incremental_store.load().unwrap();
+    assert_eq!(persisted.accept_all.unwrap().next_batch_index, 1);
+    assert_eq!(persisted.apply_queue.len(), 1);
+    assert_eq!(
+        persisted.apply_queue[0].plan.committed_ids.len(),
+        rows.len()
+    );
+    let saved = service.store.load().unwrap().unwrap();
+    for row in rows {
+        assert_eq!(
+            saved.matches[&row.stable_id].selected_uri.as_ref(),
+            Some(&uri)
+        );
+    }
+}
