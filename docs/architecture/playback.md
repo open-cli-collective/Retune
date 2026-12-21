@@ -349,7 +349,9 @@ through the current library. A warm URI index avoids scanning, while a cold
 hint never builds one. Playlist-only tracks remain eligible.
 The Next and Previous controls also hint on primary press. The controller
 checks the displayed track ID and resolves the destination from active queue
-order, including shuffle and repeat. Single selection and hover do not fetch media. A canceled double-click can
+order, including shuffle and repeat. Predictive and automatic targets read
+identities without populating lazy queue metadata. Single selection and hover
+do not fetch media. A canceled double-click can
 still fetch audio, but only the normal play command can start it. Busy
 controllers drop hints. The player has one preload slot, so a current
 automatic preload suggestion reserves it until the next actual load.

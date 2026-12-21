@@ -284,6 +284,10 @@ impl Snapshot {
         self.track_at(self.index)
     }
 
+    fn identity_at(&self, index: usize) -> (u64, &str) {
+        self.tracks.identity(self.order[index])
+    }
+
     fn track_at(&self, index: usize) -> &SnapshotTrack {
         self.tracks.at(self.order[index])
     }
@@ -493,7 +497,7 @@ impl<'a> PreloadHint<'a> {
                 direction,
             } => {
                 let snapshot = reducer.snapshot()?;
-                if snapshot.current().id != current_id {
+                if snapshot.identity_at(snapshot.index).0 != current_id {
                     return None;
                 }
                 let next = step_index(
@@ -502,7 +506,7 @@ impl<'a> PreloadHint<'a> {
                     direction,
                     direction > 0 && reducer.repeat().wraps(),
                 )?;
-                Some(&snapshot.track_at(next).uri)
+                Some(snapshot.identity_at(next).1)
             }
         }
     }
@@ -1636,8 +1640,11 @@ impl Playback {
                         let repeat = state.reducer.repeat();
                         (
                             state.reducer.snapshot().and_then(|snapshot| {
-                                preload_track(snapshot, repeat).map(|track| {
-                                    (snapshot.current().uri.clone(), track.uri.clone())
+                                preload_uri(snapshot, repeat).map(|uri| {
+                                    (
+                                        snapshot.identity_at(snapshot.index).1.to_owned(),
+                                        uri.to_owned(),
+                                    )
                                 })
                             }),
                             state.generation,
@@ -1869,14 +1876,14 @@ fn step_index(index: usize, len: usize, direction: i8, wrap: bool) -> Option<usi
     }
 }
 
-fn preload_track(snapshot: &Snapshot, repeat: RepeatMode) -> Option<&SnapshotTrack> {
+fn preload_uri(snapshot: &Snapshot, repeat: RepeatMode) -> Option<&str> {
     let wrap = match repeat {
         RepeatMode::Off => false,
         RepeatMode::All => true,
         RepeatMode::One => return None,
     };
     let next = step_index(snapshot.index, snapshot.len(), 1, wrap)?;
-    Some(snapshot.track_at(next))
+    Some(snapshot.identity_at(next).1)
 }
 
 fn reject_chapter(uri: &str) -> bool {
@@ -3122,16 +3129,49 @@ mod tests {
     }
 
     #[test]
+    fn predictive_and_gapless_targets_do_not_materialize_indexed_rows() {
+        let mut library = retune_core::Library::new();
+        let ids = ["a", "b"].map(|key| {
+            library.add(retune_core::model::NewTrack {
+                uri: format!("spotify:track:{key}"),
+                ..Default::default()
+            })
+        });
+        let tracks = QueueTracks::indexed(Arc::new(library), vec![0, 1]).unwrap();
+        let mut reducer = EventReducer::default();
+        reducer.set_snapshot(Some(Snapshot::from_queue(tracks, 0)));
+        let snapshot = reducer.snapshot().unwrap();
+        let next = PreloadHint::Step {
+            current_id: ids[0].0,
+            direction: 1,
+        }
+        .target(&reducer);
+        assert_eq!(next, Some("spotify:track:b"));
+        assert_eq!(preload_uri(snapshot, RepeatMode::Off), next);
+        assert!(reducer.accepts_hint(next.unwrap()));
+        assert_eq!(snapshot.tracks.loaded_count(), 0);
+    }
+
+    #[test]
     fn preload_follows_active_order_and_repeat_policy() {
         let mut snapshot = Snapshot::new(file_tracks(3), 0);
-        assert_eq!(preload_track(&snapshot, RepeatMode::Off).unwrap().id, 2);
+        assert_eq!(
+            preload_uri(&snapshot, RepeatMode::Off).unwrap(),
+            file_tracks(3)[1].uri
+        );
 
         snapshot.set_shuffle_with(true, |suffix| suffix.reverse());
-        assert_eq!(preload_track(&snapshot, RepeatMode::Off).unwrap().id, 3);
+        assert_eq!(
+            preload_uri(&snapshot, RepeatMode::Off).unwrap(),
+            file_tracks(3)[2].uri
+        );
 
         snapshot.index = 2;
-        assert!(preload_track(&snapshot, RepeatMode::Off).is_none());
-        assert_eq!(preload_track(&snapshot, RepeatMode::All).unwrap().id, 1);
-        assert!(preload_track(&snapshot, RepeatMode::One).is_none());
+        assert!(preload_uri(&snapshot, RepeatMode::Off).is_none());
+        assert_eq!(
+            preload_uri(&snapshot, RepeatMode::All).unwrap(),
+            file_tracks(3)[0].uri
+        );
+        assert!(preload_uri(&snapshot, RepeatMode::One).is_none());
     }
 }

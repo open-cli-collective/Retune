@@ -162,7 +162,9 @@ impl EventReducer {
     // track, protect that slot until the next real load, even across seeks.
     pub(super) fn accepts_hint(&self, uri: &str) -> bool {
         !self.preload_reserved
-            && self.snapshot().is_none_or(|s| s.current().uri != uri)
+            && self
+                .snapshot()
+                .is_none_or(|s| s.identity_at(s.index).1 != uri)
             && self.state.uri.as_deref() != Some(uri)
             && !self.pending.iter().any(|intent| intent.uri == uri)
     }
