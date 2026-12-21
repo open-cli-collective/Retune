@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use crate::{
     auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state, main_events,
     playlist_commands,
-    provider::{self, artist_albums_page, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
+    provider::{self, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
     spotify_membership::{self, SpotifyActionFailure},
@@ -504,61 +504,30 @@ pub(super) async fn artist_albums_outcome<T: Transport>(
     now: u64,
     display_now: chrono::DateTime<chrono::Local>,
 ) -> Result<ArtistAlbumsPage, String> {
-    if let Some(cooldown) = cooldown_store
-        .cooldown_for("/artists", now)
-        .map_err(|error| error.to_string())?
-    {
-        let time = provider::format_resume_time(cooldown.deadline, display_now);
-        return Err(match cooldown.kind {
-            store::CooldownKind::Transient => {
-                format!("Spotify artist albums are rate limited; try again {time}.")
-            }
-            store::CooldownKind::Quota => format!(
-                "Spotify Development Mode quota is still exhausted; try artist albums again {time}."
-            ),
-        });
+    browse::artist_releases(
+        provider,
+        cooldown_store,
+        artist_id,
+        offset,
+        now,
+        |deadline| provider::format_resume_time(deadline, display_now),
+    )
+    .await
+}
+
+impl browse::ArtistCooldowns for FsCooldownStore {
+    fn active(&self, now: u64) -> Result<Option<browse::Cooldown>, String> {
+        self.cooldown_for("/artists", now)
+            .map_err(|e| e.to_string())
     }
-    match artist_albums_page(provider, artist_id, offset).await {
-        Ok(page) => Ok(page),
-        Err(retune_spotify::Error::RateLimited {
-            endpoint,
-            retry_after_secs,
-        }) => {
-            let deadline = now.saturating_add(retry_after_secs);
-            spotify_membership::record_cooldown(
-                cooldown_store,
-                &endpoint,
-                store::CooldownKind::Transient,
-                deadline,
-                now,
-            )?;
-            Err(format!(
-                "Spotify artist albums are rate limited; try again {}.",
-                provider::format_resume_time(deadline, display_now)
-            ))
-        }
-        Err(retune_spotify::Error::QuotaExceeded {
-            endpoint,
-            retry_after_secs,
-        }) => {
-            if let Some(retry_after_secs) = retry_after_secs {
-                let deadline = now.saturating_add(retry_after_secs);
-                spotify_membership::record_cooldown(
-                    cooldown_store,
-                    &endpoint,
-                    store::CooldownKind::Quota,
-                    deadline,
-                    now,
-                )?;
-                Err(format!(
-                    "Spotify Development Mode quota is exhausted; try artist albums again {}.",
-                    provider::format_resume_time(deadline, display_now)
-                ))
-            } else {
-                Err("Spotify Development Mode quota is exhausted; try artist albums again after Spotify resets it.".into())
-            }
-        }
-        Err(error) => Err(error.to_string()),
+    fn record(
+        &self,
+        endpoint: &str,
+        kind: browse::CooldownKind,
+        deadline: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        spotify_membership::record_cooldown(self, endpoint, kind, deadline, now)
     }
 }
 

@@ -173,22 +173,10 @@ pub struct FsSpotifyCatalogStore {
     path: PathBuf,
 }
 
+pub use retune_app::spotify_browse::{Cooldown, CooldownKind};
 #[cfg(test)]
 pub use retune_app::spotify_sync::SavedAlbumRecord;
 pub use retune_app::spotify_sync::SpotifyLibraryState;
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CooldownKind {
-    Transient,
-    Quota,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Cooldown {
-    pub kind: CooldownKind,
-    pub deadline: u64,
-}
 
 impl FsPlaylistStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {

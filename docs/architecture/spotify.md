@@ -152,7 +152,7 @@ policy.
 The desktop pins the latest library and membership snapshots after provider I/O.
 No catalog lock is held while rows are assembled. Search and album requests check
 the provider revision before projecting a response. Only a network search can
-clear the quota cooldown.
+clear the quota cooldown. The application checks and records artist release\ncooldowns through a host store and accepts a local deadline formatter.
 
 ## Explicit library changes
 
