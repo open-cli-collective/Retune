@@ -134,6 +134,7 @@ impl SyncProgressState {
 }
 
 pub struct SnapshotOutcome {
+    pub account_id: Option<String>,
     pub tracks: Vec<retune_core::model::NewTrack>,
     pub genres_degraded: bool,
     pub partial: bool,
@@ -265,7 +266,7 @@ pub async fn snapshot<P: MediaProvider>(
     let spotify_library = if partial {
         None
     } else {
-        match (account_id, saved_tracks, saved_albums) {
+        match (account_id.clone(), saved_tracks, saved_albums) {
             (Some(account_id), Some(saved_tracks), Some(saved_albums)) => {
                 Some(SpotifyLibraryState {
                     account_id,
@@ -278,6 +279,7 @@ pub async fn snapshot<P: MediaProvider>(
         }
     };
     Ok(SnapshotOutcome {
+        account_id,
         tracks: incoming,
         genres_degraded,
         partial,

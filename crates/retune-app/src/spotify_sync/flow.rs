@@ -105,11 +105,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
             &on_batch,
         )
         .await?;
-        if outcome
-            .spotify_library
-            .as_ref()
-            .is_some_and(|incoming| incoming.account_id != account_id)
-        {
+        if outcome.account_id.as_deref() != Some(account_id.as_str()) {
             return Err("Spotify snapshot belongs to another account.".into());
         }
         let tracks_received = progress
@@ -132,6 +128,7 @@ impl<L: OverlayStore, S: SettingsStore, P: WritePolicy, M: Membership, J: SyncSt
         let baseline = normalized_baseline(&baseline_membership.state, &profile.id, &account_id);
         let reconciled = reconciled_account(&current.state, &profile)?.0;
         let SnapshotOutcome {
+            account_id: _,
             tracks,
             genres_degraded,
             partial,

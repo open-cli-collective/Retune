@@ -68,7 +68,7 @@ impl SyncStore<Host> for Host {
         Ok((c.membership.after, c.library.after, c.settings.after))
     }
 }
-struct Source(String);
+struct Source(String, bool);
 impl MediaProvider for Source {
     async fn complete_snapshot(
         &self,
@@ -93,7 +93,7 @@ impl MediaProvider for Source {
             saved_tracks: Some([(track.uri.clone(), Some(1))].into()),
             saved_albums: Some(Default::default()),
             batches: vec![vec![track]],
-            partial: false,
+            partial: self.1,
             quota_exhausted: false,
             genres_degraded: false,
             progress: None,
@@ -107,7 +107,12 @@ impl MediaProvider for Source {
 }
 #[tokio::test]
 async fn only_the_active_account_reaches_migration_and_publication() {
-    for (id, stale) in [("account", false), ("other", false), ("account", true)] {
+    for (id, stale, partial) in [
+        ("account", false, false),
+        ("other", false, false),
+        ("other", false, true),
+        ("account", true, false),
+    ] {
         let host = Host(Arc::new(Mutex::new(PublishedMembership::new(
             Default::default(),
         ))));
@@ -146,7 +151,7 @@ async fn only_the_active_account_reaches_migration_and_publication() {
             revision,
             |account| {
                 assert_eq!(account, "account");
-                Ok(Source(id.into()))
+                Ok(Source(id.into(), partial))
             },
             |legacy, account| {
                 assert_eq!(legacy, "legacy");
