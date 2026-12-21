@@ -142,7 +142,7 @@ impl Entry {
 
 // Bind each record to its checkpoint and byte offset. A newline commits the
 // frame. JSON escapes embedded newlines, including those in album names.
-fn checksum(generation: u64, offset: usize, data: &[u8]) -> u32 {
+pub(super) fn checksum(generation: u64, offset: usize, data: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
     crc.update(&generation.to_le_bytes());
     crc.update(&(offset as u64).to_le_bytes());

@@ -875,6 +875,7 @@ struct StartupFiles {
     library: Library,
     recovery_notice: Option<String>,
     spotify_library: store::SpotifyLibraryState,
+    spotify_library_store: FsSpotifyLibraryStore,
     playlists: playlists::PlaylistCache,
     settings: Settings,
     startup_cooldown: Option<store::Cooldown>,
@@ -932,7 +933,8 @@ fn load_startup_files(
     if needs_save {
         store.save(&library)?;
     }
-    let spotify_library = FsSpotifyLibraryStore::new(&app_data_dir).load()?;
+    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
+    let spotify_library = spotify_library_store.load()?;
     let playlists = FsPlaylistStore::new(&app_data_dir).load()?;
     let settings = FsSettingsStore::new(&app_data_dir).load_for_startup()?;
     let startup_cooldown = FsCooldownStore::new(&app_data_dir)
@@ -942,6 +944,7 @@ fn load_startup_files(
         library,
         recovery_notice,
         spotify_library,
+        spotify_library_store,
         playlists,
         settings,
         startup_cooldown,
@@ -957,6 +960,7 @@ fn finish_startup(
         library,
         recovery_notice,
         spotify_library,
+        spotify_library_store,
         playlists,
         settings,
         startup_cooldown,
@@ -965,7 +969,6 @@ fn finish_startup(
     let settings_store = FsSettingsStore::new(&app_data_dir);
     let cooldown_store = FsCooldownStore::new(&app_data_dir);
     let artist_genres_store = FsArtistGenresStore::new(&app_data_dir);
-    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
     let spotify_catalog_store = FsSpotifyCatalogStore::new(&app_data_dir);
     let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
     let spotify_catalog_saved_generation = Arc::new(AtomicU64::new(0));

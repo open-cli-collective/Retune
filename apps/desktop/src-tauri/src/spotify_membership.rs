@@ -27,6 +27,13 @@ impl MembershipStore for FsSpotifyLibraryStore {
     fn save(&self, state: &SpotifyLibraryState) -> store::StoreResult<()> {
         self.save(state)
     }
+    fn save_edit(
+        &self,
+        before: &SpotifyLibraryState,
+        edit: &retune_app::spotify_sync::MembershipEdit,
+    ) -> store::StoreResult<()> {
+        self.persist_edit(before, edit)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
