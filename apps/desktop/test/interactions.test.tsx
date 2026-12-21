@@ -2694,12 +2694,18 @@ describe('mounted native interaction boundaries', () => {
     const initial = fixtures.pages.get(1)!
     const updated = structuredClone(initial)
     updated.rows[0].matchResult.candidates.push(albumCandidate('spotify:album:new', 'Alternate Master'))
+    const result = deferred<typeof updated>()
+    let preview!: { onmessage: (event: unknown) => void }
     let searched = false
-    invokeMock.mockImplementation(async command => {
+    invokeMock.mockImplementation(async (command, args) => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
       if (command === 'lastfm_import_page') return searched ? updated : initial
-      if (command === 'lastfm_import_change_album') { searched = true; return updated }
+      if (command === 'lastfm_import_change_album') {
+        preview = args?.preview as typeof preview
+        searched = true
+        return result.promise
+      }
       if (command === 'genre_values') return []
       if (command === 'get_appearance') return { theme: 'light' }
       return null
@@ -2709,6 +2715,14 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => [...view.querySelectorAll('button')].find(button => button.textContent === 'Change Album…')!.click())
     const start = invokeMock.mock.calls.length
     await act(async () => view.querySelector<HTMLButtonElement>('.import-picker-search button')!.click())
+    const summaries = [{ uri: 'spotify:album:new', name: 'Provisional', artist: 'Artist', trackCount: 3 }]
+    await act(async () => preview.onmessage(summaries))
+    expect(view.querySelector('.import-picker-results')?.textContent).toContain('Provisional')
+    expect(view.querySelector('.import-picker-results input')).toBeNull()
+    expect(view.querySelector<HTMLButtonElement>('.import-picker-dialog button[type=submit]')?.disabled).toBe(true)
+    await act(async () => result.resolve(updated))
+    await act(async () => preview.onmessage(summaries))
+    expect(view.textContent).not.toContain('Provisional')
     await waitFor(() => expect(view.querySelector('.import-picker-results')?.textContent).toContain('Alternate Master'))
     expect(invokeMock.mock.calls.slice(start).map(([command]) => command).filter(command => command.startsWith('lastfm_import_')))
       .toEqual(['lastfm_import_change_album'])
