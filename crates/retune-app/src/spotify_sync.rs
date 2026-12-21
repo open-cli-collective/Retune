@@ -38,3 +38,20 @@ pub fn schedule_only(
 ) -> bool {
     settings.spotify_sync_completed && !library_changed && membership_unchanged()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_repeat_syncs_with_both_snapshots_unchanged_can_skip_the_journal() {
+        let mut settings = Settings::default();
+        assert!(!schedule_only(&settings, false, || true));
+        settings.spotify_sync_completed = true;
+        assert!(!schedule_only(&settings, true, || panic!(
+            "unnecessary membership comparison"
+        )));
+        assert!(!schedule_only(&settings, false, || false));
+        assert!(schedule_only(&settings, false, || true));
+    }
+}

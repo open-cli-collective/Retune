@@ -22,7 +22,7 @@ use crate::{
     spotify_id,
     spotify_membership::{self, SpotifyActionFailure},
     spotify_provider,
-    store::{self, FsCooldownStore, Settings, SpotifyLibraryState},
+    store::{self, FsCooldownStore, SpotifyLibraryState},
     stored_connection_state, sync, track_id, unix_now, AppState, ConnectionState, LoopbackListener,
     OpenerExt, Pkce,
 };
@@ -980,7 +980,7 @@ fn normalize_sync_baseline(
 }
 
 #[cfg(test)]
-pub(super) fn record_full_sync(settings: &mut Settings, partial: bool, now: u64) -> bool {
+pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, now: u64) -> bool {
     record_sync_schedule(settings, partial, now, None)
 }
 
