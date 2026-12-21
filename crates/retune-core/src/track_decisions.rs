@@ -265,6 +265,13 @@ impl Library {
     /// Match only active IDs. An archived ID that resolves to a merge
     /// target is not a valid selection for another destructive operation.
     pub fn active_positions(&self, ids: &[TrackId]) -> Option<Vec<usize>> {
+        self.resolve_active_positions(ids).ok()
+    }
+
+    pub(super) fn resolve_active_positions(
+        &self,
+        ids: &[TrackId],
+    ) -> Result<Vec<usize>, super::UnknownTrack> {
         let mut positions = Vec::with_capacity(ids.len());
         for id in ids {
             if let Ok(i) = usize::try_from(id.0)
@@ -272,7 +279,12 @@ impl Library {
             {
                 positions.push(i);
             } else if ids.len() <= 8 {
-                positions.push(self.tracks.iter().position(|t| t.id == *id)?);
+                positions.push(
+                    self.tracks
+                        .iter()
+                        .position(|t| t.id == *id)
+                        .ok_or(super::UnknownTrack(*id))?,
+                );
             } else {
                 let mut wanted = ids.iter().map(|id| (*id, None)).collect::<HashMap<_, _>>();
                 for (pos, track) in self.tracks.iter().enumerate() {
@@ -280,10 +292,13 @@ impl Library {
                         *slot = Some(pos);
                     }
                 }
-                return ids.iter().map(|id| wanted[id]).collect();
+                return ids
+                    .iter()
+                    .map(|id| wanted[id].ok_or(super::UnknownTrack(*id)))
+                    .collect();
             }
         }
-        Some(positions)
+        Ok(positions)
     }
 
     /// Local removal never writes to the provider or deletes a source file.
