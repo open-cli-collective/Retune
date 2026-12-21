@@ -423,7 +423,11 @@ incremental rows, source keys, batch layout and archive membership. It lists
 surviving keys for decisions, matches, options and collection previews. Each
 layout stands alone against the full checkpoint, so removing and re-adding a
 source cannot resurrect an old choice. Load applies the layout before replaying
-absolute totals. A fresh random `reviewCheckpoint` field in the V2 file binds
+absolute totals. Ordinary full saves serialize through a 128 KiB
+buffer into the atomic replacement file. If only the optional tag pushes the
+file over 512 MiB, the writer retries untagged in the same temporary file.
+Cross-file transactions continue to reuse encoded components.
+A fresh random `reviewCheckpoint` field in the V2 file binds
 each layout to one exact base. Full writes and journal replay replace the base
 before removing the previous layout, which is ignored on a generation mismatch.
 Recovery rejects incomplete or duplicate membership. If hydration or a parked
