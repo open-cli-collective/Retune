@@ -521,6 +521,7 @@ where
         batch_id: u32,
         id: &str,
         query: &str,
+        preview: impl FnOnce(&[retune_app::SearchAlbum]),
     ) -> Result<(Option<ImportPageView>, bool), String> {
         let (page, source) = super::change_import_album_with_source(
             self.service,
@@ -531,6 +532,7 @@ where
             batch_id,
             id,
             query,
+            preview,
         )
         .await?;
         super::clear_search_quota(self.cooldown_store, source)?;

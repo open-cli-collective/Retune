@@ -452,7 +452,7 @@ mod tests {
         );
 
         let (_, source) =
-            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual)
+            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual, |_| {})
                 .await
                 .unwrap();
         assert_eq!(source, SearchSource::Network);
@@ -463,7 +463,7 @@ mod tests {
             .record_cooldown("/search", crate::store::CooldownKind::Quota, deadline, now)
             .unwrap();
         let (_, source) =
-            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual)
+            album_candidates_with_source(&client, "Artist Album", AlbumDiscovery::Manual, |_| {})
                 .await
                 .unwrap();
         assert_eq!(source, SearchSource::Cache);

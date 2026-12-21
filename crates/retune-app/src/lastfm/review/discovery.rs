@@ -51,6 +51,7 @@ impl AlbumDiscovery<'_> {
     pub async fn retrieve<F, Fut>(
         &self,
         summaries: Vec<SearchAlbum>,
+        preview: impl FnOnce(&[SearchAlbum]),
         mut fetch: F,
     ) -> Result<Vec<AlbumCandidate>, String>
     where
@@ -65,13 +66,35 @@ impl AlbumDiscovery<'_> {
             } => supported_album_summaries(summaries, album, artist, *source_count),
             Self::Manual => summaries.into_iter().take(10).collect(),
         };
+        let mut pending_preview = matches!(self, Self::Manual).then(|| {
+            (
+                tokio::time::Instant::now() + std::time::Duration::from_millis(60),
+                preview,
+            )
+        });
         let mut candidates = Vec::with_capacity(albums.len());
-        for album in albums {
-            let tracks = fetch(album.uri.clone()).await?;
+        for album in &albums {
+            // Resume the same request after the shared deadline, without retries or
+            // racing more requests against a possible quota error.
+            let mut request = std::pin::pin!(fetch(album.uri.clone()));
+            let tracks = if let Some((deadline, show)) = pending_preview.take() {
+                match tokio::time::timeout_at(deadline, request.as_mut()).await {
+                    Ok(result) => {
+                        pending_preview = Some((deadline, show));
+                        result?
+                    }
+                    Err(_) => {
+                        show(&albums);
+                        request.await?
+                    }
+                }
+            } else {
+                request.await?
+            };
             let mut candidate = AlbumCandidate {
-                uri: album.uri,
-                name: album.name,
-                artist: album.artist,
+                uri: album.uri.clone(),
+                name: album.name.clone(),
+                artist: album.artist.clone(),
                 ..Default::default()
             };
             for track in tracks {
@@ -216,6 +239,89 @@ pub fn collection_album_summary(album: SearchAlbum) -> CollectionAlbumCandidate 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summaries() -> Vec<SearchAlbum> {
+        (0..12)
+            .map(|index| SearchAlbum {
+                uri: format!("spotify:album:{index}"),
+                name: "Release".into(),
+                artist: "Artist".into(),
+                year: None,
+                image_url: None,
+                album_type: None,
+                track_count: 3,
+                in_library: false,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn manual_preview_does_not_restart_requests_or_fetch_past_an_error() {
+        let mut requests = Vec::new();
+        let mut shown = Vec::new();
+        let result = AlbumDiscovery::Manual
+            .retrieve(
+                summaries(),
+                |items| shown = items.to_vec(),
+                |uri| {
+                    requests.push(uri);
+                    async {
+                        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                        Err("limited".into())
+                    }
+                },
+            )
+            .await;
+        assert_eq!(result.unwrap_err(), "limited");
+        assert_eq!(shown, summaries()[..10]);
+        assert_eq!(requests, [shown[0].uri.clone()]);
+        let ready = AlbumDiscovery::Manual
+            .retrieve(
+                summaries(),
+                |_| panic!("fast path"),
+                |_| async { Ok(vec![]) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ready.len(), 10);
+    }
+
+    #[tokio::test]
+    #[ignore = "simulated provider latency audit"]
+    async fn manual_discovery_latency() {
+        use std::time::{Duration, Instant};
+        for delay in [0, 25, 100] {
+            let start = Instant::now();
+            let mut preview = None;
+            let mut requests = 0;
+            let candidates = AlbumDiscovery::Manual
+                .retrieve(
+                    summaries(),
+                    |items| {
+                        assert_eq!(items.len(), 10);
+                        preview = Some(start.elapsed());
+                    },
+                    |_| {
+                        requests += 1;
+                        async move {
+                            if delay > 0 {
+                                tokio::time::sleep(Duration::from_millis(delay)).await;
+                            }
+                            Ok(vec![])
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+            let complete = start.elapsed();
+            assert_eq!(requests, 10);
+            assert_eq!(candidates.len(), 10);
+            eprintln!(
+                "delay={delay} first={:?} complete={complete:?}",
+                preview.unwrap_or(complete)
+            );
+        }
+    }
 
     #[test]
     fn collection_queries_only_check_membership_for_direct_results() {

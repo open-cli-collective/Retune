@@ -16,7 +16,7 @@ pub(super) async fn album_candidates<T: retune_spotify::client::Transport>(
         },
         _ => AlbumDiscovery::Manual,
     };
-    let (mut candidates, _) = album_candidates_with_source(provider, query, mode).await?;
+    let (mut candidates, _) = album_candidates_with_source(provider, query, mode, |_| {}).await?;
     classify_album_candidates_by_name(source_track_names, &mut candidates);
     Ok(candidates)
 }
@@ -25,10 +25,11 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
     provider: &retune_spotify::client::SpotifyClient<T>,
     query: &str,
     mode: AlbumDiscovery<'_>,
+    preview: impl FnOnce(&[retune_app::SearchAlbum]),
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
     let (results, source) = crate::provider::search_albums_with_source(provider, query).await?;
     let candidates = mode
-        .retrieve(results.items, |uri| async move {
+        .retrieve(results.items, preview, |uri| async move {
             crate::provider::album_tracks(provider, &uri).await
         })
         .await?;
@@ -818,6 +819,7 @@ pub(super) async fn change_import_album_with_source<T>(
     batch_id: u32,
     id: &str,
     query: &str,
+    preview: impl FnOnce(&[retune_app::SearchAlbum]),
 ) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
 where
     T: retune_spotify::client::Transport,
@@ -860,6 +862,7 @@ where
             resolved_provider.as_ref(),
             plan.term(),
             AlbumDiscovery::Manual,
+            preview,
         )
         .await?
     };

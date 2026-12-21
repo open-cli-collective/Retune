@@ -40,6 +40,7 @@ where
             artist,
             source_count: rows.len(),
         },
+        |_| {},
     )
     .await?;
     let (candidates, selected) = collection_seed(album, rows, candidates);
@@ -84,6 +85,7 @@ where
             artist,
             source_count: rows.len(),
         },
+        |_| {},
     )
     .await?;
     Ok((
