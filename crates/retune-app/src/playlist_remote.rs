@@ -112,6 +112,7 @@ pub async fn sync<T: Transport>(
                     spotify_tracks: Default::default(),
                 });
                 cached.name = summary.name;
+                cached.owned = false;
                 cached.snapshot_id = summary.snapshot_id;
                 cached.owner = Some(summary.owner.display_name.unwrap_or(summary.owner.id));
                 cached.track_count = summary.tracks.total as usize;
@@ -253,8 +254,20 @@ pub async fn add<T: Transport>(
     if !cache.playlists[index].owned {
         return Err(PlaylistAddError::ReadOnly);
     }
-    let snapshot_id = client.add_playlist_tracks(id, &uris, None).await?;
-    let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id).await?;
+    let snapshot_id = client
+        .add_playlist_tracks(id, &uris, None)
+        .await
+        .map_err(|error| {
+            // A rejected later batch can follow a successful write.
+            if uris.len() > 100 && !matches!(error, Error::AmbiguousMutation { .. }) {
+                PlaylistAddError::Refresh(error)
+            } else {
+                PlaylistAddError::Spotify(error)
+            }
+        })?;
+    let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id)
+        .await
+        .map_err(PlaylistAddError::Refresh)?;
     let playlist = &mut cache.playlists[index];
     playlist.snapshot_id = snapshot_id;
     playlist.track_count = track_count;
@@ -269,6 +282,7 @@ pub enum PlaylistAddError {
     Local(String),
     Unknown(String),
     ReadOnly,
+    Refresh(Error),
     Spotify(Error),
 }
 
@@ -368,6 +382,7 @@ pub async fn reorder<T: Transport>(
 #[derive(Debug)]
 pub enum PlaylistMutationError {
     Reloaded,
+    Refresh(Error),
     Spotify(Error),
     Other(String),
 }
@@ -389,7 +404,7 @@ async fn recover_stale_snapshot<T: Transport>(
         Err(Error::AmbiguousMutation { .. }) => {
             refresh_one(client, cache, id)
                 .await
-                .map_err(PlaylistMutationError::Spotify)?;
+                .map_err(PlaylistMutationError::Refresh)?;
             Err(PlaylistMutationError::Reloaded)
         }
         Err(Error::Http {
@@ -397,7 +412,7 @@ async fn recover_stale_snapshot<T: Transport>(
         }) => {
             refresh_one(client, cache, id)
                 .await
-                .map_err(PlaylistMutationError::Spotify)?;
+                .map_err(PlaylistMutationError::Refresh)?;
             Err(PlaylistMutationError::Reloaded)
         }
         Err(error) => Err(PlaylistMutationError::Spotify(error)),
@@ -465,8 +480,16 @@ pub async fn remove<T: Transport>(
         .collect::<Vec<_>>();
     let snapshot_id = playlist.snapshot_id.clone();
     let result = client.remove_playlist_tracks(id, &uris, &snapshot_id).await;
+    if uris.len() > 100 && result.is_err() {
+        refresh_one(client, cache, id)
+            .await
+            .map_err(PlaylistMutationError::Refresh)?;
+        return Err(PlaylistMutationError::Reloaded);
+    }
     let new_snapshot = recover_stale_snapshot(client, cache, id, result).await?;
-    let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id).await?;
+    let (track_count, tracks, spotify_tracks) = fetch_tracks(client, id)
+        .await
+        .map_err(PlaylistMutationError::Refresh)?;
     let playlist = cache
         .playlists
         .iter_mut()

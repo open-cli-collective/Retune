@@ -57,6 +57,7 @@ fn save_playlist_candidate(
 pub struct PlaylistState<S, P> {
     current: Arc<Mutex<PlaylistSession>>,
     mutation_gate: Arc<AsyncMutex<()>>,
+    pub(crate) reauth_notified: std::sync::atomic::AtomicBool,
     store: S,
     restore_mutations: Arc<P>,
 }
@@ -109,6 +110,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         Self {
             current: Arc::new(Mutex::new(PlaylistSession::new(current))),
             mutation_gate: Arc::new(AsyncMutex::new(())),
+            reauth_notified: Default::default(),
             store,
             restore_mutations,
         }
@@ -161,14 +163,37 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
                 current: Arc::clone(&self.current),
                 remote_outcome_uncertain: false,
             },
-            self.read_snapshot().unwrap_or_default(),
+            self.read_snapshot().unwrap_or_else(|_| {
+                // Spotify cannot restore local shadows. Sync filters them by account.
+                let prior = self
+                    .current
+                    .lock()
+                    .expect("playlist mutex poisoned")
+                    .recovery_cache();
+                Arc::new(PlaylistCache {
+                    playlists: prior
+                        .playlists
+                        .iter()
+                        .filter(|p| p.shadow.is_some())
+                        .cloned()
+                        .collect(),
+                })
+            }),
         ))
     }
 
     pub async fn commit(
         &self,
+        operation: PlaylistOperation,
+        next: PlaylistCache,
+    ) -> Result<PlaylistOperation, String> {
+        self.commit_guarded(operation, next, None).await
+    }
+    pub(crate) async fn commit_guarded(
+        &self,
         mut operation: PlaylistOperation,
         next: PlaylistCache,
+        session: Option<OwnedMutexGuard<()>>,
     ) -> Result<PlaylistOperation, String> {
         self.restore_mutations.ensure_allowed()?;
         let store = self.store.clone();
@@ -179,6 +204,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         let restore_mutations = Arc::clone(&self.restore_mutations);
         // The blocking job owns the gate even if the initiating task is cancelled.
         tokio::task::spawn_blocking(move || {
+            let _session = session;
             let result =
                 save_playlist_candidate(&store, &current, next, restore_mutations.as_ref());
             if result.is_err() {
