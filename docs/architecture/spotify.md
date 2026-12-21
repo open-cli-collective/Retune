@@ -148,29 +148,31 @@ policy.
 
 ## Sync and caching
 
-The composition root creates the shared provider; `spotify_commands` owns the
-desktop sync loop, progress events, membership presentation, artist cooldown
-outcomes, and Spotify navigation command types. Its concrete sync application
-use case receives only the provider and mutation owners it needs; Tauri command
-code resolves those dependencies from the managed root and translates callbacks
-into events. The root does not orchestrate a Spotify sync; it only triggers the
-command owner during startup.
+The desktop starts the application service and translates progress into window
+events. The application coalesces concurrent runs and owns a single retry timer.
+Timer replacement and admission share one gate so an obsolete timer cannot
+clear its replacement. The desktop owns membership presentation, artist cooldown
+outcomes and Spotify navigation commands.
 
 Saved tracks, albums, shows, episodes, and audiobooks are fetched sequentially.
-Each successful batch is normalized and applied immediately to the sync-owned
-working library. Core upsert preserves local overlay edits and merges `added_at`
+The provider normalizes each batch and reports progress while collecting the snapshot. Progress events carry section and count data only. Track metadata stays with the provider until finalization. Core upsert preserves local overlay edits and merges `added_at`
 using the earliest credible value. Spotify may return
-alternate track URIs for the same album slot. The shell collapses matches with
+alternate track URIs for the same album slot. The application collapses matches with
 the same artist, album, disc, track, title, duration, and release date during
 sync and explicit album adds, preserving the existing overlay record. This
 fallback cannot depend on `linked_from`, which Spotify no longer returns in
 Development Mode track responses.
 
+`retune_app::spotify_sync` owns membership records, account reconciliation,
+progress aggregation, candidate construction and pruning. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. `SpotifySyncApplication` pins a baseline, checks the account and session,
+runs the provider, validates account identity independently of partial or exact membership, rebases concurrent edits and coordinates durable publication.
+The desktop supplies the provider, clock, Last.fm migration callback, event
+sink and file adapters. The persisted formats are unchanged.
 `MediaProvider` exposes one complete snapshot run. The provider owns sequential
 section progress and explicitly finalizes buffered music after the section loop;
 section order and the last section kind are not finalization signals.
 
-Sync applies progressive batches only to a sync-owned working library. A
+After fetching finishes, a blocking worker owns the transaction guards while rebasing membership and building the candidate against the latest library. A
 partial-but-valid snapshot commits its collected tracks without exact-membership
 pruning and may resume later; a terminal provider or persistence error discards
 the working library. Successful complete or partial runs commit exact Spotify

@@ -132,91 +132,9 @@ pub(crate) fn spotify_track_match<'a>(
         .map(|track| library.get_by_uri(&track.uri).unwrap_or(track))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SpotifyTrackIdentity {
-    source: retune_core::model::SourceId,
-    art: String,
-    alb: String,
-    disc_no: Option<u32>,
-    track_no: Option<u32>,
-    name: String,
-    duration: std::time::Duration,
-    release_date: Option<String>,
-}
-
-impl SpotifyTrackIdentity {
-    pub(crate) fn refreshed(&self, track: &NewTrack) -> Self {
-        Self {
-            disc_no: track.disc_no,
-            track_no: track.track_no,
-            release_date: track.release_date.clone(),
-            ..self.clone()
-        }
-    }
-}
-
-pub(crate) fn spotify_track_identity(track: &TrackRecord) -> Option<SpotifyTrackIdentity> {
-    track
-        .uri
-        .starts_with("spotify:track:")
-        .then(|| SpotifyTrackIdentity {
-            source: track.source,
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            disc_no: track.disc_no,
-            track_no: track.track_no,
-            name: track.name.clone(),
-            duration: track.duration,
-            release_date: track.release_date.clone(),
-        })
-}
-
-pub(crate) fn spotify_new_track_identity(track: &NewTrack) -> Option<SpotifyTrackIdentity> {
-    track
-        .uri
-        .starts_with("spotify:track:")
-        .then(|| SpotifyTrackIdentity {
-            source: track.source,
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            disc_no: track.disc_no,
-            track_no: track.track_no,
-            name: track.name.clone(),
-            duration: track.duration,
-            release_date: track.release_date.clone(),
-        })
-}
-
-/// Saved album tracks are indexed once per published provider snapshot.
-/// Readers can retain this revision without holding the membership gate.
-pub(crate) struct PublishedMembership {
-    pub(crate) state: SpotifyLibraryState,
-    album_tracks: std::sync::OnceLock<HashSet<String>>,
-}
-
-impl PublishedMembership {
-    pub(crate) fn new(state: SpotifyLibraryState) -> Arc<Self> {
-        Arc::new(Self {
-            state,
-            album_tracks: Default::default(),
-        })
-    }
-
-    pub(crate) fn album_contains(&self, uri: &str) -> bool {
-        self.state.is_exact()
-            && self
-                .album_tracks
-                .get_or_init(|| {
-                    self.state
-                        .saved_albums
-                        .values()
-                        .flat_map(|album| album.track_uris.iter().cloned())
-                        .collect()
-                })
-                .contains(uri)
-    }
-}
-
+pub(crate) use retune_app::spotify_sync::{
+    spotify_new_track_identity, spotify_track_identity, PublishedMembership,
+};
 #[derive(Clone)]
 pub(crate) struct SpotifyMembership {
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -232,6 +150,15 @@ pub(crate) struct SpotifyMembershipGuard {
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
 }
 
+impl retune_app::spotify_sync::Membership for SpotifyMembership {
+    type Guard = SpotifyMembershipGuard;
+    fn published(&self) -> Arc<PublishedMembership> {
+        self.published()
+    }
+    async fn lock(&self) -> Self::Guard {
+        self.lock().await
+    }
+}
 impl SpotifyMembership {
     #[cfg(test)]
     pub(crate) fn new(current: SpotifyLibraryState, store: FsSpotifyLibraryStore) -> Self {
@@ -287,6 +214,17 @@ impl SpotifyMembership {
     }
 }
 
+impl retune_app::spotify_sync::MembershipGuard for SpotifyMembershipGuard {
+    fn published(&self) -> Arc<PublishedMembership> {
+        self.current
+            .lock()
+            .expect("Spotify library mutex poisoned")
+            .clone()
+    }
+    fn install(&self, state: SpotifyLibraryState) {
+        self.install(state)
+    }
+}
 impl SpotifyMembershipGuard {
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&SpotifyLibraryState) -> R) -> R {
         let state = self.current.lock().expect("Spotify library mutex poisoned");
@@ -778,11 +716,11 @@ mod tests {
             crate::store::FsSpotifyLibraryStore::new(directory.path()),
         );
         let first = membership.published();
-        assert!(first.album_tracks.get().is_none());
+        assert!(!first.album_index_ready());
         assert!(!first.album_contains("missing"));
         let second = membership.published();
         assert!(Arc::ptr_eq(&first, &second));
-        assert!(second.album_tracks.get().is_some());
+        assert!(second.album_index_ready());
         membership
             .lock()
             .await
@@ -792,8 +730,8 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(membership.published().album_tracks.get().is_none());
-        assert!(first.album_tracks.get().is_some());
+        assert!(!membership.published().album_index_ready());
+        assert!(first.album_index_ready());
     }
 
     struct BlockingTransport {

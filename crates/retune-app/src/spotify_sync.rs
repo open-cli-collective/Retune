@@ -1,5 +1,15 @@
 //! Spotify sync scheduling and publication policy shared by desktop hosts.
 use crate::settings::Settings;
+mod flow;
+mod membership;
+mod orchestrator;
+pub use orchestrator::{SyncOrchestrator, SyncRun};
+mod publication;
+pub use flow::*;
+pub use publication::*;
+mod snapshot;
+pub use membership::*;
+pub use snapshot::*;
 
 const SPOTIFY_SYNC_INTERVAL_SECS: u64 = 24 * 60 * 60;
 

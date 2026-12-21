@@ -173,75 +173,7 @@ pub struct FsSpotifyCatalogStore {
     path: PathBuf,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-pub struct SpotifyLibraryState {
-    #[serde(default)]
-    pub account_id: String,
-    #[serde(default)]
-    pub complete: bool,
-    #[serde(default)]
-    pub saved_tracks: BTreeMap<String, Option<u64>>,
-    #[serde(default)]
-    pub saved_albums: BTreeMap<String, SavedAlbumRecord>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SavedAlbumRecord {
-    pub uri: String,
-    pub name: String,
-    pub artists: Vec<String>,
-    pub release_date: Option<String>,
-    pub album_type: Option<String>,
-    pub added_at: Option<u64>,
-    pub track_uris: Vec<String>,
-}
-
-impl SpotifyLibraryState {
-    pub fn is_exact(&self) -> bool {
-        self.complete && !self.account_id.is_empty()
-    }
-
-    pub fn add_saved_track(&mut self, uri: String, added_at: Option<u64>) {
-        self.saved_tracks
-            .entry(uri)
-            .and_modify(|known| *known = earliest_added_at(*known, added_at))
-            .or_insert(added_at);
-    }
-
-    pub fn add_saved_album(&mut self, mut album: SavedAlbumRecord) {
-        if let Some(existing) = self.saved_albums.get(&album.uri) {
-            album.added_at = earliest_added_at(existing.added_at, album.added_at);
-        }
-        self.saved_albums.insert(album.uri.clone(), album);
-    }
-
-    pub fn merge_earliest_times(self, incoming: Self) -> Self {
-        if self.account_id != incoming.account_id {
-            return incoming;
-        }
-        let mut merged = incoming;
-        for (uri, added_at) in self.saved_tracks {
-            if let Some(current) = merged.saved_tracks.get_mut(&uri) {
-                *current = earliest_added_at(*current, added_at);
-            }
-        }
-        for (uri, existing) in self.saved_albums {
-            if let Some(current) = merged.saved_albums.get_mut(&uri) {
-                current.added_at = earliest_added_at(existing.added_at, current.added_at);
-            }
-        }
-        merged
-    }
-}
-
-fn earliest_added_at(current: Option<u64>, discovered: Option<u64>) -> Option<u64> {
-    match (current, discovered) {
-        (Some(current), Some(discovered)) => Some(current.min(discovered)),
-        (None, discovered) => discovered,
-        (current, None) => current,
-    }
-}
-
+pub use retune_app::spotify_sync::{SavedAlbumRecord, SpotifyLibraryState};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CooldownKind {

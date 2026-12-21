@@ -1,9 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{
     album_id, auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state,
@@ -12,7 +7,7 @@ use crate::{
     main_events, playlist_commands,
     provider::{
         self, artist_albums_page, artist_descriptor, title_case, ArtistAlbumsPage, SearchGroup,
-        SearchResults, SpotifySyncProvider, SyncBatch,
+        SearchResults, SpotifySyncProvider,
     },
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
@@ -25,15 +20,13 @@ use crate::{
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
 use retune_core::model::{AlbumKey, Library, Rating, SourceId};
 use retune_spotify::{
-    client::{
-        Album, HttpTransport, Profile, SearchSource, SpotifyClient, Track as SpotifyTrack,
-        Transport,
-    },
+    client::{Album, HttpTransport, SearchSource, SpotifyClient, Track as SpotifyTrack, Transport},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
+#[cfg(test)]
 use retune_app::spotify_session::SpotifySession;
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -79,7 +72,6 @@ pub(super) struct ArtistPageView {
 
 pub(super) async fn sync_spotify(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.sync_orchestrator.cancel_retry();
     let Some(run) = state.sync_orchestrator.begin() else {
         return Ok(());
     };
@@ -98,36 +90,36 @@ fn translate_spotify_sync_result<T>(result: Result<T, String>) -> Result<(), Str
 
 async fn run_sync_loop(
     app: &tauri::AppHandle,
-    mut run: crate::sync_orchestrator::SyncRun,
+    run: retune_app::spotify_sync::SyncRun,
 ) -> Result<(), String> {
-    loop {
-        let result = sync_spotify_inner(app).await;
-        if !result.as_ref().is_ok_and(|completion| completion.partial) {
-            let _ = emit_main(app, "sync-progress", "");
-        }
-        if run.finish() {
-            continue;
-        }
-        let fallback_deadline = if result.is_err() {
-            record_failed_sync_schedule(app).await
-        } else {
-            None
-        };
-        let _ = emit_spotify_sync_status(app);
-        if let Ok(SyncCompletion {
-            auto_resume: Some(deadline),
-            ..
-        }) = &result
-        {
-            schedule_auto_resume(app, *deadline);
-        } else if let Some(deadline) = fallback_deadline {
-            schedule_auto_resume(app, deadline);
-        }
-        if result.is_err() {
-            log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
-        }
-        return translate_spotify_sync_result(result);
+    let result = run
+        .until_idle(|| async {
+            let result = sync_spotify_inner(app).await;
+            if !result.as_ref().is_ok_and(|completion| completion.partial) {
+                let _ = emit_main(app, "sync-progress", "");
+            }
+            result
+        })
+        .await;
+    let fallback_deadline = if result.is_err() {
+        record_failed_sync_schedule(app).await
+    } else {
+        None
+    };
+    let _ = emit_spotify_sync_status(app);
+    if let Ok(SyncCompletion {
+        auto_resume: Some(deadline),
+        ..
+    }) = &result
+    {
+        schedule_auto_resume(app, *deadline);
+    } else if let Some(deadline) = fallback_deadline {
+        schedule_auto_resume(app, deadline);
     }
+    if result.is_err() {
+        log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
+    }
+    translate_spotify_sync_result(result)
 }
 
 async fn record_failed_sync_schedule(app: &tauri::AppHandle) -> Option<u64> {
@@ -184,20 +176,14 @@ pub(super) fn schedule_auto_resume(app: &tauri::AppHandle, deadline: u64) {
     let now = unix_now();
     let delay = Duration::from_secs(deadline.saturating_sub(now));
     let handle = app.clone();
-    let retry = tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        let state = handle.state::<AppState>();
-        state.sync_orchestrator.retry_fired();
-        if let Some(run) = state.sync_orchestrator.begin() {
+    app.state::<AppState>()
+        .sync_orchestrator
+        .schedule_retry(delay, move |run| async move {
             let _ = emit_spotify_sync_status(&handle);
             if Box::pin(run_sync_loop(&handle, run)).await.is_err() {
                 crate::notify_spotify_sync_error(&handle);
             }
-        }
-    });
-    app.state::<AppState>()
-        .sync_orchestrator
-        .replace_retry(retry);
+        });
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -269,8 +255,10 @@ struct SyncCompletion {
     auto_resume: Option<u64>,
 }
 
+#[cfg(test)]
+pub(super) use retune_app::spotify_sync::record_sync_schedule;
 use retune_app::spotify_sync::schedule_next_sync;
-pub(super) use retune_app::spotify_sync::{record_sync_schedule, scheduled_sync_deadline};
+pub(super) use retune_app::spotify_sync::scheduled_sync_deadline;
 
 pub(super) fn effective_sync_deadline(
     next_sync: Option<u64>,
@@ -283,54 +271,8 @@ pub(super) fn effective_sync_deadline(
         .or_else(|| next_sync.filter(|deadline| *deadline > now))
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub(super) struct SyncProgressCount {
-    pub(super) tracks: u64,
-    pub(super) fraction: f64,
-}
-
-#[derive(Default)]
-pub(super) struct SyncProgressState {
-    tracks: u64,
-    sections: [(u32, Option<u32>); 5],
-    high_water: f64,
-}
-
-impl SyncProgressState {
-    pub(super) fn update(&mut self, batch: &SyncBatch) -> SyncProgressCount {
-        self.tracks += batch.tracks.len() as u64;
-        let index = provider::LibraryKind::ALL
-            .iter()
-            .position(|kind| kind.label() == batch.section)
-            .expect("unknown sync section");
-        self.sections[index] = (batch.done, batch.total);
-        let fraction = self
-            .sections
-            .iter()
-            .enumerate()
-            .map(|(section, (done, total))| {
-                if section < index {
-                    1.0
-                } else {
-                    total.map_or(0.0, |total| {
-                        if total == 0 {
-                            1.0
-                        } else {
-                            f64::from(*done) / f64::from(total)
-                        }
-                    })
-                }
-            })
-            .sum::<f64>()
-            / provider::LibraryKind::ALL.len() as f64;
-        self.high_water = self.high_water.max(fraction.clamp(0.0, 1.0));
-        SyncProgressCount {
-            tracks: self.tracks,
-            fraction: self.high_water,
-        }
-    }
-}
-
+#[cfg(test)]
+pub(super) use retune_app::spotify_sync::SyncProgressState;
 const GENRES_DEGRADED_MSG: &str =
     "Imported without genres (Spotify rate limit) — genres will fill in on a later sync.";
 
@@ -373,53 +315,49 @@ async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, St
     log::info!("Starting Spotify sync");
     let state = app.state::<AppState>();
     let provider = provider_from(&state)?;
-    let sync_progress = Mutex::new(SyncProgressState::default());
-    let on_batch = |batch: SyncBatch| {
-        let mut counts = sync_progress.lock().expect("sync progress mutex poisoned");
-        let payload = counts.update(&batch);
-        drop(counts);
-        let _ = emit_main(app, "sync-progress-count", payload);
-    };
     let app_data_dir = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let result = SpotifySyncApplication {
-        session: &state.spotify_session,
-        membership: &state.spotify_membership,
-        library: &state.library,
-        settings: &state.settings,
-        cooldown_store: &state.cooldown_store,
-        artist_genres_store: &state.artist_genres_store,
-        lastfm_import: &state.lastfm_import,
-        restore_mutations: &state.restore_mutations,
-        app_data_dir,
-    }
-    .execute(
-        provider.as_ref(),
-        |phase| {
-            log::info!("{phase}");
-            let _ = emit_main(app, "sync-progress", phase);
-        },
-        &on_batch,
-        || {
-            let tracks = sync_progress
-                .lock()
-                .expect("sync progress mutex poisoned")
-                .tracks;
-            emit_main(
-                app,
-                "sync-progress-count",
-                SyncProgressCount {
-                    tracks,
-                    fraction: 1.0,
-                },
-            )
-            .map_err(|error| error.to_string())?;
-            emit_main(app, "sync-progress", "Saving library…").map_err(|error| error.to_string())
-        },
-    )
-    .await?;
+    let importer = &state.lastfm_import;
+    let result =
+        SpotifySyncApplication {
+            session: &state.spotify_session,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            restore_mutations: &state.restore_mutations,
+            store: DesktopSyncStore {
+                dir: app_data_dir,
+                #[cfg(test)]
+                hook: None,
+            },
+        }
+        .execute(
+            provider.as_ref(),
+            |client, account| {
+                SpotifySyncProvider::for_account(
+                    client,
+                    &state.cooldown_store,
+                    &state.artist_genres_store,
+                    account,
+                )
+            },
+            |legacy, account| async move {
+                importer.migrate_spotify_account_id(&legacy, &account).await
+            },
+            |event| match event {
+                SyncEvent::Phase(phase) => {
+                    log::info!("{phase}");
+                    emit_main(app, "sync-progress", phase).map_err(|e| e.to_string())
+                }
+                SyncEvent::Count(count) => {
+                    emit_main(app, "sync-progress-count", count).map_err(|e| e.to_string())
+                }
+            },
+            unix_now,
+        )
+        .await?;
     let SpotifySyncResult {
         genres_degraded,
         partial,
@@ -489,188 +427,59 @@ async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, St
     })
 }
 
-struct SpotifySyncApplication<'a> {
-    session: &'a SpotifySession,
-    membership: &'a crate::spotify_membership::SpotifyMembership,
-    library: &'a crate::library_state::LibraryState,
-    settings: &'a crate::store::SettingsState,
-    cooldown_store: &'a FsCooldownStore,
-    artist_genres_store: &'a crate::store::FsArtistGenresStore,
-    lastfm_import: &'a crate::lastfm_import::Service,
-    restore_mutations: &'a Arc<crate::restore_latch::RestoreMutationState>,
-    app_data_dir: PathBuf,
-}
-
-struct SpotifySyncResult {
-    genres_degraded: bool,
-    partial: bool,
-    quota_exhausted: bool,
-    progress: Vec<provider::SectionProgress>,
-    earliest_cooldown: Option<u64>,
-    request_counts: std::collections::BTreeMap<String, u64>,
-    library_changed: bool,
-    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
-}
-
-impl SpotifySyncApplication<'_> {
-    async fn execute(
-        &self,
-        provider: &crate::SpotifyProvider,
-        progress: impl FnMut(&str) + Send,
-        on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-        before_commit: impl FnOnce() -> Result<(), String>,
-    ) -> Result<SpotifySyncResult, String> {
-        let session_revision = self.session.revision_for(provider)?;
-        let baseline_membership = self.membership.snapshot();
-        if !provider
-            .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
-            return Err("Connect to Spotify before syncing.".into());
-        }
-        let profile = provider
-            .me()
-            .await
-            .map_err(|error| format!("Could not identify the Spotify account: {error}"))?;
-        let account_id = immutable_account_id(&profile)?.to_owned();
-        let baseline_membership =
-            normalize_sync_baseline(baseline_membership, &profile.id, &account_id);
-        let sync_provider = SpotifySyncProvider::for_account(
-            provider,
-            self.cooldown_store,
-            self.artist_genres_store,
-            account_id.clone(),
-        )?;
-        let first_sync = !self.settings.shared().spotify_sync_completed;
-        let outcome = sync::snapshot(&sync_provider, progress, on_batch).await?;
-        let session_commit = self.session.commit_revision(session_revision).await?;
-        if !provider
-            .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
-            return Err("The Spotify connection changed during sync. Try again.".into());
-        }
-        remember_playback_profile_id(provider, &profile.id).await?;
-        let membership = self.membership.lock().await;
-        self.lastfm_import
-            .migrate_spotify_account_id(&profile.id, &account_id)
-            .await?;
-        let current = membership.snapshot();
-        let (reconciled, _) = reconcile_spotify_account(current, &profile)?;
-        let sync::SnapshotOutcome {
-            tracks,
-            genres_degraded,
-            partial,
-            quota_exhausted,
-            progress,
-            earliest_cooldown,
-            request_counts,
-            spotify_library,
-        } = outcome;
-        let spotify_library = spotify_library
-            .map(|incoming| rebase_sync_membership(&baseline_membership, &reconciled, incoming));
-        let library_transaction = self.library.begin_transaction()?;
-        let current_library = self.library.snapshot();
-        let (candidate, spotify_library) =
-            prepare_sync_library(&current_library, first_sync, tracks, spotify_library)?;
-        before_commit()?;
-        let committed = commit_sync_state(
-            membership,
-            self.library.clone(),
-            self.settings.clone(),
-            Arc::clone(self.restore_mutations),
-            self.app_data_dir.clone(),
-            library_transaction,
-            spotify_library.unwrap_or(reconciled),
-            candidate,
-            partial,
-            unix_now(),
-            earliest_cooldown,
-            session_commit,
-            #[cfg(test)]
-            None,
-        )
-        .await?;
-        Ok(SpotifySyncResult {
-            genres_degraded,
-            partial,
-            quota_exhausted,
-            progress,
-            earliest_cooldown,
-            request_counts,
-            library_changed: committed.library_changed,
-            session_commit: committed.session_commit,
-        })
-    }
-}
-
+use retune_app::spotify_sync::{SpotifySyncApplication, SpotifySyncResult, SyncEvent};
+#[cfg(test)]
 fn prepare_sync_library(
-    current_library: &Library,
-    first_sync: bool,
+    library: &Library,
+    first: bool,
     tracks: Vec<retune_core::model::NewTrack>,
-    spotify_library: Option<SpotifyLibraryState>,
+    membership: Option<SpotifyLibraryState>,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    // The candidate builder resolves its own aliases, including new tracks.
-    // Only missing album dates need a second index of the pre-sync catalog.
-    let needs_dates = spotify_library.as_ref().is_some_and(|state| {
-        state
-            .saved_albums
-            .values()
-            .any(|album| album.added_at.is_none())
-    });
-    let aliases = needs_dates.then(|| sync::spotify_track_aliases(current_library, &tracks));
-    let candidate = sync::candidate_from_snapshot(
-        current_library,
-        first_sync,
-        tracks,
-        spotify_library.as_ref(),
-    )?;
-    let Some(aliases) = aliases else {
-        return Ok((candidate, spotify_library));
-    };
-    let spotify_library = spotify_library.map(|mut merged| {
-        let added_times = candidate
-            .tracks()
-            .iter()
-            .map(|track| (track.uri.as_str(), track.added_at))
-            .collect::<HashMap<_, _>>();
-        for album in merged.saved_albums.values_mut() {
-            if album.added_at.is_none() {
-                album.added_at = album
-                    .track_uris
-                    .iter()
-                    .filter_map(|uri| {
-                        let local_uri = aliases.get(uri).unwrap_or(uri);
-                        added_times.get(local_uri.as_str()).copied().flatten()
-                    })
-                    .min()
-                    .or_else(|| Some(unix_now()));
-            }
-        }
-        merged
-    });
-    Ok((candidate, spotify_library))
+    retune_app::spotify_sync::prepare_sync_library(library, first, tracks, membership, unix_now)
 }
 
-// Keep both metadata probes off the executor. Missing or uncertain data
-// takes the full journal path, still under the original transaction guards.
-async fn sync_files_present(dir: PathBuf) -> bool {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::store::FsOverlayStore::new(&dir)
+#[cfg(test)]
+use retune_app::spotify_sync::SyncCommitReceipt;
+#[derive(Clone)]
+struct DesktopSyncStore {
+    dir: PathBuf,
+    #[cfg(test)]
+    hook: Option<(usize, Arc<crate::store::SaveHook>)>,
+}
+impl retune_app::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState>
+    for DesktopSyncStore
+{
+    fn files_present(&self) -> bool {
+        crate::store::FsOverlayStore::new(&self.dir)
             .exists()
             .unwrap_or(false)
-            && crate::store::FsSpotifyLibraryStore::new(&dir)
+            && crate::store::FsSpotifyLibraryStore::new(&self.dir)
                 .exists()
                 .unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false)
+    }
+    fn commit(
+        self,
+        changes: retune_app::spotify_sync::Changes,
+        policy: &crate::restore_latch::RestoreMutationState,
+    ) -> Result<(SpotifyLibraryState, Library, store::Settings), String> {
+        use crate::spotify_sync_commit::{Journal, Store};
+        #[cfg(test)]
+        let store = if let Some((boundary, hook)) = self.hook {
+            Store::pausing_before(&self.dir, boundary, hook)
+        } else {
+            Store::new(&self.dir)
+        };
+        #[cfg(not(test))]
+        let store = Store::new(&self.dir);
+        store
+            .commit(
+                Journal::applying(changes.membership, changes.library, changes.settings),
+                policy,
+            )
+            .map(|c| (c.membership.after, c.library.after, c.settings.after))
+    }
 }
-
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn commit_sync_state(
     membership: crate::spotify_membership::SpotifyMembershipGuard,
@@ -687,162 +496,31 @@ async fn commit_sync_state(
     session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
     #[cfg(test)] commit_hook: Option<(usize, Arc<crate::store::SaveHook>)>,
 ) -> Result<SyncCommitReceipt, String> {
-    tauri::async_runtime::spawn(async move {
-        let mut settings_guard = settings.begin_transaction().await?;
-        let before_library = library.snapshot();
-        let library_changed = before_library != next_library;
-        let before_settings = settings_guard.snapshot();
-        let mut next_settings = before_settings.clone();
-        record_sync_schedule(&mut next_settings, partial, committed_at, cooldown_deadline);
-        if retune_app::spotify_sync::schedule_only(&before_settings, library_changed, || {
-            membership.inspect(|current| current == &next_membership)
-        }) && sync_files_present(app_data_dir.clone()).await
-        {
-            // No library publication follows this point. Edits can now persist
-            // independently while the existing settings owner syncs the schedule.
-            drop(library_transaction);
-            tauri::async_runtime::spawn_blocking(move || settings_guard.replace(next_settings))
-                .await
-                .map_err(|error| error.to_string())??;
-            return Ok(SyncCommitReceipt {
-                session_commit,
-                library_changed,
-            });
-        }
-        let before_membership = membership.snapshot();
-        let journal = crate::spotify_sync_commit::Journal::applying(
-            crate::spotify_sync_commit::Change {
-                before: before_membership,
-                after: next_membership,
-            },
-            crate::spotify_sync_commit::Change {
-                before: before_library,
-                after: next_library,
-            },
-            crate::spotify_sync_commit::Change {
-                before: before_settings,
-                after: next_settings,
-            },
-        );
-        let commit_dir = app_data_dir;
-        let policy = Arc::clone(&restore_mutations);
-        let (next_membership, next_library, next_settings) =
-            tauri::async_runtime::spawn_blocking(move || {
-                #[cfg(test)]
-                let store = if let Some((boundary, hook)) = commit_hook {
-                    crate::spotify_sync_commit::Store::pausing_before(&commit_dir, boundary, hook)
-                } else {
-                    crate::spotify_sync_commit::Store::new(&commit_dir)
-                };
-                #[cfg(not(test))]
-                let store = crate::spotify_sync_commit::Store::new(&commit_dir);
-                store.commit(journal, policy.as_ref()).map(|committed| {
-                    (
-                        committed.membership.after,
-                        committed.library.after,
-                        committed.settings.after,
-                    )
-                })
-            })
-            .await
-            .map_err(|error| {
-                restore_mutations.mark_recovery_required();
-                error.to_string()
-            })??;
-        membership.install(next_membership);
-        library.install_in_transaction(&library_transaction, next_library);
-        settings_guard.install(next_settings);
-        drop(settings_guard);
-        drop(library_transaction);
-        drop(membership);
-        Ok(SyncCommitReceipt {
-            session_commit,
-            library_changed,
-        })
-    })
+    retune_app::spotify_sync::commit_sync_state(
+        membership,
+        library,
+        settings,
+        restore_mutations,
+        DesktopSyncStore {
+            dir: app_data_dir,
+            #[cfg(test)]
+            hook: commit_hook,
+        },
+        library_transaction,
+        next_membership,
+        next_library,
+        partial,
+        committed_at,
+        cooldown_deadline,
+        session_commit,
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
-struct SyncCommitReceipt {
-    session_commit: tokio::sync::OwnedRwLockReadGuard<()>,
-    library_changed: bool,
-}
-
-fn immutable_account_id(profile: &Profile) -> Result<&str, String> {
-    profile.account_id().ok_or_else(|| {
-        "Spotify did not return an immutable account ID. Reconnect Spotify before continuing."
-            .into()
-    })
-}
-
-pub(super) fn reconcile_spotify_account(
-    mut current: SpotifyLibraryState,
-    profile: &Profile,
-) -> Result<(SpotifyLibraryState, bool), String> {
-    let account_id = immutable_account_id(profile)?;
-    if current.account_id == profile.id {
-        current.account_id = account_id.to_owned();
-        Ok((current, false))
-    } else if !current.account_id.is_empty() && current.account_id != account_id {
-        Ok((
-            SpotifyLibraryState {
-                account_id: account_id.to_owned(),
-                ..SpotifyLibraryState::default()
-            },
-            true,
-        ))
-    } else {
-        Ok((current, false))
-    }
-}
-
-fn rebase_sync_membership(
-    baseline: &SpotifyLibraryState,
-    current: &SpotifyLibraryState,
-    mut incoming: SpotifyLibraryState,
-) -> SpotifyLibraryState {
-    if !baseline.is_exact()
-        || !current.is_exact()
-        || baseline.account_id != current.account_id
-        || current.account_id != incoming.account_id
-    {
-        return current.clone().merge_earliest_times(incoming);
-    }
-    for uri in baseline.saved_tracks.keys() {
-        if !current.saved_tracks.contains_key(uri) {
-            incoming.saved_tracks.remove(uri);
-        }
-    }
-    for (uri, added_at) in &current.saved_tracks {
-        if baseline.saved_tracks.get(uri) != Some(added_at) {
-            incoming.saved_tracks.insert(uri.clone(), *added_at);
-        }
-    }
-    for uri in baseline.saved_albums.keys() {
-        if !current.saved_albums.contains_key(uri) {
-            incoming.saved_albums.remove(uri);
-        }
-    }
-    for (uri, album) in &current.saved_albums {
-        if baseline.saved_albums.get(uri) != Some(album) {
-            incoming.saved_albums.insert(uri.clone(), album.clone());
-        }
-    }
-    current.clone().merge_earliest_times(incoming)
-}
-
-fn normalize_sync_baseline(
-    mut baseline: SpotifyLibraryState,
-    profile_id: &str,
-    account_id: &str,
-) -> SpotifyLibraryState {
-    if baseline.account_id == profile_id {
-        baseline.account_id = account_id.to_owned();
-    }
-    baseline
-}
-
+#[cfg(test)]
+pub(super) use retune_app::spotify_sync::{
+    rebase_sync_membership, reconcile_spotify_account, remember_playback_profile_id,
+};
 #[cfg(test)]
 pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, now: u64) -> bool {
     record_sync_schedule(settings, partial, now, None)
@@ -1134,43 +812,6 @@ fn web_oauth_tokens(access: String, refresh: String, expires_at: u64, scopes: St
         expires_at,
         scopes,
         playback_credentials: None,
-    }
-}
-
-async fn remember_playback_profile_id<T: Transport>(
-    client: &SpotifyClient<T>,
-    profile_id: &str,
-) -> Result<(), String> {
-    let mut expected = client
-        .load_tokens()
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Connect to Spotify before syncing.".to_string())?;
-    loop {
-        if expected
-            .playback_credentials
-            .as_ref()
-            .is_some_and(|credentials| credentials.username == profile_id)
-        {
-            return Ok(());
-        }
-        let mut replacement = expected.clone();
-        replacement.playback_credentials = Some(PlaybackCredentials {
-            username: profile_id.to_owned(),
-            auth_data: vec![],
-        });
-        if client
-            .replace_tokens_if_current(&expected, &replacement)
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            return Ok(());
-        }
-        expected = client
-            .load_tokens()
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "The Spotify connection changed during sync. Try again.".to_string())?;
     }
 }
 
@@ -1845,8 +1486,8 @@ mod tests {
     };
 
     use super::{
-        album_page_view, commit_sync_state, normalize_sync_baseline, playback_credentials,
-        prepare_sync_library, rating_view, rebase_sync_membership, remember_playback_profile_id,
+        album_page_view, commit_sync_state, playback_credentials, prepare_sync_library,
+        rating_view, rebase_sync_membership, remember_playback_profile_id,
         required_artist_follow_state, translate_spotify_sync_result, validate_spotify_track_uris,
         web_oauth_tokens, SpotifySession, SPOTIFY_SYNC_ERROR, SPOTIFY_SYNC_FAILURE_LOG_CATEGORY,
     };
@@ -1886,6 +1527,27 @@ mod tests {
             saved_tracks: tracks.iter().map(|t| (t.uri.clone(), None)).collect(),
             ..Default::default()
         };
+        for edits in [0, 10] {
+            let mut current = saved.clone();
+            for n in 0..edits {
+                current
+                    .saved_tracks
+                    .remove(&format!("spotify:track:{n:022}"));
+                current
+                    .saved_tracks
+                    .insert(format!("spotify:track:new{n}"), Some(20));
+            }
+            let mut timings = Vec::new();
+            for _ in 0..21 {
+                let incoming = saved.clone();
+                let start = Instant::now();
+                let result = rebase_sync_membership(&saved, &current, incoming);
+                timings.push(start.elapsed());
+                assert_eq!(result, current);
+            }
+            timings.sort();
+            eprintln!("REBASE edits={edits} median={:?}", timings[10]);
+        }
         let prefs = Settings {
             spotify_sync_completed: true,
             ..Default::default()
@@ -1933,8 +1595,13 @@ mod tests {
                 });
                 rx.recv().unwrap();
                 let start = Instant::now();
-                let (candidate, next) =
-                    prepare_sync_library(&library.snapshot(), false, incoming, Some(next)).unwrap();
+                let current = library.snapshot();
+                let (candidate, next) = tokio::task::spawn_blocking(move || {
+                    prepare_sync_library(&current, false, incoming, Some(next))
+                })
+                .await
+                .unwrap()
+                .unwrap();
                 samples[0].push(start.elapsed());
                 let receipt = commit_sync_state(
                     guard,
@@ -2300,7 +1967,7 @@ mod tests {
 
     #[test]
     fn delayed_sync_rebases_explicit_membership_adds_and_removes() {
-        let baseline = normalize_sync_baseline(
+        let baseline = retune_app::spotify_sync::normalize_sync_baseline(
             SpotifyLibraryState {
                 account_id: "legacy-profile-id".into(),
                 complete: true,
@@ -2362,20 +2029,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn repeat_sync_requires_both_persisted_data_files() {
+    #[test]
+    fn repeat_sync_requires_both_persisted_data_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        let present = || super::sync_files_present(path.into());
-        assert!(!present().await);
+        use retune_app::spotify_sync::SyncStore;
+        let present = || {
+            super::DesktopSyncStore {
+                dir: path.into(),
+                hook: None,
+            }
+            .files_present()
+        };
+        assert!(!present());
         FsOverlayStore::new(path).save(&Library::new()).unwrap();
-        assert!(!present().await);
+        assert!(!present());
         FsSpotifyLibraryStore::new(path)
             .save(&SpotifyLibraryState::default())
             .unwrap();
-        assert!(present().await);
+        assert!(present());
         std::fs::remove_file(path.join("library.json")).unwrap();
-        assert!(!present().await);
+        assert!(!present());
     }
 
     #[tokio::test(flavor = "multi_thread")]

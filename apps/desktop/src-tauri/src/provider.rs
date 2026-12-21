@@ -22,46 +22,7 @@ const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
 #[cfg(not(test))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum LibraryKind {
-    Tracks,
-    Albums,
-    Shows,
-    Episodes,
-    Audiobooks,
-}
-
-impl LibraryKind {
-    /// Default order for a complete library snapshot.
-    pub const ALL: [Self; 5] = [
-        Self::Tracks,
-        Self::Albums,
-        Self::Shows,
-        Self::Episodes,
-        Self::Audiobooks,
-    ];
-
-    pub const fn phase(self) -> &'static str {
-        match self {
-            Self::Tracks => "Syncing saved tracks…",
-            Self::Albums => "Syncing saved albums…",
-            Self::Shows => "Syncing saved shows…",
-            Self::Episodes => "Syncing saved episodes…",
-            Self::Audiobooks => "Syncing saved audiobooks…",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Shows => "podcasts",
-            Self::Episodes => "episodes",
-            Self::Audiobooks => "audiobooks",
-        }
-    }
-}
-
+pub use retune_app::spotify_sync::LibraryKind;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchArtist {
@@ -115,46 +76,7 @@ pub struct SearchResultsWithSource {
     pub source: SearchSource,
 }
 
-pub struct Snapshot {
-    pub batches: Vec<Vec<NewTrack>>,
-    pub genres_degraded: bool,
-    pub partial: bool,
-    pub quota_exhausted: bool,
-    pub progress: Option<SectionProgress>,
-    pub account_id: Option<String>,
-    pub saved_tracks: Option<BTreeMap<String, Option<u64>>>,
-    pub saved_albums: Option<BTreeMap<String, SavedAlbumRecord>>,
-    section_progress: SectionProgress,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SectionProgress {
-    pub label: &'static str,
-    pub done: u32,
-    pub total: Option<u32>,
-}
-
-pub struct SyncBatch {
-    pub tracks: Vec<NewTrack>,
-    pub done: u32,
-    pub total: Option<u32>,
-    pub section: &'static str,
-}
-
-pub trait MediaProvider: Send + Sync {
-    async fn complete_snapshot(
-        &self,
-        on_section: &mut (dyn FnMut(LibraryKind) + Send),
-        on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-    ) -> Result<Vec<Snapshot>, String>;
-    fn earliest_cooldown(&self) -> Option<u64> {
-        None
-    }
-    fn request_counts(&self) -> BTreeMap<String, u64> {
-        BTreeMap::new()
-    }
-}
-
+pub use retune_app::spotify_sync::{MediaProvider, SectionProgress, Snapshot, SyncBatch};
 pub struct SpotifySyncProvider<'a, T> {
     client: &'a SpotifyClient<T>,
     run: SyncRun<'a>,
@@ -826,10 +748,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                     .collect::<Vec<_>>();
                 done += count;
                 on_batch(SyncBatch {
-                    tracks: batch.iter().map(|pending| pending.track.clone()).collect(),
+                    track_count: batch.len(),
                     done,
                     total,
-                    section: label,
+                    section: kind,
                 });
                 music_batches.push(batch);
                 (vec![], count, page.next.is_some())
@@ -867,10 +789,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                     done += 1;
                 }
                 on_batch(SyncBatch {
-                    tracks: batch.iter().map(|pending| pending.track.clone()).collect(),
+                    track_count: batch.len(),
                     done,
                     total,
-                    section: label,
+                    section: kind,
                 });
                 music_batches.push(batch);
                 (vec![], count, page.next.is_some() && !interrupted)
@@ -989,10 +911,10 @@ async fn spotify_library_snapshot<'a, T: Transport>(
         };
         if !matches!(kind, LibraryKind::Tracks | LibraryKind::Albums) {
             on_batch(SyncBatch {
-                tracks: batch.clone(),
+                track_count: batch.len(),
                 done,
                 total,
-                section: label,
+                section: kind,
             });
             batches.push(batch);
         }
@@ -1052,16 +974,6 @@ async fn spotify_library_snapshots<'a, T: Transport>(
         }
     }
     Ok(snapshots)
-}
-
-impl<T: Transport> MediaProvider for SpotifyClient<T> {
-    async fn complete_snapshot(
-        &self,
-        on_section: &mut (dyn FnMut(LibraryKind) + Send),
-        on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-    ) -> Result<Vec<Snapshot>, String> {
-        spotify_library_snapshots(self, None, None, &LibraryKind::ALL, on_section, on_batch).await
-    }
 }
 
 fn search_group<T, U>(page: Page<T>, offset: u32, map: impl FnMut(T) -> U) -> SearchGroup<U> {
@@ -1328,10 +1240,10 @@ impl MediaProvider for FakeProvider {
             let total = batches.len() as u32;
             for (index, tracks) in batches.iter().enumerate() {
                 on_batch(SyncBatch {
-                    tracks: tracks.clone(),
+                    track_count: tracks.len(),
                     done: index as u32 + 1,
                     total: Some(total),
-                    section: kind.label(),
+                    section: kind,
                 });
             }
             snapshots.push(Snapshot {
@@ -1441,9 +1353,10 @@ mod tests {
         assert_eq!(batches[0][0].alb, "Album");
         assert_eq!(batches[0][0].added_at, Some(1_704_164_645));
         assert_eq!(tapped.len(), 2);
-        assert_eq!(tapped[0].tracks[0].uri, "spotify:track:1");
+        assert_eq!(tapped[0].track_count, 1);
+        assert_eq!(batches[0][0].uri, "spotify:track:1");
         assert_eq!(tapped[0].done, 1);
-        assert_eq!(tapped[0].section, "tracks");
+        assert_eq!(tapped[0].section, LibraryKind::Tracks);
         assert!(client.transport().requests()[1]
             .url
             .ends_with("offset=1&limit=50"));

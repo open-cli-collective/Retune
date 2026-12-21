@@ -1,0 +1,327 @@
+use retune_core::model::{NewTrack, TrackRecord};
+use retune_spotify::client::Profile;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct SpotifyLibraryState {
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub saved_tracks: BTreeMap<String, Option<u64>>,
+    #[serde(default)]
+    pub saved_albums: BTreeMap<String, SavedAlbumRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SavedAlbumRecord {
+    pub uri: String,
+    pub name: String,
+    pub artists: Vec<String>,
+    pub release_date: Option<String>,
+    pub album_type: Option<String>,
+    pub added_at: Option<u64>,
+    pub track_uris: Vec<String>,
+}
+
+impl SpotifyLibraryState {
+    pub fn is_exact(&self) -> bool {
+        self.complete && !self.account_id.is_empty()
+    }
+
+    pub fn add_saved_track(&mut self, uri: String, added_at: Option<u64>) {
+        self.saved_tracks
+            .entry(uri)
+            .and_modify(|known| *known = earliest_added_at(*known, added_at))
+            .or_insert(added_at);
+    }
+
+    pub fn add_saved_album(&mut self, mut album: SavedAlbumRecord) {
+        if let Some(existing) = self.saved_albums.get(&album.uri) {
+            album.added_at = earliest_added_at(existing.added_at, album.added_at);
+        }
+        self.saved_albums.insert(album.uri.clone(), album);
+    }
+
+    pub fn merge_earliest_times(&self, incoming: Self) -> Self {
+        if self.account_id != incoming.account_id {
+            return incoming;
+        }
+        let mut merged = incoming;
+        merge_dates(
+            &self.saved_tracks,
+            &mut merged.saved_tracks,
+            |v| *v,
+            |v, date| *v = date,
+        );
+        merge_dates(
+            &self.saved_albums,
+            &mut merged.saved_albums,
+            |a| a.added_at,
+            |a, date| a.added_at = date,
+        );
+        merged
+    }
+}
+
+fn merge_dates<V>(
+    current: &BTreeMap<String, V>,
+    incoming: &mut BTreeMap<String, V>,
+    date: impl Fn(&V) -> Option<u64>,
+    set: impl Fn(&mut V, Option<u64>),
+) {
+    let mut old = current.iter().peekable();
+    for (key, value) in incoming {
+        while old.peek().is_some_and(|(k, _)| *k < key) {
+            old.next();
+        }
+        if let Some((_, prior)) = old.next_if(|(k, _)| *k == key) {
+            set(value, earliest_added_at(date(value), date(prior)));
+        }
+    }
+}
+
+fn earliest_added_at(current: Option<u64>, discovered: Option<u64>) -> Option<u64> {
+    match (current, discovered) {
+        (Some(current), Some(discovered)) => Some(current.min(discovered)),
+        (None, discovered) => discovered,
+        (current, None) => current,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SpotifyTrackIdentity {
+    source: retune_core::model::SourceId,
+    art: String,
+    alb: String,
+    disc_no: Option<u32>,
+    track_no: Option<u32>,
+    name: String,
+    duration: std::time::Duration,
+    release_date: Option<String>,
+}
+
+impl SpotifyTrackIdentity {
+    pub(super) fn matches_slot(&self, track: &NewTrack) -> bool {
+        self.disc_no == track.disc_no
+            && self.track_no == track.track_no
+            && self.release_date == track.release_date
+    }
+    pub(super) fn refreshed(&self, track: &NewTrack) -> Self {
+        Self {
+            disc_no: track.disc_no,
+            track_no: track.track_no,
+            release_date: track.release_date.clone(),
+            ..self.clone()
+        }
+    }
+}
+
+pub fn spotify_track_identity(track: &TrackRecord) -> Option<SpotifyTrackIdentity> {
+    track
+        .uri
+        .starts_with("spotify:track:")
+        .then(|| SpotifyTrackIdentity {
+            source: track.source,
+            art: track.art.clone(),
+            alb: track.alb.clone(),
+            disc_no: track.disc_no,
+            track_no: track.track_no,
+            name: track.name.clone(),
+            duration: track.duration,
+            release_date: track.release_date.clone(),
+        })
+}
+
+pub fn spotify_new_track_identity(track: &NewTrack) -> Option<SpotifyTrackIdentity> {
+    track
+        .uri
+        .starts_with("spotify:track:")
+        .then(|| SpotifyTrackIdentity {
+            source: track.source,
+            art: track.art.clone(),
+            alb: track.alb.clone(),
+            disc_no: track.disc_no,
+            track_no: track.track_no,
+            name: track.name.clone(),
+            duration: track.duration,
+            release_date: track.release_date.clone(),
+        })
+}
+
+/// Saved album tracks are indexed once per published provider snapshot.
+/// Readers can retain this revision without holding the membership gate.
+pub struct PublishedMembership {
+    pub state: SpotifyLibraryState,
+    album_tracks: std::sync::OnceLock<HashSet<String>>,
+}
+
+impl PublishedMembership {
+    pub fn new(state: SpotifyLibraryState) -> Arc<Self> {
+        Arc::new(Self {
+            state,
+            album_tracks: Default::default(),
+        })
+    }
+
+    pub fn album_index_ready(&self) -> bool {
+        self.album_tracks.get().is_some()
+    }
+    pub fn album_contains(&self, uri: &str) -> bool {
+        self.state.is_exact()
+            && self
+                .album_tracks
+                .get_or_init(|| {
+                    self.state
+                        .saved_albums
+                        .values()
+                        .flat_map(|album| album.track_uris.iter().cloned())
+                        .collect()
+                })
+                .contains(uri)
+    }
+}
+
+pub fn immutable_account_id(profile: &Profile) -> Result<&str, String> {
+    profile.account_id().ok_or_else(|| {
+        "Spotify did not return an immutable account ID. Reconnect Spotify before continuing."
+            .into()
+    })
+}
+
+use std::borrow::Cow;
+pub(super) fn normalized_baseline<'a>(
+    current: &'a SpotifyLibraryState,
+    profile_id: &str,
+    account_id: &str,
+) -> Cow<'a, SpotifyLibraryState> {
+    if current.account_id == profile_id && current.account_id != account_id {
+        let mut updated = current.clone();
+        updated.account_id = account_id.to_owned();
+        Cow::Owned(updated)
+    } else {
+        Cow::Borrowed(current)
+    }
+}
+pub(super) fn reconciled_account<'a>(
+    current: &'a SpotifyLibraryState,
+    profile: &Profile,
+) -> Result<(Cow<'a, SpotifyLibraryState>, bool), String> {
+    let id = immutable_account_id(profile)?;
+    if !current.account_id.is_empty()
+        && current.account_id != profile.id
+        && current.account_id != id
+    {
+        Ok((
+            Cow::Owned(SpotifyLibraryState {
+                account_id: id.to_owned(),
+                ..Default::default()
+            }),
+            true,
+        ))
+    } else {
+        Ok((normalized_baseline(current, &profile.id, id), false))
+    }
+}
+pub fn reconcile_spotify_account(
+    current: SpotifyLibraryState,
+    profile: &Profile,
+) -> Result<(SpotifyLibraryState, bool), String> {
+    let (next, reset) = reconciled_account(&current, profile)?;
+    Ok((next.into_owned(), reset))
+}
+pub fn rebase_sync_membership(
+    baseline: &SpotifyLibraryState,
+    current: &SpotifyLibraryState,
+    mut incoming: SpotifyLibraryState,
+) -> SpotifyLibraryState {
+    if baseline.is_exact()
+        && current.is_exact()
+        && baseline.account_id == current.account_id
+        && current.account_id == incoming.account_id
+        && !std::ptr::eq(baseline, current)
+    {
+        apply_edits(
+            &baseline.saved_tracks,
+            &current.saved_tracks,
+            &mut incoming.saved_tracks,
+        );
+        apply_edits(
+            &baseline.saved_albums,
+            &current.saved_albums,
+            &mut incoming.saved_albums,
+        );
+    }
+    current.merge_earliest_times(incoming)
+}
+
+// Walk the two sorted generations together. Only local edits need a tree lookup.
+fn apply_edits<V: Clone + PartialEq>(
+    baseline: &BTreeMap<String, V>,
+    current: &BTreeMap<String, V>,
+    incoming: &mut BTreeMap<String, V>,
+) {
+    let mut old = baseline.iter().peekable();
+    for (key, value) in current {
+        while let Some((removed, _)) = old.next_if(|(k, _)| *k < key) {
+            incoming.remove(removed);
+        }
+        if old
+            .next_if(|(k, _)| *k == key)
+            .is_none_or(|(_, prior)| prior != value)
+        {
+            incoming.insert(key.clone(), value.clone());
+        }
+    }
+    for (removed, _) in old {
+        incoming.remove(removed);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rebase_keeps_remote_changes_and_local_edits_in_key_order() {
+    let state = |entries: &[(&str, u64)]| SpotifyLibraryState {
+        account_id: "id".into(),
+        complete: true,
+        saved_tracks: entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), Some(*v)))
+            .collect(),
+        ..Default::default()
+    };
+    let old = state(&[("b", 2), ("d", 3), ("e", 4), ("g", 7), ("z", 9)]);
+    let now = state(&[("a", 1), ("d", 3), ("e", 6), ("g", 7)]);
+    let incoming = state(&[("b", 2), ("c", 4), ("d", 9), ("e", 5), ("z", 9)]);
+    assert_eq!(
+        rebase_sync_membership(&old, &now, incoming),
+        state(&[("a", 1), ("c", 4), ("d", 3), ("e", 6)])
+    );
+}
+
+impl crate::lastfm::review::SavedMembership for PublishedMembership {
+    fn exact_account(&self) -> Option<&str> {
+        self.state
+            .is_exact()
+            .then_some(self.state.account_id.as_str())
+    }
+    fn saved_album(&self, uri: &str) -> bool {
+        self.state.saved_albums.contains_key(uri)
+    }
+    fn saved_track(&self, uri: &str) -> bool {
+        self.state.saved_tracks.contains_key(uri)
+    }
+    fn album_track(&self, uri: &str) -> bool {
+        self.album_contains(uri)
+    }
+}
+
+pub fn normalize_sync_baseline(
+    current: SpotifyLibraryState,
+    profile_id: &str,
+    account_id: &str,
+) -> SpotifyLibraryState {
+    normalized_baseline(&current, profile_id, account_id).into_owned()
+}

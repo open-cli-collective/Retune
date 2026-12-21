@@ -47,25 +47,6 @@ pub(super) fn project_library_matches(
         },
     );
 }
-impl retune_app::lastfm::review::SavedMembership
-    for crate::spotify_membership::PublishedMembership
-{
-    fn exact_account(&self) -> Option<&str> {
-        self.state
-            .is_exact()
-            .then_some(self.state.account_id.as_str())
-    }
-    fn saved_album(&self, uri: &str) -> bool {
-        self.state.saved_albums.contains_key(uri)
-    }
-    fn saved_track(&self, uri: &str) -> bool {
-        self.state.saved_tracks.contains_key(uri)
-    }
-    fn album_track(&self, uri: &str) -> bool {
-        self.album_contains(uri)
-    }
-}
-
 pub(super) fn project_snapshot_matches(page: &mut ImportPageView, snapshot: &CollectionSnapshot) {
     page.project_library_matches(&snapshot.catalog, snapshot.spotify.as_ref());
 }
