@@ -332,6 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_applying_marker_can_replay_when_only_plain_json_fits() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::new(dir.path());
+        let transaction = fixture();
+        seed(dir.path(), &transaction);
+        store.save(&transaction).unwrap();
+        let plain = serde_json::to_vec(&transaction.membership.after).unwrap();
+        store.membership.checkpoint_limit = plain.len() as u64;
+        store.recover().unwrap();
+        assert!(!store.path.exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("spotify-library.json")).unwrap(),
+            plain
+        );
+        assert_after(dir.path(), &transaction);
+    }
+
+    #[test]
     fn completed_legacy_sync_reflush_ignores_historical_checkpoint_size() {
         let dir = tempdir().unwrap();
         let mut store = Store::new(dir.path());

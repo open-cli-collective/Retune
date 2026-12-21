@@ -240,7 +240,7 @@ portable backup or restore. Its minimal shape is `SpotifyLibraryState`:
 `uri`, `name`, `artists`, `release_date`, `album_type`, `added_at`, and
 `track_uris`; artwork and popularity are deliberately omitted. Legacy plain JSON loads directly. Full saves and compaction atomically replace
 the file with a versioned generation header, a compact JSON snapshot and a
-bounded journal (32 KiB). Older builds cannot read this new local format. Sync verifies the framed checkpoint fits the size limit before writing its recovery marker, reserving room for any replay generation.
+bounded journal (32 KiB). Older builds cannot read this new local format. Sync verifies the framed checkpoint fits the size limit before writing its recovery marker, reserving room for any replay generation. When only unframed JSON fits, legacy recovery and direct saves retain plain JSON without an append cursor. Completed sync markers never replay membership.
 Each provider-confirmed edit appends JSON with a CRC covering generation,
 byte offset and payload, then syncs the file before publication. Only an
 unterminated final edit is ignored. Recovery from a torn tail, migration and

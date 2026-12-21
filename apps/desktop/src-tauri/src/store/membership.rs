@@ -81,7 +81,7 @@ impl FsSpotifyLibraryStore {
         let mut cursor = self.cursor.lock().unwrap();
         *cursor = None;
         self.before_write()?;
-        *cursor = Some(self.checkpoint(state)?);
+        *cursor = self.checkpoint(state)?;
         Ok(())
     }
     fn before_write(&self) -> StoreResult<()> {
@@ -134,7 +134,7 @@ impl FsSpotifyLibraryStore {
         Ok(())
     }
 
-    fn checkpoint(&self, state: &SpotifyLibraryState) -> StoreResult<Cursor> {
+    fn checkpoint(&self, state: &SpotifyLibraryState) -> StoreResult<Option<Cursor>> {
         let generation = rand::random::<u64>();
         let mut header = MAGIC.to_vec();
         writeln!(header, "{generation}")?;
@@ -142,17 +142,25 @@ impl FsSpotifyLibraryStore {
         serde_json::to_writer(&mut bytes, state)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > self.checkpoint_limit() {
-            return Err(invalid().into());
+            // A legacy Applying marker may have been committed before framing
+            // existed. Keep its original representation if only the header
+            // crosses the limit. No append cursor is valid for plain JSON.
+            let plain = &bytes[header.len()..bytes.len() - 1];
+            if plain.len() as u64 > self.checkpoint_limit() {
+                return Err(invalid().into());
+            }
+            atomic_write(&self.path, plain, None)?;
+            return Ok(None);
         }
         atomic_write(&self.path, &bytes, None)?;
-        Ok(Cursor {
+        Ok(Some(Cursor {
             generation,
             header,
             account: state.account_id.clone(),
             base: bytes.len(),
             tail: vec![],
             sync_directory: false,
-        })
+        }))
     }
     pub(crate) fn persist_edit(
         &self,
@@ -168,7 +176,7 @@ impl FsSpotifyLibraryStore {
                 return Ok(());
             }
         }
-        *slot = Some(self.checkpoint(&edit.candidate(before))?);
+        *slot = self.checkpoint(&edit.candidate(before))?;
         Ok(())
     }
     fn append(&self, cursor: &mut Cursor, edit: &MembershipEdit) -> StoreResult<bool> {
