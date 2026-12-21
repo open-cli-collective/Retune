@@ -2,7 +2,6 @@
 .lastfm-importer button, .lastfm-importer input, .lastfm-importer select, .lastfm-importer textarea { color: var(--text); font: inherit; }
 .lastfm-importer button { min-height: 26px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 5px; background: linear-gradient(var(--list), var(--control)); cursor: pointer; }
 .lastfm-importer button:hover, .lastfm-importer button:focus-visible, .import-queue-row.selected { border-color: var(--accent); }
-.lastfm-importer button:focus-visible, .lastfm-importer input:focus-visible, .lastfm-importer select:focus-visible, .lastfm-importer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .lastfm-importer button.primary { color: #fff; border-color: var(--gel-border); background: linear-gradient(#8fc0f5, var(--accent) 52%, var(--gel-bottom)); font-weight: 650; }
 .lastfm-importer button:disabled, .lastfm-importer input:disabled { cursor: not-allowed; opacity: .5; }
 .eyebrow { margin: 0; color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .1em; }

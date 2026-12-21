@@ -25,6 +25,9 @@ html, body { font-family: "Lucida Grande", "Helvetica Neue", Helvetica, Arial, s
 button, input, select, textarea { font: inherit; }
 
 button { color: inherit; }
+/* Focus rings are drawn inside the control: the browser's default ring sits outside it, where flush rows and scroll containers cut it down to a stray line. */
+:where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+:where(input[type="checkbox"], input[type="radio"], input[type="range"]):where(:focus-visible) { outline-offset: 1px; }
 .app-shell { --transport-height: 76px; height: 100%; min-width: 0; color: var(--text); background: var(--desk); font-size: 11px; }
 .native-drop-overlay { position: fixed; z-index: 100; inset: 8px; pointer-events: none; display: grid; place-content: center; gap: 5px; border: 3px solid var(--accent); border-radius: 8px; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--list)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--list) 75%, transparent); text-align: center; }
 .native-drop-overlay strong { font-size: 16px; }
@@ -93,8 +96,10 @@ button { color: inherit; }
 .playlist-row { width: 100%; height: 22px; display: grid; grid-template-columns: 18px minmax(0, 1fr) 28px; align-items: center; padding: 0 10px; border: 0; overflow: hidden; color: var(--text); background: transparent; text-align: left; }
 .playlist-row > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .playlist-row.active { color: #fff; background: var(--accent); font-weight: 600; }
-.sidebar:focus-visible, .source-row:focus-visible, .playlist-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.playlist-row.active:focus-visible { outline-color: var(--list); }
+/* An accent ring would vanish on an accent-filled control. */
+:is(.source-row, .playlist-row, .spotify-tabs button, .sidebar-actions button, .info-rating > button).active:focus-visible, .track-row.selected :focus-visible, button.primary:focus-visible, .empty-prompt button:focus-visible, .playlist-unavailable button:first-child:focus-visible, .playlist-popover footer .done-button:focus-visible, .import-sort-control button.active:focus-visible { outline-color: var(--list); }
+/* In the browser and track lists the selection fill already marks the focused row. */
+.facet-list button.active:focus-visible, .track-row.selected:focus-visible { outline: 0; }
 .playlist-row.dragging { opacity: .55; }
 .playlist-row.insert-before { box-shadow: inset 0 2px var(--accent); }
 .playlist-row.insert-after { box-shadow: inset 0 -2px var(--accent); }
@@ -119,6 +124,7 @@ button { color: inherit; }
 .browser-columns { height: 100%; display: grid; }
 .browser-resize-handle { position: relative; z-index: 2; height: 5px; flex: 0 0 5px; cursor: row-resize; touch-action: none; }
 .browser-resize-handle::after { position: absolute; right: 0; bottom: 2px; left: 0; border-bottom: 1px solid var(--border); content: ''; }
+.browser-resize-handle:focus-visible { outline: 0; }
 .browser-resize-handle:focus-visible::after { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .facet-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--border); }
 .facet-column:last-child { border-right: 0; }
@@ -206,7 +212,6 @@ button { color: inherit; }
 .spotify-artwork img { width: 100%; height: 100%; object-fit: cover; }
 .spotify-copy { min-width: 0; overflow: hidden; }
 .spotify-copy-button { padding: 0; border: 0; color: inherit; background: transparent; font: inherit; text-align: left; }
-.spotify-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .spotify-copy strong, .spotify-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spotify-copy small { margin-top: 2px; color: var(--dim); font-weight: 400; }
 .spotify-link { padding: 4px 0; border: 0; color: var(--accent); background: transparent; }
