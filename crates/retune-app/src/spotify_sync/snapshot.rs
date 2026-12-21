@@ -174,8 +174,19 @@ impl SpotifyTrackIndex {
         index
     }
 
-    fn matching_index(&self, track: &retune_core::model::NewTrack) -> Option<usize> {
+    fn matching_index(
+        &self,
+        library: &Library,
+        track: &retune_core::model::NewTrack,
+    ) -> Option<usize> {
         let uri = self.uris.get(&track.uri).copied();
+        // A user merge or explicit restoration takes precedence over a
+        // coincidental metadata match earlier in the provider order.
+        if let Some(position) = uri {
+            if self.uri(position) != track.uri || library.is_retained(&track.uri) {
+                return Some(position);
+            }
+        }
         let identity = spotify_new_track_identity(track).and_then(|identity| {
             self.identities
                 .get(&identity)
@@ -297,6 +308,15 @@ pub fn candidate_from_snapshot(
     incoming: Vec<retune_core::model::NewTrack>,
     spotify_library: Option<&SpotifyLibraryState>,
 ) -> Result<Library, String> {
+    build_candidate(current, first_sync, incoming, spotify_library).map(|(library, _)| library)
+}
+
+fn build_candidate(
+    current: &Library,
+    first_sync: bool,
+    incoming: Vec<retune_core::model::NewTrack>,
+    spotify_library: Option<&SpotifyLibraryState>,
+) -> Result<(Library, HashMap<String, String>), String> {
     let mut candidate = if first_sync {
         without_fixtures(current)?
     } else {
@@ -306,7 +326,7 @@ pub fn candidate_from_snapshot(
     if let Some(spotify_library) = spotify_library {
         prune_unreferenced_spotify_music_with_aliases(&mut candidate, spotify_library, &aliases);
     }
-    Ok(candidate)
+    Ok((candidate, aliases))
 }
 
 pub fn prune_unreferenced_spotify_music_with_aliases(
@@ -317,7 +337,7 @@ pub fn prune_unreferenced_spotify_music_with_aliases(
     if !spotify_library.is_exact() {
         return 0;
     }
-    let referenced = referenced_local_uris(spotify_library, aliases);
+    let referenced = referenced_local_uris(library, spotify_library, aliases);
     let uris = library
         .tracks()
         .iter()
@@ -341,7 +361,7 @@ pub fn prune_unreferenced_spotify_tracks_with_aliases(
     if !spotify_library.is_exact() {
         return 0;
     }
-    let referenced = referenced_local_uris(spotify_library, aliases);
+    let referenced = referenced_local_uris(library, spotify_library, aliases);
     let mut seen = HashSet::new();
     let uris = candidates
         .iter()
@@ -363,13 +383,14 @@ pub fn spotify_track_aliases(
         .iter()
         .filter_map(|track| {
             index
-                .matching_index(track)
+                .matching_index(library, track)
                 .map(|existing| (track.uri.clone(), index.uri(existing).to_owned()))
         })
         .collect()
 }
 
 fn referenced_local_uris<'a>(
+    library: &'a Library,
     state: &'a SpotifyLibraryState,
     aliases: &'a HashMap<String, String>,
 ) -> HashSet<&'a str> {
@@ -379,9 +400,9 @@ fn referenced_local_uris<'a>(
         .keys()
         .chain(state.saved_albums.values().flat_map(|a| &a.track_uris))
     {
-        referenced.insert(uri.as_str());
+        referenced.insert(library.canonical_uri(uri));
         if let Some(local) = aliases.get(uri) {
-            referenced.insert(local.as_str());
+            referenced.insert(library.canonical_uri(local));
         }
     }
     referenced
@@ -412,7 +433,7 @@ pub fn apply_in_memory_with_aliases(
             }
         }
         let incoming_uri = &track.uri;
-        let existing = index.matching_index(&track);
+        let existing = index.matching_index(library, &track);
         let existing_uri = existing.map(|existing| index.uri(existing));
         aliases.insert(
             incoming_uri.clone(),
@@ -450,24 +471,21 @@ pub fn prepare_sync_library(
     spotify_library: Option<SpotifyLibraryState>,
     unix_now: impl Fn() -> u64,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    // The candidate builder resolves its own aliases, including new tracks.
-    // Only missing album dates need a second index of the pre-sync catalog.
     let needs_dates = spotify_library.as_ref().is_some_and(|state| {
         state
             .saved_albums
             .values()
             .any(|album| album.added_at.is_none())
     });
-    let aliases = needs_dates.then(|| spotify_track_aliases(current_library, &tracks));
-    let candidate = candidate_from_snapshot(
+    let (candidate, aliases) = build_candidate(
         current_library,
         first_sync,
         tracks,
         spotify_library.as_ref(),
     )?;
-    let Some(aliases) = aliases else {
+    if !needs_dates {
         return Ok((candidate, spotify_library));
-    };
+    }
     let spotify_library = spotify_library.map(|mut merged| {
         let added_times = candidate
             .tracks()
@@ -482,7 +500,10 @@ pub fn prepare_sync_library(
                     .iter()
                     .filter_map(|uri| {
                         let local_uri = aliases.get(uri).unwrap_or(uri);
-                        added_times.get(local_uri.as_str()).copied().flatten()
+                        added_times
+                            .get(candidate.canonical_uri(local_uri))
+                            .copied()
+                            .flatten()
                     })
                     .min()
                     .or_else(|| Some(unix_now()));
@@ -524,4 +545,61 @@ fn audit_sync_progress() {
     }
     samples.sort();
     eprintln!("PROGRESS median={:?}", samples[10]);
+}
+
+#[test]
+#[ignore = "release sync projection timings"]
+fn audit_alias_sync() {
+    use super::SavedAlbumRecord;
+    let mut library = Library::new();
+    let song = |i| retune_core::model::NewTrack {
+        uri: format!("spotify:track:{i:022}"),
+        name: format!("Song {i}"),
+        art: "Artist".into(),
+        alb: "Album".into(),
+        added_at: Some(5),
+        ..Default::default()
+    };
+    library.add_all((0..10_000).map(song));
+    let tracks = (0..10_000).map(song).collect::<Vec<_>>();
+    let mut state = SpotifyLibraryState {
+        account_id: "account".into(),
+        complete: true,
+        ..Default::default()
+    };
+    for (i, batch) in tracks.chunks(10).enumerate() {
+        state.add_saved_album(SavedAlbumRecord {
+            uri: format!("spotify:album:{i}"),
+            name: "Album".into(),
+            artists: vec![],
+            release_date: None,
+            album_type: None,
+            added_at: None,
+            track_uris: batch.iter().map(|t| t.uri.clone()).collect(),
+        });
+    }
+    for known in [false, true] {
+        if known {
+            for album in state.saved_albums.values_mut() {
+                Arc::make_mut(album).added_at = Some(5);
+            }
+        }
+        let mut samples = vec![];
+        for _ in 0..7 {
+            let incoming = tracks.clone();
+            let saved = state.clone();
+            let start = std::time::Instant::now();
+            let (next, membership) =
+                prepare_sync_library(&library, false, incoming, Some(saved), || 99).unwrap();
+            samples.push(start.elapsed().as_nanos());
+            assert_eq!(next.tracks().len(), 10_000);
+            assert!(membership
+                .unwrap()
+                .saved_albums
+                .values()
+                .all(|album| album.added_at == Some(5)));
+        }
+        samples.sort_unstable();
+        eprintln!("ALIAS known{known} {}", samples[3]);
+    }
 }

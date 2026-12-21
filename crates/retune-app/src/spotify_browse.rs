@@ -642,16 +642,24 @@ pub fn album_page_view(
         .unwrap_or_default();
     let mut matches = items
         .iter()
-        .map(|track| view.track_at_uri(library.canonical_uri(&track.uri)))
+        .map(|track| view.resolved_track(&track.uri))
         .collect::<Vec<_>>();
     // Only unresolved tracks need the alternate-release match. Preserve the
-    // first known record for each URI or complete Spotify identity.
+    // first active match for each complete Spotify identity. Exact URIs
+    // and persistent aliases were already resolved above.
     if matches.iter().any(Option::is_none) {
+        let hidden = library
+            .removed_tracks()
+            .iter()
+            .map(|track| track.uri.as_str())
+            .collect::<std::collections::HashSet<_>>();
         let candidates = items
             .iter()
             .zip(&matches)
             .map(|(track, m)| {
-                m.is_none()
+                // An explicitly hidden recording cannot fall through to a
+                // similar active release. Its provider membership stays exact.
+                (m.is_none() && !hidden.contains(library.canonical_uri(&track.uri)))
                     .then(|| retune_spotify::normalize::track(track, None, Some(&album)))
             })
             .collect::<Vec<_>>();
@@ -661,28 +669,34 @@ pub fn album_page_view(
             .map(|t| t.name.as_str())
             .collect::<std::collections::HashSet<_>>();
         let mut identities = HashMap::new();
-        let mut uris = HashMap::new();
         for (i, track) in candidates.iter().enumerate() {
-            if let Some(t) = track {
-                uris.entry(t.uri.as_str()).or_insert_with(Vec::new).push(i);
-                if let Some(key) = crate::spotify_sync::spotify_new_track_identity(t) {
-                    identities.entry(key).or_insert_with(Vec::new).push(i);
-                }
+            if let Some(key) = track
+                .as_ref()
+                .and_then(crate::spotify_sync::spotify_new_track_identity)
+            {
+                identities.entry(key).or_insert_with(Vec::new).push(i);
             }
         }
         for record in library.known_tracks() {
-            let exact = uris.remove(record.uri.as_str());
-            let alias = if names.contains(record.name.as_str()) {
-                crate::spotify_sync::spotify_track_identity(record)
-                    .and_then(|key| identities.remove(&key))
-            } else {
-                None
+            if identities.is_empty() {
+                break;
+            }
+            if !names.contains(record.name.as_str()) {
+                continue;
+            }
+            let Some(key) = crate::spotify_sync::spotify_track_identity(record) else {
+                continue;
             };
-            for i in exact.into_iter().chain(alias).flatten() {
-                matches[i].get_or_insert_with(|| {
-                    view.track_at_uri(library.canonical_uri(&record.uri))
-                        .unwrap_or(record)
-                });
+            let std::collections::hash_map::Entry::Occupied(entry) = identities.entry(key) else {
+                continue;
+            };
+            // Archived metadata can identify an alternate edition, but only
+            // an active survivor may supply its ID, rating and enabled state.
+            let Some(active) = view.resolved_track(&record.uri) else {
+                continue;
+            };
+            for i in entry.remove() {
+                matches[i] = Some(active);
             }
         }
     }

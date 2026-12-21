@@ -220,7 +220,7 @@ coherent. A committed library change schedules Library invalidation before
 later progress reporting or playlist work can fail.
 
 Playlist rows and incomplete Spotify search results resolve merged URI aliases
-against the active library. An exact Spotify saved-track check still uses the
+against the active library. Album pages only expose active track IDs and ratings, including when matching an alternate release. An exact Spotify saved-track check still uses the
 provider URI, so saving one edition never claims another is saved.
 
 The shell records exact music membership in the account-scoped
@@ -236,7 +236,7 @@ Complete reconciliation prunes only unreferenced Spotify music. Individually
 saved tracks, album references, and Retune's explicitly retained merge/restore
 targets keep their entries. Local removal decisions suppress re-materialization
 even while Spotify continues to supply the source recording. Persistent merge
-aliases participate in identity matching and are never saved upstream.
+aliases and explicitly retained targets take precedence over inferred metadata matches. Local aliases never rewrite Spotify membership. Missing album dates use the same resolved recordings as sync, including matches first discovered in that batch.
 Missing or incomplete exact state keeps the legacy local-presence fallback for
 search UI membership flags. Get Info instead distinguishes known positives from
 unknown membership and lists saved albums separately.

@@ -1,10 +1,11 @@
 //! Incremental Last.fm play attribution and unresolved review rows.
+use super::review::model::{ApplyPlan, HistoryUpdate};
 use super::review::{
     model::{ImportPhase, LastFmImportSessionV2, LastFmMappings, SourceRow},
     normalize_for_match, record_variant, source_album_key, source_id, QueueChanges,
     ReviewClusterCache,
 };
-use retune_core::model::Library;
+use retune_core::model::{AlbumKey, HistoryChange, HistoryCount, Library, Rating, TrackEdit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -127,16 +128,18 @@ pub fn reconcile_history<'a>(
         receipts,
         mappings,
         |uri| {
-            catalog.position_at_uri(uri).is_some()
+            let canonical = catalog.library().canonical_uri(uri);
+            catalog.position_at_uri(canonical).is_some()
                 || archived
                     .get_or_init(|| {
                         catalog
                             .library()
-                            .archived_tracks()
+                            .removed_tracks()
+                            .iter()
                             .map(|t| t.uri.as_str())
                             .collect::<std::collections::HashSet<_>>()
                     })
-                    .contains(uri)
+                    .contains(canonical)
         },
         0,
         u64::MAX,
@@ -152,7 +155,7 @@ pub fn reconcile_visible(
         backlog,
         &[],
         mappings,
-        |uri| catalog.position_at_uri(uri).is_some(),
+        |uri| catalog.resolved_track(uri).is_some(),
         0,
         u64::MAX,
     )
@@ -221,9 +224,101 @@ pub fn apply_incremental_updates(
     increments: &BTreeMap<String, u64>,
     latest: &BTreeMap<String, u64>,
 ) {
-    for (uri, increment) in increments {
-        library.merge_history_additive(uri, *increment, None, latest.get(uri).copied());
+    let changes = increments
+        .iter()
+        .map(|(uri, count)| HistoryChange {
+            uri,
+            count: HistoryCount::Add(*count),
+            earliest: None,
+            latest: latest.get(uri).copied(),
+        })
+        .collect::<Vec<_>>();
+    library.apply_history(&changes);
+}
+
+/// Only data needed for the local stage crosses into the blocking transaction.
+pub struct LocalEdits {
+    history: Vec<HistoryUpdate>,
+    tracks: Vec<String>,
+    whole_album: bool,
+    genre: Option<String>,
+    rating: Option<u8>,
+}
+impl ApplyPlan {
+    pub fn local_edits(&self) -> Option<LocalEdits> {
+        (!self.updates.is_empty() || !self.metadata_uris.is_empty()).then(|| LocalEdits {
+            history: self.updates.clone(),
+            tracks: self.metadata_uris.clone(),
+            whole_album: self.options.whole_album,
+            genre: self.options.genre.clone(),
+            rating: self.options.rating,
+        })
     }
+}
+impl LocalEdits {
+    pub fn apply(self, library: &mut Library) -> Result<(), String> {
+        apply_metadata(
+            library,
+            &self.tracks,
+            self.whole_album,
+            self.genre.as_deref(),
+            self.rating,
+        )?;
+        apply_history_updates(library, &self.history);
+        Ok(())
+    }
+}
+
+pub fn apply_history_updates(library: &mut Library, updates: &[HistoryUpdate]) {
+    let changes = updates
+        .iter()
+        .map(|update| HistoryChange {
+            uri: &update.uri,
+            count: HistoryCount::AtLeast(update.play_count),
+            earliest: update.earliest,
+            latest: update.latest,
+        })
+        .collect::<Vec<_>>();
+    library.apply_history(&changes);
+}
+
+pub fn apply_metadata(
+    library: &mut Library,
+    tracks: &[String],
+    whole_album: bool,
+    genre: Option<&str>,
+    rating: Option<u8>,
+) -> Result<(), String> {
+    let genre = genre.map(str::trim).filter(|genre| !genre.is_empty());
+    let rating = rating
+        .map(|stars| Rating::new(stars).ok_or("Rating must be between 1 and 5."))
+        .transpose()?;
+    if genre.is_none() && rating.is_none() {
+        return Ok(());
+    }
+    let mut ids = library
+        .active_ids_for_uris(tracks)
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    if genre.is_some() || !whole_album {
+        let edit = TrackEdit {
+            cat: genre.map(str::to_owned),
+            ..Default::default()
+        };
+        library
+            .edit_all(&ids, &edit, rating.filter(|_| !whole_album).map(Some))
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some((stars, first)) = rating
+        .filter(|_| whole_album)
+        .zip(ids.first().and_then(|id| library.get(*id)))
+    {
+        library.set_album_rating(AlbumKey::of(first), Some(stars));
+    }
+    Ok(())
 }
 
 fn incremental_source_id(source_key: &str) -> String {
@@ -984,5 +1079,62 @@ fn only_downloaded_history_recognizes_archived_targets() {
     assert_eq!(
         reconcile_visible(&events, &mappings, &snapshot).unresolved,
         events
+    );
+}
+
+#[test]
+fn mapped_alias_sweeps_visible_plays_and_downloads_continue_after_removal() {
+    use retune_core::model::{MergePlayCount, NewTrack, TrackMergeOptions, TrackMergeTarget};
+    let mut library = Library::new();
+    let ids = ["keeper", "alias", "final"].map(|uri| {
+        library.add(NewTrack {
+            uri: uri.into(),
+            ..Default::default()
+        })
+    });
+    for pair in [[ids[0], ids[1]], [ids[2], ids[0]]] {
+        library
+            .merge_tracks(
+                &pair,
+                TrackMergeTarget::Existing(pair[0]),
+                TrackMergeOptions {
+                    edit: Default::default(),
+                    rating: None,
+                    play_count: MergePlayCount::Sum,
+                    merged_at: 1,
+                },
+            )
+            .unwrap();
+    }
+    let mut mappings = LastFmMappings::default();
+    mappings
+        .track_mappings
+        .insert(source_id("Artist", "", "Song"), "alias".into());
+    let events = [7, 9, 8].map(|timestamp| ExternalScrobble {
+        artist: "Artist".into(),
+        album: String::new(),
+        track: "Song".into(),
+        timestamp,
+        submitted: None,
+    });
+    let snapshot = |library: &Library| {
+        crate::library::LibrarySession::new(library.clone()).browse_snapshot(None)
+    };
+    let view = snapshot(&library);
+    let result = reconcile_visible(&events, &mappings, &view);
+    assert!(result.unresolved.is_empty());
+    assert_eq!(result.increments["alias"], 3);
+    apply_incremental_updates(&mut library, &result.increments, &result.latest);
+    assert_eq!(library.get(ids[2]).unwrap().play_count, 3);
+    assert_eq!(library.get(ids[2]).unwrap().last_played_at, Some(9));
+    library.remove_tracks(&[ids[2]]).unwrap();
+    let hidden = snapshot(&library);
+    assert_eq!(
+        reconcile_visible(&events, &mappings, &hidden).unresolved,
+        events
+    );
+    assert_eq!(
+        reconcile_history(&events, &[], &mappings, &hidden).increments["alias"],
+        3
     );
 }

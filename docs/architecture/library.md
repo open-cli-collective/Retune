@@ -164,6 +164,14 @@ recording. Future local plays and Last.fm updates follow these aliases,
 including into archived records, without restoring hidden entries. Explicitly
 restored and merged targets stay retained against provider pruning.
 
+The Last.fm apply plan in retune-app prepares local metadata and history edits.
+The host runs them in its library transaction. Metadata edits deduplicate active
+survivors while absolute history replay preserves the highest count. Batched
+history resolves only requested URIs, preserving distinct plays that share a
+survivor. Review album totals count those survivors once while coverage checks
+all provider URIs. Manual backlog sweeps require an active target. Downloaded history
+also follows removed survivors, without restoring them.
+
 Undo reverses the latest merge of an active target. Original entries return;
 later field edits and added plays remain on the chosen recording. A new target
 disappears only if it has not changed since the merge. Nested merges undo in
