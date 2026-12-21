@@ -34,7 +34,8 @@ paths: built-in Spotify playback, Spotify Connect, and local-file playback.
 retry validation, execution and outcome publication. Hosts implement
 `PlaybackSources` for library and playlist snapshots and named playlist
 access checks. The app pins display handles before dispatching blocking work
-to Tokio. Both hosts receive the same ordered playback effects. Queue resolution checks the playlist generation
+to Tokio. Explicit library position lists of at most 128 rows resolve inline
+against the initialized index. Source and display handles stay on the worker. Both hosts receive the same ordered playback effects. Queue resolution checks the playlist generation
 and catalog revision, then applies display order and current enabled flags.
 The shared resource resolver fills missing track metadata through the Spotify client and checks the returned URI before playback. Repeated missing URIs share one validated response within a request while retaining each occurrence ID.
 

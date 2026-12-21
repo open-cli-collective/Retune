@@ -136,13 +136,21 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         } = request;
         let (snapshot, resolved_index) = match queue {
             QueueRequest::Library(queue) => {
+                // Only explicit positions bound the work before resolution.
+                // Source and display handles can name the entire catalog.
+                const INLINE_ROWS: usize = 128;
+                let small = matches!(&queue.order, playback_resources::LibraryOrder::Positions(rows) if rows.len() <= INLINE_ROWS);
                 let view = self.sources.library();
                 let resolve = self
                     .application
                     .pin_library_queue(view, queue, start_index)?;
-                tokio::task::spawn_blocking(resolve)
-                    .await
-                    .map_err(|error| error.to_string())??
+                if small {
+                    resolve()?
+                } else {
+                    tokio::task::spawn_blocking(resolve)
+                        .await
+                        .map_err(|error| error.to_string())??
+                }
             }
             QueueRequest::Playlist(queue) => {
                 let revision = PlaylistRevision {
