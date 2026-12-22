@@ -140,6 +140,14 @@ main event, while a manual sync command returns its local actionable error copy.
 When no sync is due, startup only refreshes playlists; that failure is logged and
 the cached playlists stay in place without an error banner.
 
+The shared client remembers the deadline Spotify supplied with a refusal, per
+endpoint family and in memory only, and forgets it on the next success. Every
+sync starts with `/me`, so while `/me` is refused the bottom bar disables Sync
+now, shows when it becomes available, and no sync error is raised. A failed sync
+retries at that deadline; a refused startup playlist refresh does not move the
+scheduled sync. This refusal is not written to the cooldown store, whose quota
+record would also stop artist browsing.
+
 The shared cooldown store keeps one global Development Mode quota record under
 `__global_quota__` plus transient records by endpoint family; legacy per-endpoint
 quota records coalesce to the latest global deadline on load. Every cooldown

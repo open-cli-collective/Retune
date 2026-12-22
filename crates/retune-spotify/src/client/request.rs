@@ -8,6 +8,8 @@ pub struct SpotifyClient<T> {
     pub(super) tokens: Arc<dyn TokenStore>,
     pub(super) catalog: Arc<Mutex<SpotifyCatalog>>,
     pub(super) request_counts: Mutex<BTreeMap<String, u64>>,
+    /// Unix deadlines Spotify supplied with a refusal, by endpoint family.
+    limits: Mutex<BTreeMap<String, u64>>,
     cover_requests: Mutex<HashMap<String, std::sync::Weak<CoverRequest>>>,
     pub(super) refresh_lock: AsyncMutex<()>,
     pub(super) request_not_before: AsyncMutex<Option<Instant>>,
@@ -39,6 +41,7 @@ impl<T: Transport> SpotifyClient<T> {
             tokens: Arc::new(tokens),
             catalog,
             request_counts: Mutex::default(),
+            limits: Mutex::default(),
             cover_requests: Mutex::default(),
             refresh_lock: AsyncMutex::new(()),
             request_not_before: AsyncMutex::new(None),
@@ -85,6 +88,25 @@ impl<T: Transport> SpotifyClient<T> {
 
     pub fn token_store(&self) -> &dyn TokenStore {
         self.tokens.as_ref()
+    }
+
+    /// When Spotify will accept this endpoint family again, if it is currently
+    /// refusing it. Other families may still work.
+    pub fn limited_until(&self, endpoint: &str, now: u64) -> Option<u64> {
+        self.limits
+            .lock()
+            .expect("request limit mutex poisoned")
+            .get(&endpoint_family(endpoint))
+            .copied()
+            .filter(|deadline| *deadline > now)
+    }
+
+    fn record_limit(&self, family: String, retry_after_secs: Option<u64>) {
+        let mut limits = self.limits.lock().expect("request limit mutex poisoned");
+        match retry_after_secs {
+            Some(wait) => limits.insert(family, unix_now().saturating_add(wait)),
+            None => limits.remove(&family),
+        };
     }
 
     pub fn reset_request_counts(&self) {
@@ -203,6 +225,7 @@ impl<T: Transport> SpotifyClient<T> {
                     log::warn!(
                         "Spotify request classified: family={family} kind=quota retry_delay={retry_after_secs:?} decision=return"
                     );
+                    self.record_limit(family, retry_after_secs);
                     return Err(Error::QuotaExceeded {
                         endpoint: path.into(),
                         retry_after_secs,
@@ -214,6 +237,7 @@ impl<T: Transport> SpotifyClient<T> {
                         "Spotify request classified: family={family} kind=transient retry_delay={} decision=return",
                         wait.as_secs()
                     );
+                    self.record_limit(family, Some(wait.as_secs()));
                     return Err(Error::RateLimited {
                         endpoint: path.into(),
                         retry_after_secs: wait.as_secs(),
@@ -256,6 +280,7 @@ impl<T: Transport> SpotifyClient<T> {
             if !(200..300).contains(&response.status) {
                 return Err(http_error(path, response));
             }
+            self.record_limit(endpoint_family(path), None);
             return Ok(response);
         }
     }
@@ -358,7 +383,7 @@ fn http_error(endpoint: &str, response: Response) -> Error {
     }
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

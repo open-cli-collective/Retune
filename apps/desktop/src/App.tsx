@@ -1866,8 +1866,9 @@ function statusDuration(totalSeconds: number) {
 // remaining minutes one second after it (the display rounds down).
 function useSyncStatusTime({ connected, running, lastFullSync, nextSync, cooldown }: SpotifySyncStatus) {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-  const last = !running && !cooldown && connected ? lastFullSync : null
-  const next = running ? null : cooldown?.deadline ?? (connected ? nextSync : null)
+  const last = !running && connected ? lastFullSync : null
+  const pausedUntil = running || !connected ? null : cooldown?.deadline ?? null
+  const next = running || !connected ? null : pausedUntil ?? nextSync
   useEffect(() => {
     if (!last && !next) return
     let timer: number | undefined
@@ -1880,13 +1881,13 @@ function useSyncStatusTime({ connected, running, lastFullSync, nextSync, cooldow
       const elapsed = last ? Math.max(0, seconds - last) : 0
       const remaining = next ? next - seconds : 0
       const delay = Math.min(last ? 60 - elapsed % 60 : Infinity,
-        remaining >= 60 ? remaining % 60 + 1 : Infinity)
+        remaining >= 60 ? remaining % 60 + 1 : pausedUntil && remaining > 0 ? remaining : Infinity)
       if (Number.isFinite(delay)) timer = window.setTimeout(refresh, (seconds + delay) * 1000 - ms)
     }
     const unsubscribe = subscribeDocumentVisibility(refresh)
     refresh()
     return () => { unsubscribe(); window.clearTimeout(timer) }
-  }, [last, next])
+  }, [last, next, pausedUntil])
   return now
 }
 
@@ -1899,15 +1900,17 @@ export function StatusBar({ view, counts = view?.counts, unit, browsePending, sy
   const lastfmLoading = lastfmImport.syncProblem === 'Retune is still loading Last.fm import state.'
   const progress = importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))
   const now = useSyncStatusTime(spotifySyncStatus)
+  const cooldown = spotifySyncStatus.cooldown?.deadline ?? 0
+  const pausedUntil = cooldown > now ? cooldown : null
 
   const librarySummary = importStatus ?? (browsePending ? 'Filtering library…' : empty ? 'No library — set up to begin' : counts === null ? 'Track totals unavailable' : `${count.toLocaleString()} ${count === 1 ? unit : `${unit}s`}, ${hours}:${String(minutes).padStart(2, '0')} hours`)
   const spotifySegment = spotifySyncStatus.running
     ? <span className="sync-status status-spotify"><span>⟳ {syncPhase ?? 'Syncing from Spotify…'}</span>{syncProgress && <><progress className="sync-meter" max={1} value={syncProgress.fraction} /><span>{syncProgress.tracks} tracks synced</span></>}</span>
-    : spotifySyncStatus.cooldown
-      ? <span className="status-spotify status-cooldown">Spotify paused until {statusTimestamp(spotifySyncStatus.cooldown.deadline)} · {statusDuration(spotifySyncStatus.cooldown.deadline - now)} remaining</span>
-      : spotifySyncStatus.connected
-        ? <span className="status-spotify">Last sync: {spotifySyncStatus.lastFullSync ? statusDuration(now - spotifySyncStatus.lastFullSync) : 'never'} · Next sync: {spotifySyncStatus.nextSync ? statusDuration(spotifySyncStatus.nextSync - now) : 'not scheduled'} · <button type="button" className="status-sync-link" onClick={onSpotifySync}>Sync now</button></span>
-        : <span className="status-spotify">Spotify disconnected</span>
+    : spotifySyncStatus.connected
+      ? <span className="status-spotify">Last sync: {spotifySyncStatus.lastFullSync ? statusDuration(now - spotifySyncStatus.lastFullSync) : 'never'} · {pausedUntil
+        ? <span title={`Spotify is limiting requests until ${statusTimestamp(pausedUntil)}`}>Sync available in {statusDuration(pausedUntil - now)}</span>
+        : <>Next sync: {spotifySyncStatus.nextSync ? statusDuration(spotifySyncStatus.nextSync - now) : 'not scheduled'}</>} · <button type="button" className="status-sync-link" disabled={pausedUntil !== null} onClick={onSpotifySync}>Sync now</button></span>
+      : <span className="status-spotify">Spotify disconnected</span>
   const lastfmSegment = sourceWork
     ? <span className="status-lastfm">{importStatusText(lastfmImport.phase, lastfmImport.username)} · {progress}</span>
     : lastfmImport.syncing ? <span className="status-lastfm">⟳ Syncing Last.fm plays…</span>

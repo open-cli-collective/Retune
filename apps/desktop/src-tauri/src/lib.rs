@@ -1282,6 +1282,7 @@ fn finish_startup(
             };
             if let Err(error) = result {
                 log::warn!("Spotify startup work failed (sync action {startup_action:?}): {error}");
+                let _ = spotify_commands::emit_spotify_sync_status(&handle);
                 if let Some(event) = startup_failure_event(startup_action, error) {
                     let _ = emit_main_event(&handle, event);
                 }
