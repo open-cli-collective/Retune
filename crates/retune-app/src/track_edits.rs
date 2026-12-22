@@ -16,17 +16,9 @@ use retune_core::model::{
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 pub const MAX_LIBRARY_METADATA_BYTES: usize = 4 * 1024;
-pub const MAX_LIBRARY_BATCH_IDS: usize = 10_000;
 pub fn validate_metadata(label: &str, value: &str) -> Result<(), String> {
     if value.len() > MAX_LIBRARY_METADATA_BYTES {
         return Err(format!("{label} is too long."));
-    }
-    Ok(())
-}
-
-pub fn validate_track_ids(ids: &[u64]) -> Result<(), String> {
-    if ids.len() > MAX_LIBRARY_BATCH_IDS {
-        return Err("Too many track IDs were supplied.".into());
     }
     Ok(())
 }
@@ -140,7 +132,6 @@ pub struct TrackMergePreview {
 }
 
 fn selected_tracks<'a>(library: &'a Library, ids: &[u64]) -> Result<Vec<&'a TrackRecord>, String> {
-    validate_track_ids(ids)?;
     if ids.len() < 2 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err("Select at least two distinct tracks to merge.".into());
     }
@@ -386,7 +377,6 @@ pub fn apply_track_infos(
     ids: &[u64],
     edit: &GetInfoEdit,
 ) -> Result<(), String> {
-    validate_track_ids(ids)?;
     validate_track_edit(edit)?;
     if ids.is_empty() {
         return Err("at least one track id is required".into());
@@ -420,18 +410,21 @@ impl GetInfoTargets {
         let Self::Batch(ids) = &self else {
             return self;
         };
-        if ids.len() >= 8
-            && ids.len() <= MAX_LIBRARY_BATCH_IDS
-            && ids
-                .windows(2)
-                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
-        {
-            return Self::Consecutive {
-                first: ids[0],
-                count: ids.len() as u16,
-            };
+        // Longer runs than the stored count can hold keep their full ID list.
+        match u16::try_from(ids.len()) {
+            Ok(count)
+                if count >= 8
+                    && ids
+                        .windows(2)
+                        .all(|pair| pair[0].checked_add(1) == Some(pair[1])) =>
+            {
+                Self::Consecutive {
+                    first: ids[0],
+                    count,
+                }
+            }
+            _ => self,
         }
-        self
     }
 
     pub fn count(&self) -> usize {
@@ -447,7 +440,7 @@ impl GetInfoTargets {
             Self::One(id) => apply_track_info(library, *id, edit, rating_change(edit)?),
             Self::Batch(ids) => apply_track_infos(library, ids, edit),
             Self::Consecutive { first, count } => {
-                if *count == 0 || self.count() > MAX_LIBRARY_BATCH_IDS {
+                if *count == 0 {
                     return Err("Invalid Get Info range length".into());
                 }
                 let last = first
@@ -504,11 +497,9 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
 {
     async fn external_target<F: Future<Output = Result<NewTrack, String>>>(
         &self,
-        ids: &[u64],
         uri: Option<&str>,
         lookup: impl FnOnce(String) -> F,
     ) -> Result<Option<NewTrack>, String> {
-        validate_track_ids(ids)?;
         let Some(uri) = uri else { return Ok(None) };
         validate_uri(uri)?;
         let view = self.library.browse_snapshot(None);
@@ -542,9 +533,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         target_uri: Option<String>,
         lookup: impl FnOnce(String) -> F,
     ) -> Result<TrackMergePreview, String> {
-        let external = self
-            .external_target(&ids, target_uri.as_deref(), lookup)
-            .await?;
+        let external = self.external_target(target_uri.as_deref(), lookup).await?;
         let membership = (self.membership)();
         let library = self.library.read_snapshot();
         tokio::task::spawn_blocking(move || {
@@ -562,7 +551,7 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
         expected: String,
         lookup: impl FnOnce(String) -> F,
     ) -> Result<u64, String> {
-        let external = self.external_target(&ids, Some(&uri), lookup).await?;
+        let external = self.external_target(Some(&uri), lookup).await?;
         let publication = self
             .library
             .structural_async(move |library| {
@@ -598,7 +587,6 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
     }
 
     pub async fn remove(&self, ids: Vec<u64>) -> Result<(), String> {
-        validate_track_ids(&ids)?;
         let publication = self
             .library
             .structural_async(move |library| {
@@ -717,6 +705,8 @@ mod tests {
             vec![1, 2, 3, 4, 5, 6, 8, 9],
             vec![8, 7, 6, 5, 4, 3, 2, 1],
             vec![1, 2, 3, 4, 4, 6, 7, 8],
+            // One more than the stored count can hold must not wrap around.
+            (1..=u64::from(u16::MAX) + 1).collect(),
         ] {
             assert!(
                 matches!(GetInfoTargets::Batch(ids.clone()).compact(),GetInfoTargets::Batch(actual) if actual==ids)
@@ -725,7 +715,6 @@ mod tests {
         for (first, count, expected) in [
             (0, 0, "Invalid Get Info range length"),
             (u64::MAX, 2, "Invalid Get Info range"),
-            (1, 10_001, "Invalid Get Info range length"),
         ] {
             assert_eq!(
                 GetInfoTargets::Consecutive { first, count }

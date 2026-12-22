@@ -41,9 +41,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use library_state::LibraryState;
-use retune_app::artwork::{
-    authorized_local_artwork_path, LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES,
-};
+use retune_app::artwork::{authorized_local_artwork_path, LocalArtworkCache};
 
 #[cfg(test)]
 use playback::RepeatMode;
@@ -535,11 +533,6 @@ where
 }
 
 fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, String> {
-    if artwork.bytes.len() > MAX_LOCAL_ARTWORK_BYTES {
-        return Err(format!(
-            "Embedded artwork exceeds the {MAX_LOCAL_ARTWORK_BYTES}-byte limit."
-        ));
-    }
     let mime = artwork
         .mime
         .as_deref()
@@ -2482,14 +2475,9 @@ mod tests {
     }
 
     #[test]
-    fn local_artwork_requires_membership_and_caps_decoded_bytes() {
+    fn local_artwork_requires_membership() {
         let library = Library::new();
         assert!(authorized_local_artwork_path(&library, "file:///etc/passwd").is_err());
-        assert!(local_artwork_data_url(retune_audio::Artwork {
-            mime: Some("image/png".into()),
-            bytes: vec![0; MAX_LOCAL_ARTWORK_BYTES + 1],
-        })
-        .is_err());
     }
 
     #[tokio::test]

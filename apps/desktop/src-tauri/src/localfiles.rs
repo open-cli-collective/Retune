@@ -76,6 +76,7 @@ pub(crate) fn commit_prepared(library: &mut Library, prepared: PreparedImport) -
 }
 
 fn record_failure(prepared: &mut PreparedImport, path: &Path, reason: String) {
+    log::warn!("Import left out {}: {reason}", path.display());
     prepared.failure_count += 1;
     if prepared.failed.len() < MAX_SCAN_FAILURE_DETAILS {
         prepared.failed.push(FailedImport {

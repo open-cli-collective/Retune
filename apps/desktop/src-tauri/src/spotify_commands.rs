@@ -1793,19 +1793,9 @@ mod tests {
     }
 
     #[test]
-    fn bulk_track_input_limit_accepts_exact_and_rejects_one_over() {
+    fn bulk_track_input_accepts_any_number_of_valid_tracks() {
         let uri = format!("spotify:track:{}", "x".repeat(64));
-        assert!(validate_spotify_track_uris(&vec![
-            uri.clone();
-            retune_spotify::client::MAX_LIBRARY_WRITE_URIS
-        ])
-        .is_ok());
-        assert!(validate_spotify_track_uris(&vec![
-            uri;
-            retune_spotify::client::MAX_LIBRARY_WRITE_URIS
-                + 1
-        ])
-        .is_err());
+        assert!(validate_spotify_track_uris(&vec![uri; 10_001]).is_ok());
         assert!(
             validate_spotify_track_uris(&[format!("spotify:track:{}", "x".repeat(65))]).is_err()
         );

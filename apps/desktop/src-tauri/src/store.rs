@@ -18,14 +18,12 @@ use retune_spotify::client::{endpoint_family, SearchSource};
 use retune_spotify::tokens::{TokenStore, Tokens};
 
 use crate::{
-    persistence::{atomic_write, durable_remove, read_limited, read_limited_file},
+    persistence::{atomic_write, durable_remove, read_limited_file},
     playlists::PlaylistCache,
 };
 
 #[cfg(test)]
 use retune_app::playback::{PlaybackBackend, RepeatMode};
-#[cfg(test)]
-pub(crate) use retune_app::settings::MAX_SETTINGS_PATCH_COLLECTION_ITEMS;
 pub use retune_app::settings::{
     BrowserPanes, LastFmScrobblingProfile, Settings, SettingsPatch, SettingsView, Theme,
 };
@@ -35,13 +33,7 @@ mod fingerprints;
 mod membership;
 pub(crate) use catalog::UserEdit;
 
-const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 const MAX_CREDENTIAL_BYTES: u64 = 1024 * 1024;
-const MAX_COOLDOWN_BYTES: u64 = 1024 * 1024;
-const MAX_ARTIST_GENRES_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_PLAYLIST_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_SPOTIFY_STATE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_LIBRARY_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const GLOBAL_QUOTA_KEY: &str = "__global_quota__";
 
 #[derive(Debug)]
@@ -156,8 +148,6 @@ struct ArtistGenresState {
 #[derive(Clone)]
 pub(crate) struct FsSpotifyLibraryStore {
     cursor: Arc<Mutex<Option<membership::Cursor>>>,
-    #[cfg(test)]
-    pub(crate) checkpoint_limit: u64,
     path: PathBuf,
     #[cfg(test)]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
@@ -202,7 +192,7 @@ impl FsPlaylistStore {
     }
 
     pub fn load(&self) -> StoreResult<PlaylistCache> {
-        read_json_or_default(&self.path, MAX_PLAYLIST_BYTES)
+        read_json_or_default(&self.path)
     }
 
     pub fn save(&self, playlists: &PlaylistCache) -> StoreResult<()> {
@@ -222,14 +212,9 @@ impl FsSpotifyCatalogStore {
     }
 
     pub fn load(&self) -> StoreResult<SpotifyCatalog> {
-        let bytes = match read_limited(&self.path, MAX_SPOTIFY_STATE_BYTES) {
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SpotifyCatalog::default());
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                self.quarantine("oversized file")?;
-                log::warn!("Ignored oversized Spotify catalog; started empty");
                 return Ok(SpotifyCatalog::default());
             }
             Err(error) => return Err(error.into()),
@@ -409,7 +394,7 @@ impl FsCooldownStore {
         {
             return Ok(());
         }
-        let cooldowns = read_json_or_default(&self.path, MAX_COOLDOWN_BYTES)?;
+        let cooldowns = read_json_or_default(&self.path)?;
         let mut state = self.state.lock().expect("cooldown state mutex poisoned");
         state.cooldowns.get_or_insert(cooldowns);
         Ok(())
@@ -590,7 +575,7 @@ impl FsArtistGenresStore {
         {
             return Ok(());
         }
-        let genres = read_json_or_default(&self.path, MAX_ARTIST_GENRES_BYTES)?;
+        let genres = read_json_or_default(&self.path)?;
         self.state
             .lock()
             .expect("artist genres state mutex poisoned")
@@ -616,8 +601,6 @@ impl FsSpotifyLibraryStore {
             cursor: Default::default(),
             path: app_data_dir.as_ref().join("spotify-library.json"),
             #[cfg(test)]
-            checkpoint_limit: MAX_SPOTIFY_STATE_BYTES,
-            #[cfg(test)]
             save_hook: Arc::new(Mutex::new(None)),
         }
     }
@@ -632,34 +615,16 @@ impl FsSpotifyLibraryStore {
     }
 }
 
-fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(
-    path: &Path,
-    limit: u64,
-) -> StoreResult<T> {
-    read_or_default(path, limit, |bytes| Ok(serde_json::from_slice(bytes)?))
+fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> StoreResult<T> {
+    read_or_default(path, |bytes| Ok(serde_json::from_slice(bytes)?))
 }
 fn read_or_default<T: Default>(
     path: &Path,
-    limit: u64,
     decode: impl FnOnce(&[u8]) -> StoreResult<T>,
 ) -> StoreResult<T> {
-    match read_limited(path, limit) {
+    match fs::read(path) {
         Ok(bytes) => decode(&bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let name = path
-                .file_name()
-                .ok_or_else(|| std::io::Error::other("store path has no name"))?
-                .to_string_lossy();
-            let quarantined = path.with_file_name(format!("{name}.oversized-{stamp}"));
-            fs::rename(path, &quarantined)?;
-            log::warn!(
-                "Quarantined oversized reconstructible state at {}",
-                quarantined.display()
-            );
-            Ok(T::default())
-        }
         Err(error) => Err(error.into()),
     }
 }
@@ -683,7 +648,7 @@ impl FsSettingsStore {
     }
 
     pub fn load(&self) -> StoreResult<Option<Settings>> {
-        match read_limited(&self.path, MAX_SETTINGS_BYTES) {
+        match fs::read(&self.path) {
             Ok(bytes) => {
                 let mut settings: Settings = serde_json::from_slice(&bytes)?;
                 settings.normalize();
@@ -757,7 +722,7 @@ impl FsOverlayStore {
         &self,
         seed: Option<&mut retune_core::model::LibraryFingerprint>,
     ) -> StoreResult<Option<Library>> {
-        match read_limited(&self.path, MAX_LIBRARY_BYTES) {
+        match fs::read(&self.path) {
             Ok(bytes) => self.load_catalog(&bytes, seed).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
@@ -2692,66 +2657,6 @@ mod tests {
             .to_string_lossy()
             .starts_with("library.json.corrupt-"));
         assert_eq!(fs::read(corrupt).unwrap(), b"not json");
-    }
-
-    #[test]
-    fn oversized_user_state_is_rejected_without_removing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_SETTINGS_BYTES + 1)
-            .unwrap();
-
-        assert!(matches!(
-            FsSettingsStore::new(dir.path()).load(),
-            Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData
-        ));
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn oversized_reconstructible_catalog_is_quarantined() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("spotify-catalog.json");
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_SPOTIFY_STATE_BYTES + 1)
-            .unwrap();
-
-        assert_eq!(
-            FsSpotifyCatalogStore::new(dir.path()).load().unwrap(),
-            SpotifyCatalog::default()
-        );
-        assert!(!path.exists());
-        assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("spotify-catalog.json.corrupt-")
-        }));
-    }
-
-    #[test]
-    fn oversized_reconstructible_json_is_quarantined() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("playlists.json");
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_PLAYLIST_BYTES + 1)
-            .unwrap();
-
-        assert_eq!(
-            FsPlaylistStore::new(dir.path()).load().unwrap(),
-            PlaylistCache::default()
-        );
-        assert!(!path.exists());
-        assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("playlists.json.oversized-")
-        }));
     }
 
     #[test]

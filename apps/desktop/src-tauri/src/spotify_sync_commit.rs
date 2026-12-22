@@ -4,7 +4,7 @@ use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    persistence::{atomic_write, durable_remove, read_limited},
+    persistence::{atomic_write, durable_remove},
     store::{
         FsOverlayStore, FsSettingsStore, FsSpotifyLibraryStore, OverlayStore, Settings,
         SpotifyLibraryState,
@@ -13,7 +13,6 @@ use crate::{
 
 const VERSION: u8 = 1;
 const FILE: &str = "spotify-sync-journal.json";
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(crate) use retune_app::transaction::Change;
 use retune_app::transaction::{self, JournalStore, Phase};
@@ -180,22 +179,11 @@ impl JournalStore for Store {
 
     fn save(&self, journal: &Journal) -> Result<(), String> {
         let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(format!(
-                "Spotify sync journal exceeds the {MAX_BYTES}-byte safety limit"
-            ));
-        }
-        // A Complete marker can be historical. Reflushing it never writes membership.
-        if journal.phase == Phase::Applying {
-            self.membership
-                .preflight_checkpoint(&journal.membership.after, bytes.len())
-                .map_err(|e| e.to_string())?;
-        }
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
     }
 
     fn load(&self) -> Result<Option<Journal>, String> {
-        let bytes = match read_limited(&self.path, MAX_BYTES) {
+        let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("Could not read Spotify sync journal: {error}")),
@@ -329,74 +317,6 @@ mod tests {
             FsSettingsStore::new(dir).load().unwrap(),
             Some(journal.settings.after.clone())
         );
-    }
-
-    #[test]
-    fn legacy_applying_marker_can_replay_when_only_plain_json_fits() {
-        let dir = tempdir().unwrap();
-        let mut store = Store::new(dir.path());
-        let transaction = fixture();
-        seed(dir.path(), &transaction);
-        store.save(&transaction).unwrap();
-        let plain = serde_json::to_vec(&transaction.membership.after).unwrap();
-        store.membership.checkpoint_limit = plain.len() as u64;
-        store.recover().unwrap();
-        assert!(!store.path.exists());
-        assert_eq!(
-            std::fs::read(dir.path().join("spotify-library.json")).unwrap(),
-            plain
-        );
-        assert_after(dir.path(), &transaction);
-    }
-
-    #[test]
-    fn completed_legacy_sync_reflush_ignores_historical_checkpoint_size() {
-        let dir = tempdir().unwrap();
-        let mut store = Store::new(dir.path());
-        let mut historical = fixture();
-        historical.phase = Phase::Complete;
-        store.save(&historical).unwrap();
-        let mut current = fixture();
-        current.membership.after.account_id = "newer".into();
-        current.library.after.add(NewTrack {
-            uri: "spotify:track:later".into(),
-            ..Default::default()
-        });
-        current.settings.after.spotify_sync_completed = false;
-        store.roll_forward(&current).unwrap();
-        store.membership.checkpoint_limit = serde_json::to_vec(&historical.membership.after)
-            .unwrap()
-            .len() as u64;
-        store.recover().unwrap();
-        assert!(!store.path.exists());
-        assert_after(dir.path(), &current);
-    }
-
-    #[test]
-    fn oversized_membership_does_not_begin_a_sync_or_fence_retry() {
-        let dir = tempdir().unwrap();
-        let journal = fixture();
-        seed(dir.path(), &journal);
-        let mut store = Store::new(dir.path());
-        let policy = Default::default();
-        // The JSON itself fits. Its framing crosses the limit.
-        store.membership.checkpoint_limit =
-            serde_json::to_vec(&journal.membership.after).unwrap().len() as u64;
-        let err = store.commit(journal.clone(), &policy).unwrap_err();
-        assert!(err.contains("checkpoint size limit"));
-        assert!(!store.path.exists());
-        assert_eq!(store.membership.load().unwrap(), journal.membership.before);
-        assert_eq!(
-            FsOverlayStore::new(dir.path()).load().unwrap(),
-            Some(journal.library.before.clone())
-        );
-        assert_eq!(
-            FsSettingsStore::new(dir.path()).load().unwrap(),
-            Some(journal.settings.before.clone())
-        );
-        store.membership.checkpoint_limit += 64;
-        store.commit(journal.clone(), &policy).unwrap();
-        assert_after(dir.path(), &journal);
     }
 
     #[test]

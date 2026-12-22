@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const MAX_SETTINGS_PATCH_STRING_BYTES: usize = 4 * 1024;
-pub const MAX_SETTINGS_PATCH_COLLECTION_ITEMS: usize = 4 * 1024;
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastFmScrobblingProfile {
@@ -191,15 +190,9 @@ impl SettingsPatch {
                 .ok_or_else(|| format!("{label} is too long."))
         }
         fn strings(label: &str, values: &[String]) -> Result<(), String> {
-            if values.len() > MAX_SETTINGS_PATCH_COLLECTION_ITEMS {
-                return Err(format!("{label} has too many items."));
-            }
             values.iter().try_for_each(|value| string(label, value))
         }
         fn keys<V>(label: &str, values: &BTreeMap<String, V>) -> Result<(), String> {
-            if values.len() > MAX_SETTINGS_PATCH_COLLECTION_ITEMS {
-                return Err(format!("{label} has too many items."));
-            }
             values.keys().try_for_each(|key| string(label, key))
         }
 
