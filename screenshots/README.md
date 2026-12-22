@@ -24,6 +24,10 @@ Actual captures of Retune running on macOS.
 
 ## Preferences
 
-| Appearance | Library | Audio |
-| :---: | :---: | :---: |
-| ![Appearance preferences](preferences-appearance.png) | ![Library preferences](preferences-library.png) | ![Audio preferences](preferences-audio.png) |
+| Appearance | Library |
+| :---: | :---: |
+| ![Appearance preferences](preferences-appearance.png) | ![Library preferences](preferences-library.png) |
+
+| Audio | Bug |
+| :---: | :---: |
+| ![Audio preferences](preferences-audio.png) | ![Viewing logs and reporting a problem](preferences-bug.png) |
