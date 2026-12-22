@@ -20,9 +20,9 @@ use tokio::sync::Mutex;
 #[cfg(test)]
 use crate::lastfm::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 
-use retune_app::lastfm::storage::{self as store, cluster_store, LASTFM_SYNC_VERSION};
 #[cfg(test)]
-use retune_app::lastfm::storage::{checkpoint, MAX_RAW_CACHE_BYTES};
+use retune_app::lastfm::storage::checkpoint;
+use retune_app::lastfm::storage::{self as store, cluster_store, LASTFM_SYNC_VERSION};
 pub(super) fn clear_search_quota(
     cooldown_store: &crate::store::FsCooldownStore,
     source: retune_spotify::client::SearchSource,

@@ -295,10 +295,10 @@ different authenticated username replaces that scoped state when sync resumes.
 
 Snapshot and incremental cache IDs are one non-empty normal path component and,
 when their identity inputs are available, must equal the recomputed ID. Cache
-reads, writes, renames, cleanup, invalidation, and quarantine independently
+reads, writes, renames and cleanup independently
 reject absolute, parent, root, empty, and symlink targets, so persisted state
-cannot escape `lastfm-import-cache`. Invalid state is quarantined without
-touching the referenced cache. `Service` supplies the runner slots and owns the
+cannot escape `lastfm-import-cache`. An invalid ID is recomputed without
+touching the path it named. `Service` supplies the runner slots and owns the
 serialized session transition; React observes progress and never starts a
 parallel importer runner. Import and incremental retry waits remain owned by
 that runner and select between their timer and the Last.fm service lifecycle

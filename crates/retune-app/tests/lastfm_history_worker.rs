@@ -61,9 +61,6 @@ impl PublicationHost for History {
     fn history_store(&self) -> &ImportSessionStore {
         &self.store
     }
-    async fn quarantine(&self, _: &ImportOwnerPhase, _: u64) -> Result<(), String> {
-        panic!("unexpected quarantine")
-    }
     async fn persistence_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.gate.clone().lock_owned().await
     }

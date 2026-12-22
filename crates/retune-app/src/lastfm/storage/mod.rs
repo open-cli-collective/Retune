@@ -6,10 +6,9 @@ pub use store::*;
 pub mod checkpoint;
 pub mod cluster_store;
 pub mod model;
+mod repair;
 pub mod summary;
 use crate::lastfm::review::{LASTFM_MAPPINGS_VERSION, SESSION_VERSION};
-pub const MAX_SERIALIZED_SESSION_BYTES: usize = 512 * 1024 * 1024;
-pub const MAX_RAW_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 pub const LASTFM_SYNC_VERSION: u8 = 1;
 
 use crate::lastfm::{
@@ -71,28 +70,8 @@ impl ImportStorage {
         review_transaction_store.sync_parent()?;
         let mut load_problems = Vec::new();
 
-        let mut sync_state = match incremental_store.load() {
-            Ok(state) => state,
-            Err(error) => {
-                log::warn!("Last.fm incremental sync state is unavailable: {error}");
-                load_problems.push(error);
-                LastFmSyncState {
-                    version: LASTFM_SYNC_VERSION,
-                    ..LastFmSyncState::default()
-                }
-            }
-        };
-        let mappings = match mappings_store.load() {
-            Ok(mappings) => mappings,
-            Err(error) => {
-                log::warn!("Last.fm mappings are unavailable: {error}");
-                load_problems.push(error);
-                PersistedLastFmMappings {
-                    version: LASTFM_MAPPINGS_VERSION,
-                    ..PersistedLastFmMappings::default()
-                }
-            }
-        };
+        let mut sync_state = incremental_store.load_reporting(&mut load_problems)?;
+        let mappings = mappings_store.load_reporting(&mut load_problems)?;
         if closed && load_problems.is_empty() {
             if let Some((owner, view, review)) = summary::load::<L>(store, &sync_state) {
                 return Ok(LoadedImport {
@@ -108,7 +87,7 @@ impl ImportStorage {
         }
         // A failed layout read must not be mistaken for an empty queue
         // that the next poll could overwrite.
-        let mut session = store.load()?;
+        let mut session = store.load_reporting(&mut load_problems)?;
         if let Some(session) = session.as_mut() {
             restore_review(store, session, &sync_state);
             if retire_displaced_decisions(session, &mut sync_state) {
