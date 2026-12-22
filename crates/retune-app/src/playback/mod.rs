@@ -779,6 +779,9 @@ impl Playback {
 
     /// `bitrate` is the streaming quality that other qualities are told from.
     pub async fn audio_cache_usage(&self, bitrate: u16) -> Result<AudioCacheUsage, String> {
+        if !audio_quality::is_supported(bitrate) {
+            return Err("Unsupported streaming quality".into());
+        }
         self.audio_cache
             .usage(bitrate)
             .await
@@ -786,11 +789,13 @@ impl Playback {
     }
 
     /// Clears the cache, or only files not played at `bitrate`, without
-    /// interrupting playback. Returns what remains.
+    /// interrupting playback. Returns what remains. `saved_bitrate` is read once
+    /// earlier work is done, to refuse deleting files for a quality chosen since.
     pub async fn clear_audio_cache(
         &self,
         bitrate: u16,
         only_other_qualities: bool,
+        saved_bitrate: impl Fn() -> u16,
     ) -> Result<AudioCacheUsage, String> {
         let (live, turn) = {
             let backend = self.backend.lock().await;
@@ -805,6 +810,9 @@ impl Playback {
             (live, turn)
         };
         let turn = turn.await;
+        if only_other_qualities && saved_bitrate() != bitrate {
+            return Err("The streaming quality has changed".into());
+        }
         let qualities = self.audio_cache.qualities();
         turn.run(move |dir| {
             let known = qualities.known();
@@ -3194,17 +3202,21 @@ mod tests {
                 Ok(usage(700, other))
             );
         }
+        assert!(playback.audio_cache_usage(128).await.is_err());
+        // Saved after the request was made.
+        assert!(playback.clear_audio_cache(320, true, || 160).await.is_err());
+        assert_eq!(playback.audio_cache_usage(320).await, Ok(usage(700, 100)));
 
         assert_eq!(
-            playback.clear_audio_cache(320, true).await,
+            playback.clear_audio_cache(320, true, || 320).await,
             Ok(usage(600, 0))
         );
         assert_eq!(
-            playback.clear_audio_cache(320, true).await,
+            playback.clear_audio_cache(320, true, || 320).await,
             Ok(usage(600, 0))
         );
         assert_eq!(
-            playback.clear_audio_cache(320, false).await,
+            playback.clear_audio_cache(320, false, || 320).await,
             Ok(usage(0, 0))
         );
     }
@@ -3217,7 +3229,7 @@ mod tests {
             ..Playback::default()
         };
         let earlier = playback.audio_cache.turn().await;
-        let mut clear = Box::pin(playback.clear_audio_cache(320, false));
+        let mut clear = Box::pin(playback.clear_audio_cache(320, false, || 320));
         assert!(tokio::time::timeout(Duration::from_millis(50), &mut clear)
             .await
             .is_err());
@@ -3437,7 +3449,10 @@ mod tests {
                         playing.set_volume_for_test(17);
                         *playback.backend.lock().await = PlayerBackend::Local(playing);
                         playback.local_active.store(true, Ordering::Release);
-                        playback.clear_audio_cache(320, false).await.unwrap();
+                        playback
+                            .clear_audio_cache(320, false, || 320)
+                            .await
+                            .unwrap();
                     }
                     Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
                         file_tracks(1),
@@ -3473,7 +3488,10 @@ mod tests {
                         if prepared.lock().unwrap().len() == 1 {
                             // Arrives after this attempt has read its settings.
                             if clear {
-                                playback.clear_audio_cache(320, false).await.unwrap();
+                                playback
+                                    .clear_audio_cache(320, false, || 320)
+                                    .await
+                                    .unwrap();
                             } else {
                                 playback.set_audio(changed).await;
                             }

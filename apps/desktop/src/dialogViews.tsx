@@ -327,6 +327,8 @@ function useAudioCacheUsage(bitrate: number) {
       setMeasureError('Couldn’t measure the audio cache.')
     }
   }, [bitrate])
+  const latestMeasure = useRef(measure)
+  useEffect(() => { latestMeasure.current = measure }, [measure])
   const clear = async (target: 'all' | 'other') => {
     // Drops the result of a measurement that is still running.
     latest.current++
@@ -341,6 +343,8 @@ function useAudioCacheUsage(bitrate: number) {
     } finally {
       isClearing.current = false
       setClearing(undefined)
+      // The saved quality changed meanwhile, so the result is for the old one.
+      if (latestMeasure.current !== measure) void latestMeasure.current()
     }
   }
   return { usage, clearing, error: clearError ?? measureError, measure, clear }
@@ -362,8 +366,7 @@ function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate,
   builtIn: boolean
 }) {
   const { usage, clearing, error, measure, clear } = cache
-  // Again after a clear, during which the saved quality may have changed.
-  useEffect(() => { if (!clearing) void measure() }, [measure, clearing])
+  useEffect(() => { void measure() }, [measure])
   const size = audioCacheGb(draft)
   // Until OK, this would clear the files of the newly picked quality.
   const otherBytes = usage?.bitrate === savedBitrate && bitrate === savedBitrate ? usage.otherQualityBytes : 0

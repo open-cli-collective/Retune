@@ -4049,7 +4049,9 @@ describe('native Preferences window', () => {
 
   it('measures other qualities again when the saved quality changes', async () => {
     let finish!: (usage: AudioCacheUsage) => void
+    let finishClear!: (usage: AudioCacheUsage) => void
     invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'clear_audio_cache') return new Promise<AudioCacheUsage>((resolve) => { finishClear = resolve })
       if (command !== 'audio_cache_usage') return null
       return (args as { bitrate: number }).bitrate === 160 ? cacheUsage(2, 0.5) : new Promise<AudioCacheUsage>((resolve) => { finish = resolve })
     })
@@ -4066,6 +4068,20 @@ describe('native Preferences window', () => {
     await act(async () => finish(cacheUsage(2, 1.5)))
     expect(view.textContent).toContain('1.5 GB at other qualities')
     expect(button().disabled).toBe(false)
+
+    const measurements = () => invokeMock.mock.calls.filter(([command]) => command === 'audio_cache_usage').length
+    const before = measurements()
+    await clickText(view, 'Clear other qualities')
+    await act(async () => finishClear(cacheUsage(2, 1)))
+    expect(measurements()).toBe(before)
+
+    await clickText(view, 'Clear other qualities')
+    await act(async () => view.querySelector<HTMLInputElement>('[aria-label="High, 160 kbps"]')!.click())
+    await act(async () => root?.render(preferences(160)))
+    expect(measurements()).toBe(before)
+    await act(async () => finishClear(cacheUsage(1)))
+    expect(measurements()).toBe(before + 1)
+    expect(view.textContent).toContain('0.5 GB at other qualities')
   })
 
   it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {

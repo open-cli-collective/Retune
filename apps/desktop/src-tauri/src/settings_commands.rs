@@ -92,7 +92,9 @@ pub(super) async fn clear_audio_cache(
 ) -> Result<retune_app::playback::AudioCacheUsage, String> {
     state
         .playback
-        .clear_audio_cache(bitrate, only_other_qualities)
+        .clear_audio_cache(bitrate, only_other_qualities, || {
+            state.settings.shared().streaming_bitrate
+        })
         .await
 }
 
