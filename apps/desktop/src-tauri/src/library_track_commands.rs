@@ -379,9 +379,7 @@ mod tests {
             name: "Provider title".into(),
             ..NewTrack::default()
         }];
-        library =
-            sync::candidate_from_snapshot(&library, false, incoming.clone(), Some(&membership))
-                .unwrap();
+        library = sync::candidate_from_snapshot(&library, false, incoming.clone()).unwrap();
         assert_eq!(library.tracks().len(), 1);
         assert_eq!(library.tracks()[0].play_count, 114);
         assert_eq!(library.tracks()[0].name, "Chosen title");
@@ -410,8 +408,7 @@ mod tests {
         .unwrap();
         assert!(library.tracks().is_empty());
         assert_eq!(library.removed_tracks()[0].play_count, 114);
-        library =
-            sync::candidate_from_snapshot(&library, false, incoming, Some(&membership)).unwrap();
+        library = sync::candidate_from_snapshot(&library, false, incoming).unwrap();
         assert!(library.tracks().is_empty());
         assert_eq!(
             crate::spotify_membership::apply_track_removal(
@@ -429,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unsave_with_incomplete_local_finalization_cannot_be_pruned_by_sync() {
+    fn sync_keeps_every_track_when_an_unsave_did_not_finish_locally() {
         let (mut library, ids) = fixture();
         crate::spotify_membership::preserve_track_before_removal(&mut library, "spotify:track:one");
         let mut library = retune_core::io::import(&retune_core::io::export_json(&library)).unwrap();
@@ -438,8 +435,7 @@ mod tests {
             complete: true,
             ..Default::default()
         };
-        library =
-            sync::candidate_from_snapshot(&library, false, vec![], Some(&membership)).unwrap();
+        library = sync::candidate_from_snapshot(&library, false, vec![]).unwrap();
         assert_eq!(library.get(TrackId(ids[0])).unwrap().play_count, 114);
         crate::spotify_membership::apply_track_removal(
             &mut library,
@@ -447,7 +443,8 @@ mod tests {
             "spotify:track:one",
         )
         .unwrap();
-        assert!(library.tracks().is_empty());
+        assert!(library.get_by_uri("spotify:track:one").is_none());
+        assert_eq!(library.tracks().len(), 2);
         assert_eq!(library.removed_tracks()[0].play_count, 114);
     }
 

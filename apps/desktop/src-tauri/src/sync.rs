@@ -28,12 +28,8 @@ pub async fn working_snapshot<P: MediaProvider>(
     on_batch: &(dyn Fn(&SyncBatch) + Send + Sync),
 ) -> Result<(Library, SnapshotOutcome), String> {
     let mut outcome = snapshot(provider, progress, &|batch| on_batch(&batch)).await?;
-    let candidate = candidate_from_snapshot(
-        current,
-        first_sync,
-        std::mem::take(&mut outcome.tracks),
-        outcome.spotify_library.as_ref(),
-    )?;
+    let candidate =
+        candidate_from_snapshot(current, first_sync, std::mem::take(&mut outcome.tracks))?;
     Ok((candidate, outcome))
 }
 
@@ -43,9 +39,8 @@ pub fn apply<S: OverlayStore>(
     store: &S,
     first_sync: bool,
     incoming: Vec<retune_core::model::NewTrack>,
-    spotify_library: Option<&SpotifyLibraryState>,
 ) -> Result<(), String> {
-    let candidate = candidate_from_snapshot(library, first_sync, incoming, spotify_library)?;
+    let candidate = candidate_from_snapshot(library, first_sync, incoming)?;
     commit_candidate(library, store, candidate)
 }
 
@@ -326,14 +321,7 @@ mod tests {
         };
         let store = RecordingStore::default();
 
-        apply(
-            &mut library,
-            &store,
-            false,
-            vec![alias.clone()],
-            Some(&state),
-        )
-        .unwrap();
+        apply(&mut library, &store, false, vec![alias.clone()]).unwrap();
 
         let retained = &library.tracks()[0];
         assert_eq!(library.tracks().len(), 1);
@@ -397,7 +385,7 @@ mod tests {
         let mut current = baseline.clone();
         current.add(track("spotify:track:explicit", "Explicit"));
 
-        let candidate = candidate_from_snapshot(&current, false, buffered, None).unwrap();
+        let candidate = candidate_from_snapshot(&current, false, buffered).unwrap();
 
         assert!(candidate
             .tracks()
@@ -519,8 +507,7 @@ mod tests {
             &mut live,
             &store,
             false,
-            vec![track("spotify:track:new", "New")],
-            None,
+            vec![track("spotify:track:new", "New")]
         )
         .is_err());
 
@@ -544,7 +531,7 @@ mod tests {
 
         let outcome = snapshot(&provider, |_| {}, &|_| {}).await.unwrap();
         assert!(outcome.partial);
-        apply(&mut library, &store, false, outcome.tracks, None).unwrap();
+        apply(&mut library, &store, false, outcome.tracks).unwrap();
 
         assert!(library
             .tracks()
@@ -560,12 +547,12 @@ mod tests {
         let mut degraded = track("spotify:track:one", "Changed");
         degraded.cat = retune_spotify::normalize::UNCATEGORIZED.into();
 
-        apply(&mut library, &store, false, vec![degraded], None).unwrap();
+        apply(&mut library, &store, false, vec![degraded]).unwrap();
         assert_eq!(library.get(id).unwrap().cat, "Rock");
 
         let mut healthy = track("spotify:track:one", "Changed again");
         healthy.cat = "Metal".into();
-        apply(&mut library, &store, false, vec![healthy], None).unwrap();
+        apply(&mut library, &store, false, vec![healthy]).unwrap();
         assert_eq!(library.get(id).unwrap().cat, "Metal");
     }
 
@@ -592,71 +579,43 @@ mod tests {
 
         let mut incremental = base.clone();
         apply_in_memory(&mut incremental, vec![progressive, second]);
-        apply(&mut incremental, &store, false, final_tracks.clone(), None).unwrap();
+        apply(&mut incremental, &store, false, final_tracks.clone()).unwrap();
 
         let mut single = base;
-        apply(&mut single, &store, false, final_tracks, None).unwrap();
+        apply(&mut single, &store, false, final_tracks).unwrap();
 
         assert_eq!(export_json(&incremental), export_json(&single));
         assert_eq!(incremental.get(id).unwrap().name, "Local name");
     }
 
-    #[test]
-    fn partial_apply_keeps_existing_tracks_and_complete_apply_prunes_only_unreferenced_music() {
+    #[tokio::test]
+    async fn sync_keeps_library_tracks_that_spotify_no_longer_saves() {
         let mut library = Library::new();
-        library.add(track("spotify:track:keep", "Keep"));
-        library.add(track("spotify:track:album", "Album"));
-        library.add(track("spotify:track:drop", "Drop"));
-        let store = RecordingStore::default();
-        let state = SpotifyLibraryState {
-            account_id: "account".into(),
-            complete: true,
-            saved_tracks: HashMap::from([("spotify:track:keep".into(), Some(1))])
-                .into_iter()
-                .collect(),
-            saved_albums: [(
-                "spotify:album:one".into(),
-                SavedAlbumRecord {
-                    uri: "spotify:album:one".into(),
-                    name: "Album".into(),
-                    artists: vec!["Artist".into()],
-                    release_date: None,
-                    album_type: None,
-                    added_at: Some(1),
-                    track_uris: vec!["spotify:track:album".into()],
-                }
-                .into(),
-            )]
-            .into_iter()
-            .collect(),
+        library.add(track("spotify:track:unsaved", "Unsaved"));
+        let provider = FakeProvider {
+            snapshots: HashMap::from([(
+                LibraryKind::Tracks,
+                vec![vec![track("spotify:track:saved", "Saved")]],
+            )]),
+            genres_degraded: false,
+            partial: false,
+            quota_exhausted: false,
         };
-
-        apply(
+        reconcile(
+            &provider,
             &mut library,
-            &store,
+            &RecordingStore::default(),
             false,
-            vec![track("spotify:track:new", "New")],
-            None,
+            |_| {},
         )
+        .await
         .unwrap();
-        assert!(library
+        let uris = library
             .tracks()
             .iter()
-            .any(|track| track.uri == "spotify:track:drop"));
-
-        apply(&mut library, &store, false, vec![], Some(&state)).unwrap();
-        assert!(library
-            .tracks()
-            .iter()
-            .any(|track| track.uri == "spotify:track:keep"));
-        assert!(library
-            .tracks()
-            .iter()
-            .any(|track| track.uri == "spotify:track:album"));
-        assert!(!library
-            .tracks()
-            .iter()
-            .any(|track| track.uri == "spotify:track:drop"));
+            .map(|track| track.uri.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(uris, ["spotify:track:unsaved", "spotify:track:saved"]);
     }
 
     #[test]
