@@ -3,7 +3,7 @@
 import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AlbumPageView, ArtistPageView, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import type { AlbumPageView, ArtistPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -137,6 +137,8 @@ afterEach(async () => {
   invokeMock.mockClear()
   vi.useRealTimers()
 })
+
+const cacheUsage = (gb: number, otherGb = 0): AudioCacheUsage => ({ bytes: gb * 1024 ** 3, otherQualityBytes: otherGb * 1024 ** 3 })
 
 const idleLastFmImport = (overrides: Partial<LastFmImportState> = {}): LastFmImportState => ({
   phase: null,
@@ -3978,10 +3980,10 @@ describe('native Preferences window', () => {
   })
 
   it('saves a custom audio cache size, rejects an invalid one, and clears immediately', async () => {
-    let usage = 2 * 1024 ** 3
+    let usage = cacheUsage(2)
     invokeMock.mockImplementation(async (command) => {
       if (command === 'audio_cache_usage') return usage
-      if (command === 'clear_audio_cache') return usage = 0
+      if (command === 'clear_audio_cache') return usage = cacheUsage(0)
       return null
     })
     const save = vi.fn()
@@ -4008,7 +4010,7 @@ describe('native Preferences window', () => {
     expect(view.textContent).toContain('Enter a whole number from 1 to 500.')
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Other audio cache size in GB')
 
-    await clickText(view, 'Clear now')
+    await clickText(view, 'Clear all')
     await waitFor(() => expect(view.textContent).toContain('Empty'))
     expect(save).not.toHaveBeenCalled()
 
@@ -4017,14 +4019,42 @@ describe('native Preferences window', () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 50 }))
   })
 
+  it('clears other qualities only when there are some for the saved quality', async () => {
+    let usage = cacheUsage(2, 0.75)
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'clear_audio_cache') return usage = cacheUsage(1.25)
+      return command === 'audio_cache_usage' ? usage : null
+    })
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={{ ...defaultSettings, playbackBackend: 'local', streamingBitrate: 320 }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-audio-tab')!.click())
+    const button = (label: string) => [...view.querySelectorAll('button')].find((item) => item.textContent === label)!
+    const pick = (label: string) => act(async () => view.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!.click())
+    await waitFor(() => expect(view.textContent).toContain('2.0 of 2 GB used, 0.8 GB at other qualities'))
+    expect(button('Clear other qualities').disabled).toBe(false)
+
+    await pick('High, 160 kbps')
+    expect(view.textContent).not.toContain('at other qualities')
+    expect(button('Clear other qualities').disabled).toBe(true)
+    expect(button('Clear all').disabled).toBe(false)
+    await pick('Very High, 320 kbps')
+
+    await clickText(view, 'Clear other qualities')
+    expect(invokeMock).toHaveBeenCalledWith('clear_audio_cache', { onlyOtherQualities: true })
+    await waitFor(() => expect(view.textContent).toContain('1.3 of 2 GB used'))
+    expect(view.textContent).not.toContain('at other qualities')
+    expect(button('Clear other qualities').disabled).toBe(true)
+    expect(button('Clear all').disabled).toBe(false)
+  })
+
   it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {
     let failMeasuring!: (error: Error) => void
     let failClearing!: (error: Error) => void
-    const measured = new Promise<number>((_, reject) => { failMeasuring = reject })
-    const cleared = new Promise<number>((_, reject) => { failClearing = reject })
+    const measured = new Promise<AudioCacheUsage>((_, reject) => { failMeasuring = reject })
+    const cleared = new Promise<AudioCacheUsage>((_, reject) => { failClearing = reject })
     let measurements = 0
     invokeMock.mockImplementation(async (command) => {
-      if (command === 'audio_cache_usage') return measurements++ ? 2 * 1024 ** 3 : measured
+      if (command === 'audio_cache_usage') return measurements++ ? cacheUsage(2) : measured
       if (command === 'clear_audio_cache') return cleared
       return null
     })
@@ -4036,7 +4066,7 @@ describe('native Preferences window', () => {
     const input = view.querySelector<HTMLInputElement>('[aria-label="Other audio cache size in GB"]')!
     await act(async () => { input.focus(); input.blur() })
 
-    await clickText(view, 'Clear now')
+    await clickText(view, 'Clear all')
     await act(async () => failMeasuring(new Error('stale')))
     expect(view.textContent).not.toContain('Couldn’t measure')
     await openTab('library')
@@ -4057,14 +4087,14 @@ describe('native Preferences window', () => {
     let measurements = 0
     invokeMock.mockImplementation(async (command) => {
       if (command !== 'audio_cache_usage') return null
-      if (++measurements % 2) return measurements === 1 ? 0 : 2 * 1024 ** 3
+      if (++measurements % 2) return cacheUsage(measurements === 1 ? 0 : 2)
       throw new Error('busy')
     })
     const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
     const view = await render(<Preferences settings={defaultSettings} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
     const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
     await openTab('audio')
-    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear now')!
+    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear all')!
     expect(view.textContent).toContain('Empty')
     expect(clear().disabled).toBe(true)
     await openTab('library')

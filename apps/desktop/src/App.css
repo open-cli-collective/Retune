@@ -411,6 +411,7 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); ou
 .preference-choice input[type="checkbox"]::before { content: "✓"; font-size: 10px; font-weight: 700; line-height: 1; transform: scale(0); }
 .preference-choice input:checked::before { transform: scale(1); }
 .audio-cache-sizes { column-gap: 10px; }
+.audio-cache-usage::first-letter { text-transform: uppercase; }
 .audio-cache-other { display: flex; align-items: center; gap: 5px; }
 .preferences .audio-cache-other .preference-text { width: 40px; height: 18px; padding: 0 5px; }
 .browser-checks.dimmed, .audio-cache-sizes.dimmed { opacity: .5; }

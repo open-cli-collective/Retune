@@ -10,22 +10,38 @@ use std::{
 
 use librespot_core::{cache::Cache, FileId};
 
+use super::audio_quality::{parse_id, QualityIndex};
+
 const DIRECTORY: &str = "audio-cache";
 const GIB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioCacheUsage {
+    pub bytes: u64,
+    /// The part that is not played at the current streaming quality.
+    pub other_quality_bytes: u64,
+}
 
 /// Runs blocking cache work one job at a time, so a new session never indexes
 /// files that a clear is deleting.
 pub(super) struct AudioCacheStore {
     app_data_dir: Option<PathBuf>,
+    qualities: Arc<QualityIndex>,
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AudioCacheStore {
     pub(super) fn new(app_data_dir: Option<PathBuf>) -> Self {
         Self {
+            qualities: Arc::new(QualityIndex::new(app_data_dir.clone())),
             app_data_dir,
             gate: Arc::default(),
         }
+    }
+
+    pub(super) fn qualities(&self) -> Arc<QualityIndex> {
+        Arc::clone(&self.qualities)
     }
 
     pub(super) async fn open(&self, limit_gb: u16) -> Option<Cache> {
@@ -33,13 +49,17 @@ impl AudioCacheStore {
     }
 
     /// Measures without a turn, so a slow scan never delays other work.
-    pub(super) async fn usage(&self) -> io::Result<u64> {
+    pub(super) async fn usage(&self, bitrate: u16) -> io::Result<AudioCacheUsage> {
         let Some(dir) = self.app_data_dir.clone() else {
-            return Ok(0);
+            return Ok(AudioCacheUsage::default());
         };
-        tokio::task::spawn_blocking(move || usage(&dir))
-            .await
-            .map_err(io::Error::other)?
+        let qualities = self.qualities();
+        tokio::task::spawn_blocking(move || {
+            let known = qualities.known();
+            usage(&dir, |file| known.is_other_quality(file, bitrate))
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     /// Waits for earlier work and holds off later work until the turn ends.
@@ -51,6 +71,7 @@ impl AudioCacheStore {
     /// resolves when the turn starts.
     pub(super) async fn reserve_turn(&self) -> impl Future<Output = Turn> {
         let app_data_dir = self.app_data_dir.clone();
+        let qualities = self.qualities();
         // The first poll joins the mutex's fair queue. Unconstrained, because an
         // exhausted task budget would return before joining it.
         let mut lock = Box::pin(tokio::task::unconstrained(
@@ -64,6 +85,7 @@ impl AudioCacheStore {
             };
             Turn {
                 app_data_dir,
+                qualities,
                 guard,
             }
         }
@@ -72,18 +94,26 @@ impl AudioCacheStore {
 
 pub(super) struct Turn {
     app_data_dir: Option<PathBuf>,
+    qualities: Arc<QualityIndex>,
     guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl Turn {
     pub(super) async fn open(self, limit_gb: u16) -> Option<Cache> {
-        self.run(move |dir| Ok(open(dir, limit_gb)))
-            .await
-            .unwrap_or_else(|error| {
-                log::warn!("Audio cache unavailable: {error}");
-                None
-            })
-            .flatten()
+        let qualities = Arc::clone(&self.qualities);
+        self.run(move |dir| {
+            let cache = open(dir, limit_gb);
+            if let Some(cache) = &cache {
+                qualities.prune(|file| cache.file_path(file).is_some_and(|path| path.exists()));
+            }
+            Ok(cache)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("Audio cache unavailable: {error}");
+            None
+        })
+        .flatten()
     }
 
     /// Returns `None` when there is no cache directory.
@@ -139,28 +169,40 @@ fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
     }
 }
 
-pub(super) fn usage(app_data_dir: &Path) -> io::Result<u64> {
+pub(super) fn usage(
+    app_data_dir: &Path,
+    is_other_quality: impl Fn(FileId) -> bool,
+) -> io::Result<AudioCacheUsage> {
     let root = app_data_dir.join(DIRECTORY);
+    let mut usage = AudioCacheUsage::default();
     if is_symlink(&root) {
         // Not used as a cache, so its target holds no cached audio.
-        return Ok(0);
+        return Ok(usage);
     }
-    let mut bytes = 0;
     visit_files(&root, &mut |entry| {
         match entry.metadata() {
-            Ok(metadata) => bytes += metadata.len(),
+            Ok(metadata) => {
+                usage.bytes += metadata.len();
+                if file_id(&entry.path()).is_some_and(&is_other_quality) {
+                    usage.other_quality_bytes += metadata.len();
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         Ok(())
     })?;
-    Ok(bytes)
+    Ok(usage)
 }
 
-/// Deletes cached files but keeps their directories, so a live session can
+/// Deletes the cached files that `selected` picks but keeps their directories, so a live session can
 /// still save. Files go through that session's cache when there is one, or its
 /// eviction would keep counting them and log an error for each later save.
-pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()> {
+pub(super) fn clear(
+    app_data_dir: &Path,
+    live: Option<&Cache>,
+    selected: impl Fn(Option<FileId>) -> bool,
+) -> io::Result<()> {
     let root = app_data_dir.join(DIRECTORY);
     if is_symlink(&root) {
         return Err(io::Error::other(
@@ -169,7 +211,11 @@ pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()>
     }
     visit_files(&root, &mut |entry| {
         let path = entry.path();
-        if let (Some(cache), Some(id)) = (live, file_id(&path)) {
+        let file = file_id(&path);
+        if !selected(file) {
+            return Ok(());
+        }
+        if let (Some(cache), Some(id)) = (live, file) {
             if cache.file_path(id).as_deref() == Some(path.as_path())
                 && cache.remove_file(id).is_ok()
             {
@@ -208,15 +254,7 @@ fn contains_symlink(path: &Path) -> io::Result<bool> {
 /// Reads the ID back from librespot's `ab/cdef...` cache layout.
 fn file_id(path: &Path) -> Option<FileId> {
     let name = path.file_name()?.to_str()?;
-    let hex = format!("{}{name}", path.parent()?.file_name()?.to_str()?);
-    if hex.len() != 40 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut id = [0; 20];
-    for (index, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(FileId(id))
+    parse_id(&format!("{}{name}", path.parent()?.file_name()?.to_str()?))
 }
 
 /// Visits regular files without following symlinks out of the cache.
@@ -256,8 +294,8 @@ mod tests {
     #[test]
     fn measures_and_clears_only_the_audio_cache() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(usage(dir.path()).unwrap(), 0);
-        clear(dir.path(), None).unwrap();
+        assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
+        clear(dir.path(), None, |_| true).unwrap();
 
         let cache = open(dir.path(), 1).unwrap();
         save(&cache, 1, 300);
@@ -265,12 +303,35 @@ mod tests {
         let library = dir.path().join("library.json");
         fs::write(&library, b"keep").unwrap();
         fs::write(dir.path().join(DIRECTORY).join("stray"), [0; 10]).unwrap();
-        assert_eq!(usage(dir.path()).unwrap(), 510);
+        assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 510);
 
-        clear(dir.path(), Some(&cache)).unwrap();
+        clear(dir.path(), Some(&cache), |_| true).unwrap();
 
-        assert_eq!(usage(dir.path()).unwrap(), 0);
+        assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
         assert_eq!(fs::read(library).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn clears_only_the_selected_files_and_keeps_the_live_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = open_with_limit(dir.path(), 1000).unwrap();
+        let other = save(&cache, 1, 400);
+        let current = save(&cache, 2, 500);
+        let is_other = |file| file == FileId([1; 20]);
+        assert_eq!(
+            usage(dir.path(), is_other).unwrap(),
+            AudioCacheUsage {
+                bytes: 900,
+                other_quality_bytes: 400
+            }
+        );
+
+        clear(dir.path(), Some(&cache), |file| file.is_some_and(is_other)).unwrap();
+
+        assert!(!other.exists());
+        // Fits only if the live session stopped counting the cleared file.
+        save(&cache, 3, 500);
+        assert!(current.exists());
     }
 
     #[test]
@@ -279,7 +340,7 @@ mod tests {
         let cache = open_with_limit(dir.path(), 1000).unwrap();
         save(&cache, 1, 500);
         save(&cache, 0xab, 500);
-        clear(dir.path(), Some(&cache)).unwrap();
+        clear(dir.path(), Some(&cache), |_| true).unwrap();
 
         let third = save(&cache, 3, 600);
         assert!(third.exists());
@@ -287,7 +348,7 @@ mod tests {
 
         assert!(!third.exists());
         assert!(fourth.exists());
-        assert_eq!(usage(dir.path()).unwrap(), 600);
+        assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 600);
     }
 
     #[test]
@@ -325,7 +386,7 @@ mod tests {
             _ = &mut work => panic!("work should still be running"),
             started = running => started.unwrap(),
         }
-        assert_eq!(store.usage().await.unwrap(), 0);
+        assert_eq!(store.usage(320).await.unwrap().bytes, 0);
         // A caller that goes away must not let a session in early.
         drop(work);
         let mut open = Box::pin(store.open(1));
@@ -369,8 +430,8 @@ mod tests {
         fs::write(&kept, b"kept").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY)).unwrap();
 
-        assert!(clear(dir.path(), None).is_err());
-        assert_eq!(usage(dir.path()).unwrap(), 0);
+        assert!(clear(dir.path(), None, |_| true).is_err());
+        assert_eq!(usage(dir.path(), |_| false).unwrap().bytes, 0);
 
         assert!(kept.exists());
     }
@@ -386,7 +447,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY).join("link"))
             .unwrap();
 
-        clear(dir.path(), None).unwrap();
+        clear(dir.path(), None, |_| true).unwrap();
 
         assert!(kept.exists());
     }
