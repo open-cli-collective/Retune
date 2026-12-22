@@ -54,7 +54,9 @@ trusted native bundle step and fail there if either value is missing. Hosted
 release builds map the repository variable `LASTFM_API_KEY` and repository
 secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
-Rust, frontend and native macOS CI use the pinned Mac Relay workflow.
+One macOS CI job runs the repository, frontend and Rust checks, then the release
+tests and app bundle. It uses the pinned Mac Relay workflow. A new push to a PR
+cancels that PR's earlier CI run; runs on `main` are never cancelled.
 Same-repository PRs and pushes prefer a fresh disposable macOS VM when
 the supervisor heartbeat is current. Forks and offline builds use hosted
 macOS. The job steps live under `.github/actions/mac-relay`.

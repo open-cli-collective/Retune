@@ -10,18 +10,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - if: inputs.task == 'rust'
-      uses: ./.github/actions/mac-relay/rust
+    - if: inputs.task == 'macos'
+      uses: ./.github/actions/mac-relay/macos
       with:
         parameters: ${{ inputs.parameters }}
-    - if: inputs.task == 'frontend'
-      uses: ./.github/actions/mac-relay/frontend
-      with:
-        parameters: ${{ inputs.parameters }}
-    - if: inputs.task == 'native'
-      uses: ./.github/actions/mac-relay/native
-      with:
-        parameters: ${{ inputs.parameters }}
-    - if: inputs.task != 'rust' && inputs.task != 'frontend' && inputs.task != 'native'
+    - if: inputs.task != 'macos'
       shell: bash
       run: echo "Unknown macOS job" >&2; exit 1
