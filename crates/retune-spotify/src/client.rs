@@ -48,7 +48,6 @@ pub use transport::{
 };
 
 const API_BASE: &str = "https://api.spotify.com/v1";
-pub const MAX_LIBRARY_WRITE_URIS: usize = 10_000;
 pub const MAX_SEARCH_OFFSET: u32 = 1_000;
 pub const MAX_SEARCH_QUERY_BYTES: usize = 4 * 1024;
 const MAX_RATE_LIMIT_RETRIES: usize = 3;
@@ -1517,16 +1516,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [40, 40, 1]
         );
-    }
-
-    #[tokio::test]
-    async fn library_write_limit_rejects_before_transport() {
-        let client = SpotifyClient::new("client", FakeTransport::new([]), tokens());
-        let uris = vec!["spotify:track:one".to_string(); MAX_LIBRARY_WRITE_URIS + 1];
-
-        assert!(client.save_to_library(&uris).await.is_err());
-
-        assert!(client.transport().requests().is_empty());
     }
 
     #[tokio::test]

@@ -22,21 +22,13 @@ const MIN_TRACKS: usize = 1024;
 
 struct Checkpoint<W> {
     sink: W,
-    remaining: u64,
     hash: ring::digest::Context,
 }
 
 impl<W: Write> Write for Checkpoint<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Library exceeds checkpoint size limit",
-            ));
-        }
         let n = self.sink.write(bytes)?;
         self.hash.update(&bytes[..n]);
-        self.remaining -= n as u64;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -47,7 +39,6 @@ impl<W: Write> Write for Checkpoint<W> {
 pub(super) fn write_checkpoint(
     library: &Library,
     generation: u64,
-    limit: u64,
     sink: impl Write,
 ) -> io::Result<()> {
     let prefix = format!(r#"{{"retune_state":{generation},"version":{SCHEMA_VERSION},"library":"#);
@@ -57,24 +48,16 @@ pub(super) fn write_checkpoint(
         let mut out = prefix.into_bytes();
         serde_json::to_writer(&mut out, library)?;
         out.push(b'}');
-        if out.len() as u64 > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Library exceeds checkpoint size limit",
-            ));
-        }
         return sink.write_all(&out);
     }
     let mut out = Checkpoint {
         sink,
-        remaining: limit,
         hash: ring::digest::Context::new(&ring::digest::SHA256),
     };
     out.write_all(prefix.as_bytes())?;
     let hashes = encode_blocks(library, &mut out)?;
     let size = base64::encoded_len(hashes.len() * 32, false).unwrap();
-    let overhead = FIELD.len() + size + 1 + 43 + END.len();
-    if !hashes.is_empty() && size <= MAX_INDEX && overhead as u64 <= out.remaining {
+    if !hashes.is_empty() && size <= MAX_INDEX {
         out.write_all(FIELD)?;
         out.write_all(BASE64.encode(hashes.as_flattened()).as_bytes())?;
         out.write_all(b".")?;
@@ -127,9 +110,9 @@ fn encode_blocks(library: &Library, out: &mut impl Write) -> io::Result<Vec<[u8;
 }
 
 #[cfg(test)]
-fn encode(library: &Library, generation: u64, limit: u64) -> io::Result<Vec<u8>> {
+fn encode(library: &Library, generation: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    write_checkpoint(library, generation, limit, &mut bytes)?;
+    write_checkpoint(library, generation, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -157,21 +140,8 @@ fn hints_are_optional_and_bound_to_the_entire_envelope() {
         uri: i.to_string(),
         ..Default::default()
     }));
-    assert!(encode(&library, 1, 0).is_err());
-    let ordinary = encode(
-        &library,
-        1,
-        serde_json::to_vec(&library).unwrap().len() as u64 + 100,
-    )
-    .unwrap();
-    assert!(encode(&library, 1, ordinary.len() as u64 - 1).is_err());
-    assert!(verified(&ordinary).is_none());
-    let full = encode(&library, 1, u64::MAX).unwrap();
+    let full = encode(&library, 1).unwrap();
     assert_eq!(verified(&full).unwrap().len(), 9);
-    assert_eq!(
-        encode(&library, 1, full.len() as u64 - 1).unwrap(),
-        ordinary
-    );
     let mut copy = full.clone();
     for i in [17, full.len() / 2, full.len() - 50, full.len() - 8] {
         copy[i] ^= 1;
@@ -199,8 +169,18 @@ fn large_checkpoint_propagates_sink_failure_and_matches_serial_encoding() {
         .map(|r| r.id)
         .collect::<Vec<_>>();
     library.remove_tracks(&removed).unwrap();
-    let error = write_checkpoint(&library, 1, 1024, io::sink()).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut calls = io::BufWriter::with_capacity(1024, Full);
+    let error = write_checkpoint(&library, 1, &mut calls).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     let mut bytes = Vec::new();
     let blocks = encode_blocks(&library, &mut bytes).unwrap();
     #[derive(Default)]
@@ -240,15 +220,13 @@ fn audit_indexed_checkpoint_sink() {
     let kind = std::env::var("RETUNE_CHECKPOINT_SINK").unwrap();
     for _ in 0..3 {
         match kind.as_str() {
-            "buffer" => crate::persistence::atomic_write(
-                &path,
-                &encode(&library, 1, u64::MAX).unwrap(),
-                None,
-            )
-            .unwrap(),
+            "buffer" => {
+                crate::persistence::atomic_write(&path, &encode(&library, 1).unwrap(), None)
+                    .unwrap()
+            }
             "stream" => crate::persistence::atomic_write_stream(&path, None, |file| {
                 let mut sink = io::BufWriter::with_capacity(1024 * 1024, file);
-                write_checkpoint(&library, 1, u64::MAX, &mut sink)?;
+                write_checkpoint(&library, 1, &mut sink)?;
                 sink.flush()
             })
             .unwrap(),

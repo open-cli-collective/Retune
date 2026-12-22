@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{fs, io::Read, path::Path, sync::Arc};
 
 use flate2::read::GzDecoder;
 use retune_core::{io::SCHEMA_VERSION, model::Library};
@@ -19,9 +19,6 @@ use crate::{
     store::{BrowserPanes, LastFmScrobblingProfile, Settings, SettingsState, Theme},
     AppState, MenuChecks,
 };
-
-const MAX_BACKUP_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_DECOMPRESSED_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -255,60 +252,18 @@ pub(super) fn import_with_settings_and_mappings(
 }
 
 fn read_backup(path: &Path) -> Result<Vec<u8>, String> {
-    read_backup_with_limit(path, MAX_BACKUP_BYTES)
-}
-
-fn read_backup_with_limit(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    if file.metadata().map_err(|error| error.to_string())?.len() > limit {
-        return Err(limit_error("Backup file", limit));
-    }
-    read_limited(file, limit, "Backup file")
+    fs::read(path).map_err(|error| error.to_string())
 }
 
 fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    decode_backup_with_limits(bytes, MAX_BACKUP_BYTES, MAX_DECOMPRESSED_BACKUP_BYTES)
-}
-
-fn decode_backup_with_limits(
-    bytes: &[u8],
-    compressed_limit: u64,
-    decompressed_limit: u64,
-) -> Result<Vec<u8>, String> {
-    if bytes.len() as u64 > compressed_limit {
-        return Err(limit_error("Backup file", compressed_limit));
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.to_vec());
     }
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        read_limited(
-            GzDecoder::new(bytes),
-            decompressed_limit,
-            "Decompressed backup",
-        )
-    } else if bytes.len() as u64 > decompressed_limit {
-        Err(limit_error("Decompressed backup", decompressed_limit))
-    } else {
-        Ok(bytes.to_vec())
-    }
-}
-
-fn read_limited(reader: impl Read, limit: u64, description: &str) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    reader
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
+    let mut decoded = Vec::new();
+    GzDecoder::new(bytes)
+        .read_to_end(&mut decoded)
         .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > limit {
-        Err(limit_error(description, limit))
-    } else {
-        Ok(bytes)
-    }
-}
-
-fn limit_error(description: &str, limit: u64) -> String {
-    format!(
-        "{description} exceeds the {} MiB limit.",
-        limit / 1024 / 1024
-    )
+    Ok(decoded)
 }
 
 pub(super) fn import_library(app: &tauri::AppHandle, replace: bool) {
@@ -789,32 +744,14 @@ mod tests {
     }
 
     #[test]
-    fn backup_input_limits_accept_exact_and_reject_one_over() {
-        assert_eq!(
-            read_limited(&b"12345678"[..], 8, "test").unwrap(),
-            b"12345678"
-        );
-        assert!(read_limited(&b"123456789"[..], 8, "test").is_err());
-
-        let directory = tempfile::tempdir().unwrap();
-        let sparse = directory.path().join("oversized.json");
-        File::create(&sparse).unwrap().set_len(9).unwrap();
-        assert!(read_backup_with_limit(&sparse, 8).is_err());
-    }
-
-    #[test]
-    fn gzip_expansion_has_an_independent_limit() {
-        let decoded = vec![b'x'; 1024];
+    fn compressed_backups_open_and_cut_off_ones_are_refused() {
+        let plain = vec![b'x'; 1024];
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&decoded).unwrap();
+        encoder.write_all(&plain).unwrap();
         let compressed = encoder.finish().unwrap();
-        let compressed_limit = compressed.len() as u64;
 
-        assert_eq!(
-            decode_backup_with_limits(&compressed, compressed_limit, decoded.len() as u64).unwrap(),
-            decoded
-        );
-        assert!(decode_backup_with_limits(&compressed, compressed_limit, 1023).is_err());
-        assert!(decode_backup_with_limits(&compressed, compressed_limit - 1, 1024).is_err());
+        assert_eq!(decode_backup(&compressed).unwrap(), plain);
+        assert_eq!(decode_backup(&plain).unwrap(), plain);
+        assert!(decode_backup(&compressed[..compressed.len() - 1]).is_err());
     }
 }

@@ -337,20 +337,6 @@ mod tests {
             ..SettingsPatch::default()
         });
         assert_rejected_without_store(SettingsPatch {
-            hidden_columns: Some(vec![
-                String::new();
-                crate::store::MAX_SETTINGS_PATCH_COLLECTION_ITEMS + 1
-            ]),
-            ..SettingsPatch::default()
-        });
-        assert_rejected_without_store(SettingsPatch {
-            playlist_column_orders: Some(BTreeMap::from([(
-                "playlist".into(),
-                vec![String::new(); crate::store::MAX_SETTINGS_PATCH_COLLECTION_ITEMS + 1],
-            )])),
-            ..SettingsPatch::default()
-        });
-        assert_rejected_without_store(SettingsPatch {
             column_widths: Some(BTreeMap::from([("x".repeat(4 * 1024 + 1), 1)])),
             ..SettingsPatch::default()
         });

@@ -51,10 +51,11 @@ const MAGIC: &[u8; 8] = b"RTNART01";
 const FIXED_HEADER_BYTES: usize = 40;
 const MAX_MIME_BYTES: usize = 255;
 const MAX_CACHE_ENTRY_BYTES: u64 =
-    FIXED_HEADER_BYTES as u64 + MAX_MIME_BYTES as u64 + MAX_LOCAL_ARTWORK_BYTES as u64;
+    FIXED_HEADER_BYTES as u64 + MAX_MIME_BYTES as u64 + MAX_CACHED_ARTWORK_BYTES as u64;
 
 pub const CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_LOCAL_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
+/// Larger covers are shown from the audio file instead of a cached copy.
+const MAX_CACHED_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SourceStamp {
@@ -224,7 +225,7 @@ impl LocalArtworkCache {
     pub fn read(&self, uri: &str, path: &Path, width: u32) -> Result<Option<Artwork>, String> {
         let load = || {
             self.get_or_load(uri, path, |path| {
-                retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES).map_err(|e| e.to_string())
+                retune_audio::read_artwork(path).map_err(|e| e.to_string())
             })
         };
         if width > PREVIEW_EDGE {
@@ -438,7 +439,7 @@ impl LocalArtworkCache {
 }
 
 fn encode_entry(source: SourceStamp, artwork: &Artwork) -> Option<Vec<u8>> {
-    if artwork.bytes.len() > MAX_LOCAL_ARTWORK_BYTES {
+    if artwork.bytes.len() > MAX_CACHED_ARTWORK_BYTES {
         return None;
     }
     let mime = artwork
@@ -494,7 +495,7 @@ fn read_entry(path: &Path, expected_source: SourceStamp) -> io::Result<Artwork> 
     if source != expected_source
         || mime_length == 0
         || mime_length > MAX_MIME_BYTES
-        || artwork_length > MAX_LOCAL_ARTWORK_BYTES as u64
+        || artwork_length > MAX_CACHED_ARTWORK_BYTES as u64
     {
         return Err(invalid_entry());
     }

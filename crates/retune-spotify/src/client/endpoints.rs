@@ -608,11 +608,6 @@ impl<T: Transport> SpotifyClient<T> {
     }
 
     async fn change_library(&self, method: Method, uris: &[String]) -> Result<()> {
-        if uris.len() > MAX_LIBRARY_WRITE_URIS {
-            return Err(Error::InvalidRequest(format!(
-                "library write exceeds {MAX_LIBRARY_WRITE_URIS} URIs"
-            )));
-        }
         reject_local_uris(uris)?;
         for chunk in uris.chunks(40) {
             let query = url::form_urlencoded::Serializer::new(String::new())

@@ -86,7 +86,7 @@ external playback, and the rest of the private player state are omitted.
 Frontend calls are centralized in `apps/desktop/src/ipc.ts`; components do not
 import the raw Tauri core invoke API. Commands use serializable DTOs for bounded
 request/response work. The artwork command checks local library
-membership and returns up to 8 MiB of raw image bytes. The view owns and
+membership and returns the raw image bytes. The view owns and
 revokes a blob URL for each displayed local cover. Remote URLs and missing
 artwork retain their JSON string or null response.
 

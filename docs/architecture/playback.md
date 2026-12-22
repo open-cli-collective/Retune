@@ -190,8 +190,7 @@ Navigation and resolved Library projections are view-only; they never mutate or
 replace the active queue. An explicit Library, playlist, or other play/start
 action establishes the canonical queue and current position. Repeat off stops
 at that queue's end, repeat all may wrap, and repeat one remains on the current
-track. The playback IPC accepts queues up to 100,000 tracks as a resource-safety
-boundary; backend-specific request windows do not truncate the canonical queue.
+track. Queues have no length limit; backend-specific request windows do not truncate the canonical queue.
 Explicit queues share read-only library and playlist snapshots. Playlist writes
 publish a replacement so in-flight readers can finish on their original data.
 Queue preparation runs on the blocking pool. It builds transient URI indexes
@@ -413,7 +412,7 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
 tags without materializing embedded pictures. Artwork is read on demand on a
-blocking worker and rejected above 8 MiB, so tag I/O and media key base64
+blocking worker at any size, so tag I/O and media key base64
 encoding stay off the async executor. The app artwork service uses a shared
 512-pixel preview for small views
 and native media controls. On macOS, ImageIO downsamples single JPEGs over
