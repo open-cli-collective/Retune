@@ -52,10 +52,44 @@ pub(super) async fn sync_spotify(app: &tauri::AppHandle) -> Result<(), String> {
 const SPOTIFY_SYNC_ERROR: &str = "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.";
 const SPOTIFY_SYNC_FAILURE_LOG_CATEGORY: &str = "spotify_sync_failed";
 
-fn translate_spotify_sync_result<T>(result: Result<T, String>) -> Result<(), String> {
-    result
-        .map(|_| ())
-        .map_err(|_| SPOTIFY_SYNC_ERROR.to_string())
+/// Every sync starts with `/me`, so its refusal pauses syncing. It says nothing
+/// about browsing or playback, so it stays out of the shared cooldown store.
+fn sync_refused_until(state: &AppState) -> Option<u64> {
+    provider_from(state).ok()?.limited_until("/me", unix_now())
+}
+
+fn sync_pause(
+    stored: Option<store::Cooldown>,
+    refused_until: Option<u64>,
+) -> Option<store::Cooldown> {
+    let refused = refused_until.map(|deadline| store::Cooldown {
+        kind: store::CooldownKind::Transient,
+        deadline,
+    });
+    stored
+        .into_iter()
+        .chain(refused)
+        .max_by_key(|cooldown| cooldown.deadline)
+}
+
+fn active_sync_pause(state: &AppState, now: u64) -> Result<Option<store::Cooldown>, String> {
+    let stored = state
+        .cooldown_store
+        .effective_cooldown(now)
+        .map_err(|error| error.to_string())?;
+    Ok(sync_pause(stored, sync_refused_until(state)))
+}
+
+/// The status bar explains a refused sync and when it resumes. Nothing the user
+/// does can end it sooner, so it is not an error.
+fn translate_spotify_sync_result<T>(
+    result: Result<T, String>,
+    refused: bool,
+) -> Result<(), String> {
+    match result {
+        Err(_) if !refused => Err(SPOTIFY_SYNC_ERROR.to_string()),
+        _ => Ok(()),
+    }
 }
 
 async fn run_sync_loop(
@@ -89,7 +123,8 @@ async fn run_sync_loop(
     if result.is_err() {
         log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
     }
-    translate_spotify_sync_result(result)
+    let refused = sync_refused_until(&app.state::<AppState>()).is_some();
+    translate_spotify_sync_result(result, refused)
 }
 
 async fn record_failed_sync_schedule(app: &tauri::AppHandle) -> Option<u64> {
@@ -113,7 +148,7 @@ async fn record_failed_sync_schedule(app: &tauri::AppHandle) -> Option<u64> {
         return None;
     }
     let now = unix_now();
-    let cooldown = match state.cooldown_store.effective_cooldown(now) {
+    let cooldown = match active_sync_pause(&state, now) {
         Ok(cooldown) => cooldown,
         Err(error) => {
             log::warn!("Could not inspect Spotify cooldown after sync failure: {error}");
@@ -171,10 +206,7 @@ pub(super) fn spotify_sync_status_snapshot(
 ) -> Result<SpotifySyncStatus, String> {
     let state = app.state::<AppState>();
     let now = unix_now();
-    let cooldown = state
-        .cooldown_store
-        .effective_cooldown(now)
-        .map_err(|error| error.to_string())?;
+    let cooldown = active_sync_pause(&state, now)?;
     let settings = state.settings.shared();
     let next_sync = scheduled_sync_deadline(settings.next_spotify_sync, settings.last_full_sync);
     Ok(SpotifySyncStatus {
@@ -1175,8 +1207,9 @@ mod tests {
     use super::{
         album_page_view, commit_sync_state, playback_credentials, prepare_sync_library,
         rating_view, rebase_sync_membership, remember_playback_profile_id,
-        required_artist_follow_state, translate_spotify_sync_result, validate_spotify_track_uris,
-        web_oauth_tokens, SpotifySession, SPOTIFY_SYNC_ERROR, SPOTIFY_SYNC_FAILURE_LOG_CATEGORY,
+        required_artist_follow_state, sync_pause, translate_spotify_sync_result,
+        validate_spotify_track_uris, web_oauth_tokens, SpotifySession, SPOTIFY_SYNC_ERROR,
+        SPOTIFY_SYNC_FAILURE_LOG_CATEGORY,
     };
     use crate::{
         library_state::LibraryState,
@@ -1668,15 +1701,29 @@ mod tests {
 
     #[test]
     fn spotify_sync_result_translation_is_safe_and_actionable() {
-        assert!(translate_spotify_sync_result::<()>(Ok(())).is_ok());
+        assert!(translate_spotify_sync_result::<()>(Ok(()), false).is_ok());
 
         let canary = "response-body-access-token";
-        let error = translate_spotify_sync_result::<()>(Err(canary.to_owned())).unwrap_err();
+        let error = translate_spotify_sync_result::<()>(Err(canary.to_owned()), false).unwrap_err();
+        assert!(translate_spotify_sync_result::<()>(Err(canary.to_owned()), true).is_ok());
 
         assert_eq!(error, SPOTIFY_SYNC_ERROR);
         let log_message = format!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
         assert!(!log_message.contains(canary));
         assert!(!SPOTIFY_SYNC_FAILURE_LOG_CATEGORY.contains(canary));
+    }
+
+    #[test]
+    fn sync_pause_lasts_until_the_later_refusal() {
+        let stored = crate::store::Cooldown {
+            kind: crate::store::CooldownKind::Quota,
+            deadline: 200,
+        };
+        assert_eq!(sync_pause(None, None), None);
+        assert_eq!(sync_pause(Some(stored), None), Some(stored));
+        assert_eq!(sync_pause(Some(stored), Some(100)), Some(stored));
+        assert_eq!(sync_pause(Some(stored), Some(300)).unwrap().deadline, 300);
+        assert_eq!(sync_pause(None, Some(300)).unwrap().deadline, 300);
     }
 
     #[test]

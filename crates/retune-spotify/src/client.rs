@@ -21,7 +21,7 @@ use models::{
 use request::{decode, paged, player_path};
 
 #[cfg(test)]
-use request::{retry_after_header_at, token_expired};
+use request::{retry_after_header_at, token_expired, unix_now};
 
 pub use models::{
     Album, AlbumSummary, Artist, Audiobook, Author, Chapter, CreatedPlaylist, Device, Episode,
@@ -807,6 +807,36 @@ mod tests {
                 } if actual == retry_after_secs
             ));
             assert_eq!(client.transport().requests().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_deadline_is_scoped_to_its_family_and_clears_on_success() {
+        let profile = Response::json(200, serde_json::json!({"id": "user"}));
+        for (refusal, limited) in [
+            (Response::quota_exceeded(Some(3_600)), true),
+            (Response::rate_limited("3600"), true),
+            (Response::quota_exceeded(None), false),
+        ] {
+            let client = SpotifyClient::new(
+                "client",
+                FakeTransport::new([refusal, profile.clone()]),
+                tokens(),
+            );
+            let now = unix_now();
+            client.me().await.unwrap_err();
+
+            let deadline = client.limited_until("/me", now);
+            assert_eq!(deadline.is_some(), limited);
+            if let Some(deadline) = deadline {
+                assert!((now + 3_600..now + 3_610).contains(&deadline));
+                assert_eq!(client.limited_until("/me", deadline), None);
+            }
+            assert_eq!(client.limited_until("/me/tracks", now), None);
+            assert_eq!(client.limited_until("/artists/id", now), None);
+
+            client.me().await.unwrap();
+            assert_eq!(client.limited_until("/me", now), None);
         }
     }
 
