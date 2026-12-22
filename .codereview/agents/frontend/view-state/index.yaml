@@ -13,7 +13,7 @@ file_globs:
   - "apps/desktop/**/*.test.*"
   - "apps/desktop/**/*.spec.*"
 applies_when:
-  - A change touches React view state, effects, navigation, library/search/playlist projections, playback controls, asynchronous requests, accessibility, or frontend regression tests.
-  - Do not select for pure styling, Tauri/Rust IPC configuration, provider transport, credential handling, or domain changes with no React behavior.
+  - A change touches React view state, effects, navigation, library/search/playlist projections, playback controls, asynchronous requests, accessibility, focus or outline styles, or frontend regression tests.
+  - Do not select for pure styling that leaves focus and outline styles alone, Tauri/Rust IPC configuration, provider transport, credential handling, or domain changes with no React behavior.
 required_on_match: true
 
