@@ -593,7 +593,7 @@ Spotify `FileId`. A cache miss downloads ranges into a sparse temporary file;
 only a completed download is copied into `audio-cache`. Interrupted and abandoned
 downloads therefore do not become persistent cache entries.
 
-The cache has a fixed 2 GiB limit. When a completed file pushes it over the
+The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the
 in-process access order. After relaunch, that order is reconstructed from
 filesystem access time, with modification or creation time as fallbacks, so
@@ -603,6 +603,13 @@ Cache identity is independent of Retune's library and search projections. Both
 reuse the same entry when Spotify resolves them to the same `FileId`; a different
 audio format or quality may resolve to a different file. The cache is disposable
 and excluded from backup and restore.
+
+Cached files are named by `FileId` alone, so `audio-cache-qualities` beside the
+cache records which quality settings play each file, taken from the format list
+of every played track. A format that several settings fall back to belongs to all
+of them. Files without a record are never counted or cleared as another quality.
+Records for files no longer cached are dropped when a session opens the cache.
+Losing the file only leaves cached audio unidentified until it is played again.
 
 ## OAuth token security
 
