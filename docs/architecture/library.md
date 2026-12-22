@@ -342,8 +342,8 @@ bounded windows of four source requests are launched together and
 processed/checkpointed in descending page order. Rows at or after `historyTo` are rejected before caching or
 counting; the exact Last.fm username is recorded in the manifest and each page.
 The manifest is authoritative: an orphan page file is harmless and may be
-overwritten, while an acknowledged missing, corrupt, oversized, or
-metadata-mismatched page quarantines the whole snapshot and restarts V2. The
+overwritten, while an acknowledged missing, corrupt or
+metadata-mismatched page moves the cursor back to that page. The
 manifest and session cursor remain a contiguous descending suffix; a failed
 window retains its already-checkpointed prefix, discards lower in-memory
 results, and resumes from the failed page. A process exit can therefore

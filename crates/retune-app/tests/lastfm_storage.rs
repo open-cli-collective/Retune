@@ -178,7 +178,7 @@ fn measure_suspended_refresh() {
     use retune_app::lastfm::{
         backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
     };
-    use std::io::{self, Read};
+    use std::io;
     let mut builder = tempfile::Builder::new();
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
@@ -193,11 +193,10 @@ fn measure_suspended_refresh() {
         .write(true)
         .open(root.path().join("lastfm-import.json"))
         .unwrap();
-    let fixture =
+    let mut fixture =
         fs::File::open(std::env::var_os("RETUNE_LASTFM_MEMORY_FIXTURE").unwrap()).unwrap();
-    let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
     assert!(fixture.metadata().unwrap().is_file());
-    assert!(io::copy(&mut fixture.take(limit + 1), &mut file).unwrap() <= limit);
+    io::copy(&mut fixture, &mut file).unwrap();
     drop(file);
     let files = ImportStorage::new(root.path());
     let session = files.sessions.load().unwrap().unwrap();

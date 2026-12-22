@@ -1341,10 +1341,12 @@ async fn corrupt_incremental_state_is_quarantined_before_fresh_state_is_saved() 
     fs::write(&path, b"not json").unwrap();
 
     let service = Service::new(dir.path());
-    assert_eq!(
-        service.state().await.sync_problem.as_deref(),
-        Some("Last.fm sync state was quarantined; sync starts from now.")
-    );
+    assert!(service
+        .state()
+        .await
+        .sync_problem
+        .unwrap()
+        .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-sync.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), b"not json");
     assert!(!path.exists());
@@ -1366,10 +1368,12 @@ async fn unsupported_incremental_state_is_quarantined_before_fresh_state_is_save
     fs::write(&path, &bytes).unwrap();
 
     let service = Service::new(dir.path());
-    assert_eq!(
-        service.state().await.sync_problem.as_deref(),
-        Some("Last.fm sync state was quarantined; sync starts from now.")
-    );
+    assert!(service
+        .state()
+        .await
+        .sync_problem
+        .unwrap()
+        .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-sync.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), bytes);
     assert!(!path.exists());
@@ -1386,10 +1390,12 @@ async fn corrupt_mappings_are_quarantined_before_fresh_mappings_are_saved() {
     fs::write(&path, b"not json").unwrap();
 
     let service = Service::new(dir.path());
-    assert_eq!(
-        service.state().await.sync_problem.as_deref(),
-        Some("Last.fm mappings were quarantined; reusable decisions were reset.")
-    );
+    assert!(service
+        .state()
+        .await
+        .sync_problem
+        .unwrap()
+        .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-mappings.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), b"not json");
     assert!(!path.exists());
@@ -1414,10 +1420,12 @@ async fn unsupported_mappings_are_quarantined_before_fresh_mappings_are_saved() 
     fs::write(&path, &bytes).unwrap();
 
     let service = Service::new(dir.path());
-    assert_eq!(
-        service.state().await.sync_problem.as_deref(),
-        Some("Last.fm mappings were quarantined; reusable decisions were reset.")
-    );
+    assert!(service
+        .state()
+        .await
+        .sync_problem
+        .unwrap()
+        .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-mappings.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), bytes);
     assert!(!path.exists());
@@ -3908,7 +3916,7 @@ async fn completed_v2_sessions_backfill_reusable_mappings_idempotently() {
 }
 
 #[test]
-fn manifest_is_authoritative_and_acknowledged_page_damage_quarantines_snapshot() {
+fn a_damaged_page_downloads_again_from_that_page() {
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
     let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
@@ -3930,14 +3938,8 @@ fn manifest_is_authoritative_and_acknowledged_page_damage_quarantines_snapshot()
     session.downloaded_pages = 1;
     session.next_page = 1;
     store.save(&session).unwrap();
-    assert!(store.load().unwrap().is_none());
-    assert!(fs::read_dir(dir.path()).unwrap().any(|entry| {
-        entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .contains("quarantine")
-    }));
+    let kept = store.load().unwrap().unwrap();
+    assert_eq!((kept.downloaded_pages, kept.next_page), (0, 2));
 
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
@@ -3960,30 +3962,8 @@ fn manifest_is_authoritative_and_acknowledged_page_damage_quarantines_snapshot()
         parsed: parsed_page(1, 1, vec![scrobble("Artist", "Album", "Track", 2)]),
     };
     fs::write(&page_path, serde_json::to_vec(&damaged).unwrap()).unwrap();
-    assert!(store.load().unwrap().is_none());
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = ImportSessionStore::new(dir.path());
-    let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
-    session.total_pages = Some(1);
-    session.next_page = 0;
-    session.downloaded_pages = 1;
-    let manifest = RawCacheManifest {
-        version: SESSION_VERSION,
-        cache_id: session.cache_id.clone(),
-        lastfm_username: session.lastfm_username.clone(),
-        history_to: session.history_to,
-        total_pages: 1,
-        pages: BTreeMap::from([(1, MAX_RAW_CACHE_BYTES + 1)]),
-    };
-    fs::create_dir_all(store.cache_path(&session.cache_id).unwrap()).unwrap();
-    fs::write(
-        store.manifest_path(&session.cache_id).unwrap(),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
-    store.save(&session).unwrap();
-    assert!(store.load().unwrap().is_none());
+    let kept = store.load().unwrap().unwrap();
+    assert_eq!((kept.downloaded_pages, kept.next_page), (0, 1));
 }
 
 #[test]
@@ -4008,7 +3988,8 @@ fn cache_validation_rejects_skipped_acknowledged_pages_and_malformed_cursors() {
     }
     assert!(store.validate_cache(&skipped).is_err());
     store.save(&skipped).unwrap();
-    assert!(store.load().unwrap().is_none());
+    let kept = store.load().unwrap().unwrap();
+    assert_eq!((kept.downloaded_pages, kept.next_page), (1, 2));
 
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
@@ -4030,7 +4011,8 @@ fn cache_validation_rejects_skipped_acknowledged_pages_and_malformed_cursors() {
     }
     assert!(store.validate_cache(&malformed).is_err());
     store.save(&malformed).unwrap();
-    assert!(store.load().unwrap().is_none());
+    let kept = store.load().unwrap().unwrap();
+    assert_eq!((kept.downloaded_pages, kept.next_page), (2, 1));
 }
 
 #[tokio::test]
@@ -4062,11 +4044,11 @@ async fn suspended_completed_source_revalidates_cache_before_aggregation() {
     fs::remove_file(store.page_path(&suspended.cache_id, 1).unwrap()).unwrap();
 
     let reloaded = Service::new(dir.path());
-    assert!(reloaded.snapshot().await.is_none());
     reloaded.start_or_resume("user", 500, None).await.unwrap();
     let fresh = reloaded.snapshot().await.unwrap();
     assert_eq!(fresh.phase, ImportPhase::Downloading);
-    assert_eq!(fresh.downloaded_pages, 0);
+    assert_eq!(fresh.downloaded_pages, 1);
+    assert_eq!(fresh.included_scrobbles, 1);
     assert_eq!(fresh.next_page, 1);
 }
 
@@ -4092,7 +4074,7 @@ async fn suspended_source_revalidates_cache_but_review_survives_deleted_raw_cach
     let restarted = service.snapshot().await.unwrap();
     assert_eq!(restarted.phase, ImportPhase::Downloading);
     assert_eq!(restarted.downloaded_pages, 0);
-    assert_eq!(restarted.next_page, 1);
+    assert_eq!(restarted.next_page, 2);
 
     let review_dir = tempfile::tempdir().unwrap();
     let review_service = Service::new(review_dir.path());
@@ -4403,40 +4385,6 @@ async fn aborted_account_id_migration_finishes_all_memory_publication() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn aborted_snapshot_invalidation_publishes_none_after_quarantine() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = Service::new(dir.path());
-    let session = LastFmImportSessionV2::new("lastfm-user".into(), "spotify".into(), 500);
-    let cache_path = service.store.cache_path(&session.cache_id).unwrap();
-    fs::create_dir_all(&cache_path).unwrap();
-    fs::write(cache_path.join("cached"), b"page").unwrap();
-    service.save(session).await.unwrap();
-    let hook = crate::store::SaveHook::new(false);
-    service.store.arm_quarantine(Arc::clone(&hook));
-    let invalidation = {
-        let service = Arc::clone(&service);
-        tokio::spawn(async move { service.invalidate_snapshot().await })
-    };
-    while !hook.is_reached() {
-        tokio::task::yield_now().await;
-    }
-    hook.wait_until_reached();
-    assert!(service.snapshot().await.is_some());
-
-    invalidation.abort();
-    hook.release();
-    assert!(invalidation.await.unwrap_err().is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while service.snapshot().await.is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(Service::new(dir.path()).snapshot().await.is_none());
-}
-
 #[tokio::test]
 async fn all_pages_are_present_before_aggregation_and_review() {
     let dir = tempfile::tempdir().unwrap();
@@ -4567,7 +4515,9 @@ fn cache_identity_uses_exact_username_and_rejects_metadata_mismatch() {
     mismatch.cache_id = session.cache_id.clone();
     assert!(store.validate_cache(&mismatch).is_err());
     fs::write(store.path(), serde_json::to_vec(&mismatch).unwrap()).unwrap();
-    assert!(store.load().unwrap().is_none());
+    let repaired = store.load().unwrap().unwrap();
+    assert_eq!(repaired.cache_id, snapshot_cache_id("user-name", 42));
+    assert_eq!(repaired.downloaded_pages, 0);
 }
 
 #[test]
@@ -10394,7 +10344,7 @@ async fn owned_review_mutations_reject_mismatch_and_suspension() {
 }
 
 #[test]
-fn persistence_round_trip_quarantines_corrupt_unknown_and_rejects_oversize() {
+fn bad_options_are_reset_and_an_unreadable_import_is_set_aside() {
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
     let session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
@@ -10419,7 +10369,7 @@ fn persistence_round_trip_quarantines_corrupt_unknown_and_rejects_oversize() {
         },
     );
     store.save(&invalid_options).unwrap();
-    assert_eq!(store.load().unwrap(), None);
+    assert_eq!(store.load().unwrap(), Some(session.clone()));
 
     let mut invalid = session.clone();
     invalid.defaults = ImportDefaults {
@@ -10428,7 +10378,7 @@ fn persistence_round_trip_quarantines_corrupt_unknown_and_rejects_oversize() {
         whole_album: false,
     };
     store.save(&invalid).unwrap();
-    assert_eq!(store.load().unwrap(), None);
+    assert_eq!(store.load().unwrap(), Some(session.clone()));
 
     fs::write(dir.path().join("lastfm-import.json"), br"not json").unwrap();
     assert_eq!(store.load().unwrap(), None);
@@ -17050,11 +17000,15 @@ async fn a_bad_final_history_page_cannot_publish_partial_counts_or_remove_a_new_
             snapshot,
         )
         .await;
-        assert!(result.unwrap_err().contains("truncated"));
+        assert!(result.unwrap_err().contains("corrupt"));
         let saved = service.snapshot().await;
         assert_eq!(
             saved.as_ref().map(|s| s.phase),
-            replacement.then_some(ImportPhase::Done)
+            Some(if replacement {
+                ImportPhase::Done
+            } else {
+                ImportPhase::Downloading
+            })
         );
         assert_eq!(Service::new(dir.path()).snapshot().await, saved);
     }

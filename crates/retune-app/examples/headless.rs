@@ -32,18 +32,15 @@ fn checkpoint_is_private_before_copying() {
 }
 
 fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
-    // Even loading can quarantine a bad checkpoint. Only ever touch a sandbox.
+    // Even loading can repair or set aside a bad checkpoint. Only ever touch a sandbox.
     let (dir, mut output) = sandbox().map_err(|e| e.to_string())?;
     let copy = dir.path().join("lastfm-import.json");
-    use std::io::{self, Read};
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    use std::io;
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Expected a regular file".into());
     }
-    let limit = retune_app::lastfm::storage::MAX_SERIALIZED_SESSION_BYTES as u64;
-    if io::copy(&mut file.take(limit + 1), &mut output).map_err(|e| e.to_string())? > limit {
-        return Err("Checkpoint exceeds size limit".into());
-    }
+    io::copy(&mut file, &mut output).map_err(|e| e.to_string())?;
     drop(output);
     let store = ImportSessionStore::new(dir.path());
     let start = Instant::now();

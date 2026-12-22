@@ -143,9 +143,6 @@ impl PublicationHost for Service {
     fn history_store(&self) -> &ImportSessionStore {
         &self.store
     }
-    async fn quarantine(&self, owner: &ImportOwnerPhase, cutoff: u64) -> Result<(), String> {
-        self.invalidate_snapshot_if_identity(owner, cutoff).await
-    }
     async fn persistence_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.persistence_gate.clone().lock_owned().await
     }
@@ -1668,30 +1665,15 @@ impl Service {
         if let Some(defaults) = &defaults {
             defaults.validate()?;
         }
-        if let Some(session) = self.snapshot_for_work().await? {
-            if suspended_source_phase(&session) {
-                let store = self.store.clone();
-                let owner = ImportOwnerPhase::from(&*session);
-                let history_to = session.history_to;
-                let SessionSnapshot {
-                    session: validation_session,
-                    _lease,
-                } = session;
-                let cache_valid = tauri::async_runtime::spawn_blocking(move || {
-                    store.validate_cache(&validation_session).is_ok()
-                })
-                .await
-                .map_err(|_| "Last.fm import cache validation task stopped.".to_string())?;
-                if !cache_valid {
-                    self.invalidate_snapshot_if_identity(&owner, history_to)
-                        .await?;
-                }
-            }
-        }
         let result = self
             .mutate_session(|current| {
                 let session = match current {
                     Some(mut session) => {
+                        if suspended_source_phase(&session) {
+                            if let Err(reason) = self.store.validate_cache(&session) {
+                                self.store.rewind_download(&mut session, &reason);
+                            }
+                        }
                         if let Err(error) = session.resume_history(username) {
                             return Ok((Some(session), Err(error)));
                         }
@@ -1785,75 +1767,6 @@ impl Service {
             Some(connector) => publication::publish_history(self, connector, session).await,
             None => publication::publish_history(self, &TestOwner, session).await,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) async fn invalidate_snapshot(&self) -> Result<(), String> {
-        let Some(session) = self.snapshot_for_work().await? else {
-            return Ok(());
-        };
-        self.invalidate_snapshot_if_identity(&ImportOwnerPhase::from(&*session), session.history_to)
-            .await
-    }
-
-    async fn invalidate_snapshot_if_identity(
-        &self,
-        owner: &ImportOwnerPhase,
-        history_to: u64,
-    ) -> Result<(), String> {
-        self.ensure_hydrated()?;
-        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
-        let persistence_gate = self
-            .recover_pending_review_transaction(persistence_gate)
-            .await?;
-        let persistence_gate = self
-            .ensure_session_resident_under_gate(persistence_gate)
-            .await?;
-        let _session_lease = self.session_lease();
-        let same_source = match &*self.session.lock().await {
-            SessionResidency::Resident(Some(current), _) => {
-                current.history_to == history_to
-                    && &ImportOwnerPhase::from(current.as_ref()) == owner
-            }
-            SessionResidency::Resident(None, _) => false,
-            SessionResidency::Parked { .. } => {
-                return Err("Last.fm import session remained parked after reload.".into());
-            }
-            SessionResidency::Unhydrated => {
-                return Err("Retune is still loading Last.fm import state.".into());
-            }
-        };
-        if !same_source {
-            return Ok(());
-        }
-        let store = self.store.clone();
-        let owner = owner.clone();
-        let current = Arc::clone(&self.session);
-        tauri::async_runtime::spawn(async move {
-            let quarantine_cache_id = owner.cache_id.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                store.quarantine_snapshot(&quarantine_cache_id)?;
-                store.quarantine()
-            })
-            .await
-            .map_err(|_| "Last.fm import quarantine task stopped.".to_string())??;
-            let mut session = current.lock().await;
-            let same_source = match &*session {
-                SessionResidency::Resident(Some(current), _) => {
-                    current.history_to == history_to
-                        && ImportOwnerPhase::from(current.as_ref()) == owner
-                }
-                SessionResidency::Parked { .. } => false,
-                SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => false,
-            };
-            if same_source {
-                *session = SessionResidency::resident(None);
-            }
-            drop(persistence_gate);
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|error| error.to_string())?
     }
 
     #[cfg(test)]

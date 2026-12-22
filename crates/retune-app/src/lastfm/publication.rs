@@ -27,11 +27,6 @@ pub trait HistoryOwner: Sync {
 
 pub trait PublicationHost: HistoryHost {
     fn history_store(&self) -> &ImportSessionStore;
-    fn quarantine(
-        &self,
-        owner: &ImportOwnerPhase,
-        cutoff: u64,
-    ) -> impl Future<Output = Result<(), String>> + Send;
     fn persistence_guard(&self) -> impl Future<Output = OwnedMutexGuard<()>> + Send;
     fn current_owner(&self) -> impl Future<Output = Option<ImportOwnerPhase>> + Send;
     fn clusters(&self) -> Arc<Mutex<ClusterStore>>;
@@ -67,7 +62,18 @@ where
     let (result, mut cache) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            host.quarantine(&owner, cutoff).await?;
+            // Keep the readable pages. Resuming downloads only the damaged ones.
+            let store = host.history_store().clone();
+            host.update(|current| {
+                if current.history_to == cutoff
+                    && same_owner(&owner, &ImportOwnerPhase::from(&*current))
+                    && current.phase == ImportPhase::Aggregating
+                {
+                    store.rewind_download(current, &error);
+                }
+                Ok(())
+            })
+            .await?;
             return Err(error);
         }
     };
