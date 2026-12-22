@@ -1770,6 +1770,44 @@ async fn count_mode_use_case_persists_session_and_reusable_mapping_default() {
 }
 
 #[tokio::test]
+async fn partial_library_sync_does_not_ask_spotify_who_is_connected() {
+    for (account, accepted) in [("spotify", true), ("other", false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
+        state.spotify_membership.set_for_test(SpotifyLibraryState {
+            account_id: account.into(),
+            complete: false,
+            ..SpotifyLibraryState::default()
+        });
+        let mut session =
+            LastFmImportSessionV2::new_with_defaults("user".into(), 10, ImportDefaults::default());
+        session.phase = ImportPhase::Review;
+        session.spotify_account_id = Some("spotify".into());
+        service.save(session).await.unwrap();
+        let provider = || -> Result<Arc<crate::SpotifyProvider>, String> {
+            panic!("a known account must not reach Spotify")
+        };
+
+        let current = current_spotify_binding_is_current(
+            service.as_ref(),
+            lastfm.as_ref(),
+            &state.spotify_membership,
+            &provider,
+            || Ok(true),
+            false,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(current, accepted);
+        assert_eq!(
+            service.snapshot().await.unwrap().phase == ImportPhase::Suspended,
+            !accepted
+        );
+    }
+}
+
+#[tokio::test]
 async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
     let directory = tempfile::tempdir().unwrap();
     let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
@@ -1804,11 +1842,9 @@ async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
             .is_err()
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    state.spotify_membership.set_for_test(SpotifyLibraryState {
-        account_id: "spotify".into(),
-        complete: false,
-        ..SpotifyLibraryState::default()
-    });
+    state
+        .spotify_membership
+        .set_for_test(SpotifyLibraryState::default());
     drop(gate);
 
     assert_eq!(pending.await.unwrap_err(), "provider resolved after gate");
@@ -3685,7 +3721,7 @@ async fn downloaded_through_advances_monotonically_and_survives_reload() {
 }
 
 #[test]
-fn cached_spotify_identity_only_trusts_an_exact_matching_cache() {
+fn cached_spotify_identity_survives_a_partial_sync_but_not_an_unknown_account() {
     let mut library = SpotifyLibraryState {
         account_id: "spotify-a".into(),
         complete: true,
@@ -3701,6 +3737,16 @@ fn cached_spotify_identity_only_trusts_an_exact_matching_cache() {
     );
 
     library.complete = false;
+    assert_eq!(
+        cached_spotify_identity_matches("spotify-a", &library),
+        Some(true)
+    );
+    assert_eq!(
+        cached_spotify_identity_matches("spotify-b", &library),
+        Some(false)
+    );
+
+    library.account_id.clear();
     assert_eq!(cached_spotify_identity_matches("spotify-a", &library), None);
 }
 
@@ -15615,7 +15661,7 @@ async fn audit_collection_identity() {
                 let cached = guard.snapshot();
                 cached.is_exact().then_some(cached.account_id)
             } else {
-                guard.inspect(exact_account_id)
+                guard.inspect(known_account_id)
             };
             let elapsed = start.elapsed().as_secs_f64() * 1e6;
             assert_eq!(id.as_deref(), Some("spotify"));

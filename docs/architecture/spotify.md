@@ -380,8 +380,9 @@ lock serializes duplicate batch matches; cached revisits make no
 matching/search request. After the visible batch resolves, React starts one
 lookahead request for the next batch in the active sort order through that same
 command and lock; it does not prefetch beyond that batch. A cached
-Spotify-derived page trusts only an exact cached library identity; an inexact
-identity resolves Spotify `/me` before the page is exposed. The first
+Spotify-derived page trusts the cached account ID even when the saved-library
+snapshot is partial; only an unknown account resolves Spotify `/me` before the
+page is exposed. The first
 successful match binds the session to Spotify `/me`; its final ownership check
 and durable match mutation stay under the shared membership gate, and a later
 identity mismatch suspends Spotify-derived work. Accept All is the explicit

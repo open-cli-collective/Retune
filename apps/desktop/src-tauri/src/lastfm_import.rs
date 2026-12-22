@@ -290,8 +290,7 @@ fn cached_spotify_account(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> Option<String> {
     // Sync can use an established account even when saved tracks are incomplete.
-    spotify_membership
-        .inspect(|library| (!library.account_id.is_empty()).then(|| library.account_id.clone()))
+    spotify_membership.inspect(|library| library.known_account().map(str::to_owned))
 }
 
 async fn recover_before_apply_job(

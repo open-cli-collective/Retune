@@ -181,9 +181,11 @@ where
         &self,
         request: super::QueueRequest,
     ) -> Result<Option<super::QueueWindow>, String> {
-        // A partial membership cache would require a Spotify /me call on
-        // every keystroke. Use the local paged reader for that session.
-        if !self.membership.inspect(|state| state.is_exact())
+        // An unknown account would require a Spotify /me call on every
+        // keystroke. Use the local paged reader for that session.
+        if self
+            .membership
+            .inspect(|state| state.known_account().is_none())
             && self
                 .service
                 .owner_phase()

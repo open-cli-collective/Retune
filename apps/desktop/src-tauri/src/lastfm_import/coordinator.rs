@@ -173,15 +173,15 @@ pub(super) async fn cached_spotify_binding_is_current(
     }
 }
 
-pub(super) fn exact_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
-    library.is_exact().then(|| library.account_id.clone())
+pub(super) fn known_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
+    library.known_account().map(str::to_owned)
 }
 
 pub(super) fn cached_spotify_identity_matches(
     expected: &str,
     library: &crate::store::SpotifyLibraryState,
 ) -> Option<bool> {
-    library.is_exact().then_some(library.account_id == expected)
+    library.known_account().map(|account| account == expected)
 }
 
 #[cfg(test)]

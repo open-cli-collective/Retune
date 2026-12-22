@@ -171,7 +171,7 @@ check, including timestamp and spelling-only changes. Album and artist actions
 that span multiple batches request a full rebuild. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
-If a bound Spotify account lacks an exact cached identity, the adapter uses
+If a bound Spotify session has no cached account ID, the adapter uses
 the original paginated queue with local filtering and sorting to avoid
 provider lookups on each keystroke.
 
