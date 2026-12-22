@@ -69,11 +69,10 @@ desktop invalidates the main window. The caller receives the original error.
 | `lastfm-review-transaction.json` | Temporary redo journal for session/mapping review changes and cross-file Spotify account-ID migration; excluded from backup |
 | `restore-journal.json` | Mode-0600 recoverable multi-file backup replacement journal; removed after completion |
 
-Reads are bounded before JSON allocation. Settings, credentials, tokens, and
-cooldowns are limited to 1 MiB; artist genres to 32 MiB; Last.fm raw cache and
-mappings files to 100 MiB; playlists, Spotify membership, catalog, incremental
-Last.fm state, and the Last.fm review transaction to 256 MiB; the Last.fm import
-session and library to 512 MiB; and the
+Last.fm import files have no size limit. Other reads are bounded before JSON
+allocation. Settings, credentials, tokens, and
+cooldowns are limited to 1 MiB; artist genres to 32 MiB; playlists, Spotify
+membership and catalog to 256 MiB; the library to 512 MiB; and the
 restore journal to 1 GiB. Portable backup input is limited independently to
 128 MiB compressed/plain input and 512 MiB after gzip expansion. Oversized data
 follows the format's malformed/unsupported rejection or quarantine policy and
@@ -83,9 +82,15 @@ written, so Retune either records a journal it can recover or performs no
 restore writes.
 
 Missing files use each format's documented empty/default state. Corrupt or
-unsupported library, token, Spotify catalog/membership, and Last.fm
-session/mapping/sync files are quarantined when their owner has a safe recovery
-state, with the reset or reconnect condition surfaced to the user. Settings,
+unsupported library, token and Spotify catalog/membership files are quarantined
+when their owner has a safe recovery
+state, with the reset or reconnect condition surfaced to the user.
+Last.fm session, mapping and sync files are repaired one entry at a time
+(`lastfm::storage::repair`). An unreadable entry is logged and left out, the
+rest is kept, and the original is copied to a `.before-repair-*` sibling. Only a
+file that is not valid JSON, has another format version, or lacks its identity
+fields is renamed and replaced. Sync status tells the user in both cases.
+Settings,
 playlist, cooldown, artist-genre, backup, and restore-journal failures are
 reported to their caller or recovery coordinator instead of being silently
 discarded. Quarantine renames the evidence to a unique sibling and never writes
@@ -341,8 +346,9 @@ of `lastfm-import.json`.
 until a valid checkpointed timestamp is available; loading an older session does
 not scan cached pages to backfill it. It advances monotonically with ordered
 page checkpoints and is exposed alongside `historyTo` to the importer UI.
-An acknowledged missing, corrupt, oversized, or metadata-mismatched page
-quarantines the entire snapshot and starts a fresh V2 session. The sequential
+When an acknowledged page is missing, corrupt or has mismatched metadata, the
+cursor moves back to it. Later pages in the unbroken readable run are kept and
+the play totals are recounted from them. The sequential
 metadata probe retains its existing retry helper. Concurrent page workers make
 one logical request after Last.fm's capped internal retry is exhausted and
 return structured outcomes without mutating importer state; the ordered
@@ -352,8 +358,8 @@ entry is committed atomically before best-effort cache cleanup, whose failures
 are logged without misreporting committed work. Account reset or replacement
 deletes the old account cache before committing the new sync identity and
 propagates cleanup failures. Session and cache
-files use mode 0600 on Unix and a 100 MiB safety ceiling. Corrupt or unknown
-session versions are quarantined and never applied. This machine/account state
+files use mode 0600 on Unix. Unknown
+session versions are set aside and never applied. This machine/account state
 is deliberately outside normal backup/restore, like `spotify-library.json` and
 the scrobble queue.
 
@@ -389,8 +395,8 @@ ignored-artist rules. Per-row Last.fm exclusion is not persisted; an unresolved
 source row remains available until it is mapped, skipped, ignored, or accepted.
 Explicit track mappings win over album mappings. Skip decisions are not stored
 there. Completed V2 historical sessions idempotently backfill accepted choices.
-Unreadable or unsupported mappings are quarantined with a timestamped sibling
-before fresh mappings are used, and the reset is reported in sync status.
+An unreadable mapping is left out and the rest are kept. A file that cannot be
+repaired is renamed before fresh mappings are used, and sync status says so.
 Review actions and default count-mode changes that update both the import
 session and reusable mappings first write `lastfm-review-transaction.json`,
 then replace both files and remove the journal. Spotify account-ID migration
@@ -442,9 +448,10 @@ library checkpoint or appending to the selected state slot. Recovery
 finalizes only an exact before or after match and reports a typed conflict for
 anything else. Disconnect or Last.fm account replacement clears this machine
 sync state and receipts but preserves owner-bound mappings; Spotify identity
-mismatches suspend safe application. Unreadable or unsupported sync state is
-quarantined with a timestamped sibling, then reset to a fresh no-checkpoint
-state so the next sync starts at its current activation time.
+mismatches suspend safe application. Sync state is
+repaired the same way and keeps its checkpoint. An invalid active range is
+dropped and fetched again. A file that cannot be repaired is renamed and reset,
+so the next sync starts at its current activation time.
 For unresolved repeats, the committed backlog in `lastfm-sync.json` is the
 source of current review totals. The session file can lag those totals.
 Startup and parked reload project absolute counts, dates, variants and
@@ -456,8 +463,7 @@ surviving keys for decisions, matches, options and collection previews. Each
 layout stands alone against the full checkpoint, so removing and re-adding a
 source cannot resurrect an old choice. Load applies the layout before replaying
 absolute totals. Ordinary full saves serialize through a 128 KiB
-buffer into the atomic replacement file. If only the optional tag pushes the
-file over 512 MiB, the writer retries untagged in the same temporary file.
+buffer into the atomic replacement file.
 Cross-file transactions continue to reuse encoded components.
 A fresh random `reviewCheckpoint` field in the V2 file binds
 each layout to one exact base. Full writes and journal replay replace the base
@@ -520,8 +526,7 @@ Earlier clients reject the compacted variant. Switching variants or saving
 matches with an outstanding queued draft compacts the session into a new
 checkpoint. The journal and layout share the existing overlay size budget.
 Legacy untagged sessions, account binding, other queued edits and layouts larger than
-16 MiB or the base fall back to a full checkpoint. The combined files stay
-within the session size limit. A parked importer keeps up to 1 MiB of incremental
+16 MiB or the base fall back to a full checkpoint. A parked importer keeps up to 1 MiB of incremental
 source labels and completion flags so repeat plays can refresh the matched
 count without loading the session. Larger or invalid summaries fall back to
 normal reload.
@@ -593,7 +598,7 @@ Spotify `FileId`. A cache miss downloads ranges into a sparse temporary file;
 only a completed download is copied into `audio-cache`. Interrupted and abandoned
 downloads therefore do not become persistent cache entries.
 
-The cache has a fixed 2 GiB limit. When a completed file pushes it over the
+The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the
 in-process access order. After relaunch, that order is reconstructed from
 filesystem access time, with modification or creation time as fallbacks, so
@@ -603,6 +608,13 @@ Cache identity is independent of Retune's library and search projections. Both
 reuse the same entry when Spotify resolves them to the same `FileId`; a different
 audio format or quality may resolve to a different file. The cache is disposable
 and excluded from backup and restore.
+
+Cached files are named by `FileId` alone, so `audio-cache-qualities` beside the
+cache records which quality settings play each file, taken from the format list
+of every played track. A format that several settings fall back to belongs to all
+of them. Files without a record are never counted or cleared as another quality.
+Records for files no longer cached are dropped when a session opens the cache.
+Losing the file only leaves cached audio unidentified until it is played again.
 
 ## OAuth token security
 

@@ -4156,6 +4156,7 @@ dependencies = [
  "cc",
  "librespot-audio",
  "librespot-core",
+ "librespot-metadata",
  "librespot-playback",
  "librespot-protocol",
  "log",

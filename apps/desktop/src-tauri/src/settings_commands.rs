@@ -77,13 +77,25 @@ pub(crate) fn emit_settings_changed(
 }
 
 #[tauri::command]
-pub(super) async fn audio_cache_usage(state: tauri::State<'_, AppState>) -> Result<u64, String> {
-    state.playback.audio_cache_usage().await
+pub(super) async fn audio_cache_usage(
+    state: tauri::State<'_, AppState>,
+    bitrate: u16,
+) -> Result<retune_app::playback::AudioCacheUsage, String> {
+    state.playback.audio_cache_usage(bitrate).await
 }
 
 #[tauri::command]
-pub(super) async fn clear_audio_cache(state: tauri::State<'_, AppState>) -> Result<u64, String> {
-    state.playback.clear_audio_cache().await
+pub(super) async fn clear_audio_cache(
+    state: tauri::State<'_, AppState>,
+    bitrate: u16,
+    only_other_qualities: bool,
+) -> Result<retune_app::playback::AudioCacheUsage, String> {
+    state
+        .playback
+        .clear_audio_cache(bitrate, only_other_qualities, || {
+            state.settings.shared().streaming_bitrate
+        })
+        .await
 }
 
 #[tauri::command]

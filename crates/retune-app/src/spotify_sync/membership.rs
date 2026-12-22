@@ -65,6 +65,12 @@ impl SpotifyLibraryState {
         self.complete && !self.account_id.is_empty()
     }
 
+    /// The account verified for the current grant. A partial sync leaves the
+    /// saved sets unknown, not the account; connecting and disconnecting clear it.
+    pub fn known_account(&self) -> Option<&str> {
+        (!self.account_id.is_empty()).then_some(self.account_id.as_str())
+    }
+
     pub fn add_saved_track(&mut self, uri: String, added_at: Option<u64>) {
         self.saved_tracks
             .entry(uri)

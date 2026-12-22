@@ -314,6 +314,8 @@ async fn finish_lastfm(app: tauri::AppHandle) -> Result<lastfm::LastFmState, Str
     state.lastfm.activate_connection().await;
     let sync_app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // Same order as startup: a paused import continues before new plays sync.
+        lastfm_import::resume_persisted_import(sync_app.clone()).await;
         let _ = lastfm_import::commands::sync_lastfm_plays(sync_app).await;
     });
     state.lastfm.set_enabled(true).await;

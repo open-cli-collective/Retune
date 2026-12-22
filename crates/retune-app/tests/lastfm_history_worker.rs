@@ -61,9 +61,6 @@ impl PublicationHost for History {
     fn history_store(&self) -> &ImportSessionStore {
         &self.store
     }
-    async fn quarantine(&self, _: &ImportOwnerPhase, _: u64) -> Result<(), String> {
-        panic!("unexpected quarantine")
-    }
     async fn persistence_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.gate.clone().lock_owned().await
     }
@@ -148,7 +145,7 @@ async fn download_retries_before_aggregating_and_stops_in_review() {
 }
 
 #[tokio::test]
-async fn aggregation_resumes_only_for_the_live_owner() {
+async fn aggregation_resumes_unless_another_account_is_connected() {
     let mut session = LastFmImportSessionV2::new("user".into(), "account".into(), 100);
     let owner = || Some(ImportOwnerPhase::from(&session));
     assert!(matches!(
@@ -159,19 +156,52 @@ async fn aggregation_resumes_only_for_the_live_owner() {
         HistoryResume::Run(_)
     ));
     session.phase = ImportPhase::Aggregating;
-    for identity in [Err("offline".into()), Ok("other".into())] {
-        assert!(matches!(
-            resume_history(Some(ImportOwnerPhase::from(&session)), async { identity }).await,
-            HistoryResume::Suspend
-        ));
-    }
     assert!(matches!(
         resume_history(Some(ImportOwnerPhase::from(&session)), async {
-            Ok("user".into())
+            Ok("other".into())
         })
         .await,
-        HistoryResume::Run(_)
+        HistoryResume::Suspend
     ));
+    for identity in [Err("offline".into()), Ok("user".into())] {
+        assert!(matches!(
+            resume_history(Some(ImportOwnerPhase::from(&session)), async { identity }).await,
+            HistoryResume::Run(_)
+        ));
+    }
+}
+
+#[derive(Clone)]
+struct Interrupted;
+impl PageSource for Interrupted {
+    async fn fetch(&self, _: &str, _: u32, _: u64, _: u64) -> SourcePageFetchResult {
+        Err(FetchFailure::Retryable("offline".into()))
+    }
+    async fn wait(&self, _: &str) -> Result<(), String> {
+        Err("Last.fm is disconnected.".into())
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_download_pauses_without_suspending() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = history_fixture(&dir);
+    drive_history(
+        &host,
+        &Interrupted,
+        "user",
+        |_| async { panic!("nothing to aggregate") },
+        || std::future::ready(()),
+    )
+    .await
+    .unwrap();
+    let session = host.session.lock().unwrap();
+    assert_eq!(session.phase, ImportPhase::Downloading);
+    let error = session.retryable_error.as_ref().unwrap();
+    assert_eq!(
+        (error.message.as_str(), error.retryable),
+        ("Last.fm is disconnected.", false)
+    );
 }
 
 #[tokio::test]

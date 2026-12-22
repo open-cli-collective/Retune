@@ -50,7 +50,6 @@ impl ImportSessionStore {
         &self,
         session: &mut LastFmImportSessionV2,
         file: MatchFile<Decoded>,
-        base_size: usize,
     ) -> Result<MatchJournal, String> {
         let generation = file.generation;
         validate_generation(&generation)?;
@@ -59,7 +58,7 @@ impl ImportSessionStore {
             compacted: Arc::new(restore_matches(session, file.results.0)?),
             pending: BTreeSet::new(),
         };
-        let data = match read_limited(&self.match_journal_path(), MAX_LAYOUT_BYTES as u64) {
+        let data = match fs::read(self.match_journal_path()) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(journal),
             Err(_) => return Err("Could not read the Last.fm match journal.".into()),
@@ -68,13 +67,6 @@ impl ImportSessionStore {
             .map_err(|_| "Invalid Last.fm match journal.".to_string())?;
         validate_generation(&tail.generation)?;
         if tail.generation == journal.generation {
-            let layout_size = fs::metadata(self.layout_path())
-                .map_err(|e| e.to_string())?
-                .len();
-            if layout_size.saturating_add(data.len() as u64) > MAX_LAYOUT_BYTES as u64 {
-                return Err("Oversized Last.fm match journal.".into());
-            }
-            validate_session_size(base_size + layout_size as usize + data.len())?;
             journal.pending = restore_matches(session, tail.results.0)?;
         }
         Ok(journal)
@@ -113,7 +105,7 @@ impl ImportSessionStore {
         .map_err(|e| e.to_string())?;
         let layout_size = file.metadata().map_err(|e| e.to_string())?.len();
         let total = layout_size.saturating_add(bytes.len() as u64);
-        if total > MAX_LAYOUT_BYTES as u64 || !fits(base, total as usize) {
+        if !fits(base, total as usize) {
             return Ok(false);
         }
         self.commit_overlay(
