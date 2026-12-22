@@ -162,7 +162,7 @@ old local IDs to the target. Sync matches original identities without
 re-materializing them or applying their provider metadata to the chosen
 recording. Future local plays and Last.fm updates follow these aliases,
 including into archived records, without restoring hidden entries. Explicitly
-restored and merged targets stay retained against provider pruning.
+restored and merged targets stay when their album is removed.
 
 The Last.fm apply plan in retune-app prepares local metadata and history edits.
 The host runs them in its library transaction. Metadata edits deduplicate active

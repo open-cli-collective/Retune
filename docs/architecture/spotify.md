@@ -200,7 +200,7 @@ fallback cannot depend on `linked_from`, which Spotify no longer returns in
 Development Mode track responses.
 
 `retune_app::spotify_sync` owns membership records, account reconciliation,
-progress aggregation, candidate construction and pruning. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. `SpotifySyncApplication` pins a baseline, checks the account and session,
+progress aggregation and candidate construction. Membership reconciliation walks ordered maps together and applies only edits made during the fetch. `SpotifySyncApplication` pins a baseline, checks the account and session,
 runs the provider, validates account identity independently of partial or exact membership, rebases concurrent edits and coordinates durable publication.
 The desktop supplies the provider, clock, Last.fm migration callback, event
 sink and file adapters. Membership snapshots share immutable saved-album records, including their
@@ -219,8 +219,7 @@ section progress and explicitly finalizes buffered music after the section loop;
 section order and the last section kind are not finalization signals.
 
 After fetching finishes, a blocking worker owns the transaction guards while rebasing membership and building the candidate against the latest library. A
-partial-but-valid snapshot commits its collected tracks without exact-membership
-pruning and may resume later; a terminal provider or persistence error discards
+partial-but-valid snapshot commits its collected tracks and may resume later; a terminal provider or persistence error discards
 the working library. Successful complete or partial runs commit exact Spotify
 membership, the candidate library, and sync bookkeeping as one journaled
 logical transaction. Startup rolls an interrupted transaction forward before
@@ -236,15 +235,12 @@ provider URI, so saving one edition never claims another is saved.
 The shell records exact music membership in the account-scoped
 `spotify-library.json` state: individually saved track URIs and saved album
 records (including their membership time and materialized track URIs). A
-complete `/me/tracks` plus `/me/albums` sync replaces those membership sets;
-partial syncs leave the last complete exact state untouched and never prune.
-An undecodable saved-track, saved-album, or album-track item makes the sync
-partial even when Spotify returns the rest of its page, because a decoded
-subset cannot prove exact absence. Explicit album actions likewise stop before
-writing when album content is incomplete.
-Complete reconciliation prunes only unreferenced Spotify music. Individually
-saved tracks, album references, and Retune's explicitly retained merge/restore
-targets keep their entries. Local removal decisions suppress re-materialization
+complete `/me/tracks` plus `/me/albums` sync replaces those membership sets, even
+when podcasts or audiobooks did not finish. If either music section stops early,
+the last complete state stays. An item Retune cannot read is left out and logged;
+it does not make the sync partial or stop an album action.
+Sync never deletes library tracks, including music no longer saved in Spotify.
+Only removing a track or album in Retune does. Local removal decisions suppress re-materialization
 even while Spotify continues to supply the source recording. Persistent merge
 aliases and explicitly retained targets take precedence over inferred metadata matches. Local aliases never rewrite Spotify membership. Missing album dates use the same resolved recordings as sync, including matches first discovered in that batch.
 Missing or incomplete exact state keeps the legacy local-presence fallback for
