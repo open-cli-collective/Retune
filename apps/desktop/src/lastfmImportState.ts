@@ -576,7 +576,7 @@ export function importDownloadCopy(state: ImportDownloadState): { detail: string
       : state.phase === null
     ? 'Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied.'
     : state.phase === 'suspended'
-      ? 'Reconnect the saved Last.fm account before resuming this session.'
+      ? 'Reconnect the original Last.fm and Spotify accounts and the import continues.'
       : state.phase === 'aggregating'
         ? 'All plays are downloaded. Retune is sorting and grouping them before review.'
         : 'Retune downloads your oldest plays first and moves toward your newest plays.'
@@ -595,7 +595,7 @@ export function importStatusText(phase: ImportPhase | null, username: string | n
   if (problem) return problem
   if (phase === 'downloading') return 'Downloading Last.fm plays'
   if (phase === 'aggregating') return 'Preparing Last.fm review'
-  if (phase === 'suspended') return 'Import suspended for account safety'
+  if (phase === 'suspended') return 'Import paused: different account connected'
   if (phase === 'done') return 'Import complete'
   return username ? 'Ready to import' : 'Connect Last.fm to begin'
 }

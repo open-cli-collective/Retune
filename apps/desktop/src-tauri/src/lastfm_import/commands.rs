@@ -70,6 +70,22 @@ pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
     let state = app.state::<crate::AppState>();
     let service = std::sync::Arc::clone(&state.lastfm_import);
     use retune_app::lastfm::history_worker::{resume_history, HistoryResume};
+    if let Some(owner) = service.owner_phase().await {
+        if owner.phase == super::ImportPhase::Suspended
+            && !super::different_account_connected(&owner, &state.lastfm, &state.spotify_membership)
+                .await
+        {
+            match service
+                .start_or_resume(&owner.lastfm_username, 0, None)
+                .await
+            {
+                Ok(_) => {
+                    let _ = emit_import_invalidated(&app);
+                }
+                Err(error) => log::warn!("Could not resume the Last.fm import: {error}"),
+            }
+        }
+    }
     match resume_history(service.owner_phase().await, lastfm_username(&state.lastfm)).await {
         HistoryResume::Idle => {}
         HistoryResume::Suspend => {

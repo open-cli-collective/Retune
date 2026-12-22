@@ -43,13 +43,12 @@ where
 pub(super) async fn fetch_source_page(
     lastfm: &Arc<crate::lastfm::Service>,
     username: &str,
-    generation: u64,
     page: u32,
     from: u64,
     history_to: u64,
 ) -> SourcePageFetchResult {
     match lastfm
-        .import_recent_tracks_page(username, generation, page, from, history_to)
+        .import_recent_tracks_page(username, page, from, history_to)
         .await
     {
         Ok(payload) => parse_recent_tracks_page(&payload).map_err(FetchFailure::Permanent),
@@ -73,15 +72,6 @@ pub(super) fn startup_resume_plan(
         .map(|session| (session.lastfm_username.clone(), session.history_to))
 }
 
-#[cfg(test)]
-pub(super) fn startup_lastfm_identity_matches(
-    session: &LastFmImportSessionV2,
-    live_username: Option<&str>,
-) -> bool {
-    session.phase != ImportPhase::Aggregating
-        || live_username == Some(session.lastfm_username.as_str())
-}
-
 use retune_app::lastfm::{
     download::PageSource,
     history_worker::{self, HistoryHost},
@@ -90,16 +80,15 @@ use std::time::Duration;
 #[derive(Clone)]
 pub(super) struct LastFmPageSource {
     pub(super) lastfm: Arc<crate::lastfm::Service>,
-    pub(super) generation: u64,
     pub(super) delay: Duration,
 }
 impl PageSource for LastFmPageSource {
     async fn fetch(&self, user: &str, page: u32, from: u64, to: u64) -> SourcePageFetchResult {
-        fetch_source_page(&self.lastfm, user, self.generation, page, from, to).await
+        fetch_source_page(&self.lastfm, user, page, from, to).await
     }
     async fn wait(&self, user: &str) -> Result<(), String> {
         self.lastfm
-            .wait_for_import_retry(user, self.generation, self.delay)
+            .wait_for_import_retry(user, self.delay)
             .await
             .map_err(|e| e.message)
     }
@@ -108,7 +97,6 @@ impl PageSource for LastFmPageSource {
 impl LastFmPageSource {
     pub(super) fn new(lastfm: Arc<crate::lastfm::Service>) -> Self {
         Self {
-            generation: lastfm.import_generation(),
             lastfm,
             delay: crate::lastfm::import_retry_delay(usize::MAX),
         }
@@ -274,24 +262,11 @@ mod tests {
             startup_resume_plan(Some(&session)),
             Some(("fixed-user".into(), 1786804381))
         );
-        assert!(startup_lastfm_identity_matches(
-            &session,
-            Some("other-user")
-        ));
         session.phase = ImportPhase::Aggregating;
         assert_eq!(
             startup_resume_plan(Some(&session)),
             Some(("fixed-user".into(), 1786804381))
         );
-        assert!(startup_lastfm_identity_matches(
-            &session,
-            Some("fixed-user")
-        ));
-        assert!(!startup_lastfm_identity_matches(
-            &session,
-            Some("other-user")
-        ));
-        assert!(!startup_lastfm_identity_matches(&session, None));
         session.phase = ImportPhase::Review;
         assert_eq!(startup_resume_plan(Some(&session)), None);
         assert_eq!(startup_resume_plan(None), None);

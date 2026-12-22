@@ -5,11 +5,11 @@ use super::model::{ApplyFailure, ApplyPlan};
 use super::model::{ApplyFailureCode, ImportQueueItem};
 use super::{
     apply::{apply_page, commit_apply_plan, run_apply_upstream_effect},
-    apply_frozen_mappings, current_account_binding, current_spotify_binding_is_current,
-    ensure_import_readable, lastfm_username, lazy_match_page, prepare_accept_all_batches,
-    run_incremental_sync, set_sync_problem, AcceptAllCursor, AcceptAllSummary, ApplyJobStage,
-    CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection, ImportPageView,
-    ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey, ReviewControls, Service,
+    apply_frozen_mappings, current_account_binding, ensure_import_readable, lastfm_username,
+    lazy_match_page, prepare_accept_all_batches, run_incremental_sync, set_sync_problem,
+    AcceptAllCursor, AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode,
+    ImportDefaults, ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView,
+    ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
 pub(super) struct UseCases<'a, Provider, Connected> {
@@ -55,15 +55,10 @@ where
         self.service.owner_phase().await
     }
     async fn verify_owner(&self) -> Result<bool, String> {
-        current_spotify_binding_is_current(
-            self.service,
-            self.lastfm,
-            self.membership,
-            &self.provider,
-            &self.connected,
-            true,
-        )
-        .await
+        let Some(owner) = self.service.owner_phase().await else {
+            return Ok(true);
+        };
+        Ok(!super::different_account_connected(&owner, self.lastfm, self.membership).await)
     }
     async fn open_history(
         &self,
@@ -140,14 +135,7 @@ where
         if !self.service.is_hydrated() || !self.lastfm.is_hydrated() {
             return Ok(false);
         }
-        ensure_import_readable(
-            self.service,
-            self.lastfm,
-            self.membership,
-            &self.provider,
-            &self.connected,
-        )
-        .await
+        ensure_import_readable(self.service, self.lastfm, self.membership).await
     }
 
     fn with_library_metadata(&self, mut page: Option<ImportPageView>) -> Option<ImportPageView> {
@@ -181,17 +169,6 @@ where
         &self,
         request: super::QueueRequest,
     ) -> Result<Option<super::QueueWindow>, String> {
-        // A partial membership cache would require a Spotify /me call on
-        // every keystroke. Use the local paged reader for that session.
-        if !self.membership.inspect(|state| state.is_exact())
-            && self
-                .service
-                .owner_phase()
-                .await
-                .is_some_and(|owner| owner.spotify_account_id.is_some())
-        {
-            return Ok(None);
-        }
         if !self.readable().await? {
             return Ok(None);
         }
