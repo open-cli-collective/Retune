@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, PlaybackOrigin, PlaybackTrack, PlaylistSubject, SearchAlbum, SearchArtist, SearchTrack, SpotifyNavEntry, SpotifyResults } from './types.ts'
 import { createSpotifySearchState, dismissSpotifySearchGroup, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey, type SpotifyMembershipOverrides, type SpotifySearchState } from './spotifySearch.ts'
-import { beginPendingEntity, DRAG_TYPE, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
+import { beginPlaylistDrag } from './playlistDrag.ts'
+import { beginPendingEntity, entityRequestGeneration, formatTime, loadCurrentGeneration, mergeByUri, pendingEntities, SYNTHETIC_BASE } from './ui.ts'
 import { ArtworkLightbox, ContextMenu, ErrorNotice, RatingStars } from './viewShared.tsx'
 import { libraryGateway } from './libraryGateway.ts'
 import { spotifyGateway } from './spotifyGateway.ts'
@@ -27,15 +28,12 @@ function SpotifyAlbumRow({ album, adding, added, onAdd, onRemove, onOpen, onPlay
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const subject: PlaylistSubject = { kind: 'album', label: `Album · ${album.name}`, albumUri: album.uri }
-  return <div className={`spotify-row${searchActions ? ' spotify-search-row' : ''}`} aria-current={playing ? 'true' : undefined} draggable onDragStart={(event) => {
-    event.dataTransfer.effectAllowed = 'copy'
-    event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-  }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
+  return <div className={`spotify-row${searchActions ? ' spotify-search-row' : ''} playlist-draggable`} aria-current={playing ? 'true' : undefined} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
     <SpotifyArtwork imageUrl={album.imageUrl} />
     <button type="button" className="spotify-copy spotify-copy-button" onClick={onOpen}><strong>{album.name}</strong><small>{showType ? [album.year, album.albumType].filter(Boolean).join(' · ') : <>{album.artist}{album.year && ` · ${album.year}`}</>}</small></button>
     {searchActions ? <SpotifyResultActions name={album.name} onPlay={onPlay} playing={playing} adding={adding} added={added} onAdd={onAdd} onRemove={onRemove} onOpen={onOpen} />
       : <button className="spotify-add" disabled={adding} title={added ? 'Remove from Library' : 'Add to Library'} aria-label={added ? `Remove ${album.name} from Library` : `Add ${album.name} to Library`} onClick={(event) => { event.stopPropagation(); if (added) onRemove(); else onAdd() }} onDoubleClick={(event) => event.stopPropagation()}>{adding ? added ? 'Removing…' : 'Adding…' : added ? '✓ In Library' : '+ Add'}</button>}
-    {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}>Add to Playlist…</button></ContextMenu>}
+    {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={adding || added} onClick={() => { setMenu(undefined); onAdd() }}>Add to Library</button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}>Add to Playlist…</button></ContextMenu>}
   </div>
 }
 
@@ -238,23 +236,21 @@ function SpotifyAlbumPage({ entry, backLabel, adding, membership, playingUri, on
         {savedAlbum
           ? <button disabled={adding || busy} onClick={() => void remove()}>{busy ? 'Removing…' : adding ? 'Adding…' : '✓ In Library — Remove'}</button>
           : <button disabled={adding || busy} onClick={() => void add()}>{busy ? 'Removing…' : adding ? 'Adding…' : '+ Add to Library'}</button>}
+        <button onClick={() => onPlaylist({ kind: 'album', label: `Album · ${page.name}`, albumUri: page.uri })}>Add to Playlist…</button>
       </div>}
       renderTrack={(_presentationTrack, index) => {
         const track = page.tracks[index]
         const subject: PlaylistSubject = { kind: 'tracks', label: `Track · ${track.name}`, uris: [track.uri] }
         const savedIndividually = trackIsSavedIndividually(track)
         const mutating = trackBusy.has(track.uri)
-        return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} draggable aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = 'copy'
-          event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-        }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
+        return <div key={track.uri} ref={track.uri === entry.highlight ? highlighted : undefined} aria-current={playingUri === track.uri ? 'true' : undefined} className={`spotify-track-row playlist-draggable ${track.uri === entry.highlight ? 'highlighted' : ''}`} onDoubleClick={() => onPlay(tracks[index].id, tracks)} onPointerDown={(event) => beginPlaylistDrag(event, () => subject)} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, index }) }}>
         <span>{track.trackNo ?? index + 1}</span>
         <span>{track.name}</span>
         <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={track.trackId === null ? undefined : (stars) => rateTrack(track.trackId!, stars)} />
         <time>{formatTime(track.durationSecs)}</time>
         <button className="spotify-track-action" draggable={false} title={`Play ${track.name}`} aria-label={`Play ${track.name}`} onClick={(event) => { event.stopPropagation(); onPlay(tracks[index].id, tracks) }} onDoubleClick={(event) => event.stopPropagation()}>▶ Play</button>
         <button className="spotify-track-action library" draggable={false} disabled={mutating} title={savedIndividually ? 'Remove from Library' : 'Add to Library'} aria-label={savedIndividually ? `Remove ${track.name} from Library` : `Add ${track.name} to Library`} onClick={(event) => { event.stopPropagation(); void toggleTrack(track) }} onDoubleClick={(event) => event.stopPropagation()}>{mutating ? savedIndividually ? 'Removing…' : 'Adding…' : savedIndividually ? '✓ Added' : '+ Add'}</button>
-        {menu?.index === index && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}>Add to Playlist…</button></ContextMenu>}
+        {menu?.index === index && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}><button disabled={mutating || savedIndividually} onClick={() => { setMenu(undefined); void toggleTrack(track) }}>Add to Library</button><button onClick={() => { setMenu(undefined); onPlaylist(subject) }}>Add to Playlist…</button></ContextMenu>}
       </div>
       }}
       trackFooter={<p className="spotify-page-hint">Double-click a track to preview. Adding the album pulls every track into your local overlay.</p>}
@@ -519,7 +515,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
         {searchState.groups.tracks.items.slice(0, searchState.visible.tracks).map((track, index) => {
           const open = () => { if (track.albumUri) pushAlbum(track.albumUri, track.uri) }
           const playback = searchTrackPlayback(track, index)
-          return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row" key={track.uri} onDoubleClick={open} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
+          return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row playlist-draggable" key={track.uri} onDoubleClick={open} onPointerDown={(event) => beginPlaylistDrag(event, () => ({ kind: 'tracks', label: `Track · ${track.name}`, uris: [track.uri] }))} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
             <SpotifyArtwork imageUrl={track.imageUrl} />
             <span className="spotify-copy"><strong>{track.name}</strong><small>{track.artist} · {track.alb}</small></span>
             <SpotifyResultActions name={track.name} meta={formatTime(track.durationSecs)} onPlay={() => play(playback.id, [playback])} playing={playingUri === track.uri} adding={adding.has(track.uri)} added={spotifyMembership(track.inLibrary, track.uri, membership)} onAdd={() => { void addTrack(track.uri) }} onRemove={() => { void removeTrack(track.uri) }} onOpen={track.albumUri ? open : undefined} />
@@ -528,6 +524,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
       </SpotifySearchSection>}
     </div>
     {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>
+      <button disabled={adding.has(menu.track.uri) || spotifyMembership(menu.track.inLibrary, menu.track.uri, membership)} onClick={() => { const { uri } = menu.track; setMenu(undefined); void addTrack(uri) }}>Add to Library</button>
       <button onClick={() => {
         const track = menu.track
         setMenu(undefined)

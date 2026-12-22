@@ -637,7 +637,8 @@ fn handle_local_drag_event(app: &tauri::AppHandle, label: &str, event: &tauri::W
         return;
     };
     match event {
-        tauri::DragDropEvent::Enter { .. } => {
+        // Drags that start inside the window carry no file paths.
+        tauri::DragDropEvent::Enter { paths, .. } if !paths.is_empty() => {
             let _ = app.emit_to("main", "local-drag-changed", true);
         }
         tauri::DragDropEvent::Drop { paths, .. } => {
