@@ -102,7 +102,7 @@ where
         .await
         .username
         .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())?;
-    let cached_id = membership_guard.inspect(exact_account_id);
+    let cached_id = membership_guard.inspect(known_account_id);
     let provider = (cached_id.is_none() || require_provider)
         .then(provider)
         .transpose()?;
@@ -111,7 +111,7 @@ where
     } else {
         provider
             .as_ref()
-            .expect("non-exact membership resolves a provider")
+            .expect("an unknown account resolves a provider")
             .me()
             .await
             .map_err(|error| format!("Could not identify the connected Spotify account: {error}"))?

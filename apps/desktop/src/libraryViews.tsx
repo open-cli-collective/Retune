@@ -2,11 +2,12 @@ import type { TrackProjection } from './libraryData.ts'
 import { positionOf, type TrackSelection } from './trackSelection.ts'
 import { memo, useCallback, useMemo, useSyncExternalStore, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { BrowseView, ColumnKey, Playing, PlaylistSubject, Selection, Settings, Source, Track } from './types.ts'
-import { browseFacetValues, COLUMN_SPECS, DRAG_LOCAL_TYPE, DRAG_TYPE, facetLabel, formatTime, hasLocalTracks, isCurrentTrack, labels, moveBefore, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { browseFacetValues, COLUMN_SPECS, facetLabel, formatTime, isCurrentTrack, labels, moveBefore, playlistSubjectOf, resizedColumnWidth, resizedPaneHeight, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { beginPlaylistDrag } from './playlistDrag.ts'
 import { CheckboxMenu, ContextMenu, RatingStars } from './viewShared.tsx'
 import { useTrackWindow } from './useTrackWindow.ts'
 
-export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onToggle, onPrefix, onNavigate }: {
+export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onToggle, onPrefix, onNavigate, onPlaylist }: {
   state: { source: Source; view: Pick<BrowseView, 'facets'> | null; viewKey?: string; browseKey: string; settings: Pick<Settings, 'browserPanes' | 'browserVisible' | 'ignoreLeadingThe'>; sel: Selection }
   anchors: { current: Partial<Record<keyof Selection, string>> }
   onActivate: (facet: keyof Selection) => void
@@ -14,6 +15,7 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
   onPlay: (facet: keyof Selection, values: string[], anchor?: string) => void
   onToggle: (facet: keyof Selection) => void
   onNavigate: (facet: 'art' | 'alb', value: string) => void
+  onPlaylist: (albums: string[]) => void
   onPrefix: (event: React.KeyboardEvent, facet: keyof Selection) => boolean
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; target?: { facet: 'art' | 'alb'; value: string } }>()
@@ -35,7 +37,15 @@ export function BrowserPane({ state, anchors, onActivate, onSelect, onPlay, onTo
         setMenu({ x: event.clientX, y: event.clientY, target: state.source === 'music' && facet !== 'cat' && value !== undefined ? { facet, value } : undefined })
       }} />)}
     </div></div>
-    {menu && <CheckboxMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} items={facets.map((facet, index) => ({ key: facet, label: sourceLabels[index], checked: state.settings.browserPanes[facet], onChange: () => onToggle(facet) }))}>{menu.target && <button onClick={() => { setMenu(undefined); if (menu.target) onNavigate(menu.target.facet, menu.target.value) }}>{menu.target.facet === 'alb' ? 'View album in Spotify' : 'View artist albums in Spotify'}</button>}</CheckboxMenu>}
+    {menu && <CheckboxMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} items={facets.map((facet, index) => ({ key: facet, label: sourceLabels[index], checked: state.settings.browserPanes[facet], onChange: () => onToggle(facet) }))}>{menu.target && [
+      menu.target.facet === 'alb' && <button key="playlist" onClick={() => {
+        const { value } = menu.target!
+        const selected = state.sel.alb
+        setMenu(undefined)
+        onPlaylist(selected?.includes(value) ? selected : [value])
+      }}>Add to Playlist…</button>,
+      <button key="navigate" onClick={() => { setMenu(undefined); if (menu.target) onNavigate(menu.target.facet, menu.target.value) }}>{menu.target.facet === 'alb' ? 'View album in Spotify' : 'View artist albums in Spotify'}</button>,
+    ]}</CheckboxMenu>}
     <span className="browser-resize-handle" role="separator" aria-label="Resize column browser" aria-orientation="horizontal" tabIndex={0} onPointerDown={(event) => {
       if (event.button !== 0 || !pane.current) return
       event.preventDefault()
@@ -153,12 +163,13 @@ export function TrackCell({ track, column, facetTitle, playing, selected, onInfo
   return <RatingStars rating={track.rating?.stars ?? null} explicit={track.rating?.explicit} onRate={onRate} />
 }
 
-export function TrackContextMenu({ x, y, onClose, onPlaylist, onGoToAlbum, onGoToArtist, onInfo, onMerge, onRemoveRetune, onRemoveSpotify }: {
-  x: number; y: number; onClose: () => void; onPlaylist: () => void
+export function TrackContextMenu({ x, y, onClose, onPlaylist, onLibrary, onGoToAlbum, onGoToArtist, onInfo, onMerge, onRemoveRetune, onRemoveSpotify }: {
+  x: number; y: number; onClose: () => void; onPlaylist: () => void; onLibrary?: () => void
   onGoToAlbum?: () => void; onGoToArtist?: () => void; onInfo?: () => void
   onMerge?: () => void; onRemoveRetune?: () => void; onRemoveSpotify?: () => void
 }) {
   return <ContextMenu x={x} y={y} onClose={onClose}>
+    {onLibrary && <button onClick={() => { onClose(); onLibrary() }}>Add to Library</button>}
     <button onClick={() => { onClose(); onPlaylist() }}>Add to Playlist…</button>
     <button disabled={!onGoToAlbum} onClick={() => { onClose(); onGoToAlbum?.() }}>View album in Spotify</button>
     <button disabled={!onGoToArtist} onClick={() => { onClose(); onGoToArtist?.() }}>View artist albums in Spotify</button>
@@ -316,7 +327,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
       {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong>Your library is empty</strong><span>Connect Spotify and sync to pull your saved music into a local overlay.</span><button onClick={onSetup}>Set Up Library…</button></div> : <div className="track-window" role="list" aria-label="Tracks" style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
         const track = tracks[index]
         const isPlaying = isCurrentTrack(playing, track)
-        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} draggable className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
+        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
           if (shouldPreparePlay(event, track)) onPreparePlay?.(track.id)
         }} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
@@ -340,13 +351,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
           setFocusedTrackId(next.id)
           onSelect(next.id, event)
           window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${next.id}"]`)?.focus())
-        }} onDragStart={(event) => {
-          const dragged = selectedIds.has(track.id) ? tracks.filter((candidate) => selectedIds.has(candidate.id)) : [track]
-          event.dataTransfer.effectAllowed = 'copy'
-          const subject = { kind: 'tracks', label: dragged.length === 1 ? `Track · ${dragged[0].name}` : `${dragged.length} tracks`, uris: dragged.map((candidate) => candidate.uri) } satisfies PlaylistSubject
-          event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(subject))
-          if (hasLocalTracks(subject)) event.dataTransfer.setData(DRAG_LOCAL_TYPE, '')
-        }} onContextMenu={(event) => {
+        }} onPointerDown={(event) => beginPlaylistDrag(event, () => playlistSubjectOf(selectedIds.has(track.id) ? tracks.filter((candidate) => selectedIds.has(candidate.id)) : [track]))} onContextMenu={(event) => {
           event.preventDefault()
           event.currentTarget.focus()
           if (!selectedIds.has(track.id)) onSelect(track.id, event)
@@ -371,7 +376,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
           const target = tracks.find((track) => track.id === menu.trackId)
           if (!target) return
           const selected = selectedIds.has(target.id) ? tracks.filter((track) => selectedIds.has(track.id)) : [target]
-          onPlaylist({ kind: 'tracks', label: selected.length === 1 ? `Track · ${selected[0].name}` : `${selected.length} tracks`, uris: selected.map((track) => track.uri) })
+          onPlaylist(playlistSubjectOf(selected))
         }}
         onGoToAlbum={menuTrack && !menuTrack.isLocal ? () => onGoToAlbum(currentTracks()[menuIndex]) : undefined}
         onGoToArtist={menuTrack && !menuTrack.isLocal ? () => onGoToArtist(currentTracks()[menuIndex]) : undefined}

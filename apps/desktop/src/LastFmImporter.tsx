@@ -223,7 +223,7 @@ function DownloadPane({ state, defaults, busy, onDefaults, onStart }: { state: I
   return <section className="import-progress-pane" aria-labelledby="import-progress-title">
     <div className="import-progress-copy">
       <p className="eyebrow">LAST.FM HISTORY</p>
-      <h2 id="import-progress-title">{isSetup ? 'Import your complete Last.fm history' : isSuspended ? 'Import suspended for account safety' : isAggregating ? 'Preparing your review queue' : 'Downloading your Last.fm history'}</h2>
+      <h2 id="import-progress-title">{isSetup ? 'Import your complete Last.fm history' : isSuspended ? 'Import paused: different account connected' : isAggregating ? 'Preparing your review queue' : 'Downloading your Last.fm history'}</h2>
       <p>{copy.detail}</p>
       <p className="import-history-breadcrumb">{copy.breadcrumb}</p>
       {!isSetup && !isSuspended && <><progress max={100} value={importDownloadPercent(state.downloadedPages, state.totalPages)} aria-label="Last.fm download progress" /><span className="import-progress-label">{copy.progress}</span></>}

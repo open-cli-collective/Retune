@@ -157,100 +157,47 @@ async fn lastfm_username(lastfm: &crate::lastfm::Service) -> Result<String, Stri
         .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())
 }
 
-async fn ensure_import_readable<T>(
-    service: &Service,
+/// Only a different connected account stops an import. One that cannot be
+/// checked right now (signed out, offline, rate limited, still loading) is
+/// assumed to be the same account, and reading never contacts Spotify.
+async fn different_account_connected(
+    owner: &service::ImportOwnerPhase,
     lastfm: &crate::lastfm::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl Fn() -> Result<bool, String>,
-) -> Result<bool, String>
-where
-    T: retune_spotify::client::Transport,
-{
-    let Some(owner) = service.owner_phase().await else {
-        return Ok(true);
-    };
-    match lastfm_username(lastfm).await {
-        Ok(username) if username == owner.lastfm_username => {
-            if owner.phase == ImportPhase::Suspended {
-                if owner.requires_spotify_ownership() {
-                    let _ = current_spotify_binding_is_current(
-                        service,
-                        lastfm,
-                        spotify_membership,
-                        provider,
-                        connection_state,
-                        true,
-                    )
-                    .await?;
-                }
-                return Ok(false);
-            }
-            if owner.requires_spotify_ownership() {
-                current_spotify_binding_is_current(
-                    service,
-                    lastfm,
-                    spotify_membership,
-                    provider,
-                    connection_state,
-                    false,
-                )
-                .await
-            } else {
-                Ok(true)
-            }
-        }
-        Ok(_) | Err(_) => {
-            service.suspend_for_account_mismatch().await?;
-            Ok(false)
-        }
-    }
+) -> bool {
+    lastfm
+        .state()
+        .await
+        .username
+        .is_some_and(|username| username != owner.lastfm_username)
+        || (owner.requires_spotify_ownership()
+            && owner.spotify_account_id.as_deref().is_some_and(|expected| {
+                spotify_membership
+                    .inspect(|cached| cached_spotify_identity_matches(expected, cached))
+                    == Some(false)
+            }))
 }
 
-async fn current_spotify_binding_is_current<T>(
+async fn ensure_import_readable(
     service: &Service,
     lastfm: &crate::lastfm::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-    connection_state: impl FnOnce() -> Result<bool, String>,
-    allow_suspended: bool,
-) -> Result<bool, String>
-where
-    T: retune_spotify::client::Transport,
-{
+) -> Result<bool, String> {
     let Some(owner) = service.owner_phase().await else {
-        return Ok(false);
-    };
-    if owner.spotify_account_id.is_none() {
         return Ok(true);
-    }
-    let membership_guard = spotify_membership.lock().await;
-    let expected = owner.spotify_account_id.as_deref().unwrap_or_default();
-    if membership_guard.inspect(|cached| cached_spotify_identity_matches(expected, cached))
-        == Some(false)
-    {
-        service.suspend_for_account_mismatch().await?;
+    };
+    let suspended = owner.phase == ImportPhase::Suspended;
+    if different_account_connected(&owner, lastfm, spotify_membership).await {
+        if !suspended {
+            service.suspend_for_account_mismatch().await?;
+        }
         return Ok(false);
     }
-    let binding = match current_account_binding(
-        service,
-        lastfm,
-        &membership_guard,
-        provider,
-        connection_state,
-        false,
-        true,
-        allow_suspended,
-    )
-    .await
-    {
-        Ok((binding, _)) => binding,
-        Err(_) => {
-            service.suspend_for_account_mismatch().await?;
-            return Ok(false);
-        }
-    };
-    debug_assert_eq!(binding.lastfm_username, owner.lastfm_username);
+    if suspended {
+        return service
+            .resume_suspended_review(&owner.lastfm_username)
+            .await;
+    }
     Ok(true)
 }
 
@@ -290,8 +237,7 @@ fn cached_spotify_account(
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> Option<String> {
     // Sync can use an established account even when saved tracks are incomplete.
-    spotify_membership
-        .inspect(|library| (!library.account_id.is_empty()).then(|| library.account_id.clone()))
+    spotify_membership.inspect(|library| library.known_account().map(str::to_owned))
 }
 
 async fn recover_before_apply_job(

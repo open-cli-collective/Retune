@@ -9,10 +9,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, DRAG_LOCAL_TYPE, DRAG_TYPE, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
+import { beginPlaylistDrag, usePlaylistDrag, usePlaylistDrop } from './playlistDrag.ts'
 import { SpotifyPageBack, SpotifySearch } from './spotifyViews.tsx'
 import type { ActivePane, BrowseView, BrowserPanes, ColumnKey, LastFmImportState, PlaybackOrigin, PlaybackTrack, Playing, PlaylistListView, PlaylistSubject, PlaylistTrack, RepeatMode, Selection, SettingsPatch, Source, SpotifySyncStatus, Theme, Track } from './types.ts'
 import { ArtworkLightbox, CheckboxMenu, ContextMenu, ErrorNotice, ModalDialog } from './viewShared.tsx'
@@ -575,6 +576,15 @@ function App() {
     }
     void navigateSpotify(track, facet === 'alb' ? 'album' : 'artist')
   }
+  const addAlbumsToPlaylist = async (albums: string[]) => {
+    try {
+      const { tracks } = await libraryGateway.browse(state.source, selectionAfterFacet(state.sel, 'alb', albums), state.query.trim() || undefined)
+      if (!tracks.length) return
+      setPlaylistSubject({ ...playlistSubjectOf(tracks), label: albums.length === 1 ? `Album · ${albums[0]}` : `${albums.length} albums` })
+    } catch {
+      dispatch({ type: 'error', error: 'Couldn’t read these album tracks. Your library is unchanged. Try again.' })
+    }
+  }
   const setZoom = useCallback((zoom: number) => {
     updateSettings({ zoom: normalizeZoom(zoom, ZOOM_MIN, ZOOM_MAX) })
   }, [updateSettings])
@@ -817,7 +827,8 @@ function App() {
         }}
       />
       {playingMenu && <TrackContextMenu x={playingMenu.x} y={playingMenu.y} onClose={() => setPlayingMenu(undefined)}
-        onPlaylist={() => setPlaylistSubject({ kind: 'tracks', label: `Track · ${playingMenu.name}`, uris: [playingMenu.uri] })}
+        onPlaylist={() => setPlaylistSubject(playlistSubjectOf([playingMenu]))}
+        onLibrary={playingMenu.trackId === undefined && playingMenu.uri.startsWith('spotify:track:') ? () => void spotifyGateway.addTrack(playingMenu.uri).catch(() => dispatch({ type: 'error', error: 'Couldn’t confirm adding this track to Retune. Refresh your library and try again.' })) : undefined}
         onGoToAlbum={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'album') : undefined}
         onGoToArtist={playingMenu.uri.startsWith('spotify:track:') ? () => navigateSpotify(playingMenu, 'artist') : undefined}
         onInfo={playingMenu.trackId === undefined ? undefined : () => openSingleInfo(playingMenu.trackId!)}
@@ -908,7 +919,7 @@ function App() {
           />
           : (
             <>
-              <BrowserPane state={{ ...state, browseKey }} anchors={facetAnchors} onActivate={setActivePane} onSelect={selectFacet} onPlay={playFacet} onToggle={toggleBrowserPane} onNavigate={(facet, value) => void navigateFacetSpotify(facet, value)} onPrefix={(event, facet) => handlePrefix(event.nativeEvent, facet)} />
+              <BrowserPane state={{ ...state, browseKey }} anchors={facetAnchors} onActivate={setActivePane} onSelect={selectFacet} onPlay={playFacet} onToggle={toggleBrowserPane} onNavigate={(facet, value) => void navigateFacetSpotify(facet, value)} onPlaylist={(albums) => void addAlbumsToPlaylist(albums)} onPrefix={(event, facet) => handlePrefix(event.nativeEvent, facet)} />
               {selectedAlbum !== undefined && view && !view.albumRatingAmbiguous && view.albumRatingArtist !== null && (
                 <AlbumRatingStrip
                   album={selectedAlbum}
@@ -1131,6 +1142,12 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
   </header>
 }
 
+function PlaylistDragLabel({ zoom, droppable }: { zoom: number; droppable: boolean }) {
+  const drag = usePlaylistDrag((current) => current)
+  if (!drag?.labelled) return null
+  return <div className={`playlist-drag-label ${droppable ? 'droppable' : ''}`} style={{ left: (drag.x + 12) / zoom, top: (drag.y + 12) / zoom }}>{drag.subject.label}</div>
+}
+
 function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, onPlayPlaylist, onReorder, onCollapse, onShuffle, onRepeat, onDrop, onError, artwork }: {
   state: State
   playlists?: PlaylistListView[]
@@ -1159,7 +1176,14 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   }
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
-  const [dropTarget, setDropTarget] = useState<string>()
+  usePlaylistDrop((id, subject) => {
+    if (!playlists?.find((playlist) => playlist.id === id)?.owned) return
+    if (hasLocalTracks(subject)) onError(LOCAL_PLAYLIST_HINT)
+    else onDrop(id, subject)
+  })
+  const dragSubject = usePlaylistDrag((drag) => drag?.subject)
+  const dragOver = usePlaylistDrag((drag) => drag?.playlistId)
+  const dropTarget = dragSubject && !hasLocalTracks(dragSubject) && playlists?.find((playlist) => playlist.id === dragOver)?.owned ? dragOver : undefined
   const [dragging, setDragging] = useState<string>()
   const [insertBefore, setInsertBefore] = useState<number>()
   const [menu, setMenu] = useState<{ x: number; y: number; playlist: PlaylistListView }>()
@@ -1254,6 +1278,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
     }} /></div>}
     {!state.settings.plCollapsed && playlists?.map((playlist, index) => <Fragment key={playlist.id}>{playlist.shadow && !playlists[index - 1]?.shadow && <div className="section-label">Shadowed playlists</div>}<button
       data-playlist-name={playlist.name}
+      data-playlist-id={playlist.id}
       className={`playlist-row ${state.selectedPlaylist === playlist.id || dropTarget === playlist.id ? 'active' : ''} ${dragging === playlist.id ? 'dragging' : ''} ${insertBefore === index ? 'insert-before' : ''} ${insertBefore === playlists.length && index === playlists.length - 1 ? 'insert-after' : ''}`}
       onClick={(event) => {
         if (suppressPlaylistClick.current) { suppressPlaylistClick.current = false; event.preventDefault(); return }
@@ -1290,26 +1315,6 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
         void reorder(drag.id, target)
       }}
       onPointerCancel={cancelPlaylistDrag}
-      onDragOver={(event) => {
-        if (!playlist.owned) return
-        if (!event.dataTransfer.types.includes(DRAG_TYPE)) return
-        if (event.dataTransfer.types.includes(DRAG_LOCAL_TYPE)) { setDropTarget(undefined); return }
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'copy'
-        setDropTarget(playlist.id)
-      }}
-      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(undefined) }}
-      onDrop={(event) => {
-        event.preventDefault()
-        if (!playlist.owned) return
-        setDropTarget(undefined)
-        try {
-          const subject = JSON.parse(event.dataTransfer.getData(DRAG_TYPE)) as PlaylistSubject
-          if (hasLocalTracks(subject)) onError(LOCAL_PLAYLIST_HINT)
-          else onDrop(playlist.id, subject)
-        }
-        catch { onError('Couldn’t read the dragged playlist item. Nothing was changed. Try again.') }
-      }}
       onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, playlist }) }}
     >
       <span title={playlist.shadow ? SHADOW_PLAYLIST_HINT : undefined}>{playlist.shadow ? '◐' : playlist.owned ? '' : '🌐'}</span><span title={playlist.name}>{playlist.name}</span><span className="source-count">{playlist.trackCount}</span>
@@ -1322,7 +1327,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
       <button className={state.settings.shuffle ? 'active' : ''} data-tooltip={`Shuffle: ${state.settings.shuffle ? 'on' : 'off'}`} aria-label={`Shuffle: ${state.settings.shuffle ? 'on' : 'off'}`} aria-pressed={state.settings.shuffle} onClick={() => onShuffle(!state.settings.shuffle)}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.6 5h3.2C7 5 7.9 6.4 9 9s2 4 3.2 4h2.6M2.6 13h3.2C7 13 7.9 11.6 9 9s2-4 3.2-4h2.6M12.9 3.1 15.1 5l-2.2 1.9M12.9 11.1l2.2 1.9-2.2 1.9" /></svg></button>
       <button className={state.settings.repeat !== 'off' ? 'active' : ''} data-tooltip={`Repeat: ${state.settings.repeat}`} aria-label={`Repeat: ${state.settings.repeat}`} aria-pressed={state.settings.repeat !== 'off'} onClick={() => onRepeat(state.settings.repeat === 'off' ? 'all' : state.settings.repeat === 'all' ? 'one' : 'off')}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.9 9.4V7.2a3 3 0 0 1 3-3h6.5M11.6 2.4l2.1 1.8L11.6 6M14.1 8.6v2.2a3 3 0 0 1-3 3H4.6M6.4 12l-2.1 1.8 2.1 1.8" /></svg>{state.settings.repeat === 'one' && <span className="repeat-one-badge" aria-hidden="true">1</span>}</button>
     </div>
-  </aside>{discovering && <ShadowDiscovery playlists={playlists ?? []} onClose={() => setDiscovering(false)} />}{confirming && <ModalDialog className="get-info playlist-confirm" labelledBy="playlist-confirm-title" onCancel={busy ? undefined : () => setConfirming(undefined)} onSubmit={busy ? undefined : unfollow} closeOnBackdrop><h2 id="playlist-confirm-title">{confirming.owned ? 'Delete Playlist?' : 'Unfollow Playlist?'}</h2><p>{confirming.owned ? `Delete “${confirming.name}” from Spotify?` : `Stop following “${confirming.name}”?`}</p><div className="modal-actions"><button type="button" autoFocus disabled={busy} onClick={() => setConfirming(undefined)}>Cancel</button><button type="submit" className="danger" disabled={busy}>{busy ? 'Working…' : confirming.owned ? 'Delete' : 'Unfollow'}</button></div></ModalDialog>}</>
+  </aside><PlaylistDragLabel zoom={appliedZoom(state.settings.zoom, ZOOM_BASE)} droppable={Boolean(dropTarget)} />{discovering && <ShadowDiscovery playlists={playlists ?? []} onClose={() => setDiscovering(false)} />}{confirming && <ModalDialog className="get-info playlist-confirm" labelledBy="playlist-confirm-title" onCancel={busy ? undefined : () => setConfirming(undefined)} onSubmit={busy ? undefined : unfollow} closeOnBackdrop><h2 id="playlist-confirm-title">{confirming.owned ? 'Delete Playlist?' : 'Unfollow Playlist?'}</h2><p>{confirming.owned ? `Delete “${confirming.name}” from Spotify?` : `Stop following “${confirming.name}”?`}</p><div className="modal-actions"><button type="button" autoFocus disabled={busy} onClick={() => setConfirming(undefined)}>Cancel</button><button type="submit" className="danger" disabled={busy}>{busy ? 'Working…' : confirming.owned ? 'Delete' : 'Unfollow'}</button></div></ModalDialog>}</>
 }
 
 function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, backLabel, revision, libraryRevision, playing, revealRequest, columnOrder, columnWidths, hiddenColumns, onBack, onPlay, onPreparePlay, onRate, onOpen, onPlaylist, onInfo, onReorder, onColumnWidths, onHiddenColumns, onError }: {
@@ -1393,12 +1398,16 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   onErrorRef.current = onError
   const previewing = trackState.playlistId === playlist.id && trackState.status === 'loading' && trackState.rows.length > 0 && sortColumn === null
   const tracks = previewing ? trackState.rows : currentPlaylistRows(trackState, playlist.id)
+  const latestTracks = useRef(tracks)
+  latestTracks.current = tracks
+  // Rows stay visible while a newer revision loads, but their positions may be stale.
+  const [rowsRevision, setRowsRevision] = useState<number>()
   useEffect(() => {
     onTotals({ playlistId: playlist.id, counts: playlistRowsReady(trackState, playlist.id) ? {
       tracks: trackState.rows.length, totalSecs: trackState.rows.reduce((total, track) => total + track.durationSecs, 0),
     } : null })
   }, [onTotals, playlist.id, trackState])
-  const canChangePlaylist = playlist.owned && playlistRowsReady(trackState, playlist.id) && tracks.length === playlist.trackCount
+  const canChangePlaylist = playlist.owned && rowsRevision === revision && playlistRowsReady(trackState, playlist.id) && tracks.length === playlist.trackCount
   const canReorder = canChangePlaylist && sortColumn === null
   useEffect(() => setLiveWidths(columnWidths), [columnWidths])
   useEffect(() => {
@@ -1406,8 +1415,15 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     setSelected(new Set())
     setSelectionAnchor(undefined)
     setFocusedUpstreamIndex(undefined)
+    setMenu(undefined)
     trackPrefix.current = { text: '', at: 0 }
-  }, [playlist.id, playlist.itemsAvailable, revision])
+  }, [playlist.id, playlist.itemsAvailable])
+  useEffect(() => {
+    // A reorder in progress would drop onto positions from the old revision.
+    trackDrag.current = undefined
+    dragInsertBefore.current = undefined
+    setInsertBefore(undefined)
+  }, [revision])
   useLayoutEffect(() => {
     if (!playlist.itemsAvailable) {
       return
@@ -1421,7 +1437,21 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       .then((rows) => {
         if (!active) return
         // Commit the validated rows before WebKit takes its next rendering opportunity.
-        flushSync(() => setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows)))
+        const remap = remapPositions(latestTracks.current, rows)
+        flushSync(() => {
+          setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows))
+          setRowsRevision(revision)
+          if (!remap) return
+          const move = (index: number | undefined) => index === undefined ? undefined : remap(index)
+          setSelected((current) => new Set([...current].map(remap).filter((index) => index !== undefined)))
+          setSelectionAnchor(move)
+          setFocusedUpstreamIndex(move)
+          setMenu((current) => {
+            if (current?.upstreamIndex === undefined) return current
+            const upstreamIndex = remap(current.upstreamIndex)
+            return upstreamIndex === undefined ? undefined : { ...current, upstreamIndex }
+          })
+        })
       })
       .catch(() => {
         if (!active) return
@@ -1616,7 +1646,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const chosen = selectedIndices(target).map((index) => tracks[index])
     if (!chosen.length) return
     setMenu(undefined)
-    onPlaylist({ kind: 'tracks', label: chosen.length === 1 ? `Track · ${chosen[0].name}` : `${chosen.length} tracks`, uris: chosen.map((track) => track.uri) })
+    onPlaylist(playlistSubjectOf(chosen))
   }
   const getInfo = (target?: number) => {
     const chosen = selectedIndices(target).map((index) => tracks[index])
@@ -1723,24 +1753,27 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           reveal(nextIndex)
           pendingRowFocus.current = next.upstreamIndex
         }}
-        onPointerDown={canReorder && !mutating ? (event) => {
+        onPointerDown={(event) => {
           if (event.button !== 0 || (event.target as Element).closest('button, input, select, textarea, a')) return
+          beginPlaylistDrag(event, () => playlistSubjectOf(selectedIndices(upstreamIndex).map((index) => tracks[index])), canReorder)
+          if (!canReorder || mutating) return
           setFocusedUpstreamIndex(upstreamIndex)
           suppressTrackClick.current = false
           trackDrag.current = { indices: selected.has(upstreamIndex) ? [...selected] : [upstreamIndex], pointerId: event.pointerId, startY: event.clientY, moved: false }
           event.currentTarget.setPointerCapture(event.pointerId)
-        } : undefined}
+        }}
         onPointerMove={canReorder && !mutating ? (event) => {
           const drag = trackDrag.current
           if (!drag || drag.pointerId !== event.pointerId || (!drag.moved && Math.abs(event.clientY - drag.startY) < 4)) return
-          if (!contiguousRange(drag.indices)) {
-            cancelTrackDrag()
-            onError('Select a contiguous block of tracks to reorder.')
-            return
-          }
           drag.moved = true
           event.preventDefault()
           const bounds = event.currentTarget.parentElement!.getBoundingClientRect()
+          // Left of the list is the sidebar, where the drag adds to a playlist instead.
+          if (event.clientX < bounds.left || !contiguousRange(drag.indices)) {
+            dragInsertBefore.current = undefined
+            setInsertBefore(undefined)
+            return
+          }
           const target = Math.max(0, Math.min(rows.length, Math.floor((event.clientY - bounds.top) / (bounds.height / rows.length) + 0.5)))
           dragInsertBefore.current = target
           setInsertBefore(target)
@@ -1752,6 +1785,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           const target = dragInsertBefore.current
           const moved = drag.moved
           cancelTrackDrag()
+          if (moved && !range && event.clientX >= event.currentTarget.parentElement!.getBoundingClientRect().left) onError('Select a contiguous block of tracks to reorder.')
           if (!moved || !range || target === undefined) return
           event.preventDefault()
           suppressTrackClick.current = true
@@ -1829,7 +1863,7 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
       <header><h2 id="add-to-playlist-title">Add to Playlist</h2><span>{subject.label}</span></header>
       {local && <p className="playlist-local-hint">{LOCAL_PLAYLIST_HINT}</p>}
       <div className="playlist-popover-list">{playlists.map((playlist) => <button type="button" key={playlist.id} disabled={local || !playlist.owned || busy.has(playlist.id)} onClick={() => void add(playlist.id)}>
-        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{!playlist.owned && <small>{playlist.owner}</small>}
+        <span>{playlist.contains ? '✓' : ''}</span><span>{playlist.owned ? '' : '🌐'}</span><strong>{playlist.name}</strong>{busy.has(playlist.id) ? <small>Adding…</small> : !playlist.owned && <small>{playlist.owner}</small>}
       </button>)}</div>
       <footer>{creating
         ? <input autoFocus aria-label="Playlist name" disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {

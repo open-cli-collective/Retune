@@ -171,9 +171,7 @@ check, including timestamp and spelling-only changes. Album and artist actions
 that span multiple batches request a full rebuild. Scrolling
 requests batch IDs around the viewport. The UI keeps up to 512 labels and
 discards late filter and scroll responses. Parking drops the backend view.
-If a bound Spotify account lacks an exact cached identity, the adapter uses
-the original paginated queue with local filtering and sorting to avoid
-provider lookups on each keystroke.
+Queue reads never contact Spotify.
 
 ## Review decisions after regrouping
 
@@ -259,7 +257,8 @@ moves each parsed page directly into a descending checkpoint. Dropping
 the coordinator aborts unfinished fetches, including the currently awaited
 task. A failed fetch or checkpoint stops the window. History retry metadata
 belongs to history downloads. Incremental retries and terminal errors use
-the sync status path. Account mismatch still suspends unsafe work.
+the sync status path. Only a different connected account suspends an import.
+Quitting or disconnecting Last.fm pauses a download at its checkpoint.
 
 The portable import service orders history startup and sync preflight.
 A concurrent sync observes status without starting another runner. The

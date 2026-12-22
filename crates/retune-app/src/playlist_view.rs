@@ -25,6 +25,9 @@ pub struct PlaylistListView {
 pub struct PlaylistTrackView<'a> {
     pub id: Option<u64>,
     pub uri: &'a str,
+    /// The playlist's own Spotify URI when the library plays a local file for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_uri: Option<&'a str>,
     pub name: &'a str,
     pub art: &'a str,
     pub alb: &'a str,
@@ -146,6 +149,7 @@ pub fn playlist_track_views<'a>(
             PlaylistRow::Full(Box::new(PlaylistTrackView {
                 id: Some(track.id.0),
                 uri: &track.uri,
+                playlist_uri: track.uri.starts_with("file:").then_some(uri.as_str()),
                 name: &track.name,
                 art: &track.art,
                 alb: &track.alb,
@@ -294,7 +298,9 @@ mod tests {
         let cache:playlists::PlaylistCache=serde_json::from_value(serde_json::json!({"playlists":[{"id":"mix","name":"Mix","owned":true,"snapshot_id":"s","tracks":["spotify:track:two"]}]})).unwrap();
         let rows =
             playlist_track_views(&cache, &view, "mix", Some(SourceId::Music), |_| {}).unwrap();
-        assert!(matches!(&rows[0],PlaylistRow::Full(track) if track.is_local && track.uri==file));
+        assert!(
+            matches!(&rows[0],PlaylistRow::Full(track) if track.is_local && track.uri==file && track.playlist_uri==Some("spotify:track:two"))
+        );
     }
 
     #[test]

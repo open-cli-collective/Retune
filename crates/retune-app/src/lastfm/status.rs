@@ -121,7 +121,7 @@ impl<Limit> ImportStateView<Limit> {
 
 fn suspension_error() -> RetryableError {
     RetryableError{
-        message:"This import is suspended because the connected account changed. Reconnect Last.fm and Spotify to resume.".into(),
+        message:"This import belongs to a different Last.fm or Spotify account than the one connected now.".into(),
         attempt:0,
         retryable:false,
     }

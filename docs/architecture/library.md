@@ -363,8 +363,11 @@ snapshot. Graph installation and raw cache cleanup share the persistence gate
 and require the committed review to still be active. A saved Downloading or Aggregating session
 is claimed and resumed once by the Tauri shell after Last.fm hydration using its
 stored username and cutoff; Downloading remains Last.fm-only, while Aggregating
-also verifies the live Last.fm username before claiming the runner and suspends
-with redacted state on mismatch. The owner is revalidated and held through the
+also checks the live Last.fm username before claiming the runner and suspends
+with redacted state when a different one is connected. An account that cannot be
+checked (signed out, offline, rate limited or still loading) is assumed to be the
+same. A suspended review reopens on the next read once its accounts match; a
+suspended download resumes at startup or when Last.fm reconnects. The owner is revalidated and held through the
 aggregation transition and emitted state, so a connected-account change cannot
 expose the completed snapshot. React only observes that work. An empty state
 does not create one.

@@ -21,10 +21,10 @@ pub async fn resume_history(
     match owner.phase {
         ImportPhase::Downloading => HistoryResume::Run(owner.lastfm_username),
         ImportPhase::Aggregating => {
-            if identity.await.ok().as_ref() == Some(&owner.lastfm_username) {
-                HistoryResume::Run(owner.lastfm_username)
-            } else {
-                HistoryResume::Suspend
+            // An unavailable identity is not a different one.
+            match identity.await {
+                Ok(connected) if connected != owner.lastfm_username => HistoryResume::Suspend,
+                _ => HistoryResume::Run(owner.lastfm_username),
             }
         }
         _ => HistoryResume::Idle,
@@ -237,9 +237,8 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                 break;
             }
             changed().await;
-            if outcome == SourceWindowOutcome::Retryable && source.wait(&self.user).await.is_err() {
-                self.suspend().await?;
-                break;
+            if outcome == SourceWindowOutcome::Retryable {
+                source.wait(&self.user).await?;
             }
         }
         Ok(None)

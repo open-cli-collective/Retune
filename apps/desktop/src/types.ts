@@ -190,7 +190,8 @@ export type PlaybackOrigin =
   | { kind: 'library'; source: Source; selection?: Selection; query?: string }
   | { kind: 'playlist'; id: string; sortColumn?: ColumnKey | null; sortDesc?: boolean }
   | { kind: 'spotify'; query: string; navigation: SpotifyNavEntry[]; search: import('./spotifySearch.ts').SpotifySearchState }
-export type PlaylistTrack = Omit<Track, 'id'> & { id: number | null }
+// playlistUri is the Spotify item behind a row that plays a local file.
+export type PlaylistTrack = Omit<Track, 'id'> & { id: number | null; playlistUri?: string }
 export type PlaylistSubject =
   | { kind: 'tracks'; label: string; uris: string[] }
   | { kind: 'album'; label: string; albumUri: string }

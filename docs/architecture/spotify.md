@@ -390,8 +390,8 @@ lock serializes duplicate batch matches; cached revisits make no
 matching/search request. After the visible batch resolves, React starts one
 lookahead request for the next batch in the active sort order through that same
 command and lock; it does not prefetch beyond that batch. A cached
-Spotify-derived page trusts only an exact cached library identity; an inexact
-identity resolves Spotify `/me` before the page is exposed. The first
+Spotify-derived page is exposed without contacting Spotify unless a different
+account is known to be connected. The first
 successful match binds the session to Spotify `/me`; its final ownership check
 and durable match mutation stay under the shared membership gate, and a later
 identity mismatch suspends Spotify-derived work. Accept All is the explicit
@@ -458,7 +458,10 @@ or counts. List/track commands hide or reject shadows from another account.
 
 The main window checks every 15 minutes and when opening a shadow. Snapshots
 become due after six hours, with 15-minute backoff after failure; a manual
-Refresh bypasses that age check. Complete metadata is required before replacement.
+Refresh bypasses that age check. Shadow fetches run one at a time under their
+own gate, outside the mutation gate, so a slow refresh never delays playlist
+edits. Each result is then applied to the latest cache, skipping shadows removed
+meanwhile. Complete metadata is required before replacement.
 Partial/truncated lists, unsupported non-track items, and metadata failures keep
 the last successful snapshot and report an error. Metadata for unchanged track
 URIs is reused. Missing unique tracks are fetched sequentially in batches of 50
@@ -497,6 +500,12 @@ then returns the complete list even if preview delivery fails. The preview
 reserves the playlist height and remains inert while loading. Sorting,
 playback, mutations, totals and the recent playlist cache require complete
 rows. Late previews cannot replace a completed or superseded request.
+
+An open playlist keeps its rows, selection and context menu while a newer
+revision loads. Reloaded rows move them by URI and occurrence. Reordering and
+removal stay disabled until that revision arrives, because they send positions.
+A row that plays a local file also carries `playlistUri`, the Spotify item used
+when adding it to another playlist.
 
 One concrete `PlaylistState` owns the current cache, its filesystem store, and
 one global async mutation gate. The gate spans the latest cache snapshot,
