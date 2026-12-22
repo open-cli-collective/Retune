@@ -6,6 +6,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
+# A new push to a PR replaces its running CI. Every main commit still runs.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pr-title:
     if: github.event_name == 'pull_request'
@@ -15,55 +20,31 @@ jobs:
         with:
           title: ${{ github.event.pull_request.title }}
 
-  rust:
+  macos:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
     with:
-      task: rust
-
-  frontend:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
-    with:
-      task: frontend
-
-  native:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
-    with:
-      task: native
+      task: macos
       hosted: macos-15
       parameters: '{"arch":"arm64","bundle":"app","output":"macos"}'
 
   native-bundles:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Native ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: Native ${{ matrix.platform[matrix.arch].name }}
+    runs-on: ${{ matrix.platform[matrix.arch].os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x64
-            os: windows-2025
-            arch: x64
-            bundle: nsis
-            output: nsis
-          - name: Windows ARM64
-            os: windows-11-arm
-            arch: arm64
-            bundle: nsis
-            output: nsis
-          - name: Ubuntu 22.04 amd64
-            os: ubuntu-22.04
-            arch: x64
-            bundle: deb
-            output: deb
-          - name: Ubuntu 22.04 arm64
-            os: ubuntu-22.04-arm
-            arch: arm64
-            bundle: deb
-            output: deb
+        # PRs build x64 only. ARM64 runs on main.
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x64"]' || '["x64","arm64"]') }}
+        platform:
+          - bundle: nsis
+            x64: { name: Windows x64, os: windows-2025 }
+            arm64: { name: Windows ARM64, os: windows-11-arm }
+          - bundle: deb
+            x64: { name: Ubuntu 22.04 amd64, os: ubuntu-22.04 }
+            arm64: { name: Ubuntu 22.04 arm64, os: ubuntu-22.04-arm }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
@@ -77,7 +58,7 @@ jobs:
         run: node -e "if (process.arch !== '${{ matrix.arch }}') { throw new Error('expected ${{ matrix.arch }}, got ' + process.arch) }"
 
       - name: Install Ubuntu build dependencies
-        if: startsWith(matrix.os, 'ubuntu-')
+        if: startsWith(matrix.platform[matrix.arch].os, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -121,9 +102,9 @@ jobs:
 
       - name: Build native bundle
         working-directory: apps/desktop
-        run: npx tauri build --bundles ${{ matrix.bundle }}
+        run: npx tauri build --bundles ${{ matrix.platform.bundle }}
 
       - name: Verify native bundle output
         working-directory: apps/desktop
         run: |
-          node -e "const fs = require('node:fs'); const path = '../../target/release/bundle/${{ matrix.output }}'; const suffix = { app: '.app', nsis: '.exe', deb: '.deb' }['${{ matrix.bundle }}']; const entries = fs.existsSync(path) ? fs.readdirSync(path) : []; if (!entries.some(entry => entry.endsWith(suffix))) throw new Error('missing ' + suffix + ' bundle in ' + path)"
+          node -e "const fs = require('node:fs'); const path = '../../target/release/bundle/${{ matrix.platform.bundle }}'; const suffix = { app: '.app', nsis: '.exe', deb: '.deb' }['${{ matrix.platform.bundle }}']; const entries = fs.existsSync(path) ? fs.readdirSync(path) : []; if (!entries.some(entry => entry.endsWith(suffix))) throw new Error('missing ' + suffix + ' bundle in ' + path)"

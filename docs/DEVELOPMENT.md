@@ -54,13 +54,16 @@ trusted native bundle step and fail there if either value is missing. Hosted
 release builds map the repository variable `LASTFM_API_KEY` and repository
 secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
-Rust, frontend and native macOS CI use the pinned Mac Relay workflow.
+One macOS CI job runs the repository, frontend and Rust checks, then the release
+tests and app bundle. It uses the pinned Mac Relay workflow. A new push to a PR
+cancels that PR's earlier CI run; runs on `main` are never cancelled.
 Same-repository PRs and pushes prefer a fresh disposable macOS VM when
 the supervisor heartbeat is current. Forks and offline builds use hosted
 macOS. The job steps live under `.github/actions/mac-relay`.
 
-Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64/arm64 and Windows
-x64/ARM64. Main CI populates the `native-bundles` Rust dependency cache.
+Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64 and Windows x64.
+Runs on `main` also build Ubuntu arm64 and Windows ARM64; PRs do not. Draft PRs
+skip all builds. Main CI populates the `native-bundles` Rust dependency cache.
 Releases restore it by host OS and architecture. A cache miss builds from
 source. Release tags do not write caches that later tags cannot reuse.
 
