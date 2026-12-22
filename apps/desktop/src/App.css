@@ -5,7 +5,7 @@
   --lcd-art1: #e3e7ec; --lcd-art2: #d7dce2; --lcd-art-border: #c3c9d0;
   --lcd-art-glyph: #8c96a2; --lcd-artist: #496d9d;
   --volume-track: #cfcfcf; --volume-knob-border: #b0b0b0;
-  --danger: #a62f2f;
+  --danger: #a62f2f; --focus-ring: #2a63b8;
   --notice-bg: #fff3c8; --notice-border: #c59627; --notice-text: #553c00;
 }
 
@@ -16,7 +16,7 @@
   --lcd-art1: #3d444d; --lcd-art2: #333a42; --lcd-art-border: #4a525c;
   --lcd-art-glyph: #6a727c; --lcd-artist: #a9c2e8;
   --volume-track: #4a4c52; --volume-knob-border: #66686e;
-  --danger: #c94b4b;
+  --danger: #c94b4b; --focus-ring: #a9cbf8;
   --notice-bg: #4b3c18; --notice-border: #9b7625; --notice-text: #ffe7a0;
 }
 
@@ -25,6 +25,9 @@ html, body { font-family: "Lucida Grande", "Helvetica Neue", Helvetica, Arial, s
 button, input, select, textarea { font: inherit; }
 
 button { color: inherit; }
+/* Focus rings are drawn inside the control: the browser's default ring sits outside it, where flush rows and scroll containers cut it down to a stray line. */
+:where(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+:where(input[type="checkbox"], input[type="radio"], input[type="range"]):where(:focus-visible) { outline-offset: 1px; }
 .app-shell { --transport-height: 76px; height: 100%; min-width: 0; color: var(--text); background: var(--desk); font-size: 11px; }
 .native-drop-overlay { position: fixed; z-index: 100; inset: 8px; pointer-events: none; display: grid; place-content: center; gap: 5px; border: 3px solid var(--accent); border-radius: 8px; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--list)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--list) 75%, transparent); text-align: center; }
 .native-drop-overlay strong { font-size: 16px; }
@@ -46,7 +49,6 @@ button { color: inherit; }
 .volume-control input::-moz-range-thumb { width: 13px; height: 13px; border: 1px solid var(--volume-knob-border); border-radius: 50%; background: linear-gradient(#fff, #e4e4e4); box-shadow: 0 1px 2px rgb(0 0 0 / .28); }
 .lcd { box-sizing: border-box; height: 64px; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 3px 10px 3px 3px; border: 1px solid var(--border); border-radius: 6px; background: linear-gradient(var(--lcd1), var(--lcd2)); box-shadow: inset 0 1px 2px rgb(0 0 0 / .12); }
 .lcd.returnable { cursor: pointer; }
-.lcd.returnable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .transport .lcd-artwork { box-sizing: border-box; width: 56px; height: 56px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; overflow: hidden; border: 1px solid var(--lcd-art-border); border-radius: 4px; color: var(--lcd-art-glyph); background: repeating-linear-gradient(45deg, var(--lcd-art1), var(--lcd-art1) 6px, var(--lcd-art2) 6px, var(--lcd-art2) 12px); font-size: 16px; cursor: pointer; }
 .lcd-artwork:disabled { cursor: default; }
 .lcd-artwork img { width: 100%; height: 100%; object-fit: cover; }
@@ -69,7 +71,7 @@ button { color: inherit; }
 .progress-row input::-moz-range-track { height: 3px; border: 0; border-radius: 1px; background: var(--volume-track); }
 .progress-row input::-moz-range-progress { height: 3px; border-radius: 1px; background: var(--accent); }
 .progress-row input::-moz-range-thumb { width: 6px; height: 3px; border: 0; border-radius: 0; background: var(--accent); box-shadow: none; }
-.progress-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.progress-row input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .progress-row input:disabled::-webkit-slider-thumb { background: transparent; }
 .progress-row input:disabled::-moz-range-thumb { background: transparent; }
 .progress-row input:disabled { cursor: default; }
@@ -79,7 +81,7 @@ button { color: inherit; }
 .scope-pills button { min-width: 0; flex: 1; padding: 0 8px; border-radius: 8px; color: var(--dim); }
 .scope-pills .active { color: var(--text); background: var(--list); box-shadow: 0 1px 2px rgb(0 0 0 / .18); font-weight: 600; }
 .search { box-sizing: border-box; width: 100%; height: 22px; padding: 1px 10px; border: 1px solid var(--border); border-radius: 11px; color: var(--text); background: var(--list); outline: 0; }
-.search:focus { border-color: var(--accent); }
+.search:focus { border-color: var(--focus-ring); }
 .body-grid { height: calc(100% - var(--transport-height)); display: grid; grid-template-columns: 190px minmax(0, 1fr); }
 .sidebar { position: relative; min-height: 0; display: flex; flex-direction: column; padding-top: 7px; overflow: hidden; border-right: 1px solid var(--border); background: linear-gradient(120deg, var(--side1), var(--side2)); }
 .section-label { padding: 0 10px 4px; color: var(--dim); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
@@ -93,8 +95,13 @@ button { color: inherit; }
 .playlist-row { width: 100%; height: 22px; display: grid; grid-template-columns: 18px minmax(0, 1fr) 28px; align-items: center; padding: 0 10px; border: 0; overflow: hidden; color: var(--text); background: transparent; text-align: left; }
 .playlist-row > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .playlist-row.active { color: #fff; background: var(--accent); font-weight: 600; }
-.sidebar:focus-visible, .source-row:focus-visible, .playlist-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.playlist-row.active:focus-visible { outline-color: var(--list); }
+/* An accent ring would vanish on an accent-filled control. */
+:is(.source-row, .playlist-row, .spotify-tabs button, .info-rating > button).active:focus-visible, .track-row.selected :focus-visible, .empty-prompt button:focus-visible, .playlist-unavailable button:first-child:focus-visible, .playlist-popover footer .done-button:focus-visible, .import-sort-control button.active:focus-visible { outline-color: var(--list); }
+/* Glossy buttons are too pale at the top for a white ring. */
+button.primary:focus-visible, :root[data-theme="light"] .sidebar-actions button.active:focus-visible { outline-color: #1f2124; }
+.error-notice button:focus-visible { outline-color: currentColor; }
+/* Selected rows sit flush, so a ring on the edge would make the selection look smaller. */
+.facet-list button.active:focus-visible, .track-row.selected:focus-visible { outline: 1px solid var(--list); outline-offset: -3px; }
 .playlist-row.dragging { opacity: .55; }
 .playlist-row.insert-before { box-shadow: inset 0 2px var(--accent); }
 .playlist-row.insert-after { box-shadow: inset 0 -2px var(--accent); }
@@ -119,7 +126,8 @@ button { color: inherit; }
 .browser-columns { height: 100%; display: grid; }
 .browser-resize-handle { position: relative; z-index: 2; height: 5px; flex: 0 0 5px; cursor: row-resize; touch-action: none; }
 .browser-resize-handle::after { position: absolute; right: 0; bottom: 2px; left: 0; border-bottom: 1px solid var(--border); content: ''; }
-.browser-resize-handle:focus-visible::after { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.browser-resize-handle:focus-visible { outline: 0; }
+.browser-resize-handle:focus-visible::after { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
 .facet-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--border); }
 .facet-column:last-child { border-right: 0; }
 .column-header { box-sizing: border-box; height: 20px; flex: 0 0 20px; padding: 2px 7px; border-bottom: 1px solid var(--border); background: linear-gradient(var(--head1), var(--head2)); font-size: 10px; }
@@ -206,7 +214,6 @@ button { color: inherit; }
 .spotify-artwork img { width: 100%; height: 100%; object-fit: cover; }
 .spotify-copy { min-width: 0; overflow: hidden; }
 .spotify-copy-button { padding: 0; border: 0; color: inherit; background: transparent; font: inherit; text-align: left; }
-.spotify-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .spotify-copy strong, .spotify-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spotify-copy small { margin-top: 2px; color: var(--dim); font-weight: 400; }
 .spotify-link { padding: 4px 0; border: 0; color: var(--accent); background: transparent; }
@@ -218,7 +225,7 @@ button { color: inherit; }
 .spotify-play-round { width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 50%; color: var(--text); background: var(--control); font-size: 10px; line-height: 22px; }
 .spotify-result-actions .spotify-add { min-width: 68px; padding: 3px 6px; border-radius: 12px; }
 .spotify-result-view { width: 16px; padding: 3px 0; border: 0; color: var(--dim); background: transparent; text-align: center; }
-.spotify-result-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.spotify-result-actions button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .spotify-result-actions button:disabled { opacity: .55; }
 .spotify-search-loading, .spotify-search-error, .spotify-search-more { display: flex; align-items: center; gap: 8px; padding: 6px 12px; color: var(--dim); }
 .spotify-search-error { align-items: flex-start; }
@@ -231,7 +238,7 @@ button { color: inherit; }
 .spotify-page-header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 13px; padding: 13px 15px 17px; border-bottom: 1px solid var(--border); }
 .spotify-page-art { flex: none; }
 button.spotify-page-art { padding: 0; border: 0; background: transparent; cursor: zoom-in; }
-button.spotify-page-art:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .spotify-page-art.album-art { width: 120px; height: 120px; }
 .spotify-page-art.artist-art { width: 90px; height: 90px; }
 .spotify-page-art .spotify-artwork { width: 100%; height: 100%; font-size: 28px; }
@@ -371,7 +378,6 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--accent); outlin
 .preference-toolbar button span { font-size: 18px; line-height: 20px; }
 .preference-toolbar button.active { color: var(--text); background: rgb(0 0 0 / .1); box-shadow: inset 0 1px 2px rgb(0 0 0 / .2); font-weight: 600; }
 :root[data-theme="dark"] .preference-toolbar button.active { background: rgb(255 255 255 / .14); }
-.preference-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .preference-content { min-height: 0; height: 310px; flex: 1 1 310px; padding: 18px 22px 16px; overflow-y: auto; box-sizing: border-box; }
 .preference-group { margin: 0 0 13px; }
 .preference-group:last-child { margin-bottom: 0; }
@@ -404,7 +410,6 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--accent); outlin
 .preference-choice input[type="radio"]::before { width: 5px; height: 5px; border-radius: 50%; background: #fff; transform: scale(0); }
 .preference-choice input[type="checkbox"]::before { content: "✓"; font-size: 10px; font-weight: 700; line-height: 1; transform: scale(0); }
 .preference-choice input:checked::before { transform: scale(1); }
-.preference-choice input:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
 .browser-checks.dimmed { opacity: .5; }
 .lastfm-status-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--border); }
 .lastfm-status-dot.connected { background: #28c840; box-shadow: 0 0 0 2px rgb(40 200 64 / .2); }
