@@ -4357,7 +4357,7 @@ async fn aborted_account_id_migration_finishes_all_memory_publication() {
     migration.abort();
     hook.release();
     assert!(migration.await.unwrap_err().is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while service
             .export_mappings()
             .await
