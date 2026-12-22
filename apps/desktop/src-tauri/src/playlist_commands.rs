@@ -106,7 +106,9 @@ pub(super) async fn playlist_tracks(
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
     let state = app.state::<AppState>();
-    let snapshot = authorized_playlist(&state, &id).await?;
+    let snapshot = authorized_playlist(&state, &id)
+        .await
+        .inspect_err(|error| log::warn!("Could not load playlist id={id}: {error}"))?;
     let generation = snapshot.generation();
     // Only validate session-local rows after checking authority and ownership.
     let view = state.library.browse_snapshot(None);

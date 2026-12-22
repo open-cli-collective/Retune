@@ -2263,6 +2263,36 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.playlist-track-row.selected')?.getAttribute('aria-label')).toContain('One')
   })
 
+  it('deletes the open playlist without reporting a load error', async () => {
+    const mine = { id: 'mine', name: 'Mine', owned: true, itemsAvailable: true, trackCount: 1 }
+    const sidebar = deferred<typeof mine[]>()
+    let deleted = false
+    let lists = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return !deleted ? [mine] : lists++ ? [] : sidebar.promise
+      if (command === 'playlist_tracks') {
+        if (deleted) throw 'Unknown playlist mine'
+        return { revision: 'a', rows: [track(1, 'One')] }
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    expect(view.querySelectorAll('.playlist-track-row')).toHaveLength(1)
+    deleted = true
+    await emitNativeEvent('playlists-changed', null)
+    expect(view.textContent).not.toContain('Couldn’t load this playlist')
+    expect(lists).toBeGreaterThan(1)
+    await act(async () => sidebar.resolve([]))
+    expect(view.querySelector('.playlist-header')).toBeNull()
+    expect(view.textContent).not.toContain('Couldn’t load this playlist')
+  })
+
   it('offers an album or several selected albums to a playlist from the browser', async () => {
     const tracks = [{ ...track(1, 'A1'), alb: 'A' }, { ...track(2, 'B1'), alb: 'B' }, { ...track(3, 'C1'), alb: 'C' }]
     invokeMock.mockImplementation(async (command, args) => {

@@ -1453,8 +1453,11 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           })
         })
       })
-      .catch(() => {
+      .catch(async () => {
         if (!active) return
+        // Deleting the open playlist refreshes this view before the sidebar drops it.
+        const listed = await spotifyGateway.playlists().catch(() => undefined)
+        if (!active || (listed && !listed.some(({ id }) => id === playlist.id))) return
         setTrackState((current) => playlistRowsReady(current, playlist.id) ? current : failedPlaylistRows(current, playlist.id))
         onErrorRef.current('Couldn’t load this playlist. Existing tracks are unchanged. Try again.')
       })
