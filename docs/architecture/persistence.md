@@ -65,7 +65,7 @@ desktop invalidates the main window. The caller receives the original error.
 | `lastfm-import-clusters.cache` | Disposable account- and snapshot-scoped clustering index, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
 | `lastfm-mappings.json` | Account-bound reusable track/album mappings and permanent ignore rules; optional in backup |
-| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, and the account/session-bound review-apply queue; excluded from backup |
+| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, the account/session-bound review-apply queue, and Spotify saves waiting for a limit to end; excluded from backup |
 | `lastfm-review-transaction.json` | Temporary redo journal for session/mapping review changes and cross-file Spotify account-ID migration; excluded from backup |
 | `restore-journal.json` | Mode-0600 recoverable multi-file backup replacement journal; removed after completion |
 

@@ -1557,7 +1557,9 @@ impl Service {
                 && !sync
                     .apply_queue
                     .iter()
-                    .any(|job| job.plan.spotify_account_id == legacy_id)
+                    .map(|job| &job.plan)
+                    .chain(&sync.deferred_saves)
+                    .any(|plan| plan.spotify_account_id == legacy_id)
                 && !sync
                     .accept_all
                     .as_ref()
@@ -1587,9 +1589,14 @@ impl Service {
         if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
             next_sync.spotify_account_id = Some(account_id.to_owned());
         }
-        for job in &mut next_sync.apply_queue {
-            if job.plan.spotify_account_id == legacy_id {
-                job.plan.spotify_account_id = account_id.to_owned();
+        for plan in next_sync
+            .apply_queue
+            .iter_mut()
+            .map(|job| &mut job.plan)
+            .chain(&mut next_sync.deferred_saves)
+        {
+            if plan.spotify_account_id == legacy_id {
+                plan.spotify_account_id = account_id.to_owned();
             }
         }
         if let Some(cursor) = next_sync.accept_all.as_mut() {

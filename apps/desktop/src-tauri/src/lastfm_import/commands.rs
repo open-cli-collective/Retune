@@ -226,6 +226,16 @@ pub(crate) async fn poll_plays(app: tauri::AppHandle) {
         ))
         .await;
         let state = app.state::<crate::AppState>();
+        match use_cases(&state).send_deferred_saves().await {
+            Ok(0) => {}
+            Ok(_) => {
+                let _ = app.emit_to("main", "library-changed", ());
+                let _ = emit_import_changed(&app, &state.lastfm_import, &state.lastfm).await;
+            }
+            Err(error) => {
+                log::warn!(target:"lastfm_import","could not send waiting Spotify saves: {error}")
+            }
+        }
         if !state.lastfm.state().await.connected {
             continue;
         }

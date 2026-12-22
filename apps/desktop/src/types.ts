@@ -87,6 +87,7 @@ export type LastFmImportState = {
   syncProgress?: { downloadedPages: number; totalPages: number | null } | null
   lastSyncedAt: number | null
   pendingReview: number
+  pendingSpotifySaves: number
   syncProblem: string | null
   applyingAll: boolean
   spotifyLimit: { kind: 'transient' | 'quota'; deadline: number } | null

@@ -24,6 +24,7 @@ pub struct ImportStateView<Limit = ()> {
     pub sync_progress: Option<SyncProgress>,
     pub last_synced_at: Option<u64>,
     pub pending_review: usize,
+    pub pending_spotify_saves: usize,
     pub sync_problem: Option<String>,
     pub applying_all: bool,
     pub spotify_limit: Option<Limit>,
@@ -44,6 +45,7 @@ pub struct SyncStatus {
     pub sync_problem: Option<String>,
     pub last_synced_at: Option<u64>,
     pub pending_review: usize,
+    pub pending_spotify_saves: usize,
 }
 
 impl<Limit> ImportStateView<Limit> {
@@ -103,6 +105,7 @@ impl<Limit> ImportStateView<Limit> {
             sync_progress: None,
             last_synced_at: None,
             pending_review: 0,
+            pending_spotify_saves: 0,
             sync_problem: None,
             applying_all: false,
             spotify_limit: None,
@@ -114,6 +117,7 @@ impl<Limit> ImportStateView<Limit> {
         self.sync_progress = status.sync_progress;
         self.sync_problem = status.sync_problem;
         self.pending_review = status.pending_review;
+        self.pending_spotify_saves = status.pending_spotify_saves;
         self.last_synced_at = status.last_synced_at;
         self.applying_all = applying_all;
     }

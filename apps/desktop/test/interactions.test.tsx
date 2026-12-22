@@ -159,7 +159,7 @@ const idleLastFmImport = (overrides: Partial<LastFmImportState> = {}): LastFmImp
   searchTerms: false,
   syncing: false,
   lastSyncedAt: null,
-  pendingReview: 0,
+  pendingReview: 0, pendingSpotifySaves: 0,
   syncProblem: null,
   applyingAll: false,
   spotifyLimit: null,
@@ -614,7 +614,7 @@ describe('mounted native interaction boundaries', () => {
       phase: null, username: null, spotifyAccountId: null, historyTo: null, downloadedThrough: null, nextPage: 1,
       totalPages: null, downloadedPages: 0, totalScrobbles: 0, includedScrobbles: 0, processedScrobbles: 0,
       defaults: { importContent: true, includeHistoricalPlayCounts: true, wholeAlbum: false }, remaining: 0,
-      retryableError: null, searchTerms: true, syncing: false, lastSyncedAt: null, pendingReview: 0,
+      retryableError: null, searchTerms: true, syncing: false, lastSyncedAt: null, pendingReview: 0, pendingSpotifySaves: 0,
       syncProblem: null, applyingAll: false, spotifyLimit: null,
     }
     invokeMock.mockImplementation(async (command) => {
