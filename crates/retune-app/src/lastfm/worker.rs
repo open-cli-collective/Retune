@@ -87,7 +87,9 @@ pub async fn drain_apply<
             }),
             Err(failure) => {
                 let saved = host.fail(&job.id, failure.clone()).await;
-                notify(apply_failure_event(host.page(&job.plan).await, &failure));
+                if !job.automatic {
+                    notify(apply_failure_event(host.page(&job.plan).await, &failure));
+                }
                 saved?;
                 break;
             }

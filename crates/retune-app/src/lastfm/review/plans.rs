@@ -41,19 +41,6 @@ pub fn effective_apply_session<'a>(
     effective
 }
 
-pub fn effective_apply_session_for_job<'a>(
-    session: &'a LastFmImportSessionV2,
-    queued_jobs: &[ReviewApplyJob],
-    job_id: &str,
-) -> Cow<'a, LastFmImportSessionV2> {
-    let prefix = queued_jobs
-        .iter()
-        .position(|job| job.id == job_id && job.status == ApplyJobStatus::Failed)
-        .map(|index| &queued_jobs[..index])
-        .unwrap_or(queued_jobs);
-    effective_apply_session(session, prefix)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn retry_plan_matches_request(
     plan: &ApplyPlan,
@@ -118,7 +105,7 @@ struct PendingHistory<'a> {
 impl<'a> PendingHistory<'a> {
     fn capture(session: &LastFmImportSessionV2, jobs: &'a [ReviewApplyJob]) -> Self {
         let mut pending = Self::default();
-        for (plan, page) in pending_batches(session, jobs, None) {
+        for (plan, page) in pending_batches(session, jobs, None, counts_expected) {
             pending
                 .done
                 .extend(plan.committed_ids.iter().map(String::as_str));
@@ -130,6 +117,48 @@ impl<'a> PendingHistory<'a> {
         }
         pending
     }
+}
+
+/// A batch that failed after its play counts were written still owns them.
+fn counts_expected(job: &ReviewApplyJob) -> bool {
+    job.status != ApplyJobStatus::Failed || job.stage > ApplyJobStage::Local
+}
+
+/// Later batches may have been imported since this one failed. Recount its
+/// tracks so the retry does not replace their plays with an older total.
+pub(super) fn retry_updates(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    job: &ReviewApplyJob,
+) -> Vec<HistoryUpdate> {
+    let mut updates = job.plan.updates.clone();
+    if job.stage > ApplyJobStage::Local {
+        return updates;
+    }
+    let targets = job
+        .plan
+        .mappings
+        .iter()
+        .filter(|mapping| job.plan.committed_ids.contains(&mapping.source_key))
+        .map(|mapping| (mapping.source_key.as_str(), &mapping.target_uri))
+        .collect::<HashMap<_, _>>();
+    let mut by_target = BTreeMap::<String, Vec<&SourceRow>>::new();
+    for row in &session.rows {
+        if let Some(uri) = targets.get(row.stable_id.as_str()) {
+            by_target.entry((*uri).clone()).or_default().push(row);
+        }
+    }
+    let counts = historical_counts_with_pending(
+        session,
+        &by_target,
+        &PendingHistory::capture(session, jobs),
+    );
+    for update in &mut updates {
+        if let (Some(count), Some(current)) = (&mut update.play_count, counts.get(&update.uri)) {
+            *count = *current;
+        }
+    }
+    updates
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -610,13 +639,11 @@ pub(super) fn pending_batches<'a>(
     session: &LastFmImportSessionV2,
     jobs: &'a [ReviewApplyJob],
     hints: Option<&QueueRowHints>,
+    wanted: impl Fn(&ReviewApplyJob) -> bool,
 ) -> Vec<(&'a ApplyPlan, Option<u32>)> {
     let plans = jobs
         .iter()
-        .filter(|job| {
-            job.plan.session_id == session.cache_id
-                && matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running)
-        })
+        .filter(|job| job.plan.session_id == session.cache_id && wanted(job))
         .map(|job| &job.plan)
         .collect::<Vec<_>>();
     if plans.is_empty() {
@@ -807,7 +834,7 @@ pub fn finish_decision_with_page(
 
 pub enum PreparedApply {
     Enqueue(ApplyPlan),
-    Retry(ApplyPlan),
+    Retry(RetryPlan),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -847,7 +874,7 @@ pub fn prepare_apply(
                 "Apply choices are frozen; retry the failed batch with the same choices.".into(),
             );
         }
-        PreparedApply::Retry(failed.plan.clone())
+        PreparedApply::Retry(RetryPlan::new(session, jobs, failed, false))
     } else {
         let mut plan = plan_with_pending(
             session,
@@ -877,6 +904,7 @@ pub struct BulkTarget {
 
 pub fn next_bulk_target(
     session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
     cursor: &AcceptAllCursor,
 ) -> Result<Option<BulkTarget>, String> {
     if session.cache_id != cursor.session_id
@@ -886,8 +914,24 @@ pub fn next_bulk_target(
         return Err("The Last.fm review changed while Accept All was queued.".into());
     }
     let batches = review_batches_for_read(session);
+    // A failed batch keeps its choices for its own retry.
+    let failed = jobs
+        .iter()
+        .filter(|job| {
+            job.status == ApplyJobStatus::Failed && job.plan.session_id == session.cache_id
+        })
+        .flat_map(|job| {
+            job.plan
+                .batch_source_ids
+                .iter()
+                .chain(&job.plan.committed_ids)
+        })
+        .collect::<HashSet<_>>();
     let mut by_id = None;
     for (index, batch) in batches.iter().enumerate().skip(cursor.next_batch_index) {
+        if batch.source_ids.iter().any(|id| failed.contains(id)) {
+            continue;
+        }
         if !batch.source_ids.iter().any(|id| is_actionable(session, id)) {
             continue;
         }
@@ -912,6 +956,7 @@ pub fn next_bulk_target(
 
 pub fn plan_bulk_target(
     session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
     cursor: &AcceptAllCursor,
     target: &BulkTarget,
 ) -> Result<Option<ApplyPlan>, String> {
@@ -934,7 +979,7 @@ pub fn plan_bulk_target(
     if selected.is_empty() {
         return Ok(None);
     }
-    build_apply_plan(
+    plan_with_pending(
         session,
         &cursor.spotify_account_id,
         target.batch.page,
@@ -943,6 +988,7 @@ pub fn plan_bulk_target(
         &selected,
         true,
         options,
+        &PendingHistory::capture(session, jobs),
     )
     .map(Some)
 }

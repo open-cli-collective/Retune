@@ -236,6 +236,20 @@ pub(crate) async fn poll_plays(app: tauri::AppHandle) {
                 log::warn!(target:"lastfm_import","could not send waiting Spotify saves: {error}")
             }
         }
+        match state
+            .lastfm_import
+            .resume_failed_applies(crate::unix_now())
+            .await
+        {
+            Ok(0) => {}
+            Ok(_) => {
+                start_apply_worker(app.clone(), std::sync::Arc::clone(&state.lastfm_import));
+                let _ = emit_import_changed(&app, &state.lastfm_import, &state.lastfm).await;
+            }
+            Err(error) => {
+                log::warn!(target:"lastfm_import","could not retry failed batches: {error}")
+            }
+        }
         if !state.lastfm.state().await.connected {
             continue;
         }
@@ -709,6 +723,9 @@ pub(crate) async fn lastfm_import_apply(
             },
         )
         .await
+        .inspect_err(
+            |error| log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}"),
+        )
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -732,7 +749,10 @@ pub(crate) async fn lastfm_import_retry_apply(
                 let _ = emit_import_invalidated(&changed_app);
             },
         )
-        .await;
+        .await
+        .inspect_err(
+            |error| log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}"),
+        );
     result
 }
 

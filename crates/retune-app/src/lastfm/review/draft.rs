@@ -78,7 +78,8 @@ pub struct ReviewReceipt {
 impl PreparedApply {
     pub fn next_step(&self, session: &LastFmImportSessionV2) -> ReviewStep {
         let plan = match self {
-            Self::Enqueue(plan) | Self::Retry(plan) => plan,
+            Self::Enqueue(plan) => plan,
+            Self::Retry(retry) => &retry.original,
         };
         // A legacy plan may cover only part of its original page. Use the
         // same verified membership as retry validation, never a page ID alone.

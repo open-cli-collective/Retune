@@ -612,6 +612,9 @@ pub struct ReviewApplyJob {
     pub retry_at: Option<u64>,
     #[serde(default)]
     pub bulk_index: Option<usize>,
+    /// Retune started this attempt, so a failure only shows on the batch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

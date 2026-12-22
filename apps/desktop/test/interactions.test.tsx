@@ -2263,6 +2263,36 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.playlist-track-row.selected')?.getAttribute('aria-label')).toContain('One')
   })
 
+  it('deletes the open playlist without reporting a load error', async () => {
+    const mine = { id: 'mine', name: 'Mine', owned: true, itemsAvailable: true, trackCount: 1 }
+    const sidebar = deferred<typeof mine[]>()
+    let deleted = false
+    let lists = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return !deleted ? [mine] : lists++ ? [] : sidebar.promise
+      if (command === 'playlist_tracks') {
+        if (deleted) throw 'Unknown playlist mine'
+        return { revision: 'a', rows: [track(1, 'One')] }
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    expect(view.querySelectorAll('.playlist-track-row')).toHaveLength(1)
+    deleted = true
+    await emitNativeEvent('playlists-changed', null)
+    expect(view.textContent).not.toContain('Couldn’t load this playlist')
+    expect(lists).toBeGreaterThan(1)
+    await act(async () => sidebar.resolve([]))
+    expect(view.querySelector('.playlist-header')).toBeNull()
+    expect(view.textContent).not.toContain('Couldn’t load this playlist')
+  })
+
   it('offers an album or several selected albums to a playlist from the browser', async () => {
     const tracks = [{ ...track(1, 'A1'), alb: 'A' }, { ...track(2, 'B1'), alb: 'B' }, { ...track(3, 'C1'), alb: 'C' }]
     invokeMock.mockImplementation(async (command, args) => {
@@ -2914,6 +2944,24 @@ describe('mounted native interaction boundaries', () => {
     await emitNativeEvent('lastfm-import-apply-finished', { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Spotify rate limited until tomorrow.', retryAt })
     await waitFor(() => expect(view.querySelector('[role="alert"]')?.textContent).toContain('Your import queue is unchanged'))
     expect(view.querySelector('.import-limit-reset')).toBeNull()
+  })
+
+  it('shows why a batch could not be accepted, once', async () => {
+    const fixtures = importerFixtures()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: fixtures.queue.length, nextCursor: null }
+      if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') throw 'Accept All is already applying this Last.fm review.'
+      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    await clickText(view, 'Accept')
+    await waitFor(() => expect(view.textContent).toContain('Couldn’t accept this batch. Accept All is already applying this Last.fm review.'))
+    expect(view.textContent).not.toContain('Couldn’t complete that Last.fm operation')
   })
 
   it('dismisses a transient Last.fm apply alert while retaining the durable failed batch', async () => {
@@ -4563,6 +4611,8 @@ describe('Last.fm cross-window recovery', () => {
     expect(view.textContent).toContain('Couldn’t load diagnostics')
     await act(async () => vi.advanceTimersByTimeAsync(3000))
     expect(view.textContent).not.toContain('Couldn’t load diagnostics')
+    expect(view.textContent).toContain('1 entry this session · 0 warnings · 1 error')
+    expect(view.textContent).toContain('Copies 1 entry —')
     await clickText(view, 'Email…')
     await act(async () => vi.advanceTimersByTimeAsync(3000))
     expect(view.textContent).toContain('Couldn’t email diagnostics')

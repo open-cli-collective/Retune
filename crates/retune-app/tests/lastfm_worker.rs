@@ -137,7 +137,7 @@ async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), S
     )
     .await
     .unwrap_err();
-    jobs.fail(&job.id, failure, ApplyFailureCode::ApplyFailed, None);
+    jobs.fail(&job.id, failure, ApplyFailureCode::ApplyFailed, None, 0);
     let saved = serde_json::to_vec(&queue).unwrap();
     drop(queue);
     let mut restored: Vec<ReviewApplyJob> = serde_json::from_slice(&saved).unwrap();
@@ -253,7 +253,7 @@ mod lifecycle {
                 apply_queue: &mut self.queue.lock().unwrap(),
                 accept_all: &mut None,
             }
-            .fail(id, error.message, error.code, error.retry_at);
+            .fail(id, error.message, error.code, error.retry_at, 0);
             Ok(())
         }
         async fn page(&self, _: &ApplyPlan) -> u32 {
@@ -299,6 +299,26 @@ mod lifecycle {
     }
 
     #[tokio::test]
+    async fn a_failed_automatic_retry_stays_quiet() {
+        let host = Arc::new(Host::default());
+        let mut job = claimed(1);
+        job.automatic = true;
+        host.queue.lock().unwrap().push(job);
+        let run = RunnerGuard::claim(&host.slot, &Arc::downgrade(&host)).unwrap();
+        drain_apply(
+            &*host,
+            run,
+            |job| ready((job, Err("offline".into()))),
+            |_| panic!("nobody asked for this attempt"),
+        )
+        .await
+        .unwrap();
+        let queue = host.queue.lock().unwrap();
+        assert_eq!(queue[0].status, ApplyJobStatus::Failed);
+        assert_eq!(queue[0].error.as_deref(), Some("offline"));
+    }
+
+    #[tokio::test]
     async fn retry_during_failure_notification_restarts_after_release() {
         let host = Arc::new(Host::default());
         let job = claimed(1);
@@ -316,7 +336,7 @@ mod lifecycle {
                     apply_queue: &mut host.queue.lock().unwrap(),
                     accept_all: &mut None,
                 }
-                .retry(&plan)
+                .enqueue(plan.clone(), None)
                 .unwrap();
             },
         )

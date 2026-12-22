@@ -39,6 +39,17 @@ pub enum Edit<'a> {
         indices: &'a [u32],
     },
 }
+impl Edit<'_> {
+    fn log_label(&self) -> String {
+        match self {
+            Edit::Create(_) => "create".into(),
+            Edit::Unfollow(id) => format!("delete or unfollow id={id}"),
+            Edit::Add { id, uris, .. } => format!("add id={id} tracks={}", uris.len()),
+            Edit::Reorder { id, .. } => format!("reorder id={id}"),
+            Edit::Remove { id, indices } => format!("remove id={id} tracks={}", indices.len()),
+        }
+    }
+}
 impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + Send + 'static>
     PlaylistLifecycle<'_, S, P, F>
 {
@@ -122,6 +133,20 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
             .await
     }
     async fn execute<T: Transport>(
+        &self,
+        client: &SpotifyClient<T>,
+        revision: u64,
+        edit: Edit<'_>,
+    ) -> Result<Option<PlaylistListView>, String> {
+        let label = edit.log_label();
+        let result = self.execute_edit(client, revision, edit).await;
+        match &result {
+            Ok(_) => log::info!("Playlist change done: {label}"),
+            Err(error) => log::warn!("Playlist change failed: {label}: {error}"),
+        }
+        result
+    }
+    async fn execute_edit<T: Transport>(
         &self,
         client: &SpotifyClient<T>,
         revision: u64,
