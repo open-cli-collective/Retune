@@ -1,20 +1,16 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-};
+use std::future::Future;
 
 use super::{
-    collection_selected_albums,
     model::{
-        AlbumCandidate, ApplyFailure, ApplyFailureCode, ApplyJobStage, ApplyMembership, ApplyPlan,
-        ImportStateView, LastFmImportSessionV2, ReviewApplyJob,
+        ApplyFailure, ApplyFailureCode, ApplyJobStage, ApplyMembership, ApplyPlan, ImportStateView,
+        ReviewApplyJob,
     },
     Service,
 };
+use retune_app::lastfm::deferred::{cached_collection_tracks, ResendHost, SaveHost};
 use retune_app::lastfm::review::{
     due_retries, finish_decision_with_page, prepare_apply, retry_due, retry_plan,
 };
-use retune_core::model::NewTrack;
 
 impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
     fn from(failure: crate::spotify_membership::SpotifyActionFailure) -> Self {
@@ -245,137 +241,6 @@ pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Re
         .await
 }
 
-fn plan_category(plan: &ApplyPlan) -> &str {
-    plan.options
-        .genre
-        .as_deref()
-        .map(str::trim)
-        .filter(|genre| !genre.is_empty())
-        .unwrap_or(retune_core::UNCATEGORIZED)
-}
-
-fn add_cached_tracks(
-    tracks: &mut BTreeMap<String, NewTrack>,
-    wanted: &BTreeSet<&String>,
-    matching: &AlbumCandidate,
-    category: &str,
-    added_at: u64,
-    details: impl Fn(usize) -> (Option<u32>, Option<String>),
-) {
-    for (index, uri) in matching.track_uris.iter().enumerate() {
-        if !wanted.contains(uri) || tracks.contains_key(uri) {
-            continue;
-        }
-        let Some(name) = matching
-            .track_names
-            .get(index)
-            .filter(|name| !name.is_empty())
-        else {
-            continue;
-        };
-        let (track_no, release_date) = details(index);
-        tracks.insert(
-            uri.clone(),
-            NewTrack {
-                uri: uri.clone(),
-                source: retune_core::model::SourceId::Music,
-                cat: category.to_owned(),
-                art: matching
-                    .track_artists
-                    .get(index)
-                    .filter(|artist| !artist.is_empty())
-                    .unwrap_or(&matching.artist)
-                    .clone(),
-                alb: matching
-                    .track_albums
-                    .get(index)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&matching.name)
-                    .clone(),
-                name: name.clone(),
-                duration: std::time::Duration::from_secs(
-                    matching
-                        .track_durations
-                        .get(index)
-                        .copied()
-                        .unwrap_or_default(),
-                ),
-                track_no,
-                disc_no: None,
-                added_at: Some(added_at),
-                release_date,
-                kind: Some("Spotify".into()),
-                bitrate_kbps: None,
-            },
-        );
-    }
-}
-
-fn cached_collection_tracks_for_apply(
-    session: &LastFmImportSessionV2,
-    plan: &ApplyPlan,
-    added_at: u64,
-) -> Vec<NewTrack> {
-    let wanted = plan.metadata_uris.iter().collect::<BTreeSet<_>>();
-    let mut tracks = BTreeMap::new();
-    let Some(batch) = super::decision_batch(session, plan) else {
-        return Vec::new();
-    };
-    for album in collection_selected_albums(session, batch.page) {
-        add_cached_tracks(
-            &mut tracks,
-            &wanted,
-            &album.matching,
-            plan_category(plan),
-            added_at,
-            |index| {
-                (
-                    album.track_numbers.get(index).copied().flatten(),
-                    album.release_date.clone(),
-                )
-            },
-        );
-    }
-    tracks.into_values().collect()
-}
-
-/// Every track this plan edits that the saved matches can describe.
-pub(super) fn cached_tracks_without_spotify(
-    session: &LastFmImportSessionV2,
-    plan: &ApplyPlan,
-    added_at: u64,
-) -> BTreeMap<String, NewTrack> {
-    let mut tracks = cached_collection_tracks_for_apply(session, plan, added_at)
-        .into_iter()
-        .map(|track| (track.uri.clone(), track))
-        .collect();
-    let wanted = edited_uris(plan);
-    for result in plan
-        .committed_ids
-        .iter()
-        .filter_map(|id| session.matches.get(id))
-    {
-        for candidate in result.candidates.iter() {
-            add_cached_tracks(
-                &mut tracks,
-                &wanted,
-                candidate,
-                plan_category(plan),
-                added_at,
-                |_| (None, None),
-            );
-        }
-    }
-    tracks
-}
-
-pub(super) fn edited_uris(plan: &ApplyPlan) -> BTreeSet<&String> {
-    plan.metadata_uris
-        .iter()
-        .chain(plan.updates.iter().map(|update| &update.uri))
-        .collect()
-}
-
 pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transport>(
     service: &Service,
     membership: &mut crate::spotify_membership::SpotifyMembershipGuard,
@@ -408,9 +273,7 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
                 .snapshot_for_work()
                 .await?
                 .as_ref()
-                .map(|snapshot| {
-                    cached_collection_tracks_for_apply(&snapshot.session, plan, added_at)
-                })
+                .map(|snapshot| cached_collection_tracks(&snapshot.session, plan, added_at))
                 .unwrap_or_default();
             crate::spotify_membership::save_tracks_locked(
                 provider,
@@ -447,9 +310,7 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
                     .snapshot_for_work()
                     .await?
                     .as_ref()
-                    .map(|snapshot| {
-                        cached_collection_tracks_for_apply(&snapshot.session, plan, added_at)
-                    })
+                    .map(|snapshot| cached_collection_tracks(&snapshot.session, plan, added_at))
                     .unwrap_or_default();
                 crate::spotify_membership::save_tracks_locked(
                     provider,
@@ -468,76 +329,72 @@ pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transpo
     Ok(())
 }
 
-pub(super) fn save_cooldown(
+/// The limit Spotify applies to library saves right now.
+pub(super) fn save_limit(
     cooldown_store: &crate::store::FsCooldownStore,
-) -> Result<Option<crate::store::Cooldown>, String> {
-    cooldown_store
+) -> Result<Option<ApplyFailure>, String> {
+    let limit = cooldown_store
         .cooldown_for("/me/library", crate::unix_now())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(limit.map(|limit| ApplyFailure {
+        code: match limit.kind {
+            crate::store::CooldownKind::Transient => ApplyFailureCode::SpotifyRateLimited,
+            crate::store::CooldownKind::Quota => ApplyFailureCode::SpotifyQuotaExhausted,
+        },
+        retry_at: Some(limit.deadline),
+        ..ApplyFailure::apply_failed("Spotify is still limiting library saves.")
+    }))
 }
 
-/// Send saves that a Spotify limit postponed. Returns how many were sent.
-pub(super) async fn send_deferred_saves<T: retune_spotify::client::Transport>(
-    service: &Service,
-    membership: &crate::spotify_membership::SpotifyMembership,
-    library_owner: &crate::library_state::LibraryOwner,
-    cooldown_store: &crate::store::FsCooldownStore,
-    provider: impl Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, String>,
-) -> Result<usize, String> {
-    let mut sent = 0;
-    loop {
-        let mut guard = membership.lock().await;
-        let account = guard.snapshot().account_id;
-        let next = service
-            .inspect_sync(|sync| {
-                sync.deferred_saves
-                    .iter()
-                    .find(|save| save.spotify_account_id == account)
-                    .cloned()
-            })
-            .await;
-        let Some(save) = next else {
-            return Ok(sent);
-        };
-        if save_cooldown(cooldown_store)?.is_some() {
-            return Ok(sent);
-        }
-        let failed = run_apply_upstream_effect(
-            service,
-            &mut guard,
-            library_owner,
-            cooldown_store,
-            provider()?.as_ref(),
-            &save,
+/// Sends the saves that waited for a limit to end.
+pub(super) struct WaitingSaves<'a, Provider> {
+    pub(super) service: &'a Service,
+    pub(super) membership: &'a crate::spotify_membership::SpotifyMembership,
+    pub(super) library: &'a crate::library_state::LibraryState,
+    pub(super) cooldown_store: &'a crate::store::FsCooldownStore,
+    pub(super) provider: Provider,
+}
+
+impl<T, Provider> SaveHost for WaitingSaves<'_, Provider>
+where
+    T: retune_spotify::client::Transport,
+    Provider:
+        Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, String> + Sync,
+{
+    type Account = crate::spotify_membership::SpotifyMembershipGuard;
+
+    fn limit(&self) -> Result<Option<ApplyFailure>, String> {
+        save_limit(self.cooldown_store)
+    }
+    async fn save(
+        &self,
+        account: &mut Self::Account,
+        plan: &ApplyPlan,
+    ) -> Result<(), ApplyFailure> {
+        let provider = (self.provider)()?;
+        run_apply_upstream_effect(
+            self.service,
+            account,
+            &self.library.owner(),
+            self.cooldown_store,
+            provider.as_ref(),
+            plan,
             crate::unix_now(),
         )
         .await
-        .err();
-        drop(guard);
-        let batch_id = save.batch_id;
-        let keep = failed.is_some();
-        service
-            .mutate_sync(|sync| {
-                sync.deferred_saves.retain(|entry| *entry != save);
-                // A save that fails goes last, so it cannot hold up the rest.
-                if keep {
-                    sync.deferred_saves.push(save);
-                }
-                Ok(())
-            })
-            .await?;
-        if let Some(failure) = failed {
-            log::warn!(
-                target: "lastfm_import",
-                "waiting Spotify save batch={batch_id} failed and stays queued: code={:?} retry_at={:?} {}",
-                failure.code,
-                failure.retry_at,
-                failure.message
-            );
-            return Ok(sent);
-        }
-        log::info!(target: "lastfm_import", "waiting Spotify save sent batch={batch_id}");
-        sent += 1;
+    }
+}
+
+impl<T, Provider> ResendHost for WaitingSaves<'_, Provider>
+where
+    T: retune_spotify::client::Transport,
+    Provider:
+        Fn() -> Result<std::sync::Arc<retune_spotify::client::SpotifyClient<T>>, String> + Sync,
+{
+    async fn lock_account(&self) -> (Self::Account, String) {
+        let guard = self.membership.lock().await;
+        let account = guard.snapshot().account_id;
+        (guard, account)
     }
 }
 

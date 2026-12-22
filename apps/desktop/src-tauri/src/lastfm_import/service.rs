@@ -6,7 +6,7 @@ use retune_app::lastfm::mutation::{self, SessionMutation};
 use retune_app::lastfm::publication;
 use retune_app::lastfm::publication::{HistoryOwner, PublicationHost};
 
-use super::store::{ImportStorage, LoadedImport};
+use super::store::{DeferredSaves, ImportStorage, LoadedImport};
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -85,6 +85,7 @@ pub(crate) struct Service {
     cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
     pub(super) sync_state: Arc<Mutex<Arc<LastFmSyncState>>>,
     sync_mutation_gate: Arc<Mutex<()>>,
+    pub(super) deferred_saves: DeferredSaves<crate::restore_latch::RestoreMutationState>,
     review_transition: Mutex<()>,
     pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
     persistence_gate: Arc<Mutex<()>>,
@@ -183,6 +184,10 @@ impl Service {
         };
         *service.session.try_lock().unwrap() = SessionResidency::resident(session.map(|s| *s));
         *service.sync_state.try_lock().unwrap() = Arc::new(loaded.sync_state);
+        service
+            .deferred_saves
+            .try_install(loaded.deferred_saves)
+            .unwrap();
         *service.mappings.try_lock().unwrap() = loaded.mappings;
         service.hydration.store(1, Ordering::Release);
         service
@@ -209,6 +214,7 @@ impl Service {
                 ..LastFmSyncState::default()
             }))),
             sync_mutation_gate: Arc::new(Mutex::new(())),
+            deferred_saves: DeferredSaves::new(Arc::clone(&restore_mutations)),
             review_transition: Mutex::new(()),
             mappings: Arc::new(Mutex::new(PersistedLastFmMappings {
                 version: LASTFM_MAPPINGS_VERSION,
@@ -427,11 +433,13 @@ impl Service {
         let LoadedImport {
             session,
             sync_state,
+            deferred_saves,
             mappings,
         } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
             .await??;
         *self.session.lock().await = session.into();
         *self.sync_state.lock().await = Arc::new(sync_state);
+        self.deferred_saves.install(deferred_saves).await;
         *self.mappings.lock().await = mappings;
         self.hydration.store(1, Ordering::Release);
         self.schedule_park_if_closed();
@@ -444,10 +452,10 @@ impl Service {
     }
 
     pub(crate) async fn sync_status(&self) -> super::model::SyncStatus {
-        self.sync_state
-            .lock()
-            .await
-            .status(self.sync_running.load(Ordering::Acquire))
+        self.sync_state.lock().await.status(
+            self.sync_running.load(Ordering::Acquire),
+            self.deferred_saves.waiting(),
+        )
     }
 
     pub(crate) async fn state(&self) -> ImportStateView {
@@ -475,7 +483,10 @@ impl Service {
             }
         };
         view.set_sync(
-            sync.status(self.sync_running.load(Ordering::Acquire)),
+            sync.status(
+                self.sync_running.load(Ordering::Acquire),
+                self.deferred_saves.waiting(),
+            ),
             sync.accept_all.is_some(),
         );
         drop(sync);
@@ -1537,6 +1548,11 @@ impl Service {
         if legacy_id == account_id {
             return Ok(());
         }
+        // Not part of the transaction below. Every full Spotify sync repeats
+        // this migration, so an interrupted one finishes then.
+        self.deferred_saves
+            .rename_account(legacy_id, account_id)
+            .await?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
             .recover_pending_review_transaction(persistence_gate)
@@ -1557,9 +1573,7 @@ impl Service {
                 && !sync
                     .apply_queue
                     .iter()
-                    .map(|job| &job.plan)
-                    .chain(&sync.deferred_saves)
-                    .any(|plan| plan.spotify_account_id == legacy_id)
+                    .any(|job| job.plan.spotify_account_id == legacy_id)
                 && !sync
                     .accept_all
                     .as_ref()
@@ -1589,14 +1603,9 @@ impl Service {
         if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
             next_sync.spotify_account_id = Some(account_id.to_owned());
         }
-        for plan in next_sync
-            .apply_queue
-            .iter_mut()
-            .map(|job| &mut job.plan)
-            .chain(&mut next_sync.deferred_saves)
-        {
-            if plan.spotify_account_id == legacy_id {
-                plan.spotify_account_id = account_id.to_owned();
+        for job in &mut next_sync.apply_queue {
+            if job.plan.spotify_account_id == legacy_id {
+                job.plan.spotify_account_id = account_id.to_owned();
             }
         }
         if let Some(cursor) = next_sync.accept_all.as_mut() {

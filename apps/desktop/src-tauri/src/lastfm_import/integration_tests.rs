@@ -4200,12 +4200,22 @@ async fn legacy_spotify_profile_id_migrates_persisted_import_bindings() {
         .await
         .unwrap();
 
+    let mut waiting = apply_test_plan(&apply_test_session());
+    waiting.spotify_account_id = "legacy-profile".into();
+    service.deferred_saves.add(waiting).await.unwrap();
+
     service
         .migrate_spotify_account_id("legacy-profile", "immutable-account")
         .await
         .unwrap();
 
     let reloaded = Service::new(dir.path());
+    let (_, waiting) = reloaded
+        .deferred_saves
+        .next("immutable-account")
+        .await
+        .unwrap();
+    assert_eq!(waiting.spotify_account_id, "immutable-account");
     assert_eq!(
         reloaded
             .snapshot()
@@ -12333,10 +12343,10 @@ async fn spotify_limit_postpones_the_save_but_not_the_play_counts() {
     assert_eq!(service.state().await.pending_spotify_saves, 1);
     assert_eq!(
         Service::new(directory.path())
-            .sync_snapshot()
+            .state()
             .await
-            .deferred_saves,
-        sync.deferred_saves
+            .pending_spotify_saves,
+        1
     );
 
     let client = Arc::new(fake_client(
@@ -12353,22 +12363,20 @@ async fn spotify_limit_postpones_the_save_but_not_the_play_counts() {
         ],
         "user-library-modify",
     ));
-    let library_owner = state.library.owner();
-    let send = || {
-        apply::send_deferred_saves(
-            &service,
-            &state.spotify_membership,
-            &library_owner,
-            &state.cooldown_store,
-            || Ok(client.clone()),
-        )
+    let host = apply::WaitingSaves {
+        service: &service,
+        membership: &state.spotify_membership,
+        library: &state.library,
+        cooldown_store: &state.cooldown_store,
+        provider: || Ok(client.clone()),
     };
+    let send = || retune_app::lastfm::deferred::send_waiting(&host, &service.deferred_saves);
     assert_eq!(send().await, Ok(0));
     assert!(client.transport().requests().is_empty());
     state.cooldown_store.clear_quota(crate::unix_now()).unwrap();
     assert_eq!(send().await, Ok(1));
     assert!(client.transport().requests()[1].url.contains("/me/library"));
-    assert!(service.sync_snapshot().await.deferred_saves.is_empty());
+    assert_eq!(service.state().await.pending_spotify_saves, 0);
     assert_eq!(state.library.lock().unwrap().tracks()[0].play_count, 3);
 }
 
@@ -12400,7 +12408,7 @@ async fn spotify_limit_still_holds_a_batch_with_an_unknown_track() {
     let sync = service.sync_snapshot().await;
     assert_eq!(sync.apply_queue[0].id, job.id);
     assert_eq!(sync.apply_queue[0].stage, ApplyJobStage::Upstream);
-    assert!(sync.deferred_saves.is_empty());
+    assert_eq!(service.state().await.pending_spotify_saves, 0);
 }
 
 #[tokio::test]

@@ -65,7 +65,8 @@ desktop invalidates the main window. The caller receives the original error.
 | `lastfm-import-clusters.cache` | Disposable account- and snapshot-scoped clustering index, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
 | `lastfm-mappings.json` | Account-bound reusable track/album mappings and permanent ignore rules; optional in backup |
-| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, the account/session-bound review-apply queue, and Spotify saves waiting for a limit to end; excluded from backup |
+| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, and the account/session-bound review-apply queue; excluded from backup |
+| `lastfm-deferred-saves.jsonl` | Append-only journal of Spotify saves waiting for a limit to end; absent when none wait; excluded from backup |
 | `lastfm-review-transaction.json` | Temporary redo journal for session/mapping review changes and cross-file Spotify account-ID migration; excluded from backup |
 | `restore-journal.json` | Mode-0600 recoverable multi-file backup replacement journal; removed after completion |
 
@@ -445,6 +446,22 @@ mismatches suspend safe application. Sync state is
 repaired the same way and keeps its checkpoint. An invalid active range is
 dropped and fetched again. A file that cannot be repaired is renamed and reset,
 so the next sync starts at its current activation time.
+
+`lastfm-deferred-saves.jsonl` holds the Spotify saves a limit postponed, one
+JSON record per line after a version line. Postponing appends the save and
+sending it appends its ID, each synchronized before Retune acts on it. Neither
+these changes nor ordinary sync checkpoints rewrite the other waiting saves. The
+file is atomically rewritten once dead records outnumber the waiting ones by 64,
+and removed after the last send. An unterminated last line was never
+acknowledged and is dropped. A repeated postponement is ignored, and sending a
+save again after a crash is harmless. Unreadable records are repaired like the
+other Last.fm files. Saves belong to a Spotify account, so they outlive a
+Last.fm account change. Account-ID migration rewrites this file before its
+cross-file transaction, and every full Spotify sync repeats the migration.
+Loading moves `deferredSaves` out of a `lastfm-sync.json` from an older version,
+writing the journal before clearing the old list. Older versions do not read the
+journal, so send waiting saves before downgrading.
+
 For unresolved repeats, the committed backlog in `lastfm-sync.json` is the
 source of current review totals. The session file can lag those totals.
 Startup and parked reload project absolute counts, dates, variants and
