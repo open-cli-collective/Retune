@@ -245,7 +245,16 @@ usable while signed out of Last.fm or Spotify.
   apply. The file worker waits for commands when idle or paused and checks
   playback progress and completion every 100 ms while playing. An empty
   output stream stays warm for three seconds between tracks. Paused tracks
-  retain the stream and decoder for resume and seek. Clean decoder exhaustion
+  retain the stream and decoder for resume and seek. Each local source reuses
+  one interleaved PCM buffer across packets and clears its valid length on
+  seek without discarding capacity. Portable Rust converts mono and stereo
+  frames with contiguous writes and preserves decoder channel order for
+  multichannel output. Symphonia supplies all numeric conversions.
+  Metadata probes still validate the first decodable packet but skip PCM
+  interleaving. Only Opus headers needing channel repair require copying
+  the container codec parameters. The application passes its resume position
+  to FileSource::open_at. A nonzero start reserves output space and seeks
+  without converting the pre-seek packet. Clean decoder exhaustion
   emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be
@@ -397,8 +406,15 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
 tags without materializing embedded pictures. Artwork is read on demand on a
-blocking worker and rejected above 8 MiB, so tag I/O and base64 encoding do not
-stall the async executor. The hard pre-parse ceiling currently covers ID3
+blocking worker and rejected above 8 MiB, so tag I/O and media key base64
+encoding stay off the async executor. The app artwork service uses a shared
+512-pixel preview for small views
+and native media controls. On macOS, ImageIO downsamples single JPEGs over
+64 KiB with both sides at least 512 pixels, up to 8192 pixels per axis and
+24 megapixels. The adapter honors orientation and returns only smaller
+encodings up to 256 KiB. Other hosts, unsupported formats and failed conversions
+use the original encoded bytes. The lightbox always requests the original.
+The hard pre-parse ceiling currently covers ID3
 PIC/APIC art in MP3 files, native FLAC PICTURE blocks, and MP4/M4A `covr` data.
 The ceiling applies to the aggregate declared bytes of every embedded picture,
 not only to each picture independently.

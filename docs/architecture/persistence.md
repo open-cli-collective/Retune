@@ -153,12 +153,21 @@ to its request path.
 Built-in Spotify playback maintains an `audio-cache` directory. Cache data is
 disposable; library and settings files are not. Local embedded artwork uses a
 separate `artwork-cache` directory capped at 512 MiB. It stores raw image bytes
-keyed by the local track URI and source-file length/modification time; the data
-URL is rebuilt when an image is requested. This cache is disposable and excluded
+keyed by the local track URI and source-file length/modification time. Only the
+native media controls adapter needs a data URL. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
 2 GiB limit.
 
-The single desktop cache owner shares a byte estimate across clones. It
+The retune-app artwork service checks library membership and owns the disk
+cache. The desktop host supplies its directory and schedules blocking reads.
+The transport, sidebar and OS controls share one in-memory preview by URI and
+source stamp, including a successful lookup with no picture. Errors are retried.
+Requests above 512 pixels use the original directly.
+On macOS the cache also retains up to 16 generated JPEGs (4 MiB total maximum)
+keyed by SHA-256 of the original artwork bytes. Songs with the same cover
+share a thumbnail without assuming a shared title or album ID implies a match.
+
+The single cache owner shares a byte estimate across clones. It
 recounts on the first write, after invalidation, a failed write or a directory
 timestamp change, and at least every 64 writes. When eviction requires a
 scan, it remembers the next 64 candidates in oldest-first order. Before removing a
@@ -676,7 +685,22 @@ rating so clearing a checkpoint rating survives restart. Track rows are
 strictly sorted JSON tuples of position, ID, enabled flag, rating, play count,
 and last-played timestamp. All six fields are required. Absolute values make
 replay idempotent. Above 512 KiB the store folds those values into a new
-checkpoint. A Last.fm batch stores absolute play totals and last-played times
+checkpoint. Checkpoints with at least 1,024 tracks can carry a final
+`retune_blocks_v1` string. It contains base64 block hashes and a SHA-256
+checksum over the emitted bytes through the separator before the checksum.
+The desktop uses the existing ring dependency for hardware acceleration.
+The portable model retains its own SHA-256 implementation for replay.
+The desktop streams active rows one logical block at a time into a buffered
+temporary file. Removed tracks and archived merges stream through a 64 KiB
+buffer. For large catalogs a four-entry queue overlaps encoding with the
+file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before
+the catalog writer can publish the new generation.
+The optional index is bounded to 4 MiB and omitted near the file size cap.
+A missing, unrecognized or mismatched index falls back to normal hashing.
+Startup verifies the index alongside deserialization, binds it to the new
+pages before replaying the active slot and transfers the cache into the
+application session. Recovery still computes its own independent digest.
+Portable exports and state slot formats stay unchanged. A Last.fm batch stores absolute play totals and last-played times
 in one checksummed frame. Replay validates every active or removed position
 and track ID before changing any row. A history append that encounters a torn
 tail or exceeds the slot budget rolls over through a full checkpoint. Older
