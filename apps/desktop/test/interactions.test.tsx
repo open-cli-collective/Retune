@@ -682,6 +682,35 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.error-banner[role="alert"]')?.textContent).toContain('Try another network or VPN')
   })
 
+  it('describes a failed native operation without leaking its raw error', async () => {
+    let channel: { onmessage: (event: MainEvent) => void } | undefined
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') return {
+        facets: { cats: [], arts: [], albs: [] }, tracks: [],
+        albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+        counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'get_settings') return { ...defaultSettings, theme: 'light' }
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'subscribe_main_events') {
+        channel = args?.channel as { onmessage: (event: MainEvent) => void }
+        return 1
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await waitFor(() => expect(channel).toBeDefined())
+    await act(async () => channel!.onmessage({ type: 'operationError', payload: 'HTTP 500 for /me' }))
+    const text = view.querySelector('.error-banner')?.textContent
+    expect(text).toContain('Bug tab in Preferences')
+    expect(text).not.toContain('/me')
+    expect(text).not.toContain('app state')
+  })
+
   it('does not let a late Spotify search retry replace results for a newer query', async () => {
     vi.useFakeTimers()
     const browse: BrowseView = {

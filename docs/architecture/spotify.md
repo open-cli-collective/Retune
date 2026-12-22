@@ -137,6 +137,8 @@ and remaining times at minute transitions while visible and catches up when
 shown again. This display timer has no role in scheduling sync.
 Automatic startup and resume failures publish the payload-free `spotifySyncError`
 main event, while a manual sync command returns its local actionable error copy.
+When no sync is due, startup only refreshes playlists; that failure is logged and
+the cached playlists stay in place without an error banner.
 
 The shared cooldown store keeps one global Development Mode quota record under
 `__global_quota__` plus transient records by endpoint family; legacy per-endpoint

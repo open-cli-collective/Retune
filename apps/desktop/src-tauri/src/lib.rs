@@ -1280,10 +1280,9 @@ fn finish_startup(
                 },
             };
             if let Err(error) = result {
-                if startup_action == StartupAction::Sync {
-                    notify_spotify_sync_error(&handle);
-                } else {
-                    notify_error(&handle, error);
+                log::warn!("Spotify startup work failed (sync action {startup_action:?}): {error}");
+                if let Some(event) = startup_failure_event(startup_action, error) {
+                    let _ = emit_main_event(&handle, event);
                 }
             }
         });
@@ -1631,6 +1630,16 @@ fn startup_action(
         StartupAction::Connect
     } else {
         StartupAction::Nothing
+    }
+}
+
+/// `Nothing` still refreshes playlists in the background. Nobody asked for that
+/// and the cached playlists stay in place, so its failure is only logged.
+fn startup_failure_event(action: StartupAction, error: String) -> Option<main_events::MainEvent> {
+    match action {
+        StartupAction::Sync => Some(main_events::MainEvent::SpotifySyncError),
+        StartupAction::Connect => Some(main_events::MainEvent::OperationError(error)),
+        StartupAction::Nothing => None,
     }
 }
 
@@ -2845,6 +2854,21 @@ mod tests {
     fn release_first_run_starts_empty() {
         assert!(initial_library(false).tracks().is_empty());
         assert!(!initial_library(true).tracks().is_empty());
+    }
+
+    #[test]
+    fn startup_playlist_refresh_failure_is_not_shown() {
+        use crate::main_events::MainEvent;
+        let quota = || "Spotify Development Mode quota exhausted for /me".to_string();
+        assert_eq!(startup_failure_event(StartupAction::Nothing, quota()), None);
+        assert_eq!(
+            startup_failure_event(StartupAction::Sync, quota()),
+            Some(MainEvent::SpotifySyncError)
+        );
+        assert_eq!(
+            startup_failure_event(StartupAction::Connect, quota()),
+            Some(MainEvent::OperationError(quota()))
+        );
     }
 
     #[test]

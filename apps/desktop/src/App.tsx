@@ -32,6 +32,7 @@ const SHADOW_PLAYLIST_HINT = 'Shadowing keeps a read-only copy of a Spotify play
 const LOCAL_PLAYLIST_HINT = "Selection includes local files — Spotify playlists can't contain them."
 const SPOTIFY_SYNC_ERROR = 'Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.'
 const SPOTIFY_SEARCH_ERROR = 'Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again.'
+const OPERATION_ERROR = 'Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences.'
 const INFRASTRUCTURE_ERROR = 'Retune couldn’t refresh the app state. Your current view is unchanged. Try again.'
 
 const ZOOM_MIN = 0.7
@@ -193,7 +194,7 @@ function App() {
   const [state, dispatch] = useReducer(reducer, initialState, initial => ({ ...initial, trackSelection: createTrackSelection() }))
   const { trackSelection } = state
   const reportInfrastructureError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
-  const reportMainOperationError = useCallback(() => dispatch({ type: 'error', error: INFRASTRUCTURE_ERROR }), [])
+  const reportMainOperationError = useCallback(() => dispatch({ type: 'error', error: OPERATION_ERROR }), [])
   const reportSpotifySyncError = useCallback(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }), [])
   const [nativeDragActive, setNativeDragActive] = useState(false)
   const [activePane, setActivePane] = useState<ActivePane>('track')
