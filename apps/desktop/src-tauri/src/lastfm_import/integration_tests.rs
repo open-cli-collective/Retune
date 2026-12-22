@@ -12773,7 +12773,22 @@ async fn failed_batches_retry_themselves_when_due() {
             0
         );
         assert_eq!(service.resume_failed_applies(retry_at).await.unwrap(), 1);
+        assert!(service.next_apply_job().await.unwrap().automatic);
     }
+    service
+        .fail_apply_job(&id(2), "offline".into())
+        .await
+        .unwrap();
+    service
+        .retry_failed_apply(
+            &session.cache_id,
+            2,
+            &session.lastfm_username,
+            "spotify-user",
+        )
+        .await
+        .unwrap();
+    assert!(!service.next_apply_job().await.unwrap().automatic);
 }
 
 #[tokio::test]

@@ -449,7 +449,8 @@ up other batches: they can be accepted and applied while it waits. Its retry run
 after them, and recounts its play totals first unless they were already written,
 so batches sharing a track keep each other's plays. Failed jobs lead every queue
 order. The Last.fm poll retries them: once a Spotify limit ends, or otherwise
-after a delay that grows from 5 to 60 minutes. A failed Accept All job
+after a delay that grows from 5 to 60 minutes. A failed automatic retry updates
+its row without a completion event, so it raises no alert. A failed Accept All job
 stops Accept All; retrying it resumes from its saved bulk index, and starting
 Accept All again skips failed batches. Accept All persists one
 compact cursor and advances one durable apply job at a time; review choices are

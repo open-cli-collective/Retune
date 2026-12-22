@@ -84,6 +84,7 @@ pub struct RetryPlan {
     pub original: ApplyPlan,
     updates: Vec<HistoryUpdate>,
     selected_only: bool,
+    automatic: bool,
 }
 impl RetryPlan {
     pub(super) fn new(
@@ -96,6 +97,7 @@ impl RetryPlan {
             original: job.plan.clone(),
             updates: plans::retry_updates(session, jobs, job),
             selected_only,
+            automatic: false,
         }
     }
 }
@@ -110,7 +112,10 @@ pub fn due_retries(
         .filter(|job| retry_due(job, now))
         .filter_map(|job| {
             let (_, selected_only) = plans::failed_scope(session, job)?;
-            Some(RetryPlan::new(session, jobs, job, selected_only))
+            Some(RetryPlan {
+                automatic: true,
+                ..RetryPlan::new(session, jobs, job, selected_only)
+            })
         })
         .collect()
 }
@@ -162,7 +167,11 @@ impl ReviewJobs<'_> {
             None,
             retry.selected_only,
             Some(&retry.updates),
-        )
+        )?;
+        if let Some(job) = self.apply_queue.last_mut() {
+            job.automatic = retry.automatic;
+        }
+        Ok(())
     }
 
     fn resume(
@@ -202,6 +211,7 @@ impl ReviewJobs<'_> {
         job.error = None;
         job.error_code = None;
         job.retry_at = None;
+        job.automatic = false;
         self.apply_queue.push(job);
         Ok(())
     }
@@ -286,6 +296,7 @@ impl ReviewJobs<'_> {
             error_code: None,
             retry_at: None,
             bulk_index,
+            automatic: false,
         });
         Ok(())
     }

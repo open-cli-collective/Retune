@@ -299,6 +299,26 @@ mod lifecycle {
     }
 
     #[tokio::test]
+    async fn a_failed_automatic_retry_stays_quiet() {
+        let host = Arc::new(Host::default());
+        let mut job = claimed(1);
+        job.automatic = true;
+        host.queue.lock().unwrap().push(job);
+        let run = RunnerGuard::claim(&host.slot, &Arc::downgrade(&host)).unwrap();
+        drain_apply(
+            &*host,
+            run,
+            |job| ready((job, Err("offline".into()))),
+            |_| panic!("nobody asked for this attempt"),
+        )
+        .await
+        .unwrap();
+        let queue = host.queue.lock().unwrap();
+        assert_eq!(queue[0].status, ApplyJobStatus::Failed);
+        assert_eq!(queue[0].error.as_deref(), Some("offline"));
+    }
+
+    #[tokio::test]
     async fn retry_during_failure_notification_restarts_after_release() {
         let host = Arc::new(Host::default());
         let job = claimed(1);
