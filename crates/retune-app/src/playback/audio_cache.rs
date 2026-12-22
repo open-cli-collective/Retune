@@ -1,0 +1,393 @@
+//! The on-disk cache of encoded audio kept by the built-in player.
+use std::{
+    fs,
+    future::{poll_fn, Future},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    task::Poll,
+};
+
+use librespot_core::{cache::Cache, FileId};
+
+const DIRECTORY: &str = "audio-cache";
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Runs blocking cache work one job at a time, so a new session never indexes
+/// files that a clear is deleting.
+pub(super) struct AudioCacheStore {
+    app_data_dir: Option<PathBuf>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl AudioCacheStore {
+    pub(super) fn new(app_data_dir: Option<PathBuf>) -> Self {
+        Self {
+            app_data_dir,
+            gate: Arc::default(),
+        }
+    }
+
+    pub(super) async fn open(&self, limit_gb: u16) -> Option<Cache> {
+        self.turn().await.open(limit_gb).await
+    }
+
+    /// Measures without a turn, so a slow scan never delays other work.
+    pub(super) async fn usage(&self) -> io::Result<u64> {
+        let Some(dir) = self.app_data_dir.clone() else {
+            return Ok(0);
+        };
+        tokio::task::spawn_blocking(move || usage(&dir))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// Waits for earlier work and holds off later work until the turn ends.
+    pub(super) async fn turn(&self) -> Turn {
+        self.reserve_turn().await.await
+    }
+
+    /// Joins the queue without waiting for earlier work. The returned future
+    /// resolves when the turn starts.
+    pub(super) async fn reserve_turn(&self) -> impl Future<Output = Turn> {
+        let app_data_dir = self.app_data_dir.clone();
+        // The first poll joins the mutex's fair queue. Unconstrained, because an
+        // exhausted task budget would return before joining it.
+        let mut lock = Box::pin(tokio::task::unconstrained(
+            Arc::clone(&self.gate).lock_owned(),
+        ));
+        let first = poll_fn(|context| Poll::Ready(lock.as_mut().poll(context))).await;
+        async move {
+            let guard = match first {
+                Poll::Ready(guard) => guard,
+                Poll::Pending => lock.await,
+            };
+            Turn {
+                app_data_dir,
+                guard,
+            }
+        }
+    }
+}
+
+pub(super) struct Turn {
+    app_data_dir: Option<PathBuf>,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Turn {
+    pub(super) async fn open(self, limit_gb: u16) -> Option<Cache> {
+        self.run(move |dir| Ok(open(dir, limit_gb)))
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("Audio cache unavailable: {error}");
+                None
+            })
+            .flatten()
+    }
+
+    /// Returns `None` when there is no cache directory.
+    pub(super) async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let Some(dir) = self.app_data_dir else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            // Owned by the job, which outlives a cancelled caller.
+            let _guard = self.guard;
+            work(&dir)
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map(Some)
+    }
+}
+
+/// Opens the cache. librespot evicts least recently used files down to the
+/// limit here and after every later save, but cannot change a live limit. It
+/// follows symlinks to do so, so a cache holding any is not used.
+pub(super) fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
+    open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)
+}
+
+fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
+    let audio_path = app_data_dir.join(DIRECTORY);
+    match contains_symlink(&audio_path) {
+        Ok(false) => {}
+        Ok(true) => {
+            log::warn!("Audio cache unavailable: it contains a symlink");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("Audio cache unavailable: {error}");
+            return None;
+        }
+    }
+    match Cache::new(
+        None::<&Path>,
+        None::<&Path>,
+        Some(audio_path.as_path()),
+        Some(limit),
+    ) {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            log::warn!("Audio cache unavailable: {error}");
+            None
+        }
+    }
+}
+
+pub(super) fn usage(app_data_dir: &Path) -> io::Result<u64> {
+    let root = app_data_dir.join(DIRECTORY);
+    if is_symlink(&root) {
+        // Not used as a cache, so its target holds no cached audio.
+        return Ok(0);
+    }
+    let mut bytes = 0;
+    visit_files(&root, &mut |entry| {
+        match entry.metadata() {
+            Ok(metadata) => bytes += metadata.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+/// Deletes cached files but keeps their directories, so a live session can
+/// still save. Files go through that session's cache when there is one, or its
+/// eviction would keep counting them and log an error for each later save.
+pub(super) fn clear(app_data_dir: &Path, live: Option<&Cache>) -> io::Result<()> {
+    let root = app_data_dir.join(DIRECTORY);
+    if is_symlink(&root) {
+        return Err(io::Error::other(
+            "the cache is a symlink, so its target may hold other files",
+        ));
+    }
+    visit_files(&root, &mut |entry| {
+        let path = entry.path();
+        if let (Some(cache), Some(id)) = (live, file_id(&path)) {
+            if cache.file_path(id).as_deref() == Some(path.as_path())
+                && cache.remove_file(id).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    })
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
+fn contains_symlink(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        metadata => metadata?,
+    };
+    if !metadata.is_dir() {
+        return Ok(metadata.is_symlink());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() || (kind.is_dir() && contains_symlink(&entry.path())?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Reads the ID back from librespot's `ab/cdef...` cache layout.
+fn file_id(path: &Path) -> Option<FileId> {
+    let name = path.file_name()?.to_str()?;
+    let hex = format!("{}{name}", path.parent()?.file_name()?.to_str()?);
+    if hex.len() != 40 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0; 20];
+    for (index, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(FileId(id))
+}
+
+/// Visits regular files without following symlinks out of the cache.
+fn visit_files(
+    directory: &Path,
+    visit: &mut impl FnMut(&fs::DirEntry) -> io::Result<()>,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            visit_files(&entry.path(), visit)?;
+        } else if kind.is_file() {
+            visit(&entry)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn save(cache: &Cache, id: u8, bytes: usize) -> std::path::PathBuf {
+        let id = FileId([id; 20]);
+        // Fails if librespot tries to evict an already deleted file.
+        cache
+            .save_file(id, &mut vec![0_u8; bytes].as_slice())
+            .unwrap()
+    }
+
+    #[test]
+    fn measures_and_clears_only_the_audio_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(usage(dir.path()).unwrap(), 0);
+        clear(dir.path(), None).unwrap();
+
+        let cache = open(dir.path(), 1).unwrap();
+        save(&cache, 1, 300);
+        save(&cache, 2, 200);
+        let library = dir.path().join("library.json");
+        fs::write(&library, b"keep").unwrap();
+        fs::write(dir.path().join(DIRECTORY).join("stray"), [0; 10]).unwrap();
+        assert_eq!(usage(dir.path()).unwrap(), 510);
+
+        clear(dir.path(), Some(&cache)).unwrap();
+
+        assert_eq!(usage(dir.path()).unwrap(), 0);
+        assert_eq!(fs::read(library).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn live_session_keeps_new_files_and_its_limit_after_clearing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = open_with_limit(dir.path(), 1000).unwrap();
+        save(&cache, 1, 500);
+        save(&cache, 0xab, 500);
+        clear(dir.path(), Some(&cache)).unwrap();
+
+        let third = save(&cache, 3, 600);
+        assert!(third.exists());
+        let fourth = save(&cache, 4, 600);
+
+        assert!(!third.exists());
+        assert!(fourth.exists());
+        assert_eq!(usage(dir.path()).unwrap(), 600);
+    }
+
+    #[test]
+    fn reopening_with_a_smaller_limit_removes_least_recently_used_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = open_with_limit(dir.path(), 1000).unwrap();
+        let recent = save(&cache, 1, 400);
+        let stale = save(&cache, 2, 400);
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+
+        open_with_limit(dir.path(), 500).unwrap();
+
+        assert!(recent.exists());
+        assert!(!stale.exists());
+    }
+
+    #[tokio::test]
+    async fn opening_waits_for_running_cache_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AudioCacheStore::new(Some(dir.path().to_owned()));
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let mut work = Box::pin(store.turn().await.run(move |_| {
+            started.send(()).unwrap();
+            finished.recv().unwrap();
+            Ok(())
+        }));
+        tokio::select! {
+            _ = &mut work => panic!("work should still be running"),
+            started = running => started.unwrap(),
+        }
+        assert_eq!(store.usage().await.unwrap(), 0);
+        // A caller that goes away must not let a session in early.
+        drop(work);
+        let mut open = Box::pin(store.open(1));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut open)
+            .await
+            .is_err());
+
+        finish.send(()).unwrap();
+
+        assert!(open.await.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_leaves_files_behind_symlinks_alone() {
+        for nested in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let kept = outside.path().join("tokens.enc");
+            fs::write(&kept, [0; 100]).unwrap();
+            let mut link = dir.path().join(DIRECTORY);
+            if nested {
+                link.push("ab");
+                fs::create_dir_all(&link).unwrap();
+                link.push("link");
+            }
+            std::os::unix::fs::symlink(outside.path(), link).unwrap();
+
+            assert!(open_with_limit(dir.path(), 1).is_none());
+
+            assert!(kept.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cache_directory_is_neither_cleared_nor_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let kept = outside.path().join("kept");
+        fs::write(&kept, b"kept").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY)).unwrap();
+
+        assert!(clear(dir.path(), None).is_err());
+        assert_eq!(usage(dir.path()).unwrap(), 0);
+
+        assert!(kept.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_does_not_follow_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let kept = outside.path().join("kept");
+        fs::write(&kept, b"kept").unwrap();
+        open(dir.path(), 1).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(DIRECTORY).join("link"))
+            .unwrap();
+
+        clear(dir.path(), None).unwrap();
+
+        assert!(kept.exists());
+    }
+}

@@ -14,6 +14,7 @@
     "spotifyClientId": "fixture-client",
     "playbackBackend": "local",
     "streamingBitrate": 320,
+    "audioCacheGb": 50,
     "playThresholdPercent": 90,
     "lastfmScrobbling": false
   },

@@ -183,6 +183,24 @@ impl EventReducer {
         self.pending.push_back(intent);
     }
 
+    /// Queues a load that continues the current playthrough. It keeps the
+    /// position for a retry, and does not count an already counted play again.
+    pub(super) fn queue_resume(
+        &mut self,
+        uri: &str,
+        playing: bool,
+        position_ms: u32,
+        counted: bool,
+    ) {
+        self.queue_load(uri, playing);
+        self.previous_position_ms = position_ms;
+        self.counted = counted;
+    }
+
+    pub(super) fn counted(&self) -> bool {
+        self.counted
+    }
+
     pub(super) fn session_retry(&self, event: &NeutralEvent) -> Option<(String, bool, u32)> {
         let NeutralEvent::Unavailable {
             generation,
@@ -207,7 +225,7 @@ impl EventReducer {
         event: &NeutralEvent,
     ) -> Option<(String, bool, u32)> {
         let retry = self.session_retry(event)?;
-        self.queue_load(&retry.0, retry.1);
+        self.queue_resume(&retry.0, retry.1, retry.2, self.counted);
         self.pending.back_mut()?.session_retried = true;
         Some(retry)
     }
@@ -730,6 +748,43 @@ mod tests {
         reducer.recover(8);
 
         assert_eq!(reducer.position_ms(), 1_234);
+    }
+
+    #[test]
+    fn resuming_after_a_counted_play_does_not_count_it_again() {
+        let mut reducer = reducer();
+        reducer.set_play_threshold_percent(75);
+        bind(&mut reducer, "spotify:track:1", true, 1);
+        for position_ms in [74_000, 75_000] {
+            reducer.handle(NeutralEvent::PositionChanged {
+                generation: 7,
+                request_id: 1,
+                uri: "spotify:track:1".into(),
+                position_ms,
+            });
+        }
+        assert!(reducer.counted());
+
+        reducer.recover(8);
+        let counted = reducer.counted();
+        let position_ms = reducer.position_ms();
+        reducer.activate(9);
+        reducer.queue_resume("spotify:track:1", true, position_ms, counted);
+        reducer.handle(NeutralEvent::RequestIdChanged {
+            generation: 9,
+            request_id: 2,
+        });
+        let retry = reducer.queue_session_retry(&NeutralEvent::Unavailable {
+            generation: 9,
+            request_id: 2,
+            uri: "spotify:track:1".into(),
+        });
+        assert_eq!(retry, Some(("spotify:track:1".into(), true, 75_000)));
+
+        assert_eq!(
+            reducer.complete("spotify:track:1".into()),
+            [ReducerAction::Advance]
+        );
     }
 
     #[test]

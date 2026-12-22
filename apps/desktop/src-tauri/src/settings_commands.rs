@@ -77,6 +77,16 @@ pub(crate) fn emit_settings_changed(
 }
 
 #[tauri::command]
+pub(super) async fn audio_cache_usage(state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    state.playback.audio_cache_usage().await
+}
+
+#[tauri::command]
+pub(super) async fn clear_audio_cache(state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    state.playback.clear_audio_cache().await
+}
+
+#[tauri::command]
 pub(super) async fn update_settings(
     app: tauri::AppHandle,
     patch: SettingsPatch,
@@ -120,17 +130,23 @@ pub(super) async fn update_settings(
         .playback
         .set_play_threshold_percent(settings.play_threshold_percent)
         .await;
-    if let Some(menu_checks) = &state.menu_checks {
-        menu_checks.sync(&settings).map_err(|error| {
+    // Reported last, so that the saved settings always take effect.
+    let menu_synced = match &state.menu_checks {
+        Some(menu_checks) => menu_checks.sync(&settings).map_err(|error| {
             format!("Settings were saved, but menu state could not be updated: {error}")
-        })?;
-    }
+        }),
+        None => Ok(()),
+    };
     if audio_changed {
-        state.playback.set_audio(AudioSettings {
-            bitrate: settings.streaming_bitrate,
-            normalize: settings.normalize_volume,
-            gapless: settings.gapless,
-        });
+        let cache_limit_lowered = state
+            .playback
+            .set_audio(AudioSettings {
+                bitrate: settings.streaming_bitrate,
+                normalize: settings.normalize_volume,
+                gapless: settings.gapless,
+                cache_gb: settings.audio_cache_gb,
+            })
+            .await;
         if state.playback.is_local_active().await {
             state.playback.invalidate_local().await;
             if let Ok(client) = provider_from(&state) {
@@ -138,6 +154,10 @@ pub(super) async fn update_settings(
                     log::warn!("Audio settings applied; session recreation deferred: {error}");
                 }
             }
+        }
+        // After any old session is gone, so it cannot refill past the new limit.
+        if cache_limit_lowered {
+            state.playback.trim_audio_cache().await;
         }
     }
     if client_id_changed {
@@ -151,7 +171,7 @@ pub(super) async fn update_settings(
             )
             .await;
     }
-    Ok(())
+    menu_synced
 }
 
 pub(super) async fn set_lastfm_scrobbling(

@@ -1032,6 +1032,7 @@ fn finish_startup(
             bitrate: settings.streaming_bitrate,
             normalize: settings.normalize_volume,
             gapless: settings.gapless,
+            cache_gb: settings.audio_cache_gb,
         },
         Some(app_data_dir.clone()),
     ));
@@ -1343,6 +1344,8 @@ pub fn run() {
             main_events::unsubscribe_main_events,
             settings_commands::get_settings,
             settings_commands::open_preferences,
+            settings_commands::audio_cache_usage,
+            settings_commands::clear_audio_cache,
             settings_commands::get_appearance,
             settings_commands::update_settings,
             spotify_commands::connection_state,
@@ -3174,6 +3177,7 @@ mod tests {
             streaming_bitrate: 160,
             normalize_volume: true,
             gapless: false,
+            audio_cache_gb: 10,
             play_threshold_percent: 100,
             lastfm_scrobbling: true,
             lastfm_scrobbling_profile: Some(LastFmScrobblingProfile {

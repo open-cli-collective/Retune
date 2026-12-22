@@ -4006,6 +4006,107 @@ describe('native Preferences window', () => {
     expect(invokeMock.mock.calls.some(([command]) => command === 'update_settings')).toBe(false)
   })
 
+  it('saves a custom audio cache size, rejects an invalid one, and clears immediately', async () => {
+    let usage = 2 * 1024 ** 3
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'audio_cache_usage') return usage
+      if (command === 'clear_audio_cache') return usage = 0
+      return null
+    })
+    const save = vi.fn()
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={{ ...defaultSettings, playbackBackend: 'local' }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={save} />)
+    const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
+    const enter = async (value: string) => {
+      const input = view.querySelector<HTMLInputElement>('[aria-label="Other audio cache size in GB"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
+    }
+    await openTab('audio')
+    await waitFor(() => expect(view.textContent).toContain('2.0 of 2 GB used'))
+
+    await enter('1')
+    expect(view.textContent).toContain('Least recently played tracks are removed when you click OK.')
+    for (const invalid of ['', '0', '2.5', '501', 'lots']) {
+      await enter(invalid)
+      expect(view.textContent).toContain('Enter a whole number from 1 to 500.')
+    }
+    await openTab('library')
+    await clickText(view, 'OK')
+    expect(save).not.toHaveBeenCalled()
+    expect(view.textContent).toContain('Enter a whole number from 1 to 500.')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Other audio cache size in GB')
+
+    await clickText(view, 'Clear now')
+    await waitFor(() => expect(view.textContent).toContain('Empty'))
+    expect(save).not.toHaveBeenCalled()
+
+    await enter('50')
+    await clickText(view, 'OK')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 50 }))
+  })
+
+  it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {
+    let failMeasuring!: (error: Error) => void
+    let failClearing!: (error: Error) => void
+    const measured = new Promise<number>((_, reject) => { failMeasuring = reject })
+    const cleared = new Promise<number>((_, reject) => { failClearing = reject })
+    let measurements = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'audio_cache_usage') return measurements++ ? 2 * 1024 ** 3 : measured
+      if (command === 'clear_audio_cache') return cleared
+      return null
+    })
+    const save = vi.fn()
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={{ ...defaultSettings, playbackBackend: 'local' }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={save} />)
+    const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
+    await openTab('audio')
+    const input = view.querySelector<HTMLInputElement>('[aria-label="Other audio cache size in GB"]')!
+    await act(async () => { input.focus(); input.blur() })
+
+    await clickText(view, 'Clear now')
+    await act(async () => failMeasuring(new Error('stale')))
+    expect(view.textContent).not.toContain('Couldn’t measure')
+    await openTab('library')
+    await openTab('audio')
+    expect(view.textContent).toContain('Clearing…')
+    expect(measurements).toBe(1)
+    await openTab('library')
+    await act(async () => failClearing(new Error('busy')))
+    await openTab('audio')
+    expect(view.textContent).toContain('Couldn’t clear the audio cache. Try again.')
+    expect(view.textContent).toContain('2.0 of 2 GB used')
+
+    await clickText(view, 'OK')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 2 }))
+  })
+
+  it('drops a failed cache measurement once a later one succeeds', async () => {
+    let measurements = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command !== 'audio_cache_usage') return null
+      if (++measurements % 2) return measurements === 1 ? 0 : 2 * 1024 ** 3
+      throw new Error('busy')
+    })
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={defaultSettings} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
+    const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
+    await openTab('audio')
+    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear now')!
+    expect(view.textContent).toContain('Empty')
+    expect(clear().disabled).toBe(true)
+    await openTab('library')
+    await openTab('audio')
+    expect(view.textContent).not.toContain('Empty')
+    expect(clear().disabled).toBe(false)
+    expect(view.textContent).toContain('Couldn’t measure the audio cache.')
+    await openTab('library')
+    await openTab('audio')
+    expect(view.textContent).toContain('2.0 of 2 GB used')
+    expect(view.textContent).not.toContain('Couldn’t measure')
+  })
+
   it('saves the alphabetizing preference and only closes after a successful save', async () => {
     preferencesFixture()
     const view = await render(<PreferencesWindow />)

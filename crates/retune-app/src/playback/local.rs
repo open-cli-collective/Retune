@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use librespot_audio::AudioFetchParams;
 use librespot_core::{
@@ -22,10 +22,15 @@ use super::{
     AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason, PlaybackError, Snapshot,
 };
 
+const REAUTHORIZED: &str = "Spotify playback was reauthorized. Try again.";
+
 struct Runtime {
     #[cfg(test)]
     offline: bool,
     session: Session,
+    /// What the session connected with, so that a later rejection cannot
+    /// clear a newer stored credential.
+    credentials: Credentials,
     player: Arc<Player>,
     mixer: Arc<dyn Mixer>,
 }
@@ -61,6 +66,11 @@ impl LocalBackend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_volume_for_test(&mut self, volume: u8) {
+        self.volume = volume;
+    }
+
+    #[cfg(test)]
     pub(super) fn has_snapshot(&self) -> bool {
         self.snapshot.is_some()
     }
@@ -70,7 +80,7 @@ impl LocalBackend {
         events: mpsc::UnboundedSender<NeutralEvent>,
         generation: u64,
         volume: u8,
-        cache_dir: Option<&Path>,
+        cache: Option<Cache>,
         audio: AudioSettings,
     ) -> Result<Self, PlaybackError> {
         let credentials = stored_credentials(client).await?;
@@ -79,7 +89,6 @@ impl LocalBackend {
             read_ahead_during_playback: Duration::from_secs(30),
             ..AudioFetchParams::default()
         });
-        let cache = cache_dir.and_then(audio_cache);
         // Reuse only server-cacheable track metadata within this playback
         // session. Reconnects inherit the policy, never the cached responses.
         let config = SessionConfig {
@@ -87,12 +96,12 @@ impl LocalBackend {
             ..SessionConfig::default()
         };
         let session = Session::new(config, cache);
-        if let Err(error) = session.connect(credentials, false).await {
-            return Err(session_error(client, error).await);
+        if let Err(error) = session.connect(credentials.clone(), false).await {
+            return Err(session_error(client, &credentials, error).await);
         }
         if let Err(error) = session.login5().auth_token().await {
             session.shutdown();
-            return Err(session_error(client, error).await);
+            return Err(session_error(client, &credentials, error).await);
         }
 
         let mixer = mixer::find(None)
@@ -126,6 +135,7 @@ impl LocalBackend {
                 #[cfg(test)]
                 offline: false,
                 session,
+                credentials,
                 player,
                 mixer,
             }),
@@ -134,6 +144,12 @@ impl LocalBackend {
             playing: false,
             volume,
         })
+    }
+
+    /// The live session's cache, whose clones share eviction state.
+    pub(super) fn audio_cache(&self) -> Option<Cache> {
+        let runtime = self.runtime.as_ref()?;
+        runtime.session.cache().map(|cache| cache.as_ref().clone())
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -172,12 +188,12 @@ impl LocalBackend {
             )
         };
         let session = Session::new(config, cache);
-        if let Err(error) = session.connect(credentials, false).await {
-            return Err(session_error(client, error).await);
+        if let Err(error) = session.connect(credentials.clone(), false).await {
+            return Err(session_error(client, &credentials, error).await);
         }
         if let Err(error) = session.login5().auth_token().await {
             session.shutdown();
-            return Err(session_error(client, error).await);
+            return Err(session_error(client, &credentials, error).await);
         }
         let runtime = self
             .runtime
@@ -191,6 +207,7 @@ impl LocalBackend {
         }
         runtime.player.set_session(session.clone());
         runtime.session = session;
+        runtime.credentials = credentials;
         Ok(())
     }
 
@@ -205,7 +222,14 @@ impl LocalBackend {
         }
         match runtime.session.login5().auth_token().await {
             Ok(_) => Ok(()),
-            Err(error) => Err(session_error(client, error).await),
+            Err(error) => {
+                let error = session_error(client, &runtime.credentials, error).await;
+                if matches!(error, PlaybackError::Message(ref message) if message == REAUTHORIZED) {
+                    // The next attempt reconnects with the new credential.
+                    runtime.session.shutdown();
+                }
+                Err(error)
+            }
         }
     }
 
@@ -328,6 +352,12 @@ fn bitrate(value: u16) -> Bitrate {
     }
 }
 
+/// Fails before any cache work when there is nothing to connect with.
+/// `activate` reads the credential again, in case it changes while waiting.
+pub(super) async fn require_credentials(client: &LiveClient) -> Result<(), PlaybackError> {
+    stored_credentials(client).await.map(drop)
+}
+
 async fn stored_credentials(client: &LiveClient) -> Result<Credentials, PlaybackError> {
     let tokens = client
         .load_tokens()
@@ -344,7 +374,11 @@ async fn stored_credentials(client: &LiveClient) -> Result<Credentials, Playback
     })
 }
 
-async fn session_error(client: &LiveClient, error: LibrespotError) -> PlaybackError {
+async fn session_error(
+    client: &LiveClient,
+    attempted: &Credentials,
+    error: LibrespotError,
+) -> PlaybackError {
     if !matches!(
         error.kind,
         ErrorKind::PermissionDenied | ErrorKind::Unauthenticated | ErrorKind::FailedPrecondition
@@ -352,10 +386,19 @@ async fn session_error(client: &LiveClient, error: LibrespotError) -> PlaybackEr
         return PlaybackError::message(error.to_string());
     }
     log::warn!(
-        "Spotify playback authorization rejected during session verification; clearing stored credential secret (kind={:?}, error={error:?})",
+        "Spotify playback authorization rejected during session verification (kind={:?}, error={error:?})",
         error.kind
     );
     match client.load_tokens().await {
+        // Authorized again while this session was starting.
+        Ok(Some(current))
+            if current.playback_credentials.as_ref().is_some_and(|stored| {
+                Some(&stored.username) != attempted.username.as_ref()
+                    || stored.auth_data != attempted.auth_data
+            }) =>
+        {
+            PlaybackError::message(REAUTHORIZED)
+        }
         Ok(Some(current)) => {
             let mut cleared = current.clone();
             if let Some(credentials) = cleared.playback_credentials.as_mut() {
@@ -375,22 +418,6 @@ async fn session_error(client: &LiveClient, error: LibrespotError) -> PlaybackEr
         Err(load_error) => PlaybackError::message(format!(
             "Spotify playback authorization was rejected and could not be cleared: {load_error}"
         )),
-    }
-}
-
-fn audio_cache(app_data_dir: &Path) -> Option<Cache> {
-    let audio_path = app_data_dir.join("audio-cache");
-    match Cache::new(
-        None::<&Path>,
-        None::<&Path>,
-        Some(audio_path.as_path()),
-        Some(2 * 1024 * 1024 * 1024),
-    ) {
-        Ok(cache) => Some(cache),
-        Err(error) => {
-            log::warn!("Audio cache unavailable: {error}");
-            None
-        }
     }
 }
 
@@ -554,6 +581,39 @@ mod tests {
     };
     use std::sync::Mutex;
 
+    fn attempted(username: &str, auth_data: &[u8]) -> Credentials {
+        Credentials {
+            username: Some(username.into()),
+            auth_type: AuthenticationType::AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS,
+            auth_data: auth_data.to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rejecting_an_old_credential_keeps_its_replacement() {
+        let stored = Tokens {
+            access: "access".into(),
+            refresh: "refresh".into(),
+            expires_at: 0,
+            scopes: "user-library-read".into(),
+            playback_credentials: Some(PlaybackCredentials {
+                username: "user".into(),
+                auth_data: vec![2],
+            }),
+        };
+        let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::new(Some(stored.clone())));
+        let store = Arc::new(CachedTokenStore::new(tokens));
+        let client = SpotifyClient::new("test", HttpTransport::new(), Arc::clone(&store));
+        let error = LibrespotError::new(
+            ErrorKind::PermissionDenied,
+            std::io::Error::other("rejected"),
+        );
+
+        session_error(&client, &attempted("user", &[1]), error).await;
+
+        assert_eq!(store.load().unwrap(), Some(stored));
+    }
+
     #[tokio::test]
     async fn manual_loads_discard_output_but_advance_and_repeat_keep_it() {
         use super::super::{
@@ -597,6 +657,7 @@ mod tests {
             runtime: Some(Runtime {
                 player,
                 session,
+                credentials: attempted("test", &[]),
                 mixer,
                 offline: true,
             }),
@@ -783,7 +844,7 @@ mod tests {
         );
 
         assert!(matches!(
-            session_error(&client, error).await,
+            session_error(&client, &attempted("user", &[1, 2, 3]), error).await,
             PlaybackError::AuthorizationRequired {
                 reason: PlaybackAuthorizationReason::Rejected,
                 ..
@@ -817,7 +878,7 @@ mod tests {
         );
 
         assert!(matches!(
-            session_error(&client, error).await,
+            session_error(&client, &attempted("user", &[1, 2, 3]), error).await,
             PlaybackError::Message(_)
         ));
         assert!(store
@@ -863,7 +924,7 @@ mod tests {
             std::io::Error::other("rejected"),
         );
         assert!(matches!(
-            session_error(&client, error).await,
+            session_error(&client, &attempted("old-user", &[1]), error).await,
             PlaybackError::AuthorizationRequired { .. }
         ));
         assert_eq!(store.load().unwrap(), Some(replacement));
