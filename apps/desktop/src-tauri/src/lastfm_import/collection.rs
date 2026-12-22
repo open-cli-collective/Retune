@@ -125,15 +125,17 @@ where
         .username
         .ok_or_else(|| "Connect Last.fm before importing its history.".to_string())?;
     let cached_library = membership_guard.snapshot();
-    let provider = (!cached_library.is_exact() || require_provider)
+    // Grant replacement clears this identity under the same gate. A partial
+    // membership snapshot can still identify the connected account.
+    let provider = (cached_library.account_id.is_empty() || require_provider)
         .then(provider)
         .transpose()?;
-    let spotify_account_id = if cached_library.is_exact() {
+    let spotify_account_id = if !cached_library.account_id.is_empty() {
         cached_library.account_id
     } else {
         provider
             .as_ref()
-            .expect("non-exact membership resolves a provider")
+            .expect("missing account identity resolves a provider")
             .me()
             .await
             .map_err(|error| format!("Could not identify the connected Spotify account: {error}"))?

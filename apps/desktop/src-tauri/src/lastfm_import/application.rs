@@ -4,7 +4,10 @@ use std::sync::Arc;
 use super::model::ImportQueueItem;
 use super::model::{ApplyFailure, ApplyFailureCode, ApplyPlan};
 use super::{
-    apply::{apply_frozen_mappings, apply_page, commit_apply_plan, run_apply_upstream_effect},
+    apply::{
+        apply_frozen_mappings, apply_page, commit_apply_plan, history_updates_at_execution,
+        run_apply_upstream_effect,
+    },
     apply_history_updates, apply_metadata, current_account_binding,
     current_spotify_binding_is_current, ensure_import_readable, lastfm_username, lazy_match_page,
     prepare_accept_all_batches, run_incremental_sync, set_sync_problem, AcceptAllCursor,
@@ -765,7 +768,12 @@ where
                 )
                 .await?;
                 if !plan.updates.is_empty() || !plan.metadata_uris.is_empty() {
-                    let updates = plan.updates.clone();
+                    let session = self
+                        .service
+                        .snapshot_for_work()
+                        .await?
+                        .ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+                    let updates = history_updates_at_execution(&session, plan);
                     let metadata_uris = plan.metadata_uris.clone();
                     let options = plan.options.clone();
                     self.library

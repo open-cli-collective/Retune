@@ -381,6 +381,95 @@ describe('mounted native interaction boundaries', () => {
     expect(progress()?.max).toBe(1595)
   })
 
+  it('checks and resumes a suspended importer before revealing the queue, sharing concurrent refreshes', async () => {
+    const fixtures = importerFixtures()
+    const resume = deferred<void>()
+    let resumed = false
+    let attempts = 0
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return resumed ? fixtures.state : { ...fixtures.state, phase: 'suspended' }
+      if (command === 'start_lastfm_import') {
+        attempts += 1
+        expect(args?.defaults).toEqual(fixtures.state.defaults)
+        await resume.promise
+        resumed = true
+        return fixtures.state
+      }
+      if (command === 'lastfm_import_queue') {
+        expect(resumed).toBe(true)
+        return { cursor: 0, items: fixtures.queue, total: fixtures.queue.length, nextCursor: null }
+      }
+      if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<StrictMode><LastFmImporter /></StrictMode>)
+    await waitFor(() => expect(attempts).toBe(1))
+    expect(view.textContent).not.toContain('Import suspended for account safety')
+    expect(view.textContent).not.toContain('Check accounts and resume')
+    await emitNativeEvent('lastfm-import-changed', null)
+    expect(attempts).toBe(1)
+    await act(async () => resume.resolve())
+    await waitFor(() => expect(view.querySelectorAll('[data-import-nav="queue"]').length).toBeGreaterThan(0))
+    expect(view.textContent).not.toContain('Import suspended for account safety')
+    expect(attempts).toBe(1)
+  })
+
+  it.each(['mismatch', 'unavailable'])('retains manual recovery after an automatic account check is %s', async (failure) => {
+    const fixtures = importerFixtures()
+    const suspended = { ...fixtures.state, phase: 'suspended', retryableError: { message: 'Reconnect Last.fm and Spotify to resume.', retryAt: null } }
+    let attempts = 0
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'lastfm_import_state') return suspended
+      if (command === 'start_lastfm_import') {
+        attempts += 1
+        if (failure === 'unavailable') throw new Error('Account verification unavailable')
+        return suspended
+      }
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: [], total: 0, nextCursor: null }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.textContent).toContain('Check accounts and resume'))
+    expect(attempts).toBe(1)
+    await emitNativeEvent('lastfm-import-changed', null)
+    expect(attempts).toBe(1)
+    const button = [...view.querySelectorAll('button')].find((button) => button.textContent === 'Check accounts and resume')!
+    await act(async () => button.click())
+    expect(attempts).toBe(2)
+    expect(view.textContent).toContain('Import suspended for account safety')
+  })
+
+  it('opens failed batches first, marks them visibly, and still accepts another batch', async () => {
+    const fixtures = importerFixtures()
+    const queue = fixtures.queue.map((item) => item.page === 2 ? { ...item, status: 'failed', error: 'Previous apply failed' } : item)
+    let accepted: number | undefined
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
+      if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') { accepted = Number(args?.batchId); return fixtures.state }
+      if (command === 'genre_values') return []
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('.import-review-footer')?.textContent).toContain('Retry Apply'))
+    const first = view.querySelector('[data-import-nav="queue"]')!
+    expect(first.textContent).toContain('Release Two')
+    expect(first.textContent).toContain('Retry available')
+    expect(first.closest('.import-queue-entry')?.classList.contains('failed')).toBe(true)
+    const healthy = [...view.querySelectorAll<HTMLButtonElement>('[data-import-nav="queue"]')].find((row) => row.textContent?.includes('Release One'))!
+    await act(async () => healthy.click())
+    await waitFor(() => expect(view.querySelector('.import-review-footer')?.textContent).toContain('Accept'))
+    const accept = [...view.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Accept')!
+    expect(accept.disabled).toBe(false)
+    await act(async () => accept.click())
+    expect(accepted).toBe(1)
+  })
+
   it('opens the importer with the current playback state and follows later changes', async () => {
     const { state, queue, pages } = importerFixtures()
     const uri = pages.get(1)!.rows[0].matchResult.trackMatches['source-1']

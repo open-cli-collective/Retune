@@ -195,7 +195,7 @@ pub(super) fn cached_spotify_identity_matches(
     expected: &str,
     library: &crate::store::SpotifyLibraryState,
 ) -> Option<bool> {
-    library.is_exact().then_some(library.account_id == expected)
+    (!library.account_id.is_empty()).then_some(library.account_id == expected)
 }
 
 #[cfg(test)]

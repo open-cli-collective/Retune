@@ -483,6 +483,8 @@ export function importCountMergePresentation(rows: ImportSourceRow[], mode: Coun
 
 export function sortImportQueue(items: ImportQueueItem[], sort: ImportSort): ImportQueueItem[] {
   return [...items].sort((left, right) => {
+    const failedFirst = Number(right.status === 'failed') - Number(left.status === 'failed')
+    if (failedFirst) return failedFirst
     if (sort === 'artist') return left.artist.localeCompare(right.artist) || left.album.localeCompare(right.album) || left.page - right.page
     if (sort === 'batch') return right.sourceCount - left.sourceCount || left.artist.localeCompare(right.artist) || left.page - right.page
     if (sort === 'lastPlayed') return right.latest - left.latest || left.artist.localeCompare(right.artist) || left.page - right.page

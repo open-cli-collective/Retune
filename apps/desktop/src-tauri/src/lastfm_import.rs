@@ -1028,7 +1028,7 @@ where
         service.suspend_for_account_mismatch().await?;
         return Ok(false);
     }
-    let binding = match current_account_binding(
+    let (binding, _) = current_account_binding(
         service,
         lastfm,
         &membership_guard,
@@ -1038,14 +1038,7 @@ where
         true,
         allow_suspended,
     )
-    .await
-    {
-        Ok((binding, _)) => binding,
-        Err(_) => {
-            service.suspend_for_account_mismatch().await?;
-            return Ok(false);
-        }
-    };
+    .await?;
     debug_assert_eq!(binding.lastfm_username, owner.lastfm_username);
     Ok(true)
 }

@@ -462,3 +462,24 @@ the name after a case-insensitive leading `The` plus whitespace. Display names,
 selection identities, the narrowest selected facet's group order, disc/track
 order, and canonical playlist order remain intact. Keyboard navigation and
 prefix search use the same sorted browser values as the rendered columns.
+
+Importer account checks reuse a known Spotify account ID even when membership
+is incomplete. A profile lookup failure preserves review state and surfaces the
+verification error; only a confirmed mismatch suspends the session. The explicit
+resume action can recover an earlier false suspension using that same identity.
+
+On importer entry, an initially suspended session receives one automatic attempt
+through the same account-verification and resume action as the manual button.
+The loading view remains visible until that attempt finishes, then the queue is
+read again. Concurrent invalidations share the attempt; later refreshes do not
+retry it. A failed verification or confirmed mismatch retains the suspension
+and manual recovery action. New imports still require an explicit start.
+
+Failed apply jobs remain available for explicit retry without blocking unrelated
+batches. The worker skips failed jobs and continues queued work. Failed batches
+sort first in every queue sort, with amber highlighting and a retry label.
+
+At the local apply stage, historical totals are resolved against committed
+review state plus the accepted source rows. This preserves counts when a failed
+batch is retried after another batch targeting the same track completes; the
+accepted membership, mappings, and options remain frozen.

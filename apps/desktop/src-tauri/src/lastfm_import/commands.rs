@@ -187,10 +187,14 @@ fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
                 }
             };
             if let Err(error) = run_apply_job(&app, std::sync::Arc::clone(&service), &job).await {
-                let _ = service.fail_apply_job_with(&job.id, error.clone()).await;
+                if let Err(persist_error) =
+                    service.fail_apply_job_with(&job.id, error.clone()).await
+                {
+                    log::error!(target: "lastfm_import", "Could not persist apply failure: {persist_error}");
+                    restart_worker = false;
+                    break;
+                }
                 let _ = emit_apply_finished(&app, apply_failure_event(job.plan.batch_id, &error));
-                restart_worker = false;
-                break;
             }
         }
         drop(run);

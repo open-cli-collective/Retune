@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { lastfmGateway } from '../src/lastfmGateway.ts'
 import { loadImportQueue } from '../src/loadImportQueue.ts'
-import { applyCurrentImportRefresh } from '../src/lastfmImportState.ts'
+import { applyCurrentImportRefresh, sortImportQueue } from '../src/lastfmImportState.ts'
 import type { ImportQueueItem } from '../src/lastfmImportState.ts'
 
 afterEach(() => vi.restoreAllMocks())
@@ -38,4 +38,14 @@ test('current queue loads retry changing totals and reject malformed or repeated
   await expect(loadImportQueue(() => true)).rejects.toThrow('pagination is invalid')
   queue.mockResolvedValue({ cursor: 0, items: [item], total: 2, nextCursor: null })
   await expect(loadImportQueue(() => true)).rejects.toThrow('changed while it was loading')
+})
+
+test('failed batches sort first under every sort and return to normal order after recovery', () => {
+  const base = { artist: 'A', album: 'Album', sourceCount: 10, remainingPlayCount: 100, latest: 100 }
+  const healthy = { ...base, page: 1 } as ImportQueueItem
+  const failed = { ...base, page: 2, artist: 'Z', sourceCount: 1, remainingPlayCount: 1, latest: 1, status: 'failed' } as ImportQueueItem
+  for (const sort of ['plays', 'artist', 'batch', 'lastPlayed'] as const) {
+    expect(sortImportQueue([healthy, failed], sort).map(item => item.page)).toEqual([2, 1])
+    expect(sortImportQueue([healthy, { ...failed, status: 'pending' }], sort).map(item => item.page)).toEqual([1, 2])
+  }
 })

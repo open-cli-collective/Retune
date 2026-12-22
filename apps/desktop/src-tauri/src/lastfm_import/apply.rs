@@ -421,6 +421,44 @@ pub(super) fn build_apply_plan(
     })
 }
 
+// A failed batch can now be retried after other batches finish. Resolve its
+// absolute history totals against committed review state at execution time.
+// Membership, mappings, and user choices remain the frozen accepted plan.
+pub(super) fn history_updates_at_execution(
+    session: &LastFmImportSessionV2,
+    plan: &ApplyPlan,
+) -> Vec<HistoryUpdate> {
+    let rows = source_row_map(session);
+    let mut by_target = BTreeMap::<String, Vec<&SourceRow>>::new();
+    for mapping in &plan.mappings {
+        if plan.committed_ids.contains(&mapping.source_key)
+            && !session
+                .incremental_source_keys
+                .contains_key(&mapping.source_key)
+        {
+            if let Some(row) = rows.get(mapping.source_key.as_str()) {
+                by_target
+                    .entry(mapping.target_uri.clone())
+                    .or_default()
+                    .push(row);
+            }
+        }
+    }
+    let counts = historical_counts_for_targets(session, &by_target);
+    plan.updates
+        .iter()
+        .cloned()
+        .map(|mut update| {
+            if update.play_count.is_some() {
+                if let Some(count) = counts.get(&update.uri) {
+                    update.play_count = Some(*count);
+                }
+            }
+            update
+        })
+        .collect()
+}
+
 impl Service {
     pub(super) async fn enqueue_apply_plan(
         &self,
@@ -448,14 +486,6 @@ impl Service {
                             .into(),
                     );
                 }
-            } else if state
-                .apply_queue
-                .iter()
-                .any(|job| job.status == ApplyJobStatus::Failed && job.id != job_id)
-            {
-                return Err(
-                    "Retry the failed Last.fm apply batch before queuing another batch.".into(),
-                );
             }
             if state.accept_all.is_some() && bulk_index.is_none() && failed.is_none() {
                 return Err("Accept All is already applying this Last.fm review.".into());
@@ -529,9 +559,6 @@ impl Service {
     pub(super) async fn next_apply_job(&self) -> Option<ReviewApplyJob> {
         let queue = self.sync_snapshot().await.apply_queue;
         for job in queue {
-            if job.status == ApplyJobStatus::Failed {
-                return None;
-            }
             if matches!(job.status, ApplyJobStatus::Queued | ApplyJobStatus::Running) {
                 return Some(job);
             }

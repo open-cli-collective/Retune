@@ -285,3 +285,7 @@ button.import-picker-option { width: 100%; grid-template-columns: minmax(0, 1fr)
 .import-sync-copy > [role="alert"] { color: var(--text); }
 .import-sync-copy progress { width: 100%; max-width: 480px; accent-color: var(--accent); }
 .import-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.lastfm-importer .import-queue-entry.failed .import-queue-row { background: color-mix(in srgb, #d87800 16%, var(--surface, transparent)) !important; box-shadow: inset 3px 0 #d87800; }
+.lastfm-importer .import-queue-entry.failed .import-queue-row:is(:hover, :focus, .selected, .highlighted) { background: color-mix(in srgb, #d87800 28%, var(--surface, transparent)) !important; }
+.lastfm-importer .import-queue-entry.failed .import-queue-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

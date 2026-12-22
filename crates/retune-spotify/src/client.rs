@@ -604,7 +604,7 @@ mod tests {
         );
 
         let cooldown = Instant::now() + Duration::from_secs(60);
-        *client.request_not_before.lock().await = Some(cooldown);
+        client.request_gate.lock().await.not_before = Some(cooldown);
 
         assert_eq!(client.access_token().await.unwrap(), "new");
         let request = &client.transport().requests()[0];
@@ -620,7 +620,7 @@ mod tests {
             ])
         );
         assert!(client.request_counts().is_empty());
-        assert_eq!(*client.request_not_before.lock().await, Some(cooldown));
+        assert_eq!(client.request_gate.lock().await.not_before, Some(cooldown));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -807,6 +807,75 @@ mod tests {
                 } if actual == retry_after_secs
             ));
             assert_eq!(client.transport().requests().len(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quota_deadline_blocks_all_endpoints_until_expiry() {
+        let client = SpotifyClient::new(
+            "client",
+            FakeTransport::new([
+                Response::quota_exceeded(Some(12072)),
+                Response::json(200, serde_json::json!({"items": [], "next": null})),
+            ]),
+            tokens(),
+        );
+        assert!(matches!(
+            client.me().await,
+            Err(Error::QuotaExceeded { .. })
+        ));
+        tokio::time::advance(Duration::from_millis(10750)).await;
+
+        let (tracks, mutation) = tokio::join!(
+            client.saved_tracks(0, 1),
+            client.api_request(Method::Delete, "/me/library", Vec::new()),
+        );
+        for (result, expected_endpoint) in [
+            (tracks.map(|_| ()), "/me/tracks?offset=0&limit=1"),
+            (mutation.map(|_| ()), "/me/library"),
+        ] {
+            assert!(matches!(result, Err(Error::QuotaExceeded {
+                endpoint, retry_after_secs: Some(12062),
+            }) if endpoint == expected_endpoint));
+        }
+        assert_eq!(client.transport().requests().len(), 1);
+        assert_eq!(client.request_counts().values().sum::<u64>(), 1);
+
+        tokio::time::advance(Duration::from_millis(12061250)).await;
+        client.saved_tracks(0, 1).await.unwrap();
+        assert_eq!(client.transport().requests().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_quota_callers_send_only_one_request() {
+        let client = SpotifyClient::new(
+            "client",
+            OverlapTransport::new([Response::quota_exceeded(Some(12072))]),
+            tokens(),
+        );
+        let (tracks, albums) = tokio::join!(client.saved_tracks(0, 1), client.saved_albums(0, 1),);
+        assert!(matches!(tracks, Err(Error::QuotaExceeded { .. })));
+        assert!(matches!(albums, Err(Error::QuotaExceeded { .. })));
+        assert_eq!(client.transport().send_times().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn quota_without_deadline_does_not_invent_a_cooldown() {
+        for retry_after_secs in [None, Some(0)] {
+            let client = SpotifyClient::new(
+                "client",
+                FakeTransport::new([
+                    Response::quota_exceeded(retry_after_secs),
+                    Response::json(200, serde_json::json!({"items": [], "next": null})),
+                ]),
+                tokens(),
+            );
+            assert!(matches!(
+                client.me().await,
+                Err(Error::QuotaExceeded { .. })
+            ));
+            client.saved_tracks(0, 1).await.unwrap();
+            assert_eq!(client.transport().requests().len(), 2);
         }
     }
 

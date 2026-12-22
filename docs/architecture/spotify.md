@@ -64,7 +64,9 @@ Rate-limit behavior distinguishes two conditions:
   times. A client waits at most five minutes; longer waits return to the app.
 - Quota exhaustion (`error.reason == "QUOTA_EXCEEDED"`): return a typed quota
   error immediately and do not blindly retry. Preserve a supplied deadline, but
-  never invent one.
+  never invent one. The shared request gate retains that deadline globally and
+  returns a typed quota error with the remaining wait to subsequent callers
+  without sending any Web API request until it expires.
 
 Only GET requests retry transient 5xx responses, after one and three seconds.
 Lazy HTTP client initialization failures occur before dispatch, so a failed
@@ -317,8 +319,11 @@ lock serializes duplicate batch matches; cached revisits make no
 matching/search request. After the visible batch resolves, React starts one
 lookahead request for the next batch in the active sort order through that same
 command and lock; it does not prefetch beyond that batch. A cached
-Spotify-derived page trusts only an exact cached library identity; an inexact
-identity resolves Spotify `/me` before the page is exposed. The first
+Spotify-derived page trusts a nonempty cached account identity independently of
+membership completeness. OAuth grant replacement and disconnect clear that
+identity under the membership gate. Missing identity resolves Spotify `/me`
+before the page is exposed; a failed lookup returns its error without suspending
+the session. Only a confirmed account mismatch suspends review. The first
 successful match binds the session to Spotify `/me`; its final ownership check
 and durable match mutation stay under the shared membership gate, and a later
 identity mismatch suspends Spotify-derived work. Accept All is the explicit

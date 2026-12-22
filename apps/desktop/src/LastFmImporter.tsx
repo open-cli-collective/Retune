@@ -14,6 +14,7 @@ import { activeImportQueue, archivedImportQueue, applyCurrentImportPageResponse,
 import { formatTime } from './ui.ts'
 import './lastfmImporter.css'
 import { loadImportQueue } from './loadImportQueue.ts'
+import { createImportEntryStateLoader } from './loadImportEntryState.ts'
 
 type ImportStateView = LastFmImportState
 type PickerKind = ImportPickerKind
@@ -1018,9 +1019,9 @@ function VirtualQueue({ items, selectedPage, selectedBatchPages, selectable, dis
           const status = item.archived ? ' · archived' : item.status && item.status !== 'pending' ? ` · ${item.status.replaceAll('-', ' ')}` : ''
           const editing = batchNameEdit?.batchId === item.page && batchNameEdit.surface === 'queue'
           const target = { batchId: item.page, artist: item.artist, album: item.album, name: title, customBatch: item.customBatch }
-          return <div className={`import-queue-entry${selectable ? '' : ' unselectable'}`} key={item.page}>
+          return <div className={`import-queue-entry${item.status === 'failed' ? ' failed' : ''}${selectable ? '' : ' unselectable'}`} key={item.page}>
             {selectable && <label className="import-queue-select"><input type="checkbox" aria-label={`Select ${title} by ${item.artist}`} checked={selectedBatchPages.has(item.page)} disabled={disabled || item.status === 'failed'} onChange={(event) => onSelect(item.page, event.currentTarget.checked)} /></label>}
-            {editing ? <div className={`import-queue-row editing${selectedPage === item.page ? ' selected' : ''}`}><BatchNameEditor value={title} target={target} surface="queue" editing={batchNameEdit} error={batchNameError} disabled={disabled} onBegin={() => onBeginBatchRename(target, 'queue')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(target, name)} onCancel={onCancelBatchRename} /><button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Open batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}`} disabled={disabled} className="import-queue-open" onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}>Open</button></div> : <button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}, ${item.archived ? `${item.playCount.toLocaleString()} archived plays` : `${item.remainingPlayCount.toLocaleString()} plays to import`}${item.importedPlayCount ? `, ${item.importedPlayCount.toLocaleString()} plays already imported` : ''}${status}`} disabled={disabled} className={`import-queue-row${selectedPage === item.page ? ' selected' : ''}${highlightedIndex === absoluteIndex ? ' highlighted' : ''}`} onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}><span className="import-queue-copy"><strong>{title}</strong><small>{item.error ? `Apply failed: ${item.error}` : `${item.artist} · ${item.sourceCount} tracks${status}`}</small></span><span className="import-queue-count"><span className="plays-to-import">{(item.archived ? item.playCount : item.remainingPlayCount).toLocaleString()} <small>{item.archived ? 'plays' : 'plays to import'}</small></span>{item.importedPlayCount > 0 && <span className="plays-imported">{item.importedPlayCount.toLocaleString()} <small>plays imported</small></span>}</span></button>}
+            {editing ? <div className={`import-queue-row editing${selectedPage === item.page ? ' selected' : ''}`}><BatchNameEditor value={title} target={target} surface="queue" editing={batchNameEdit} error={batchNameError} disabled={disabled} onBegin={() => onBeginBatchRename(target, 'queue')} onChange={onChangeBatchName} onCommit={(name) => onCommitBatchName(target, name)} onCancel={onCancelBatchRename} /><button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Open batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}`} disabled={disabled} className="import-queue-open" onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}>Open</button></div> : <button type="button" data-import-nav="queue" data-queue-index={absoluteIndex} data-highlighted={highlightedIndex === absoluteIndex ? 'true' : undefined} aria-current={selectedPage === item.page ? 'true' : undefined} aria-keyshortcuts="ArrowUp ArrowDown Tab Shift+Tab Enter S ?" tabIndex={highlightedIndex === absoluteIndex ? 0 : -1} aria-label={`Batch ${absoluteIndex + 1} of ${items.length}: ${title} by ${item.artist}, ${item.archived ? `${item.playCount.toLocaleString()} archived plays` : `${item.remainingPlayCount.toLocaleString()} plays to import`}${item.importedPlayCount ? `, ${item.importedPlayCount.toLocaleString()} plays already imported` : ''}${status}`} disabled={disabled} className={`import-queue-row${selectedPage === item.page ? ' selected' : ''}${highlightedIndex === absoluteIndex ? ' highlighted' : ''}`} onFocus={() => { highlightedPageRef.current = item.page; setHighlightedIndex((current) => current === absoluteIndex ? current : absoluteIndex) }} onKeyDown={(event) => handleKeyDown(event, item, absoluteIndex)} onClick={() => { highlightedPageRef.current = item.page; setHighlightedIndex(absoluteIndex); onOpen(item) }}><span className="import-queue-copy"><strong>{title}</strong><small>{item.error ? `Apply failed: ${item.error}` : `${item.artist} · ${item.sourceCount} tracks${status}`}</small></span><span className="import-queue-count">{item.status === 'failed' && <small>Retry available</small>}<span className="plays-to-import">{(item.archived ? item.playCount : item.remainingPlayCount).toLocaleString()} <small>{item.archived ? 'plays' : 'plays to import'}</small></span>{item.importedPlayCount > 0 && <span className="plays-imported">{item.importedPlayCount.toLocaleString()} <small>plays imported</small></span>}</span></button>}
           </div>
         })}
       </div>
@@ -1088,6 +1089,7 @@ export default function LastFmImporter() {
     ).catch((reason) => { if (active) reportError(reason) })
     return () => { active = false; void subscription.then((stop) => stop?.()).catch(() => {}) }
   }, [reportError])
+  const [loadEntryState] = useState(() => createImportEntryStateLoader(lastfmGateway.state, lastfmGateway.start))
   const refreshGeneration = useRef(0)
   const pageRequestGeneration = useRef(0)
   const acceptAllRunning = useRef(false)
@@ -1140,7 +1142,11 @@ export default function LastFmImporter() {
     const currentSelectedPage = selectedPageRef.current
     const currentSort = sortRef.current
     try {
-      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))]), ([currentState, currentQueue]) => {
+      const { value: [nextState, nextQueue], applied } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, (async () => {
+        const nextState = await loadEntryState()
+        const nextQueue = await loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))
+        return [nextState, nextQueue] as const
+      })(), ([currentState, currentQueue]) => {
         setState(currentState)
         setShowQueries(currentState.searchTerms)
         setQueue(currentQueue)
@@ -1172,7 +1178,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [reportError])
+  }, [loadEntryState, reportError])
   const focusQueueTarget = () => {
     const target = document.querySelector<HTMLElement>('[data-import-nav="queue"][data-highlighted="true"]')
     if (!target) return false
@@ -1187,7 +1193,11 @@ export default function LastFmImporter() {
   const refreshQueueOnly = useCallback(async (strict = false): Promise<ImportQueueItem[]> => {
     const requestGeneration = beginImportRefresh(refreshGeneration)
     try {
-      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, Promise.all([lastfmGateway.state(), loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))]), ([nextState, currentQueue]) => {
+      const { value: [, nextQueue] } = await applyCurrentImportRefresh(requestGeneration, refreshGeneration, (async () => {
+        const nextState = await loadEntryState()
+        const nextQueue = await loadImportQueue(() => isCurrentImportRefresh(requestGeneration, refreshGeneration))
+        return [nextState, nextQueue] as const
+      })(), ([nextState, currentQueue]) => {
         setState(nextState)
         setShowQueries(nextState.searchTerms)
         setQueue(currentQueue)
@@ -1203,7 +1213,7 @@ export default function LastFmImporter() {
       if (strict) throw reason
       return []
     }
-  }, [reportError])
+  }, [loadEntryState, reportError])
   const submitApply = async (target: PageView, ids: string[], options: ImportPageOptions, archiveRemainder: boolean) => {
     await lastfmGateway.apply(target, ids, true, archiveRemainder, options)
   }

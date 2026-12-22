@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct RequestGate {
+    pub(super) not_before: Option<Instant>,
+    pub(super) quota_not_before: Option<Instant>,
+}
+
 pub struct SpotifyClient<T> {
     pub(super) client_id: String,
     pub(super) transport: T,
@@ -7,7 +13,7 @@ pub struct SpotifyClient<T> {
     pub(super) catalog: Arc<Mutex<SpotifyCatalog>>,
     pub(super) request_counts: Mutex<BTreeMap<String, u64>>,
     pub(super) refresh_lock: AsyncMutex<()>,
-    pub(super) request_not_before: AsyncMutex<Option<Instant>>,
+    pub(super) request_gate: AsyncMutex<RequestGate>,
 }
 
 impl<T: Transport> SpotifyClient<T> {
@@ -37,7 +43,7 @@ impl<T: Transport> SpotifyClient<T> {
             catalog,
             request_counts: Mutex::default(),
             refresh_lock: AsyncMutex::new(()),
-            request_not_before: AsyncMutex::new(None),
+            request_gate: AsyncMutex::new(RequestGate::default()),
         }
     }
 
@@ -223,10 +229,22 @@ impl<T: Transport> SpotifyClient<T> {
         body: Vec<u8>,
         access: &str,
     ) -> Result<Response> {
-        let mut not_before = self.request_not_before.lock().await;
-        if let Some(deadline) = *not_before {
+        let mut gate = self.request_gate.lock().await;
+        if let Some(deadline) = gate.quota_not_before {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                return Err(Error::QuotaExceeded {
+                    endpoint: path.into(),
+                    retry_after_secs: Some(
+                        remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0),
+                    ),
+                });
+            }
+            gate.quota_not_before = None;
+        }
+        if let Some(deadline) = gate.not_before {
             tokio::time::sleep_until(deadline).await;
-            *not_before = None;
+            gate.not_before = None;
         }
         *self
             .request_counts
@@ -246,10 +264,17 @@ impl<T: Transport> SpotifyClient<T> {
                 body,
             })
             .await?;
-        if response.status == 429 && !quota_exceeded(&response.body) {
-            let wait = retry_after(&response.headers);
-            if wait <= MAX_RATE_LIMIT_WAIT {
-                *not_before = Some(Instant::now() + wait);
+        if response.status == 429 {
+            if quota_exceeded(&response.body) {
+                // Publish before releasing the send gate so queued callers also
+                // observe the quota deadline without contacting Spotify.
+                gate.quota_not_before = retry_after_header(&response.headers)
+                    .and_then(|wait| Instant::now().checked_add(wait));
+            } else {
+                let wait = retry_after(&response.headers);
+                if wait <= MAX_RATE_LIMIT_WAIT {
+                    gate.not_before = Some(Instant::now() + wait);
+                }
             }
         }
         Ok(response)

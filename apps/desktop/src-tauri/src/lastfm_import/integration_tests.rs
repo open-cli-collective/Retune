@@ -1801,11 +1801,10 @@ async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
             .is_err()
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    state.spotify_membership.set_for_test(SpotifyLibraryState {
-        account_id: "spotify".into(),
-        complete: false,
-        ..SpotifyLibraryState::default()
-    });
+    // OAuth replacement clears identity before publishing the new grant.
+    state
+        .spotify_membership
+        .set_for_test(SpotifyLibraryState::default());
     drop(gate);
 
     assert_eq!(pending.await.unwrap_err(), "provider resolved after gate");
@@ -3057,7 +3056,7 @@ async fn downloaded_through_advances_monotonically_and_survives_reload() {
 }
 
 #[test]
-fn cached_spotify_identity_only_trusts_an_exact_matching_cache() {
+fn cached_spotify_identity_is_independent_of_membership_completeness() {
     let mut library = SpotifyLibraryState {
         account_id: "spotify-a".into(),
         complete: true,
@@ -3073,6 +3072,15 @@ fn cached_spotify_identity_only_trusts_an_exact_matching_cache() {
     );
 
     library.complete = false;
+    assert_eq!(
+        cached_spotify_identity_matches("spotify-a", &library),
+        Some(true)
+    );
+    assert_eq!(
+        cached_spotify_identity_matches("spotify-b", &library),
+        Some(false)
+    );
+    library.account_id.clear();
     assert_eq!(cached_spotify_identity_matches("spotify-a", &library), None);
 }
 
@@ -10917,7 +10925,62 @@ async fn failed_bulk_apply_is_visible_and_retry_restores_its_cursor() {
 }
 
 #[tokio::test]
-async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
+async fn late_retry_recomputes_history_after_another_batch_commits_to_the_same_track() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    let mut session = apply_test_session_with_two_batches();
+    for row in &session.rows {
+        session.matches.insert(
+            row.stable_id.clone(),
+            MatchResult {
+                source_id: row.stable_id.clone(),
+                search_term: String::new(),
+                confidence: Some(Confidence::Exact),
+                selected_uri: Some("spotify:track:shared".into()),
+                candidates: Vec::new(),
+                track_matches: BTreeMap::from([(
+                    row.stable_id.clone(),
+                    "spotify:track:shared".into(),
+                )]),
+            },
+        );
+    }
+    let plan = |batch, source: &str| {
+        build_apply_plan(
+            &session,
+            "spotify-user",
+            batch,
+            "Artist",
+            "Album",
+            &[source.into()],
+            false,
+            PageOptions {
+                selected_track_ids: BTreeSet::from([source.into()]),
+                ..PageOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let failed = plan(1, "source");
+    let later = plan(2, "source-two");
+    assert_eq!(failed.updates[0].play_count, Some(3));
+    assert_eq!(later.updates[0].play_count, Some(2));
+    service.save(session).await.unwrap();
+    commit_apply_plan(&service, &later).await.unwrap();
+    let current = service.snapshot_for_work().await.unwrap().unwrap();
+    let retried = super::apply::history_updates_at_execution(&current, &failed);
+    assert_eq!(retried[0].play_count, Some(5));
+    assert_eq!(failed.updates[0].play_count, Some(3));
+    commit_apply_plan(&service, &failed).await.unwrap();
+    let current = service.snapshot_for_work().await.unwrap().unwrap();
+    assert_eq!(
+        super::apply::history_updates_at_execution(&current, &failed)[0].play_count,
+        Some(5)
+    );
+}
+
+#[tokio::test]
+async fn failed_apply_does_not_block_other_batches_and_retry_keeps_frozen_plan() {
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
     let session = apply_test_session_with_two_batches();
@@ -10937,14 +11000,17 @@ async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
         .fail_apply_job(&format!("{}:1", session.cache_id), "retry".into())
         .await
         .unwrap();
-    assert!(service.next_apply_job().await.is_none());
-    assert!(service
+    assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 2);
+    service
         .enqueue_apply_plan(
-            apply_test_plan_for(&session, 3, "source-two", "spotify:track:two"),
+            apply_test_plan_for(&session, 3, "source-three", "spotify:track:three"),
             None,
         )
         .await
-        .is_err());
+        .unwrap();
+    assert!(apply_work_pending(&service).await);
+    let restarted = Service::new(directory.path());
+    assert_eq!(restarted.next_apply_job().await.unwrap().plan.batch_id, 2);
     let mut changed = first.clone();
     changed.artist = "Changed".into();
     assert!(service.enqueue_apply_plan(changed, None).await.is_err());
@@ -10958,7 +11024,7 @@ async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
         .await
         .unwrap();
     let queue = service.sync_snapshot().await.apply_queue;
-    assert_eq!(queue.len(), 2);
+    assert_eq!(queue.len(), 3);
     assert_eq!(queue[0].plan, first);
     assert_eq!(queue[0].status, ApplyJobStatus::Queued);
     assert_eq!(queue[1].plan.batch_id, 2);
@@ -12139,4 +12205,104 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
     assert_eq!(status.sync_problem.as_deref(), Some(error.as_str()));
     assert_eq!(changes, 2);
     assert!(service.claim_sync_runner().is_some());
+}
+
+#[tokio::test]
+async fn partial_membership_reopens_and_resumes_review_without_profile_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
+    let mut session = apply_test_session();
+    session.lastfm_username = "user".into();
+    session.cache_id =
+        LastFmImportSessionV2::new("user".into(), "spotify-user".into(), 100).cache_id;
+    session.total_pages = Some(1);
+    session.downloaded_pages = 1;
+    service.save(session.clone()).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify-user".into(),
+        complete: false,
+        ..SpotifyLibraryState::default()
+    });
+    let provider = || Err::<Arc<crate::SpotifyProvider>, _>("must not request profile".into());
+    for _ in 0..3 {
+        assert!(ensure_import_readable(
+            &service,
+            &lastfm,
+            &state.spotify_membership,
+            &provider,
+            || Ok(true)
+        )
+        .await
+        .unwrap());
+    }
+    service.suspend_for_account_mismatch().await.unwrap();
+    let use_cases = application::UseCases::new(
+        application::Owners {
+            service: &service,
+            lastfm: &lastfm,
+            membership: &state.spotify_membership,
+            library: &state.library,
+            settings: &state.settings,
+            cooldown_store: &state.cooldown_store,
+        },
+        provider,
+        || Ok(true),
+    );
+    let view = use_cases
+        .start_import(None, |_, _, _, _| {}, || {})
+        .await
+        .unwrap();
+    assert_eq!(view.phase, Some(ImportPhase::Review));
+    assert_eq!(service.snapshot().await.unwrap().rows, session.rows);
+    assert!(!state.spotify_membership.snapshot().complete);
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "different-account".into(),
+        ..SpotifyLibraryState::default()
+    });
+    assert!(!ensure_import_readable(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &provider,
+        || Ok(true)
+    )
+    .await
+    .unwrap());
+    assert_eq!(
+        service.snapshot().await.unwrap().phase,
+        ImportPhase::Suspended
+    );
+}
+
+#[tokio::test]
+async fn failed_profile_verification_does_not_suspend_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
+    let mut session = apply_test_session();
+    session.lastfm_username = "user".into();
+    session.cache_id =
+        LastFmImportSessionV2::new("user".into(), "spotify-user".into(), 100).cache_id;
+    service.save(session.clone()).await.unwrap();
+    let client = Arc::new(fake_client(
+        [Response::json(
+            429,
+            serde_json::json!({
+                "error": {"status":429,"message":"Quota exceeded","reason":"QUOTA_EXCEEDED"}
+            }),
+        )],
+        "",
+    ));
+    let error = ensure_import_readable(
+        &service,
+        &lastfm,
+        &state.spotify_membership,
+        &|| Ok(Arc::clone(&client)),
+        || Ok(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("Could not identify the connected Spotify account"));
+    assert_eq!(service.snapshot().await.unwrap().phase, ImportPhase::Review);
+    assert_eq!(service.snapshot().await.unwrap().rows, session.rows);
+    assert_eq!(client.transport().requests().len(), 1);
 }
