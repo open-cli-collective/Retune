@@ -1,7 +1,7 @@
 //! Which streaming qualities each cached Spotify file belongs to.
 use std::{
     collections::{HashMap, HashSet},
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -163,7 +163,14 @@ fn qualities(files: &AudioFiles) -> HashMap<FileId, Qualities> {
 
 fn read(dir: &Path) -> KnownFiles {
     let mut known = KnownFiles::default();
-    match read_limited(&dir.join(FILE), MAX_BYTES) {
+    let path = dir.join(FILE);
+    // Opening a pipe, for example, could block forever.
+    let read = match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => Err(io::Error::other("it is not a regular file")),
+        Ok(_) => read_limited(&path, MAX_BYTES),
+        Err(error) => Err(error),
+    };
+    match read {
         Ok(bytes) => {
             // Damaged lines are skipped.
             for (file, qualities) in String::from_utf8_lossy(&bytes).lines().filter_map(parse) {
@@ -215,7 +222,6 @@ pub(super) fn parse_id(hex: &str) -> Option<FileId> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use std::fs;
 
     pub(in crate::playback) fn files(formats: &[(AudioFileFormat, u8)]) -> AudioFiles {
         AudioFiles(
@@ -228,7 +234,8 @@ pub(super) mod tests {
 
     #[test]
     fn identifies_every_format_of_a_played_track() {
-        let index = QualityIndex::new(Some(tempfile::tempdir().unwrap().keep()));
+        let dir = tempfile::tempdir().unwrap();
+        let index = QualityIndex::new(Some(dir.path().to_owned()));
         index.record(&files(&[
             (AudioFileFormat::OGG_VORBIS_96, 1),
             (AudioFileFormat::OGG_VORBIS_160, 2),
@@ -323,6 +330,31 @@ pub(super) mod tests {
 
         assert!(open().known().is_other_quality(FileId([1; 20]), 320));
         assert!(fs::metadata(path).unwrap().len() < 1000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_wait_for_a_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        std::os::unix::fs::symlink(&pipe, dir.path().join(FILE)).unwrap();
+        for linked in [true, false] {
+            if !linked {
+                fs::rename(&pipe, dir.path().join(FILE)).unwrap();
+            }
+            let index = QualityIndex::new(Some(dir.path().to_owned()));
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(index.known().0.len()));
+            assert_eq!(
+                finished.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(0)
+            );
+        }
     }
 
     #[cfg(unix)]
