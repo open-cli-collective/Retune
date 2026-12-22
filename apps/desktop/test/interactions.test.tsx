@@ -243,12 +243,15 @@ describe('Spotify and Last.fm status bar', () => {
     expect(onLastfmImport).toHaveBeenCalledTimes(1)
   })
 
-  it('renders cooldown as authoritative non-clickable Spotify status while preserving running progress', async () => {
+  it('pauses Sync now beside the sync details until Spotify accepts requests again', async () => {
+    const start = 1_700_000_000
+    vi.useFakeTimers()
+    vi.setSystemTime(start * 1000)
     const onSpotifySync = vi.fn()
     const cooldownStatus = spotifyStatus({
-      running: false,
-      nextSync: 1_700_003_600,
-      cooldown: { kind: 'quota', deadline: 1_700_000_120 },
+      lastFullSync: start - 7_200,
+      nextSync: start + 90,
+      cooldown: { kind: 'quota', deadline: start + 90 },
     })
     const cooldownView = await render(<StatusBar
       view={null}
@@ -259,9 +262,18 @@ describe('Spotify and Last.fm status bar', () => {
       onLastfmImport={() => {}}
       empty={false}
     />)
-    expect(cooldownView.textContent).toContain('Spotify paused until')
-    expect(cooldownView.querySelector('.status-cooldown')?.tagName).toBe('SPAN')
-    expect(cooldownView.querySelector('.status-sync-link')).toBeNull()
+    const syncNow = () => cooldownView.querySelector<HTMLButtonElement>('.status-sync-link')
+    expect(cooldownView.querySelector('.status-spotify')?.textContent).toBe('Last sync: 2h · Sync available in 1m · Sync now')
+    expect(cooldownView.querySelector('[role="alert"]')).toBeNull()
+    expect(syncNow()?.disabled).toBe(true)
+    await act(async () => syncNow()?.click())
+    expect(onSpotifySync).not.toHaveBeenCalled()
+
+    await act(async () => { vi.advanceTimersByTime(89_000) })
+    expect(syncNow()?.disabled).toBe(true)
+    await act(async () => { vi.advanceTimersByTime(1_000) })
+    expect(cooldownView.textContent).not.toContain('Sync available')
+    expect(syncNow()?.disabled).toBe(false)
 
     await act(async () => root?.render(<StatusBar
       view={null}
@@ -680,6 +692,35 @@ describe('mounted native interaction boundaries', () => {
 
     await act(async () => channel!.onmessage({ type: 'spotifySyncError' }))
     expect(view.querySelector('.error-banner[role="alert"]')?.textContent).toContain('Try another network or VPN')
+  })
+
+  it('describes a failed native operation without leaking its raw error', async () => {
+    let channel: { onmessage: (event: MainEvent) => void } | undefined
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') return {
+        facets: { cats: [], arts: [], albs: [] }, tracks: [],
+        albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+        counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } },
+      }
+      if (command === 'get_settings') return { ...defaultSettings, theme: 'light' }
+      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'subscribe_main_events') {
+        channel = args?.channel as { onmessage: (event: MainEvent) => void }
+        return 1
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await waitFor(() => expect(channel).toBeDefined())
+    await act(async () => channel!.onmessage({ type: 'operationError', payload: 'HTTP 500 for /me' }))
+    const text = view.querySelector('.error-banner')?.textContent
+    expect(text).toContain('Bug tab in Preferences')
+    expect(text).not.toContain('/me')
+    expect(text).not.toContain('app state')
   })
 
   it('does not let a late Spotify search retry replace results for a newer query', async () => {
