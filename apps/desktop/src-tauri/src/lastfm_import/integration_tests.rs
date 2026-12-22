@@ -11305,6 +11305,7 @@ fn apply_failure_policy_is_independent_of_display_text() {
     }
     .into();
     assert_eq!(localized.code, ApplyFailureCode::SpotifyRateLimited);
+    assert!(localized.is_spotify_limit());
     assert_eq!(localized.endpoint_family.as_deref(), Some("/me/tracks"));
     assert_eq!(localized.retry_at, Some(7_261));
     assert!(!localized.ambiguous_outcome);
@@ -12243,6 +12244,163 @@ async fn production_upstream_effect_reuses_collection_cache_without_track_reads(
     assert_eq!(track.alb, "Album");
     assert_eq!(track.duration, Duration::from_secs(180));
     assert_eq!(track.release_date.as_deref(), Some("1994"));
+}
+
+/// Runs a whole-album batch while Spotify limits library saves.
+async fn apply_during_spotify_limit(
+    directory: &std::path::Path,
+    library: Library,
+    candidates: Vec<AlbumCandidate>,
+) -> (
+    Arc<Service>,
+    crate::AppState,
+    Result<(), ApplyFailure>,
+    ReviewApplyJob,
+) {
+    let (_, service, state) = test_app_state(directory, library, &[]);
+    let mut session = apply_test_session();
+    session.lastfm_username = "user".into();
+    session.cache_id = snapshot_cache_id("user", session.history_to);
+    session.matches.insert(
+        "source".into(),
+        MatchResult {
+            source_id: "source".into(),
+            search_term: String::new(),
+            confidence: None,
+            selected_uri: Some("spotify:album:one".into()),
+            candidates: Arc::new(candidates),
+            track_matches: BTreeMap::new(),
+        },
+    );
+    service.save(session.clone()).await.unwrap();
+    state.spotify_membership.set_for_test(SpotifyLibraryState {
+        account_id: "spotify-user".into(),
+        complete: true,
+        ..SpotifyLibraryState::default()
+    });
+    let now = crate::unix_now();
+    state
+        .cooldown_store
+        .record_cooldown("/me", crate::store::CooldownKind::Quota, now + 3_600, now)
+        .unwrap();
+    let mut plan = apply_test_plan(&session);
+    plan.membership = ApplyMembership::Album {
+        uri: "spotify:album:one".into(),
+        name: "Album".into(),
+        artist: "Artist".into(),
+    };
+    service.enqueue_apply_plan(plan, None).await.unwrap();
+    let job = service
+        .claim_apply_job(&format!("{}:1", session.cache_id))
+        .await
+        .unwrap()
+        .unwrap();
+    let result = {
+        let use_cases = application::UseCases::new(
+            application::Owners {
+                service: &state.lastfm_import,
+                lastfm: &state.lastfm,
+                membership: &state.spotify_membership,
+                library: &state.library,
+                settings: &state.settings,
+                cooldown_store: &state.cooldown_store,
+            },
+            || Err("a limited apply must not contact Spotify".into()),
+            || Ok(true),
+        );
+        execute_apply_job(&service, &job, |stage, plan| {
+            use_cases.run_apply_effect(stage, plan, || Ok(()))
+        })
+        .await
+    };
+    (service, state, result, job)
+}
+
+#[tokio::test]
+async fn spotify_limit_postpones_the_save_but_not_the_play_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut library = Library::new();
+    library.add(retune_core::model::NewTrack {
+        uri: "spotify:track:one".into(),
+        ..Default::default()
+    });
+    let (service, state, result, _) =
+        apply_during_spotify_limit(directory.path(), library, Vec::new()).await;
+    result.unwrap();
+    assert_eq!(state.library.lock().unwrap().tracks()[0].play_count, 3);
+    let sync = service.sync_snapshot().await;
+    assert!(sync.apply_queue.is_empty());
+    assert_eq!(service.state().await.pending_spotify_saves, 1);
+    assert_eq!(
+        Service::new(directory.path())
+            .sync_snapshot()
+            .await
+            .deferred_saves,
+        sync.deferred_saves
+    );
+
+    let client = Arc::new(fake_client(
+        [
+            Response::json(
+                200,
+                serde_json::json!({
+                    "id": "one", "uri": "spotify:album:one", "name": "Album",
+                    "artists": [], "images": [],
+                    "tracks": {"items": [], "next": null, "total": 0}
+                }),
+            ),
+            Response::json(204, Value::Null),
+        ],
+        "user-library-modify",
+    ));
+    let library_owner = state.library.owner();
+    let send = || {
+        apply::send_deferred_saves(
+            &service,
+            &state.spotify_membership,
+            &library_owner,
+            &state.cooldown_store,
+            || Ok(client.clone()),
+        )
+    };
+    assert_eq!(send().await, Ok(0));
+    assert!(client.transport().requests().is_empty());
+    state.cooldown_store.clear_quota(crate::unix_now()).unwrap();
+    assert_eq!(send().await, Ok(1));
+    assert!(client.transport().requests()[1].url.contains("/me/library"));
+    assert!(service.sync_snapshot().await.deferred_saves.is_empty());
+    assert_eq!(state.library.lock().unwrap().tracks()[0].play_count, 3);
+}
+
+#[tokio::test]
+async fn spotify_limit_uses_saved_match_details_for_new_tracks() {
+    let directory = tempfile::tempdir().unwrap();
+    let candidate = AlbumCandidate {
+        uri: "spotify:album:one".into(),
+        name: "Album".into(),
+        artist: "Artist".into(),
+        track_uris: vec!["spotify:track:one".into()],
+        track_names: vec!["Song".into()],
+        ..Default::default()
+    };
+    let (_, state, result, _) =
+        apply_during_spotify_limit(directory.path(), Library::new(), vec![candidate]).await;
+    result.unwrap();
+    let library = state.library.lock().unwrap();
+    let track = &library.tracks()[0];
+    assert_eq!((track.name.as_str(), track.play_count), ("Song", 3));
+}
+
+#[tokio::test]
+async fn spotify_limit_still_holds_a_batch_with_an_unknown_track() {
+    let directory = tempfile::tempdir().unwrap();
+    let (service, _, result, job) =
+        apply_during_spotify_limit(directory.path(), Library::new(), Vec::new()).await;
+    assert!(result.unwrap_err().is_spotify_limit());
+    let sync = service.sync_snapshot().await;
+    assert_eq!(sync.apply_queue[0].id, job.id);
+    assert_eq!(sync.apply_queue[0].stage, ApplyJobStage::Upstream);
+    assert!(sync.deferred_saves.is_empty());
 }
 
 #[tokio::test]

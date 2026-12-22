@@ -2,7 +2,7 @@ use crate::lastfm::{
     history::ParsedRecentTracksPage,
     reconciliation::{AcceptedScrobbleReceipt, ExternalScrobble},
     review::{
-        model::{AcceptAllCursor, ReviewApplyJob},
+        model::{AcceptAllCursor, ApplyPlan, ReviewApplyJob},
         ReviewJobs,
     },
     status::{SyncProgress, SyncStatus},
@@ -50,6 +50,9 @@ pub struct LastFmSyncState {
     pub apply_queue: Vec<ReviewApplyJob>,
     #[serde(default)]
     pub accept_all: Option<AcceptAllCursor>,
+    /// Spotify saves a limit refused. Their play counts are already applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_saves: Vec<ApplyPlan>,
 }
 
 impl LastFmSyncState {
@@ -63,6 +66,7 @@ impl LastFmSyncState {
             sync_problem: self.sync_problem.clone(),
             last_synced_at: self.last_synced_at,
             pending_review: self.backlog.len(),
+            pending_spotify_saves: self.deferred_saves.len(),
         }
     }
 }

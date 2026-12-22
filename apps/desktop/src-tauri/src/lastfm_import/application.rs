@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
-use super::model::{ApplyFailure, ApplyPlan};
 #[cfg(test)]
-use super::model::{ApplyFailureCode, ImportQueueItem};
+use super::model::ImportQueueItem;
+use super::model::{ApplyFailure, ApplyFailureCode, ApplyMembership, ApplyPlan};
 use super::{
-    apply::{apply_page, commit_apply_plan, run_apply_upstream_effect},
+    apply::{
+        apply_page, cached_tracks_without_spotify, commit_apply_plan, edited_uris,
+        run_apply_upstream_effect, save_cooldown,
+    },
     apply_frozen_mappings, current_account_binding, ensure_import_readable, lastfm_username,
     lazy_match_page, prepare_accept_all_batches, run_incremental_sync, set_sync_problem,
     AcceptAllCursor, AcceptAllSummary, ApplyJobStage, CollectionAlbumCandidate, CountMode,
@@ -789,6 +792,91 @@ where
         Ok(provider)
     }
 
+    /// Play counts and edits are local, so a Spotify limit only postpones the
+    /// save. A track Retune cannot describe yet still has to wait for Spotify.
+    async fn defer_spotify_save(
+        &self,
+        plan: &ApplyPlan,
+        limited: ApplyFailure,
+    ) -> Result<(), ApplyFailure> {
+        let mut missing = self.library.owner().read(|library| {
+            let known = library
+                .known_tracks()
+                .map(|track| track.uri.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            edited_uris(plan)
+                .into_iter()
+                .filter(|uri| {
+                    !known.contains(uri.as_str()) && !known.contains(library.canonical_uri(uri))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })?;
+        if !missing.is_empty() {
+            let mut cached = self
+                .service
+                .snapshot_for_work()
+                .await?
+                .as_ref()
+                .map(|snapshot| {
+                    cached_tracks_without_spotify(&snapshot.session, plan, crate::unix_now())
+                })
+                .unwrap_or_default();
+            let tracks = missing
+                .iter()
+                .filter_map(|uri| cached.remove(uri))
+                .collect::<Vec<_>>();
+            missing.retain(|uri| !tracks.iter().any(|track| track.uri == *uri));
+            if !missing.is_empty() {
+                log::warn!(
+                    target: "lastfm_import",
+                    "batch={} must wait for Spotify: no saved details for {missing:?}",
+                    plan.batch_id
+                );
+                return Err(limited);
+            }
+            self.library
+                .mutate_async(move |library| {
+                    library.upsert_all(tracks);
+                    Ok(())
+                })
+                .await?;
+        }
+        let save = ApplyPlan {
+            batch_source_ids: Vec::new(),
+            updates: Vec::new(),
+            mappings: Vec::new(),
+            ..plan.clone()
+        };
+        self.service
+            .mutate_sync(|sync| {
+                if !sync.deferred_saves.contains(&save) {
+                    sync.deferred_saves.push(save);
+                }
+                Ok(())
+            })
+            .await?;
+        log::warn!(
+            target: "lastfm_import",
+            "batch={} applied without its Spotify save, which waits for the limit to end (until {:?}): {}",
+            plan.batch_id,
+            limited.retry_at,
+            limited.message
+        );
+        Ok(())
+    }
+
+    pub(super) async fn send_deferred_saves(&self) -> Result<usize, String> {
+        super::apply::send_deferred_saves(
+            self.service,
+            self.membership,
+            &self.library.owner(),
+            self.cooldown_store,
+            &self.provider,
+        )
+        .await
+    }
+
     pub(super) async fn run_apply_effect<LibraryChanged>(
         &self,
         stage: ApplyJobStage,
@@ -801,6 +889,29 @@ where
         let mut membership = self.membership.lock().await;
         match stage {
             ApplyJobStage::Upstream => {
+                let limit = save_cooldown(self.cooldown_store)?;
+                if let (Some(limit), true) = (limit, plan.membership != ApplyMembership::None) {
+                    self.validate_apply_account(
+                        &membership,
+                        plan,
+                        false,
+                        "The connected account changed before Spotify membership was applied.",
+                    )
+                    .await?;
+                    let limited = ApplyFailure {
+                        code: match limit.kind {
+                            crate::store::CooldownKind::Transient => {
+                                ApplyFailureCode::SpotifyRateLimited
+                            }
+                            crate::store::CooldownKind::Quota => {
+                                ApplyFailureCode::SpotifyQuotaExhausted
+                            }
+                        },
+                        retry_at: Some(limit.deadline),
+                        ..ApplyFailure::apply_failed("Spotify is still limiting library saves.")
+                    };
+                    return self.defer_spotify_save(plan, limited).await;
+                }
                 let provider = self
                     .validate_apply_account(
                         &membership,
@@ -811,7 +922,7 @@ where
                     .await?
                     .expect("upstream apply resolves a provider");
                 let library_owner = self.library.owner();
-                run_apply_upstream_effect(
+                let saved = run_apply_upstream_effect(
                     self.service,
                     &mut membership,
                     &library_owner,
@@ -820,7 +931,13 @@ where
                     plan,
                     crate::unix_now(),
                 )
-                .await?;
+                .await;
+                match saved {
+                    Err(limited) if limited.is_spotify_limit() => {
+                        self.defer_spotify_save(plan, limited).await?
+                    }
+                    saved => saved?,
+                }
             }
             ApplyJobStage::Local => {
                 self.validate_apply_account(
