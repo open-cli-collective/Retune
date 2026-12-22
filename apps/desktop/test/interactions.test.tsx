@@ -4563,6 +4563,8 @@ describe('Last.fm cross-window recovery', () => {
     expect(view.textContent).toContain('Couldn’t load diagnostics')
     await act(async () => vi.advanceTimersByTimeAsync(3000))
     expect(view.textContent).not.toContain('Couldn’t load diagnostics')
+    expect(view.textContent).toContain('1 entry this session · 0 warnings · 1 error')
+    expect(view.textContent).toContain('Copies 1 entry —')
     await clickText(view, 'Email…')
     await act(async () => vi.advanceTimersByTimeAsync(3000))
     expect(view.textContent).toContain('Couldn’t email diagnostics')

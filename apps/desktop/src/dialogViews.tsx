@@ -220,6 +220,8 @@ export function PlaybackAuthorization({ prompt, onCancel, onAuthorize }: {
   </ModalDialog>
 }
 
+const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
 function BugPreferences() {
   const [report, setReport] = useState<DiagnosticReport>({ entries: [], emailAvailable: false })
   const [levels, setLevels] = useState<Set<DiagnosticLevel>>(() => new Set(diagnosticLevels))
@@ -264,7 +266,7 @@ function BugPreferences() {
   const problemCount = counts.WARN + counts.ERROR
   return <>
     <section className="preference-group diagnostic-group">
-      <h3>Log <small>{report.entries.length} entries this session · {counts.WARN} warnings · {counts.ERROR} errors</small></h3>
+      <h3>Log <small>{counted(report.entries.length, 'entry', 'entries')} this session · {counted(counts.WARN, 'warning', 'warnings')} · {counted(counts.ERROR, 'error', 'errors')}</small></h3>
       <div className="preference-inset diagnostic-card">
         <div className="diagnostic-filters">
           {diagnosticLevels.map((level) => <label className="preference-choice" key={level}><input type="checkbox" checked={levels.has(level)} onChange={() => toggleLevel(level)} /><span>{level} <small>{counts[level]}</small></span></label>)}
@@ -276,7 +278,7 @@ function BugPreferences() {
       </div>
     </section>
     <section className="preference-group"><h3>Report a problem</h3><div className="preference-inset diagnostic-report">
-      <div><strong>{problemCount ? `Copies ${reportEntries.length} entries — the session run-up through the last problem.` : 'No warnings or errors this session.'}</strong><small>Filters change the view only. Reports always include the full diagnostic window.</small></div>
+      <div><strong>{problemCount ? `Copies ${counted(reportEntries.length, 'entry', 'entries')} — the session run-up through the last problem.` : 'No warnings or errors this session.'}</strong><small>Filters change the view only. Reports always include the full diagnostic window.</small></div>
       <div className="diagnostic-actions"><button type="button" disabled={!body} onClick={() => void copy()}>{copied ? '✓ Copied' : 'Copy Logs'}</button><button type="button" className="primary" disabled={!body || !report.emailAvailable} title={report.emailAvailable ? undefined : 'Email support is unavailable in this build.'} onClick={() => void email()}>Email…</button></div>
       {loadError && <small className="error-text" role="alert">{loadError}</small>}
       {error && <small className="error-text" role="alert">{error}</small>}
