@@ -9,8 +9,6 @@ use serde_json::Value;
 
 use super::{AcceptedScrobbleReceipt, Scrobble, CREDENTIAL_SERVICE, SESSION_ACCOUNT};
 
-const CREDENTIAL_FILE_LIMIT: u64 = 64 * 1024;
-const SCROBBLE_LEDGER_LIMIT: u64 = 64 * 1024 * 1024;
 pub(super) const SCROBBLE_LEDGER_VERSION: u8 = 2;
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -38,7 +36,7 @@ impl FileSessionStore {
 }
 impl SessionStore for FileSessionStore {
     fn load(&self) -> Result<Option<LastFmSession>, String> {
-        read_json(&self.path, CREDENTIAL_FILE_LIMIT)
+        read_json(&self.path)
     }
     fn save(&self, session: &LastFmSession) -> Result<(), String> {
         write_secret_json(&self.path, session)
@@ -107,7 +105,7 @@ impl PendingTokenStore {
         }
     }
     pub(super) fn load(&self) -> Result<Option<String>, String> {
-        read_json(&self.path, CREDENTIAL_FILE_LIMIT)
+        read_json(&self.path)
     }
     pub(super) fn save(&self, token: &str) -> Result<(), String> {
         write_secret_json(&self.path, &token)
@@ -175,7 +173,7 @@ impl QueueStore {
         }
     }
     pub(super) fn load_ledger_with_migration(&self) -> Result<(ScrobbleLedgerV2, bool), String> {
-        let Some(value) = read_json::<Value>(&self.path, SCROBBLE_LEDGER_LIMIT)? else {
+        let Some(value) = read_json::<Value>(&self.path)? else {
             return Ok((ScrobbleLedgerV2::empty(), false));
         };
         let (ledger, migrated) = if value.is_array() {
@@ -224,8 +222,8 @@ impl QueueStore {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, String> {
-    match crate::persistence::read_limited(path, limit) {
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|_| format!("Could not read {}.", path.display())),

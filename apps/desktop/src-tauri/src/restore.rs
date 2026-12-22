@@ -1,6 +1,7 @@
-#[cfg(test)]
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
@@ -9,14 +10,13 @@ use crate::{
     lastfm_import::{
         load_mappings_for_recovery, save_mappings_for_recovery, PersistedLastFmMappings,
     },
-    persistence::{atomic_write, durable_remove, read_limited},
+    persistence::{atomic_write, durable_remove},
     playlists::PlaylistCache,
     store::{FsOverlayStore, FsPlaylistStore, FsSettingsStore, OverlayStore, Settings},
 };
 
 const RESTORE_JOURNAL_VERSION: u8 = 1;
 const RESTORE_JOURNAL_FILE: &str = "restore-journal.json";
-const MAX_RESTORE_JOURNAL_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(test)]
 const FAIL_COMPLETE_ONCE_FILE: &str = ".fail-restore-complete-once";
 
@@ -119,14 +119,15 @@ impl JournalStore for RestoreStore {
                 "injected restore completion failure".into(),
             ));
         }
-        let bytes = encode_journal(journal, MAX_RESTORE_JOURNAL_BYTES)?;
+        let bytes = serde_json::to_vec(journal)
+            .map_err(|error| RestoreError::Persistence(error.to_string()))?;
         atomic_write(&self.path, &bytes, Some(0o600)).map_err(|error| {
             RestoreError::Persistence(format!("Could not save restore journal: {error}"))
         })
     }
 
     fn load(&self) -> Result<Option<RestoreJournal>, RestoreError> {
-        let bytes = match read_limited(&self.path, MAX_RESTORE_JOURNAL_BYTES) {
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(RestoreError::Corrupt(error.to_string())),
@@ -196,17 +197,6 @@ impl JournalStore for RestoreStore {
         }
         Ok(())
     }
-}
-
-fn encode_journal(journal: &RestoreJournal, limit: u64) -> Result<Vec<u8>, RestoreError> {
-    let bytes = serde_json::to_vec(journal)
-        .map_err(|error| RestoreError::Persistence(error.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(RestoreError::Persistence(format!(
-            "Restore journal exceeds the {limit}-byte safety limit; no restore writes were made."
-        )));
-    }
-    Ok(bytes)
 }
 
 fn require_known<T: PartialEq>(
@@ -426,19 +416,6 @@ mod tests {
         ));
         assert_eq!(FsOverlayStore::new(dir.path()).load().unwrap(), Some(third));
         assert!(dir.path().join(RESTORE_JOURNAL_FILE).exists());
-    }
-
-    #[test]
-    fn journal_writer_and_reader_share_the_same_hard_ceiling() {
-        let journal = RestoreJournal::applying(libraries(), None, None, None);
-        let encoded = serde_json::to_vec(&journal).unwrap();
-
-        assert_eq!(
-            encode_journal(&journal, encoded.len() as u64).unwrap(),
-            encoded
-        );
-        let error = encode_journal(&journal, encoded.len() as u64 - 1).unwrap_err();
-        assert!(error.to_string().contains("no restore writes were made"));
     }
 
     #[test]

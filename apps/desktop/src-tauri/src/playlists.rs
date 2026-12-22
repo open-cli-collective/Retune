@@ -303,8 +303,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn playlist_ipc_limits_accept_large_ordered_add_and_reject_one_over_without_effects() {
-        let responses = (0..MAX_PLAYLIST_VECTOR_ITEMS / 100)
+    async fn a_large_add_is_sent_in_order() {
+        const ITEMS: usize = 10_100;
+        let responses = (0..ITEMS / 100)
             .map(|index| {
                 Response::json(201, serde_json::json!({"snapshot_id": format!("s{index}")}))
             })
@@ -316,7 +317,7 @@ mod tests {
         let mut cache = cached();
         cache.playlists[0].track_count = 0;
         cache.playlists[0].tracks = Default::default();
-        let uris = (0..MAX_PLAYLIST_VECTOR_ITEMS)
+        let uris = (0..ITEMS)
             .map(|index| format!("spotify:track:{index}"))
             .collect::<Vec<_>>();
 
@@ -331,8 +332,8 @@ mod tests {
         .unwrap();
 
         let requests = client.transport().requests();
-        assert_eq!(requests.len(), MAX_PLAYLIST_VECTOR_ITEMS / 100 + 1);
-        let sent = requests[..MAX_PLAYLIST_VECTOR_ITEMS / 100]
+        assert_eq!(requests.len(), ITEMS / 100 + 1);
+        let sent = requests[..ITEMS / 100]
             .iter()
             .flat_map(|request| {
                 serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()["uris"]
@@ -344,29 +345,6 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(sent, uris);
-
-        let rejected_client = fake_client([], &retune_spotify::auth::SCOPES);
-        let mut rejected_cache = cached();
-        let before = rejected_cache.clone();
-        let directory = tempfile::tempdir().unwrap();
-        let store = FsPlaylistStore::new(directory.path());
-        store.save(&rejected_cache).unwrap();
-        let error = add(
-            &rejected_client,
-            &mut rejected_cache,
-            &Library::new(),
-            "playlist",
-            vec!["spotify:track:x".into(); MAX_PLAYLIST_VECTOR_ITEMS + 1],
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            PlaylistAddError::Spotify(Error::InvalidRequest(_))
-        ));
-        assert!(rejected_client.transport().requests().is_empty());
-        assert_eq!(rejected_cache, before);
-        assert_eq!(store.load().unwrap(), before);
     }
 
     #[tokio::test]
@@ -389,32 +367,6 @@ mod tests {
         assert!(client.transport().requests().is_empty());
         assert_eq!(cache, before);
         assert_eq!(store.load().unwrap(), before);
-    }
-
-    #[tokio::test]
-    async fn oversized_reorder_and_remove_vectors_are_rejected_without_effects() {
-        let mut reordered = ordered();
-        let before_reorder = reordered.clone();
-        assert!(reorder_playlists(
-            &mut reordered,
-            &vec!["playlist".into(); MAX_PLAYLIST_VECTOR_ITEMS + 1]
-        )
-        .is_err());
-        assert_eq!(reordered, before_reorder);
-
-        let client = fake_client([], &retune_spotify::auth::SCOPES);
-        let mut removed = cached();
-        let before_remove = removed.clone();
-        assert!(remove(
-            &client,
-            &mut removed,
-            "playlist",
-            &vec![0; MAX_PLAYLIST_VECTOR_ITEMS + 1]
-        )
-        .await
-        .is_err());
-        assert!(client.transport().requests().is_empty());
-        assert_eq!(removed, before_remove);
     }
 
     #[tokio::test]

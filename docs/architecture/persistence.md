@@ -69,17 +69,10 @@ desktop invalidates the main window. The caller receives the original error.
 | `lastfm-review-transaction.json` | Temporary redo journal for session/mapping review changes and cross-file Spotify account-ID migration; excluded from backup |
 | `restore-journal.json` | Mode-0600 recoverable multi-file backup replacement journal; removed after completion |
 
-Last.fm import files have no size limit. Other reads are bounded before JSON
-allocation. Settings, credentials, tokens, and
-cooldowns are limited to 1 MiB; artist genres to 32 MiB; playlists, Spotify
-membership and catalog to 256 MiB; the library to 512 MiB; and the
-restore journal to 1 GiB. Portable backup input is limited independently to
-128 MiB compressed/plain input and 512 MiB after gzip expansion. Oversized data
-follows the format's malformed/unsupported rejection or quarantine policy and
-is never silently overwritten with defaults.
-The same 1 GiB journal ceiling is enforced before the Applying marker is
-written, so Retune either records a journal it can recover or performs no
-restore writes.
+Files that hold the user's data have no size limit: settings, library,
+playlists, Spotify membership and catalog, artist genres, the scrobble queue,
+Last.fm import files, backups, and the restore and sync journals. Spotify
+credential and token files stay limited to 1 MiB.
 
 Missing files use each format's documented empty/default state. Corrupt or
 unsupported library, token and Spotify catalog/membership files are quarantined
@@ -707,7 +700,7 @@ temporary file. Removed tracks and archived merges stream through a 64 KiB
 buffer. For large catalogs a four-entry queue overlaps encoding with the
 file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before
 the catalog writer can publish the new generation.
-The optional index is bounded to 4 MiB and omitted near the file size cap.
+The optional index is bounded to 4 MiB.
 A missing, unrecognized or mismatched index falls back to normal hashing.
 Startup verifies the index alongside deserialization, binds it to the new
 pages before replaying the active slot and transfers the cache into the
@@ -730,8 +723,7 @@ explicit rating sets or clears. It uses the same ordered replay and limits
 as structural edits. Consecutive selections store a first ID and count after
 checking every ID. Sparse selections preserve their exact list. A journal
 holds up to 20,000 Get Info target rows across all edits. New escaped text
-above 256 KiB when repeated per target and
-catalogs within 16 MiB of the checkpoint limit use full checkpoints.
+above 256 KiB when repeated per target uses a full checkpoint.
 Backup restore and sync still use full checkpoints. Missing, invalid,
 or mismatched active state stops loading. Invalid legacy libraries retain the
 timestamped quarantine and recovery notice.

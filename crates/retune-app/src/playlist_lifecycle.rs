@@ -138,11 +138,9 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                 playlists::validate_playlist_id(id)?;
                 playlists::validate_playlist_uris(uris)?;
             }
-            Edit::Remove { id, indices } => {
-                playlists::validate_playlist_id(id)?;
-                playlists::validate_playlist_indices(indices)?;
+            Edit::Remove { id, .. } | Edit::Reorder { id, .. } | Edit::Unfollow(id) => {
+                playlists::validate_playlist_id(id)?
             }
-            Edit::Reorder { id, .. } | Edit::Unfollow(id) => playlists::validate_playlist_id(id)?,
         }
         let (mut operation, mut cache) = self.state.begin_mutation().await?;
         // The shared token store may change between batches. Keep the grant stable through publication.

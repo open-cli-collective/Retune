@@ -15,7 +15,8 @@ use retune_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{atomic_write, read_limited, FsOverlayStore, StoreResult, MAX_LIBRARY_BYTES};
+use super::{atomic_write, FsOverlayStore, StoreResult};
+use crate::persistence::read_limited;
 
 const MAX_STATE_BYTES: u64 = 512 * 1024;
 const PREFIX: &[u8] = br#"{"retune_state":"#;
@@ -379,12 +380,7 @@ impl FsOverlayStore {
                         .clamp(8192, 1024 * 1024),
                     file,
                 );
-                super::fingerprints::write_checkpoint(
-                    library,
-                    generation,
-                    MAX_LIBRARY_BYTES,
-                    &mut sink,
-                )?;
+                super::fingerprints::write_checkpoint(library, generation, &mut sink)?;
                 sink.flush()?;
                 write
                     .join()
@@ -432,11 +428,7 @@ impl FsOverlayStore {
         let Some(generation) = self.generation()? else {
             return checkpoint();
         };
-        if entry.metadata_rows() > 0
-            && (entry.exceeds_text_limit()?
-                || std::fs::metadata(&self.path)?.len()
-                    > MAX_LIBRARY_BYTES - MAX_EXPANDED * MAX_STRUCTURAL as u64)
-        {
+        if entry.metadata_rows() > 0 && entry.exceeds_text_limit()? {
             return checkpoint();
         }
         let mut journal = self.journal(generation)?;

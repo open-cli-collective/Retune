@@ -78,12 +78,6 @@ fn track_id(uri: &str) -> Option<&str> {
     spotify_id(uri, "track").ok()
 }
 pub fn validate_spotify_track_uris(uris: &[String]) -> Result<(), String> {
-    if uris.len() > retune_spotify::client::MAX_LIBRARY_WRITE_URIS {
-        return Err(format!(
-            "Cannot add more than {} Spotify tracks at once.",
-            retune_spotify::client::MAX_LIBRARY_WRITE_URIS
-        ));
-    }
     if uris.iter().any(|uri| track_id(uri).is_none()) {
         return Err("Expected Spotify track URIs".into());
     }
