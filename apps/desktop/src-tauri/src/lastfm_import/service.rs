@@ -1646,6 +1646,18 @@ impl Service {
         .map_err(|error| error.to_string())?
     }
 
+    /// Reopen a review once its accounts match again. A suspended download
+    /// also needs a runner, so startup, reconnect or the user resumes that.
+    pub(super) async fn resume_suspended_review(&self, username: &str) -> Result<bool, String> {
+        match self.snapshot_for_work().await? {
+            Some(session) if suspended_source_phase(&session) => return Ok(false),
+            Some(_) => {}
+            None => return Ok(true),
+        }
+        self.start_or_resume(username, 0, None).await?;
+        Ok(true)
+    }
+
     pub(crate) async fn start_or_resume(
         &self,
         username: &str,

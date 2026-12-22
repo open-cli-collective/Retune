@@ -1770,40 +1770,63 @@ async fn count_mode_use_case_persists_session_and_reusable_mapping_default() {
 }
 
 #[tokio::test]
-async fn partial_library_sync_does_not_ask_spotify_who_is_connected() {
-    for (account, accepted) in [("spotify", true), ("other", false)] {
-        let directory = tempfile::tempdir().unwrap();
-        let (lastfm, service, state) = test_app_state(directory.path(), Library::new(), &[]);
-        state.spotify_membership.set_for_test(SpotifyLibraryState {
-            account_id: account.into(),
-            complete: false,
-            ..SpotifyLibraryState::default()
-        });
-        let mut session =
-            LastFmImportSessionV2::new_with_defaults("user".into(), 10, ImportDefaults::default());
-        session.phase = ImportPhase::Review;
-        session.spotify_account_id = Some("spotify".into());
-        service.save(session).await.unwrap();
-        let provider = || -> Result<Arc<crate::SpotifyProvider>, String> {
-            panic!("a known account must not reach Spotify")
-        };
+async fn only_a_different_connected_account_stops_an_import() {
+    let known = |id: &str, complete| SpotifyLibraryState {
+        account_id: id.into(),
+        complete,
+        ..SpotifyLibraryState::default()
+    };
+    for (lastfm_user, spotify, readable) in [
+        (Some("user"), known("spotify", true), true),
+        (Some("user"), known("spotify", false), true),
+        (Some("user"), known("", false), true),
+        (None, known("spotify", true), true),
+        (None, known("", false), true),
+        (Some("other"), known("spotify", true), false),
+        (Some("user"), known("other", false), false),
+    ] {
+        for phase in [ImportPhase::Review, ImportPhase::Suspended] {
+            let directory = tempfile::tempdir().unwrap();
+            if let Some(username) = lastfm_user {
+                fs::write(
+                    directory.path().join("dev-lastfm-session.json"),
+                    serde_json::json!({"username": username, "key": "session"}).to_string(),
+                )
+                .unwrap();
+            }
+            let lastfm = crate::lastfm::Service::new_for_test(directory.path(), true, false);
+            assert_eq!(lastfm.state().await.username.as_deref(), lastfm_user);
+            let membership = test_spotify_membership(directory.path());
+            membership.set_for_test(spotify.clone());
+            let service = Service::new(directory.path());
+            let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 10);
+            aggregate_scrobbles(
+                &mut session.rows,
+                &[scrobble("Artist", "Album", "Track", 1)],
+            );
+            session.total_pages = Some(1);
+            session.downloaded_pages = 1;
+            session.phase = phase;
+            service.save(session).await.unwrap();
 
-        let current = current_spotify_binding_is_current(
-            service.as_ref(),
-            lastfm.as_ref(),
-            &state.spotify_membership,
-            &provider,
-            || Ok(true),
-            false,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(current, accepted);
-        assert_eq!(
-            service.snapshot().await.unwrap().phase == ImportPhase::Suspended,
-            !accepted
-        );
+            assert_eq!(
+                ensure_import_readable(&service, &lastfm, &membership)
+                    .await
+                    .unwrap(),
+                readable
+            );
+            let saved = service.snapshot().await.unwrap();
+            assert_eq!(
+                saved.phase,
+                if readable {
+                    ImportPhase::Review
+                } else {
+                    ImportPhase::Suspended
+                },
+                "{lastfm_user:?} {spotify:?}"
+            );
+            assert_eq!(saved.rows.len(), 1);
+        }
     }
 }
 
@@ -3209,7 +3232,6 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
     }));
     lastfm.finish().await.unwrap();
     let service = Service::new(directory.path());
-    let generation = lastfm.import_generation();
     let retry = {
         let lastfm = Arc::clone(&lastfm);
         let service = Arc::clone(&service);
@@ -3218,7 +3240,6 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
                 service.as_ref(),
                 &super::source::LastFmPageSource {
                     lastfm,
-                    generation,
                     delay: Duration::from_secs(300),
                 },
                 "user",
@@ -3238,7 +3259,7 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         .expect("disconnect must wake the incremental outer retry")
         .unwrap()
         .unwrap_err();
-    assert!(error.contains("account changed"));
+    assert!(error.contains("disconnected"));
 }
 
 #[tokio::test]

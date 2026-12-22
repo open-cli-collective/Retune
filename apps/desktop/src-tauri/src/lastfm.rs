@@ -563,14 +563,14 @@ impl Service {
         self.ensure_available().await?;
         let _credential_io = self.credential_io.lock().await;
         self.ensure_storage_available().await?;
-        let owns_import = self
+        let other_account = self
             .runtime
             .lock()
             .await
             .session
             .as_ref()
-            .is_some_and(|session| session.username == username);
-        if !owns_import {
+            .is_some_and(|session| session.username != username);
+        if other_account {
             return Ok(None);
         }
         Ok(Some(operation().await?))
@@ -586,49 +586,51 @@ impl Service {
         self.flush_changed.notify_waiters();
     }
 
-    async fn import_lifecycle_error(
-        &self,
-        username: &str,
-        generation: u64,
-    ) -> Option<ImportFetchError> {
-        let changed = self.import_generation() != generation;
-        let shutting_down = self.shutting_down.load(Ordering::Acquire);
-        let owns_import = self
+    /// Why an import request must stop. Quitting or signing out pauses the
+    /// import; only a different account is a mismatch.
+    async fn import_lifecycle_error(&self, username: &str) -> Option<ImportFetchError> {
+        let connected = self
             .runtime
             .lock()
             .await
             .session
             .as_ref()
-            .is_some_and(|session| session.username == username);
-        (changed || shutting_down || !owns_import).then(|| ImportFetchError {
-            message: if shutting_down {
-                "Last.fm stopped while the importer was waiting to retry.".into()
-            } else {
-                "The connected Last.fm account changed; resume the importer after reconnecting."
-                    .into()
-            },
+            .map(|session| session.username == username);
+        let (message, account_mismatch) = if self.shutting_down.load(Ordering::Acquire) {
+            (
+                "Retune closed during the Last.fm download. It continues from here.",
+                false,
+            )
+        } else {
+            match connected {
+                Some(true) => return None,
+                Some(false) => ("A different Last.fm account is connected.", true),
+                None => ("Last.fm is disconnected. Reconnect it to continue.", false),
+            }
+        };
+        Some(ImportFetchError {
+            message: message.into(),
             retryable: false,
-            account_mismatch: true,
+            account_mismatch,
         })
     }
 
     pub(crate) async fn wait_for_import_retry(
         &self,
         username: &str,
-        generation: u64,
         delay: Duration,
     ) -> Result<(), ImportFetchError> {
         let notified = self.lifecycle_changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if let Some(error) = self.import_lifecycle_error(username, generation).await {
+        if let Some(error) = self.import_lifecycle_error(username).await {
             return Err(error);
         }
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
             () = &mut notified => {}
         }
-        match self.import_lifecycle_error(username, generation).await {
+        match self.import_lifecycle_error(username).await {
             Some(error) => Err(error),
             None => Ok(()),
         }
@@ -922,7 +924,6 @@ impl Service {
     pub(crate) async fn import_recent_tracks_page(
         self: &Arc<Self>,
         username: &str,
-        generation: u64,
         page: u32,
         from: u64,
         to: u64,
@@ -934,12 +935,12 @@ impl Service {
                 account_mismatch: false,
             });
         }
-        if let Some(error) = self.import_lifecycle_error(username, generation).await {
+        if let Some(error) = self.import_lifecycle_error(username).await {
             return Err(error);
         }
         let params = import_recent_tracks_params(username, page, from, to);
         for attempt in 0..=RETRY_DELAYS.len() {
-            if let Some(error) = self.import_lifecycle_error(username, generation).await {
+            if let Some(error) = self.import_lifecycle_error(username).await {
                 return Err(error);
             }
             match self
@@ -947,13 +948,13 @@ impl Service {
                 .await
             {
                 Ok(value) => {
-                    if let Some(error) = self.import_lifecycle_error(username, generation).await {
+                    if let Some(error) = self.import_lifecycle_error(username).await {
                         return Err(error);
                     }
                     return Ok(value);
                 }
                 Err(failure) if is_retryable(failure) && attempt < RETRY_DELAYS.len() => {
-                    self.wait_for_import_retry(username, generation, retry_delay(attempt))
+                    self.wait_for_import_retry(username, retry_delay(attempt))
                         .await?;
                 }
                 Err(failure) => {
@@ -1907,14 +1908,9 @@ mod tests {
         });
         executor.queue_network_failure();
         executor.queue_json(serde_json::json!({"recenttracks": {"track": []}}));
-        let generation = service.import_generation();
         let task = {
             let service = Arc::clone(&service);
-            tokio::spawn(async move {
-                service
-                    .import_recent_tracks_page("user", generation, 1, 0, 1)
-                    .await
-            })
+            tokio::spawn(async move { service.import_recent_tracks_page("user", 1, 0, 1).await })
         };
         while executor.requests().is_empty() {
             tokio::task::yield_now().await;
@@ -1927,7 +1923,7 @@ mod tests {
             .unwrap()
             .unwrap_err();
 
-        assert!(error.account_mismatch);
+        assert!(!error.account_mismatch);
         assert_eq!(executor.requests().len(), 1);
     }
 
@@ -1945,14 +1941,9 @@ mod tests {
             runtime.pending = Some("pending".into());
         }
         executor.queue_network_failure();
-        let generation = service.import_generation();
         let task = {
             let service = Arc::clone(&service);
-            tokio::spawn(async move {
-                service
-                    .import_recent_tracks_page("user", generation, 1, 0, 1)
-                    .await
-            })
+            tokio::spawn(async move { service.import_recent_tracks_page("user", 1, 0, 1).await })
         };
         while executor.requests().is_empty() {
             tokio::task::yield_now().await;
@@ -1965,7 +1956,7 @@ mod tests {
             .unwrap()
             .unwrap_err();
 
-        assert!(error.account_mismatch);
+        assert!(!error.account_mismatch);
         assert_eq!(executor.requests().len(), 1);
     }
 
@@ -1978,14 +1969,9 @@ mod tests {
             key: "session".into(),
         });
         executor.queue_network_failure();
-        let generation = service.import_generation();
         let task = {
             let service = Arc::clone(&service);
-            tokio::spawn(async move {
-                service
-                    .import_recent_tracks_page("user", generation, 1, 0, 1)
-                    .await
-            })
+            tokio::spawn(async move { service.import_recent_tracks_page("user", 1, 0, 1).await })
         };
         while executor.requests().is_empty() {
             tokio::task::yield_now().await;
@@ -1998,7 +1984,7 @@ mod tests {
             .unwrap()
             .unwrap_err();
 
-        assert!(error.account_mismatch);
+        assert!(!error.account_mismatch);
         assert_eq!(executor.requests().len(), 1);
     }
 
