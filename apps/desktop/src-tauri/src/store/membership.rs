@@ -1,7 +1,7 @@
 //! A checkpoint and its bounded edit log share one atomic replacement boundary.
 use super::{
     atomic_write, catalog::checksum, read_or_default, FsSpotifyLibraryStore, SpotifyLibraryState,
-    StoreResult, MAX_SPOTIFY_STATE_BYTES,
+    StoreResult,
 };
 use retune_app::spotify_sync::MembershipEdit;
 use std::{
@@ -73,7 +73,7 @@ impl FsSpotifyLibraryStore {
     pub fn load(&self) -> StoreResult<SpotifyLibraryState> {
         let mut cursor = self.cursor.lock().unwrap();
         *cursor = None;
-        let (state, next) = read_or_default(&self.path, MAX_SPOTIFY_STATE_BYTES, decode)?;
+        let (state, next) = read_or_default(&self.path, decode)?;
         *cursor = next;
         Ok(state)
     }
@@ -91,49 +91,6 @@ impl FsSpotifyLibraryStore {
         }
         Ok(())
     }
-    fn checkpoint_limit(&self) -> u64 {
-        #[cfg(test)]
-        return self.checkpoint_limit;
-        #[cfg(not(test))]
-        MAX_SPOTIFY_STATE_BYTES
-    }
-
-    pub(crate) fn preflight_checkpoint(
-        &self,
-        state: &SpotifyLibraryState,
-        journal_bytes: usize,
-    ) -> StoreResult<()> {
-        // The enclosing journal already includes the exact compact JSON body.
-        // Reserve the widest decimal u64 and both newlines, including on replay.
-        let framing = MAGIC.len() + 20 + 2;
-        let limit = self.checkpoint_limit();
-        if (journal_bytes + framing) as u64 <= limit {
-            return Ok(());
-        }
-        // Only very large transactions need an exact count. Avoid allocating
-        // a second copy of a potentially hundreds-of-megabytes snapshot.
-        struct Counter(u64);
-        impl Write for Counter {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0 += bytes.len() as u64;
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut size = Counter(framing as u64);
-        serde_json::to_writer(&mut size, state)?;
-        if size.0 > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Spotify membership exceeds the checkpoint size limit",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
     fn checkpoint(&self, state: &SpotifyLibraryState) -> StoreResult<Option<Cursor>> {
         let generation = rand::random::<u64>();
         let mut header = MAGIC.to_vec();
@@ -141,17 +98,6 @@ impl FsSpotifyLibraryStore {
         let mut bytes = header.clone();
         serde_json::to_writer(&mut bytes, state)?;
         bytes.push(b'\n');
-        if bytes.len() as u64 > self.checkpoint_limit() {
-            // A legacy Applying marker may have been committed before framing
-            // existed. Keep its original representation if only the header
-            // crosses the limit. No append cursor is valid for plain JSON.
-            let plain = &bytes[header.len()..bytes.len() - 1];
-            if plain.len() as u64 > self.checkpoint_limit() {
-                return Err(invalid().into());
-            }
-            atomic_write(&self.path, plain, None)?;
-            return Ok(None);
-        }
         atomic_write(&self.path, &bytes, None)?;
         Ok(Some(Cursor {
             generation,
@@ -186,9 +132,7 @@ impl FsSpotifyLibraryStore {
             format!("{:08x}", checksum(cursor.generation, offset, &payload)).into_bytes();
         record.extend_from_slice(&payload);
         record.push(b'\n');
-        if cursor.tail.len() + record.len() > LIMIT
-            || (offset + record.len()) as u64 > MAX_SPOTIFY_STATE_BYTES
-        {
+        if cursor.tail.len() + record.len() > LIMIT {
             return Ok(false);
         }
         // Sync and rollback can replace the file through a separate adapter under the same writer gate.

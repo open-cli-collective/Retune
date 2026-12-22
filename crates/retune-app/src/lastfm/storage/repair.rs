@@ -5,8 +5,8 @@ use crate::lastfm::{
     reconciliation::ExternalScrobble,
     review::{
         model::{
-            AcceptAllCursor, CollectionAlbumMatchState, CountMode, ImportBatch, ImportDefaults,
-            LastFmAlbumMapping, LastFmImportSessionV2, MatchResult, PageOptions,
+            AcceptAllCursor, ApplyPlan, CollectionAlbumMatchState, CountMode, ImportBatch,
+            ImportDefaults, LastFmAlbumMapping, LastFmImportSessionV2, MatchResult, PageOptions,
             PersistedLastFmMappings, RetryableError, ReviewApplyJob, RowDecision, SourceRow,
         },
         LASTFM_MAPPINGS_VERSION, SESSION_VERSION,
@@ -227,6 +227,7 @@ pub(super) fn sync_state(bytes: &[u8]) -> Result<(LastFmSyncState, Lost), String
     let lost = &mut Lost::default();
     keep_list::<ExternalScrobble>(&mut fields, "backlog", "plays waiting for review", lost);
     keep_list::<ReviewApplyJob>(&mut fields, "applyQueue", "queued imports", lost);
+    keep_list::<ApplyPlan>(&mut fields, "deferredSaves", "waiting Spotify saves", lost);
     keep_value::<Option<IncrementalRange>>(
         &mut fields,
         "active",

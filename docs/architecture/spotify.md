@@ -405,7 +405,7 @@ Album save/remove actions send only the album URI to the generic library
 endpoint; track save/remove actions send only track URIs. Album actions still
 materialize album tracks locally, while membership state remains independent.
 Any operation containing a local-file URI fails before an HTTP request.
-Bulk library writes accept at most 10,000 URIs per application action and send
+Bulk library writes accept any number of URIs and send
 them in order-preserving groups of 40, matching Spotify's current
 [save][spotify-save-library] and [remove][spotify-remove-library] limits. The
 desktop track-add command additionally rejects malformed/non-track URIs before

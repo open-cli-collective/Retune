@@ -10,9 +10,7 @@ const EXTENSIONS: &[&str] = &[
     "aac", "aif", "aiff", "flac", "m4a", "mp3", "mp4", "oga", "ogg", "opus", "wav", "webm",
 ];
 
-pub const MAX_SCAN_ROOTS: usize = 128;
-pub const MAX_SCAN_FILES: usize = 100_000;
-pub const MAX_SCAN_DEPTH: usize = 64;
+/// Failures listed in one summary. All of them are counted and logged.
 pub const MAX_SCAN_FAILURE_DETAILS: usize = 100;
 
 /// A decodable local file and its read-only metadata.
@@ -42,22 +40,9 @@ pub struct ScanResult {
 /// Finds supported files without following directory symlinks or file symlinks
 /// that escape their selected directory root.
 pub fn scan_paths(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> ScanResult {
-    scan_paths_with_limits(paths, ScanLimits::default())
-}
-
-fn scan_paths_with_limits(
-    paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    limits: ScanLimits,
-) -> ScanResult {
-    let roots = paths
-        .into_iter()
-        .map(|path| path.as_ref().to_owned())
-        .collect::<Vec<_>>();
-    let mut scan = Scanner::new(limits);
-    for root in roots.iter().take(limits.roots) {
-        if scan.file_limit_hit {
-            break;
-        }
+    let mut scan = Scanner::default();
+    for root in paths {
+        let root = root.as_ref();
         let canonical_root = match fs::canonicalize(root) {
             Ok(path) => path,
             Err(error) => {
@@ -71,17 +56,7 @@ fn scan_paths_with_limits(
             }
             continue;
         }
-        scan.visit(root, &canonical_root, 0);
-    }
-    if roots.len() > limits.roots {
-        scan.fail(
-            &roots[limits.roots],
-            io::Error::other(format!(
-                "scan root limit of {} exceeded; {} roots skipped",
-                limits.roots,
-                roots.len() - limits.roots
-            )),
-        );
+        scan.visit(root, &canonical_root);
     }
     scan.finish()
 }
@@ -109,50 +84,18 @@ pub fn import_file(path: impl AsRef<Path>) -> Result<ImportedFile, AudioError> {
     })
 }
 
-#[derive(Clone, Copy)]
-struct ScanLimits {
-    roots: usize,
-    files: usize,
-    depth: usize,
-    failure_details: usize,
-}
-
-impl Default for ScanLimits {
-    fn default() -> Self {
-        Self {
-            roots: MAX_SCAN_ROOTS,
-            files: MAX_SCAN_FILES,
-            depth: MAX_SCAN_DEPTH,
-            failure_details: MAX_SCAN_FAILURE_DETAILS,
-        }
-    }
-}
-
+#[derive(Default)]
 struct Scanner {
-    limits: ScanLimits,
     roots: BTreeSet<PathBuf>,
     files: BTreeSet<PathBuf>,
     failures: Vec<ScanFailure>,
     failure_count: usize,
     duplicates: usize,
-    file_limit_hit: bool,
 }
 
 impl Scanner {
-    fn new(limits: ScanLimits) -> Self {
-        Self {
-            limits,
-            roots: BTreeSet::new(),
-            files: BTreeSet::new(),
-            failures: Vec::new(),
-            failure_count: 0,
-            duplicates: 0,
-            file_limit_hit: false,
-        }
-    }
-
-    fn visit(&mut self, path: &Path, root: &Path, depth: usize) {
-        if self.file_limit_hit || hidden(path) {
+    fn visit(&mut self, path: &Path, root: &Path) {
+        if hidden(path) {
             return;
         }
         let metadata = match fs::symlink_metadata(path) {
@@ -186,16 +129,9 @@ impl Scanner {
             } else if !target.starts_with(root) {
                 self.fail(path, io::Error::other("file symlink escapes selected root"));
             } else if supported(path) {
-                self.add_file(path, target);
+                self.add_file(target);
             }
         } else if metadata.is_dir() {
-            if depth == self.limits.depth {
-                self.fail(
-                    path,
-                    io::Error::other(format!("scan depth limit of {} reached", self.limits.depth)),
-                );
-                return;
-            }
             let entries = match fs::read_dir(path) {
                 Ok(entries) => entries,
                 Err(error) => {
@@ -204,18 +140,15 @@ impl Scanner {
                 }
             };
             for entry in entries {
-                if self.file_limit_hit {
-                    break;
-                }
                 match entry {
-                    Ok(entry) => self.visit(&entry.path(), root, depth + 1),
+                    Ok(entry) => self.visit(&entry.path(), root),
                     Err(error) => self.fail(path, error),
                 }
             }
         } else if metadata.is_file() {
             if supported(path) {
                 match fs::canonicalize(path) {
-                    Ok(canonical) => self.add_file(path, canonical),
+                    Ok(canonical) => self.add_file(canonical),
                     Err(error) => self.fail(path, error),
                 }
             }
@@ -224,25 +157,18 @@ impl Scanner {
         }
     }
 
-    fn add_file(&mut self, source: &Path, canonical: PathBuf) {
+    fn add_file(&mut self, canonical: PathBuf) {
         if self.files.contains(&canonical) {
             self.duplicates += 1;
-            return;
-        }
-        if self.files.len() == self.limits.files {
-            self.file_limit_hit = true;
-            self.fail(
-                source,
-                io::Error::other(format!("scan file limit of {} reached", self.limits.files)),
-            );
             return;
         }
         self.files.insert(canonical);
     }
 
     fn fail(&mut self, path: &Path, error: io::Error) {
+        log::warn!("Import left out {}: {error}", path.display());
         self.failure_count += 1;
-        if self.failures.len() < self.limits.failure_details {
+        if self.failures.len() < MAX_SCAN_FAILURE_DETAILS {
             self.failures.push(ScanFailure {
                 path: path.to_owned(),
                 error,
@@ -280,87 +206,35 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn file_limit_stops_the_scan() {
+    fn every_selected_folder_is_scanned_at_any_depth() {
         let directory = tempdir().unwrap();
-        let root = directory.path().join("visible");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("one.mp3"), []).unwrap();
-        fs::write(root.join("two.mp3"), []).unwrap();
-        let scan = scan_paths_with_limits(
-            [&root],
-            ScanLimits {
-                files: 1,
-                ..ScanLimits::default()
-            },
-        );
+        let roots = (0..200)
+            .map(|index| directory.path().join(format!("folder-{index}")))
+            .collect::<Vec<_>>();
+        for root in &roots {
+            fs::create_dir(root).unwrap();
+            fs::write(root.join("song.mp3"), []).unwrap();
+        }
+        let mut deep = roots[0].clone();
+        deep.extend(std::iter::repeat_n("a", 100));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.mp3"), []).unwrap();
 
-        assert_eq!(scan.files.len(), 1);
-        assert_eq!(scan.failures.len(), 1);
-        assert_eq!(scan.failure_count, 1);
-        assert!(
-            scan.failures
-                .iter()
-                .any(|failure| failure.error.to_string().contains("file limit"))
-        );
-    }
+        let scan = scan_paths(&roots);
 
-    #[test]
-    fn root_limit_reports_skipped_roots() {
-        let directory = tempdir().unwrap();
-        let first = directory.path().join("first");
-        let second = directory.path().join("second");
-        fs::create_dir(&first).unwrap();
-        fs::create_dir(&second).unwrap();
-
-        let scan = scan_paths_with_limits(
-            [&first, &second],
-            ScanLimits {
-                roots: 1,
-                ..ScanLimits::default()
-            },
-        );
-
-        assert_eq!(scan.failure_count, 1);
-        assert!(scan.failures[0].error.to_string().contains("root limit"));
+        assert_eq!(scan.files.len(), 201);
+        assert_eq!(scan.failure_count, 0);
     }
 
     #[test]
     fn failure_details_are_truncated_but_counted() {
         let directory = tempdir().unwrap();
-        let missing = (0..3)
-            .map(|index| directory.path().join(format!("missing-{index}")))
-            .collect::<Vec<_>>();
+        let missing = (0..MAX_SCAN_FAILURE_DETAILS + 2)
+            .map(|index| directory.path().join(format!("missing-{index}")));
 
-        let scan = scan_paths_with_limits(
-            &missing,
-            ScanLimits {
-                failure_details: 1,
-                ..ScanLimits::default()
-            },
-        );
+        let scan = scan_paths(missing);
 
-        assert_eq!(scan.failure_count, 3);
-        assert_eq!(scan.failures.len(), 1);
-    }
-
-    #[test]
-    fn depth_limit_is_reported_without_descending() {
-        let directory = tempdir().unwrap();
-        let root = directory.path().join("visible");
-        let nested = root.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("song.mp3"), []).unwrap();
-
-        let scan = scan_paths_with_limits(
-            [&root],
-            ScanLimits {
-                depth: 0,
-                ..ScanLimits::default()
-            },
-        );
-
-        assert!(scan.files.is_empty());
-        assert_eq!(scan.failure_count, 1);
-        assert!(scan.failures[0].error.to_string().contains("depth limit"));
+        assert_eq!(scan.failure_count, MAX_SCAN_FAILURE_DETAILS + 2);
+        assert_eq!(scan.failures.len(), MAX_SCAN_FAILURE_DETAILS);
     }
 }

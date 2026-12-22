@@ -642,6 +642,15 @@ impl ApplyFailure {
             ambiguous_outcome: false,
         }
     }
+
+    /// Spotify refused the request because of a limit, so nothing was changed.
+    pub fn is_spotify_limit(&self) -> bool {
+        !self.ambiguous_outcome
+            && matches!(
+                self.code,
+                ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted
+            )
+    }
 }
 
 impl From<String> for ApplyFailure {

@@ -197,7 +197,9 @@ seams so their established transaction and lock ordering remains explicit.
 
 Local import scans supported audio recursively without following directory
 symlinks. Inaccessible or disappearing paths are reported individually while
-supported files from accessible siblings continue through import.
+supported files from accessible siblings continue through import. The number of
+folders, files and nesting levels is not limited. Every path left out is logged
+with its reason; the import summary lists the first 100.
 
 ## Last.fm historical import
 
@@ -468,7 +470,12 @@ worker then saves upstream membership, materializes missing tracks, applies
 idempotent history/metadata, persists reusable mappings, and finally commits the
 review decision before removing the job. A process exit or failure leaves the
 job at its last stage for safe replay; account changes suspend it without
-applying to another profile. The UI advances from the authoritative queue after
+applying to another profile. A Spotify limit postpones only the upstream save: the
+worker adds any new tracks from the saved match details, moves the save to
+`deferredSaves` in `lastfm-sync.json`, and carries on with the local stages. The
+Last.fm poll sends waiting saves once the limit ends, and the importer header
+shows how many are waiting. A batch with a track Retune has no saved details for
+still fails and waits for Spotify. The UI advances from the authoritative queue after
 enqueue and completion events never replace a newer selection.
 
 Apply failures preserve a closed code (`spotify-rate-limited`,
