@@ -902,25 +902,62 @@ pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), Stri
     .map_err(|error| error.to_string())
 }
 
+fn local_cover_response(art: Option<retune_audio::Artwork>) -> tauri::ipc::Response {
+    match art {
+        Some(image) => tauri::ipc::Response::new(image.bytes),
+        None => tauri::ipc::Response::new("null".to_owned()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn local_covers_use_raw_ipc_and_absence_is_json_null() {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let bytes = vec![0xff, 0xd8, 0xff, 0];
+    let art = retune_audio::Artwork {
+        bytes: bytes.clone(),
+        mime: None,
+    };
+    assert!(
+        matches!(local_cover_response(Some(art)).body().unwrap(),InvokeResponseBody::Raw(raw) if raw==bytes)
+    );
+    assert!(
+        matches!(local_cover_response(None).body().unwrap(),InvokeResponseBody::Json(json) if json=="null")
+    );
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn track_artwork(
     state: tauri::State<'_, AppState>,
     uri: String,
     min_width: Option<u32>,
-) -> Result<Option<String>, String> {
-    let provider = provider_from(&state).ok();
+) -> Result<tauri::ipc::Response, String> {
     let local_path = crate::authorized_local_artwork_path(
         &state.library.lock().expect("library mutex poisoned"),
         &uri,
-    );
-    resolve_track_artwork(
+    )?;
+    if let Some(path) = local_path {
+        let cache = state.local_artwork_cache.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            cache
+                .read(&uri, &path, min_width.unwrap_or(64))
+                .map(local_cover_response)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    let provider = provider_from(&state).ok();
+    let url = resolve_track_artwork(
         provider.as_deref(),
         &state.local_artwork_cache,
-        local_path,
+        Ok(None),
         &uri,
         min_width.unwrap_or(64).clamp(1, 2048),
     )
-    .await
+    .await?;
+    serde_json::to_string(&url)
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

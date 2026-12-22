@@ -2343,7 +2343,7 @@ async fn backlog_mapping_sweep_checks_both_owners_before_applying_counts() {
 #[tokio::test]
 #[ignore = "release timing from complete page cache through durable sync"]
 async fn audit_incremental_transaction() {
-    for (tracks, plays) in [(10_000usize, 0u64), (50_000, 0), (10_000, 3)] {
+    for (tracks, plays) in [(10_000usize, 0u64), (50_000, 0), (10_000, 3), (50_000, 3)] {
         let directory = tempfile::tempdir().unwrap();
         let mut library = library_with_count(100);
         library.add_all((1..tracks).map(|i| retune_core::model::NewTrack {
@@ -2352,7 +2352,31 @@ async fn audit_incremental_transaction() {
             source: SourceId::Music,
             ..Default::default()
         }));
-        let (_, service, state) = test_app_state(directory.path(), library, &[]);
+        use crate::store::{FsOverlayStore, OverlayStore};
+        let store = FsOverlayStore::new(directory.path());
+        let start = std::time::Instant::now();
+        store.save(&library).unwrap();
+        let save = start.elapsed().as_nanos();
+        let bytes = fs::metadata(directory.path().join("library.json"))
+            .unwrap()
+            .len();
+        let prior = crate::library_state::LibraryState::new(library, store.clone());
+        assert!(prior.record_play("spotify:track:500", 5).unwrap());
+        drop(prior);
+        let start = std::time::Instant::now();
+        let files = crate::load_startup_files(directory.path().to_owned()).unwrap();
+        let load = start.elapsed().as_nanos();
+        let (_, service, mut state) = test_app_state(directory.path(), Library::new(), &[]);
+        state.library = crate::library_state::LibraryState::from_checkpoint(
+            files.library,
+            store.clone(),
+            service.restore_mutations(),
+            files.fingerprints,
+        );
+        assert_eq!(state.library.read_snapshot().tracks()[500].play_count, 1);
+        eprintln!(
+            "RESTART tracks={tracks} plays={plays} save_ns={save} load_ns={load} bytes={bytes}"
+        );
         service
             .save_mappings_for(
                 "user",
@@ -2423,10 +2447,11 @@ async fn audit_incremental_transaction() {
             assert!(saved.journal.is_none() && saved.active.is_none() && saved.backlog.is_empty());
             assert!(!service.has_session().await);
         }
-        times.remove(0);
+        assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
+        let cold = times.remove(0);
         times.sort_unstable();
         eprintln!(
-            "RANGE_TX tracks={tracks} plays={plays} median_ns={}",
+            "RANGE_TX cold_ns={cold} tracks={tracks} plays={plays} median_ns={}",
             times[5]
         );
     }
@@ -2458,8 +2483,10 @@ async fn recover_persisted_journal(library: Library) -> (Library, Value) {
             });
             sync.backlog = backlog_before.clone();
             sync.journal = Some(LastFmApplicationJournal {
-                before_library: before.clone(),
-                after_library: after.clone(),
+                library: retune_app::lastfm::LibraryTransition::Full {
+                    before_library: before.clone(),
+                    after_library: after.clone(),
+                },
                 checkpoint_before: Some(10),
                 checkpoint_after: Some(20),
                 backlog_before,
@@ -11419,8 +11446,10 @@ async fn enqueue_does_not_recover_or_mutate_an_incremental_journal() {
     service
         .mutate_sync(|sync| {
             sync.journal = Some(LastFmApplicationJournal {
-                before_library: Library::new(),
-                after_library: Library::new(),
+                library: retune_app::lastfm::LibraryTransition::Full {
+                    before_library: Library::new(),
+                    after_library: Library::new(),
+                },
                 checkpoint_before: None,
                 checkpoint_after: None,
                 backlog_before: Vec::new(),
@@ -13793,6 +13822,19 @@ async fn cached_rerank_rejects_a_replacement_session_reusing_the_page() {
 
 #[tokio::test]
 async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_review() {
+    exercise_mapped_window(None).await;
+}
+
+#[tokio::test]
+async fn mapped_window_recovers_on_either_side_of_a_history_append() {
+    use crate::persistence::FailureStage;
+    for stage in [FailureStage::Write, FailureStage::Sync] {
+        exercise_mapped_window(Some(stage)).await;
+    }
+}
+
+async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage>) {
+    use crate::store::{FsOverlayStore, OverlayStore};
     let directory = tempfile::tempdir().unwrap();
     let (_, executor, service, state) =
         test_app_state_with_lastfm_executor(directory.path(), library_with_count(100));
@@ -13837,15 +13879,68 @@ async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_r
         })
     });
     executor.queue_json(recent_tracks_response(1, 1, serde_json::json!(entries)));
-    run_incremental_sync(
+    let store = FsOverlayStore::new(directory.path());
+    let pinned = state.library.browse_snapshot(None);
+    store.save(pinned.library()).unwrap();
+    if let Some(stage) = failure {
+        crate::persistence::fail_next_atomic_write(
+            &directory.path().join("library-state-0.json"),
+            stage,
+        );
+    }
+    let result = run_incremental_sync(
         &state.library,
         &state.spotify_membership,
         &state.lastfm,
         &service,
         "user",
     )
-    .await
-    .unwrap();
+    .await;
+    if failure.is_some() {
+        result.unwrap_err();
+        let saved = service.incremental_store.load().unwrap();
+        assert!(matches!(
+            saved.journal.unwrap().library,
+            retune_app::lastfm::LibraryTransition::Incremental { .. }
+        ));
+        assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
+        if failure == Some(crate::persistence::FailureStage::Sync) {
+            crate::persistence::fail_next_atomic_write(
+                &directory.path().join("library.json"),
+                crate::persistence::FailureStage::Rename,
+            );
+            assert!(recover_pending_incremental_journal(
+                &state.library,
+                &state.lastfm,
+                &state.spotify_membership,
+                &service
+            )
+            .await
+            .is_err());
+            assert!(service.incremental_store.load().unwrap().journal.is_some());
+        }
+        for _ in 0..2 {
+            recover_pending_incremental_journal(
+                &state.library,
+                &state.lastfm,
+                &state.spotify_membership,
+                &service,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(service.incremental_store.load().unwrap().journal.is_none());
+    } else {
+        result.unwrap();
+        let current = state.library.browse_snapshot(Some(pinned.stats));
+        assert_eq!(current.metadata, pinned.metadata);
+        assert_eq!(
+            current.changed,
+            Some(vec![retune_app::library::RowChange::Plays([0].into())])
+        );
+    }
+    assert_eq!(pinned.library().tracks()[0].play_count, 100);
+    assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
     assert_eq!(executor.requests().len(), 1);
     let snapshot = state.library.read_snapshot();
     assert_eq!(snapshot.tracks()[0].play_count, 103);

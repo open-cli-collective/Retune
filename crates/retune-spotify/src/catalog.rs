@@ -466,6 +466,18 @@ impl SpotifyCatalog {
             .cloned()
     }
 
+    /// A complete track with no album is a known empty result.
+    pub fn complete_track_images(&self, uri: &str) -> Option<&[CatalogImage]> {
+        let track = self.v1.tracks.get(uri).filter(|t| t.complete)?;
+        Some(
+            track
+                .album
+                .as_ref()
+                .map(|a| a.images.as_slice())
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn complete_track(&self, uri: &str) -> Option<Track> {
         self.v1
             .tracks

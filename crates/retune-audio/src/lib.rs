@@ -1,6 +1,7 @@
 //! Audio file probing, decoding, seeking, and metadata without an audio device.
 
 mod import;
+mod pcm;
 
 pub use import::{
     ImportedFile, MAX_SCAN_DEPTH, MAX_SCAN_FAILURE_DETAILS, MAX_SCAN_FILES, MAX_SCAN_ROOTS,
@@ -22,7 +23,7 @@ use lofty::{
 };
 use rodio::{ChannelCount, SampleRate, Source, source::SeekError};
 use symphonia::core::{
-    audio::{Channels, SampleBuffer},
+    audio::Channels,
     codecs::{
         CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
         CODEC_TYPE_OPUS, CODEC_TYPE_VORBIS, CodecRegistry, CodecType, Decoder, DecoderOptions,
@@ -170,8 +171,18 @@ impl std::fmt::Debug for FileSource {
 impl FileSource {
     /// Opens an audio file and prepares its decoder.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AudioError> {
-        let (format, decoder, track_id, info, samples) = open(path.as_ref())?;
-        Ok(Self {
+        Self::open_at(path, Duration::ZERO)
+    }
+
+    /// Open for playback or resume with the same coarse seeking semantics as a live source.
+    pub fn open_at(path: impl AsRef<Path>, position: Duration) -> Result<Self, AudioError> {
+        let first = if position.is_zero() {
+            FirstPacket::Keep
+        } else {
+            FirstPacket::Resume
+        };
+        let (format, decoder, track_id, info, samples) = open(path.as_ref(), first)?;
+        let mut source = Self {
             format,
             decoder,
             track_id,
@@ -180,7 +191,29 @@ impl FileSource {
             sample_offset: 0,
             finished: false,
             status: FileSourceStatus::default(),
-        })
+        };
+        if !position.is_zero() {
+            source.seek_to(position)?;
+        }
+        Ok(source)
+    }
+
+    fn seek_to(&mut self, position: Duration) -> Result<(), AudioError> {
+        self.format
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: position.into(),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|error| AudioError::Decode(error.to_string()))?;
+        self.decoder.reset();
+        self.samples.clear();
+        self.sample_offset = 0;
+        self.finished = false;
+        self.status.reset();
+        Ok(())
     }
 
     /// Returns a handle to the source's terminal failure state.
@@ -220,11 +253,7 @@ impl FileSource {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    let mut buffer =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-                    buffer.copy_interleaved_ref(decoded);
-                    self.samples.clear();
-                    self.samples.extend_from_slice(buffer.samples());
+                    pcm::convert(decoded, &mut self.samples);
                     self.sample_offset = 0;
                     if !self.samples.is_empty() {
                         return true;
@@ -247,13 +276,17 @@ impl FileSource {
 impl Iterator for FileSource {
     type Item = f32;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.sample_offset == self.samples.len() && !self.finished && !self.decode_packet() {
+        if let Some(&sample) = self.samples.get(self.sample_offset) {
+            self.sample_offset += 1;
+            return Some(sample);
+        }
+        if self.finished || !self.decode_packet() {
             return None;
         }
-        let sample = self.samples.get(self.sample_offset).copied();
-        self.sample_offset += usize::from(sample.is_some());
-        sample
+        self.sample_offset = 1;
+        Some(self.samples[0])
     }
 }
 
@@ -276,27 +309,14 @@ impl Source for FileSource {
     }
 
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
-        self.format
-            .seek(
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time: position.into(),
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(|error| SeekError::Other(Box::new(AudioError::Decode(error.to_string()))))?;
-        self.decoder.reset();
-        self.samples.clear();
-        self.sample_offset = 0;
-        self.finished = false;
-        self.status.reset();
-        Ok(())
+        self.seek_to(position)
+            .map_err(|e| SeekError::Other(Box::new(e)))
     }
 }
 
 /// Probes an audio file without opening an audio device.
 pub fn probe(path: impl AsRef<Path>) -> Result<AudioInfo, AudioError> {
-    open(path.as_ref()).map(|(_, _, _, info, _)| info)
+    open(path.as_ref(), FirstPacket::Inspect).map(|(_, _, _, info, _)| info)
 }
 
 /// Returns the iTunes-style kind for a codec/path pair.
@@ -709,7 +729,13 @@ fn read_tags_with_artwork(path: &Path, artwork: bool) -> Result<FileTags, AudioE
     Ok(tags)
 }
 
-fn open(path: &Path) -> Result<Opened, AudioError> {
+enum FirstPacket {
+    Keep,
+    Resume,
+    Inspect,
+}
+
+fn open(path: &Path, first: FirstPacket) -> Result<Opened, AudioError> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -730,10 +756,11 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
         .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(|| AudioError::Unsupported("no audio track".to_owned()))?;
     let track_id = track.id;
-    let mut params = track.codec_params.clone();
+    let mut params = std::borrow::Cow::Borrowed(&track.codec_params);
     if params.codec == CODEC_TYPE_OPUS && params.channels.is_none() {
-        params.channels = params.extra_data.as_deref().and_then(opus_channels);
+        params.to_mut().channels = params.extra_data.as_deref().and_then(opus_channels);
     }
+    let codec = params.codec;
     let duration = params
         .time_base
         .zip(params.n_frames)
@@ -741,6 +768,7 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
     let mut decoder = codecs()
         .make(&params, &DecoderOptions::default())
         .map_err(map_decode_error)?;
+    drop(params);
     let (sample_rate, channels, samples) = loop {
         let packet = format.next_packet().map_err(map_probe_error)?;
         if packet.track_id() != track_id {
@@ -750,10 +778,15 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
             Ok(decoded) => {
                 let sample_rate = decoded.spec().rate;
                 let channels = decoded.spec().channels.count() as u16;
-                let mut buffer =
-                    SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-                buffer.copy_interleaved_ref(decoded);
-                break (sample_rate, channels, buffer.samples().to_vec());
+                let mut buffer = Vec::new();
+                match first {
+                    FirstPacket::Keep => pcm::convert(decoded, &mut buffer),
+                    FirstPacket::Resume => {
+                        buffer.reserve(decoded.capacity() * usize::from(channels))
+                    }
+                    FirstPacket::Inspect => {}
+                }
+                break (sample_rate, channels, buffer);
             }
             Err(error) if decoder_error_is_recoverable(&error) => {
                 log::warn!("skipping undecodable audio packet: {error}");
@@ -766,7 +799,7 @@ fn open(path: &Path) -> Result<Opened, AudioError> {
         decoder,
         track_id,
         AudioInfo {
-            codec: params.codec,
+            codec,
             sample_rate,
             channels,
             duration,

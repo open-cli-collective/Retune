@@ -559,6 +559,7 @@ impl LibraryNavigation {
             for change in snapshot.changed.as_deref().unwrap_or_default() {
                 match change {
                     RowChange::Play(position) => plays.extend(*position),
+                    RowChange::Plays(rows) => plays.extend_from_slice(rows),
                     RowChange::Overlay(positions) => edits
                         .get_or_insert_with(Vec::new)
                         .extend_from_slice(positions),

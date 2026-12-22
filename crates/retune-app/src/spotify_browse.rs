@@ -114,12 +114,22 @@ pub fn image_url(images: &[Image]) -> Option<String> {
 }
 
 pub fn image_url_at_least(images: &[Image], min_width: u32) -> Option<String> {
+    select_image(
+        images.iter().map(|image| (image.width, image.url.as_str())),
+        min_width,
+    )
+}
+
+pub(crate) fn select_image<'a>(
+    images: impl Iterator<Item = (Option<u32>, &'a str)> + Clone,
+    min_width: u32,
+) -> Option<String> {
     images
-        .iter()
-        .filter(|image| image.width.is_some_and(|width| width >= min_width))
-        .min_by_key(|image| image.width)
-        .or_else(|| images.iter().max_by_key(|image| image.width))
-        .map(|image| image.url.clone())
+        .clone()
+        .filter(|(width, _)| width.is_some_and(|w| w >= min_width))
+        .min_by_key(|(width, _)| *width)
+        .or_else(|| images.max_by_key(|(width, _)| *width))
+        .map(|(_, url)| url.to_owned())
 }
 
 fn album_track_count(album: &Album) -> u32 {

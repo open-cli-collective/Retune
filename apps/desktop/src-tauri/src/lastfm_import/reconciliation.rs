@@ -231,8 +231,10 @@ mod tests {
         assert_eq!(after.tracks()[0].play_count, u32::MAX);
         assert_eq!(after.tracks()[0].last_played_at, Some(40));
         let journal = LastFmApplicationJournal {
-            before_library: before.clone(),
-            after_library: after.clone(),
+            library: retune_app::lastfm::LibraryTransition::Full {
+                before_library: before.clone(),
+                after_library: after.clone(),
+            },
             checkpoint_before: Some(1),
             checkpoint_after: Some(2),
             backlog_before: Vec::new(),

@@ -224,16 +224,7 @@ pub fn apply_incremental_updates(
     increments: &BTreeMap<String, u64>,
     latest: &BTreeMap<String, u64>,
 ) {
-    let changes = increments
-        .iter()
-        .map(|(uri, count)| HistoryChange {
-            uri,
-            count: HistoryCount::Add(*count),
-            earliest: None,
-            latest: latest.get(uri).copied(),
-        })
-        .collect::<Vec<_>>();
-    library.apply_history(&changes);
+    library.apply_play_increments(increments, latest);
 }
 
 /// Only data needed for the local stage crosses into the blocking transaction.

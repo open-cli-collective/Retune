@@ -85,8 +85,10 @@ external playback, and the rest of the private player state are omitted.
 
 Frontend calls are centralized in `apps/desktop/src/ipc.ts`; components do not
 import the raw Tauri core invoke API. Commands use serializable DTOs for bounded
-request/response work. Artwork uses a raw response path with canonical library
-membership validation and an 8 MiB bound rather than JSON-encoded bytes.
+request/response work. The artwork command checks local library
+membership and returns up to 8 MiB of raw image bytes. The view owns and
+revokes a blob URL for each displayed local cover. Remote URLs and missing
+artwork retain their JSON string or null response.
 
 The settings command pins one immutable settings snapshot and serializes
 only its public fields directly to a JSON response. The view borrows playlist
@@ -238,7 +240,7 @@ device changes are observed.
 
 The webview loads only bundled content. The CSP denies base, object, frame, and
 form destinations; permits scripts from self; permits artwork from self,
-`https://i.scdn.co`, and data URLs; and limits connections to Tauri IPC. Adding
+`https://i.scdn.co`, data URLs and blob URLs; and limits connections to Tauri IPC. Adding
 a remote origin requires an explicit architecture review.
 
 The frontend entry loads only the component for its native window label. Main,

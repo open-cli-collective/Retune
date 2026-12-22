@@ -1,4 +1,3 @@
-mod artwork_cache;
 mod backup;
 mod diagnostics;
 mod external_links;
@@ -40,15 +39,16 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use artwork_cache::{LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use library_state::LibraryState;
+use retune_app::artwork::{
+    authorized_local_artwork_path, LocalArtworkCache, MAX_LOCAL_ARTWORK_BYTES,
+};
 
 #[cfg(test)]
 use playback::RepeatMode;
 use playback::{AudioSettings, Playback, PlaybackBackend, PlayerStateEvent};
 use playlist_state::PlaylistState;
-use provider::image_url_at_least;
 #[cfg(test)]
 use provider::SyncBatch;
 use retune_app::spotify_sync::SyncOrchestrator;
@@ -494,10 +494,7 @@ async fn resolve_track_artwork<T: Transport>(
     let local_uri = uri.to_owned();
     resolve_track_artwork_with(client, local_path, uri, min_width, move |path| {
         local_cache
-            .get_or_load(&local_uri, &path, |path| {
-                retune_audio::read_artwork(path, MAX_LOCAL_ARTWORK_BYTES)
-                    .map_err(|error| error.to_string())
-            })
+            .read(&local_uri, &path, min_width)
             .and_then(|artwork| artwork.map(local_artwork_data_url).transpose())
     })
     .await
@@ -524,13 +521,13 @@ where
             .await
             .map_err(|error| error.to_string())??
     } else {
-        client
-            .ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?
-            .track(id.expect("validated Spotify track URI"))
-            .await
-            .ok()
-            .and_then(|track| track.album)
-            .and_then(|album| image_url_at_least(&album.images, min_width))
+        let client = client.ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?;
+        retune_app::artwork::spotify_cover(
+            client,
+            id.expect("validated Spotify track URI"),
+            min_width,
+        )
+        .await
     };
     Ok(artwork)
 }
@@ -545,20 +542,12 @@ fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, Stri
         .mime
         .as_deref()
         .unwrap_or("application/octet-stream");
-    let mut data_url = format!("data:{mime};base64,");
+    let mut data_url = String::with_capacity(13 + mime.len() + artwork.bytes.len().div_ceil(3) * 4);
+    data_url.push_str("data:");
+    data_url.push_str(mime);
+    data_url.push_str(";base64,");
     BASE64_STANDARD.encode_string(&artwork.bytes, &mut data_url);
     Ok(data_url)
-}
-
-fn authorized_local_artwork_path(library: &Library, uri: &str) -> Result<Option<PathBuf>, String> {
-    if !uri.starts_with("file:") {
-        return Ok(None);
-    }
-    let canonical_uri = library
-        .get_by_uri(uri)
-        .map(|track| track.uri.as_str())
-        .ok_or_else(|| "Local artwork resource is not in the library.".to_string())?;
-    localfiles::path_from_file_uri(canonical_uri).map(Some)
 }
 
 pub(crate) async fn publish_media_artwork(app: tauri::AppHandle, event: PlayerStateEvent) {
@@ -876,6 +865,7 @@ pub(crate) fn emit_main_event<R: tauri::Runtime>(
 
 struct StartupFiles {
     library: Library,
+    fingerprints: retune_core::model::LibraryFingerprint,
     recovery_notice: Option<String>,
     spotify_library: store::SpotifyLibraryState,
     spotify_library_store: FsSpotifyLibraryStore,
@@ -913,7 +903,10 @@ fn load_startup_files(
         .recover()
         .map_err(std::io::Error::other)?;
     let store = FsOverlayStore::new(&app_data_dir);
-    let (library, recovery_notice, needs_save) = match store.load() {
+    let mut fingerprints = Default::default();
+    let (library, recovery_notice, needs_save) = match store
+        .load_with_fingerprints(Some(&mut fingerprints))
+    {
         Ok(Some(library)) => (library, None, false),
         Ok(None) => {
             let library = initial_library(cfg!(debug_assertions));
@@ -945,6 +938,7 @@ fn load_startup_files(
         .map_err(std::io::Error::other)?;
     Ok(StartupFiles {
         library,
+        fingerprints,
         recovery_notice,
         spotify_library,
         spotify_library_store,
@@ -961,6 +955,7 @@ fn finish_startup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let StartupFiles {
         library,
+        fingerprints,
         recovery_notice,
         spotify_library,
         spotify_library_store,
@@ -1057,7 +1052,7 @@ fn finish_startup(
     let lastfm_import_startup = Arc::clone(&lastfm_import);
     let playback_effects = start_effects(app.clone(), Arc::clone(&lastfm));
     let library =
-        LibraryState::new_with_restore_state(library, store, Arc::clone(&restore_mutations));
+        LibraryState::from_checkpoint(library, store, Arc::clone(&restore_mutations), fingerprints);
     app.manage(library_commands::BrowseRevision::startup(&library));
     app.manage(AppState {
         library,
@@ -2497,28 +2492,6 @@ mod tests {
         .await;
 
         assert!(result.is_err());
-        assert!(!cache_dir.exists());
-    }
-
-    #[test]
-    fn local_artwork_errors_are_not_cached() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("oversized.mp3");
-        fs::write(&source, b"audio source").unwrap();
-        let cache_dir = dir.path().join("artwork-cache");
-        let cache = LocalArtworkCache::new(&cache_dir);
-        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-        for _ in 0..2 {
-            let reader_reads = Arc::clone(&reads);
-            let result = cache.get_or_load("file:///oversized.mp3", &source, move |_| {
-                reader_reads.fetch_add(1, Ordering::SeqCst);
-                Err("embedded artwork exceeds the byte limit".into())
-            });
-            assert!(result.is_err());
-        }
-
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(!cache_dir.exists());
     }
 
