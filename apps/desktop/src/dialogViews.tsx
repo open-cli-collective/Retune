@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
 import { diagnosticLevels, formatDiagnosticReport, reportWindow, type DiagnosticLevel, type DiagnosticReport } from './diagnostics.ts'
 import type { LastFmImportState, LastFmState, MetadataValues, PlaybackAuthorizationPrompt, PlayThresholdPercent, PlaylistTrack, Settings, Theme, TrackInfo } from './types.ts'
@@ -15,6 +16,9 @@ const streamingQualities = [
   ['High', 160],
   ['Very High', 320],
 ] as const
+const audioCacheSizes = [1, 2, 5, 10, 25]
+const maxAudioCacheGb = 500
+const bytesPerGb = 1024 ** 3
 const playThresholds: PlayThresholdPercent[] = [50, 75, 90, 100]
 
 export function AutocompleteInput({ suggestions, value, onValue, placeholder, disabled, ariaLabel, onBlur, onKeyDown }: {
@@ -293,6 +297,88 @@ function PreferenceLine({ label, labelled = false, children }: { label: string; 
   </div>
 }
 
+type AudioCacheDraft = { custom: boolean; size: number; text: string }
+
+function audioCacheGb({ custom, size, text }: AudioCacheDraft): number | undefined {
+  const value = custom ? Number(text) : size
+  return Number.isInteger(value) && value >= 1 && value <= maxAudioCacheGb ? value : undefined
+}
+
+/** Lives above the Audio tab, so a running clear survives switching tabs. */
+function useAudioCacheUsage() {
+  const [usage, setUsage] = useState<number>()
+  const [clearing, setClearing] = useState(false)
+  const [measureError, setMeasureError] = useState<string>()
+  const [clearError, setClearError] = useState<string>()
+  const latest = useRef(0)
+  const isClearing = useRef(false)
+  const measure = useCallback(async () => {
+    if (isClearing.current) return
+    const request = ++latest.current
+    try {
+      const bytes = await appGateway.audioCacheUsage()
+      if (request !== latest.current) return
+      setUsage(bytes)
+      setMeasureError(undefined)
+    } catch {
+      if (request !== latest.current) return
+      // An old value could wrongly say “Empty” and disable clearing.
+      setUsage(undefined)
+      setMeasureError('Couldn’t measure the audio cache.')
+    }
+  }, [])
+  const clear = async () => {
+    // Drops the result of a measurement that is still running.
+    latest.current++
+    isClearing.current = true
+    setClearing(true)
+    setMeasureError(undefined)
+    setClearError(undefined)
+    try {
+      setUsage(await appGateway.clearAudioCache())
+    } catch {
+      setClearError('Couldn’t clear the audio cache. Try again.')
+    } finally {
+      isClearing.current = false
+      setClearing(false)
+    }
+  }
+  return { usage, clearing, error: clearError ?? measureError, measure, clear }
+}
+
+function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate, builtIn }: {
+  inputRef: React.RefObject<HTMLInputElement | null>
+  cache: ReturnType<typeof useAudioCacheUsage>
+  /** The saved limit, which applies until OK. */
+  limit: number
+  draft: AudioCacheDraft
+  onDraft: (draft: AudioCacheDraft) => void
+  bitrate: number
+  builtIn: boolean
+}) {
+  const { usage, clearing, error, measure, clear } = cache
+  useEffect(() => { void measure() }, [measure])
+  const size = audioCacheGb(draft)
+  const hint = !builtIn ? 'Only used by built-in playback.'
+    : size !== undefined && usage !== undefined && usage > size * bytesPerGb ? 'Least recently played tracks are removed when you click OK.'
+      : size !== undefined && `About ${Math.round(size * bytesPerGb / (bitrate * 125 * 3600)).toLocaleString()} hours at this quality.`
+  return <PreferenceLine label="Audio cache">
+    <div className={`preference-row audio-cache-sizes ${builtIn ? '' : 'dimmed'}`}>
+      {audioCacheSizes.map((gb) => <label className="preference-choice" key={gb}><input type="radio" name="audio-cache" checked={!draft.custom && draft.size === gb} onChange={() => onDraft({ ...draft, custom: false, size: gb })} /><span>{gb} GB</span></label>)}
+      <span className="audio-cache-other">
+        <label className="preference-choice"><input type="radio" name="audio-cache" checked={draft.custom} onChange={() => onDraft({ ...draft, custom: true })} /><span>Other:</span></label>
+        <input ref={inputRef} className="preference-text" inputMode="numeric" aria-label="Other audio cache size in GB" aria-invalid={size === undefined} value={draft.text} onChange={(event) => onDraft({ ...draft, custom: true, text: event.target.value })} /> GB
+      </span>
+    </div>
+    {size === undefined ? <small className="error-text" role="alert">Enter a whole number from 1 to {maxAudioCacheGb}.</small> : <small>{hint}</small>}
+    <div className="preference-row">
+      {usage !== undefined && <span>{usage === 0 ? 'Empty' : `${usage < bytesPerGb / 10 ? 'Less than 0.1' : (usage / bytesPerGb).toFixed(1)} of ${limit} GB used`}</span>}
+      <button type="button" className="preference-pill" disabled={clearing || usage === 0} onClick={() => void clear()}>{clearing ? 'Clearing…' : 'Clear now'}</button>
+    </div>
+    {error && <small className="error-text" role="alert">{error}</small>}
+  </PreferenceLine>
+}
+
 export function Preferences({ settings, saving = false, lastfm, lastfmImport, onZoom, onCancel, onLastfm, onImport, onSave, onLibraryChanged = () => {} }: {
   settings: Settings
   saving?: boolean
@@ -303,7 +389,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   onLastfm: (state: LastFmState) => void
   onImport: () => void
   onLibraryChanged?: () => void
-  onSave: (settings: Pick<Settings, 'theme' | 'browserVisible' | 'browserPanes' | 'autoAddSpotifyLibrary' | 'autoConnect' | 'spotifyClientId' | 'playbackBackend' | 'streamingBitrate' | 'normalizeVolume' | 'gapless' | 'playThresholdPercent' | 'lastfmScrobbling' | 'ignoreLeadingThe'>) => void
+  onSave: (settings: Pick<Settings, 'theme' | 'browserVisible' | 'browserPanes' | 'autoAddSpotifyLibrary' | 'autoConnect' | 'spotifyClientId' | 'playbackBackend' | 'streamingBitrate' | 'normalizeVolume' | 'gapless' | 'audioCacheGb' | 'playThresholdPercent' | 'lastfmScrobbling' | 'ignoreLeadingThe'>) => void
 }) {
   type PreferenceTab = 'appearance' | 'library' | 'audio' | 'bug'
   const [tab, setTab] = useState<PreferenceTab>('appearance')
@@ -318,6 +404,11 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const [streamingBitrate, setStreamingBitrate] = useState(settings.streamingBitrate)
   const [normalizeVolume, setNormalizeVolume] = useState(settings.normalizeVolume)
   const [gapless, setGapless] = useState(settings.gapless)
+  const [audioCache, setAudioCache] = useState<AudioCacheDraft>(() => audioCacheSizes.includes(settings.audioCacheGb)
+    ? { custom: false, size: settings.audioCacheGb, text: '50' }
+    : { custom: true, size: 2, text: String(settings.audioCacheGb) })
+  const cacheUsage = useAudioCacheUsage()
+  const cacheSizeInput = useRef<HTMLInputElement>(null)
   const [playThresholdPercent, setPlayThresholdPercent] = useState(settings.playThresholdPercent)
   const [lastfmScrobblingDraft, setLastfmScrobbling] = useState<boolean | null>(null)
   const lastfmScrobbling = lastfmScrobblingDraft ?? settings.lastfmScrobbling
@@ -331,7 +422,16 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
     ['bug', '⚠', 'Bug'],
   ]
   const themeOptions: [Theme, string][] = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]
-  const save = () => onSave({ theme, browserVisible, browserPanes, ignoreLeadingThe, autoAddSpotifyLibrary: autoAdd, autoConnect, spotifyClientId: clientId.trim(), playbackBackend, streamingBitrate, normalizeVolume, gapless, playThresholdPercent, lastfmScrobbling })
+  const save = () => {
+    const cacheGb = audioCacheGb(audioCache)
+    if (cacheGb === undefined) {
+      // Mounts the field first, so that focusing it scrolls it into view.
+      flushSync(() => setTab('audio'))
+      cacheSizeInput.current?.focus()
+      return
+    }
+    onSave({ theme, browserVisible, browserPanes, ignoreLeadingThe, autoAddSpotifyLibrary: autoAdd, autoConnect, spotifyClientId: clientId.trim(), playbackBackend, streamingBitrate, normalizeVolume, gapless, audioCacheGb: cacheGb, playThresholdPercent, lastfmScrobbling })
+  }
   const lastfmAction = async (action: 'connect' | 'finish' | 'disconnect') => {
     setLastfmBusy(true)
     setLastfmError(undefined)
@@ -440,6 +540,9 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
             <PreferenceLine label="Count as played"><div className="preference-row">
               {playThresholds.map((percent) => <label className="preference-choice" key={percent}><input type="radio" name="play-threshold" checked={playThresholdPercent === percent} onChange={() => setPlayThresholdPercent(percent)} /><span>{percent === 100 ? 'When finished' : `${percent}%`}</span></label>)}
             </div></PreferenceLine>
+          </PreferenceSection>
+          <PreferenceSection>
+            <AudioCachePreference inputRef={cacheSizeInput} cache={cacheUsage} limit={settings.audioCacheGb} draft={audioCache} onDraft={setAudioCache} bitrate={streamingBitrate} builtIn={playbackBackend === 'local'} />
           </PreferenceSection>
         </>}
         {tab === 'bug' && <BugPreferences />}

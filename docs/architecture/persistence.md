@@ -156,7 +156,7 @@ separate `artwork-cache` directory capped at 512 MiB. It stores raw image bytes
 keyed by the local track URI and source-file length/modification time. Only the
 native media controls adapter needs a data URL. This cache is disposable and excluded
 from backup/export, and its budget does not reduce the audio cache's separate
-2 GiB limit.
+limit. That limit is the `audioCacheGb` setting, 1–500 GiB with a default of 2.
 
 The retune-app artwork service checks library membership and owns the disk
 cache. The desktop host supplies its directory and schedules blocking reads.

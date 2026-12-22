@@ -1340,6 +1340,7 @@ mod tests {
         assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
         assert_eq!(patch.playback_backend, Some(PlaybackBackend::Local));
         assert_eq!(patch.streaming_bitrate, Some(320));
+        assert_eq!(patch.audio_cache_gb, Some(50));
         assert_eq!(patch.play_threshold_percent, Some(90));
         assert_eq!(patch.lastfm_scrobbling, Some(false));
     }
@@ -1543,6 +1544,7 @@ mod tests {
             streaming_bitrate: 160,
             normalize_volume: true,
             gapless: false,
+            audio_cache_gb: 10,
             play_threshold_percent: 75,
             lastfm_scrobbling: false,
             lastfm_scrobbling_profile: Some(LastFmScrobblingProfile {
@@ -2536,6 +2538,29 @@ mod tests {
             .unwrap();
             assert!(store.load().is_err());
             assert!(store.save(&settings).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_settings_keep_the_two_gigabyte_audio_cache() {
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("audioCacheGb");
+
+        let settings: Settings = serde_json::from_value(json).unwrap();
+
+        assert_eq!(settings.audio_cache_gb, 2);
+    }
+
+    #[test]
+    fn audio_cache_size_is_bounded() {
+        for (audio_cache_gb, valid) in
+            [(0, false), (1, true), (50, true), (500, true), (501, false)]
+        {
+            let settings = Settings {
+                audio_cache_gb,
+                ..Settings::default()
+            };
+            assert_eq!(settings.validate().is_ok(), valid, "{audio_cache_gb}");
         }
     }
 

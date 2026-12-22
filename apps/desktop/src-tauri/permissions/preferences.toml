@@ -4,6 +4,8 @@ description = "Settings, account setup, recovery, and diagnostics in Preferences
 permissions = [
   "allow-get-settings",
   "allow-update-settings",
+  "allow-audio-cache-usage",
+  "allow-clear-audio-cache",
   "allow-lastfm-state",
   "allow-connect-lastfm",
   "allow-finish-lastfm",
