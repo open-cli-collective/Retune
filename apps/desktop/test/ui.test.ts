@@ -166,6 +166,8 @@ test('Last.fm fuzzy count modes and all queue sorts are deterministic', () => {
   assert.deepEqual(importCountMergePresentation(rows, 'overwrite', 10), { sourceNameCount: 3, resultCount: 10, resultCopy: 'highest count applied to the match' })
   assert.deepEqual(importCountMergePresentation(rows, 'zero', 0), { sourceNameCount: 3, resultCount: 0, resultCopy: 'historical plays ignored' })
   assert.deepEqual(sortImportQueue(importQueue(), 'plays').map((item) => item.artist), ['Beta', 'Alpha'])
+  const waiting = importQueue().map((item) => item.artist === 'Alpha' ? { ...item, status: 'failed' as const } : item)
+  assert.deepEqual(sortImportQueue(waiting, 'plays').map((item) => item.artist), ['Alpha', 'Beta'])
   assert.deepEqual(sortImportQueue(importQueue(), 'artist').map((item) => item.artist), ['Alpha', 'Beta'])
   assert.deepEqual(sortImportQueue(importQueue(), 'batch').map((item) => item.artist), ['Alpha', 'Beta'])
   assert.deepEqual(sortImportQueue(importQueue(), 'lastPlayed').map((item) => item.artist), ['Alpha', 'Beta'])

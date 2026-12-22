@@ -13,13 +13,15 @@ pub enum QueueSort {
 }
 
 impl QueueSort {
-    fn numbers(self, item: &ImportQueueItem) -> std::cmp::Reverse<(u64, usize)> {
-        std::cmp::Reverse(match self {
+    /// Accepted batches that have not been saved yet lead every order.
+    fn numbers(self, item: &ImportQueueItem) -> std::cmp::Reverse<(bool, u64, usize)> {
+        let (first, second) = match self {
             Self::Plays => (item.remaining_play_count, item.source_count),
             Self::LastPlayed => (item.latest, 0),
             Self::Batch => (0, item.source_count),
             Self::Artist => (0, 0),
-        })
+        };
+        std::cmp::Reverse((item.status == Some(QueueStatus::Failed), first, second))
     }
     fn labels(self, item: &ImportQueueItem) -> (String, Option<String>) {
         (

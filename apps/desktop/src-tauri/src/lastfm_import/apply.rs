@@ -12,7 +12,7 @@ use super::{
     Service,
 };
 use retune_app::lastfm::review::{
-    due_limit_retries, finish_decision_with_page, prepare_apply, retry_plan, waits_for_limit,
+    due_retries, finish_decision_with_page, prepare_apply, retry_due, retry_plan,
 };
 use retune_core::model::NewTrack;
 
@@ -80,29 +80,24 @@ impl Service {
         Ok(self.state().await)
     }
 
-    /// Retry what a Spotify limit stopped, once that limit has ended.
-    pub(super) async fn resume_limited_applies(&self, now: u64) -> Result<usize, String> {
+    /// Retry accepted batches that failed and are due another attempt.
+    pub(super) async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
         if !self
-            .inspect_sync(|state| {
-                state
-                    .apply_queue
-                    .iter()
-                    .any(|job| waits_for_limit(job, now))
-            })
+            .inspect_sync(|state| state.apply_queue.iter().any(|job| retry_due(job, now)))
             .await
         {
             return Ok(0);
         }
         let _transition = self.begin_review_transition().await?;
         let (due, _lease) = self
-            .with_review_jobs(|session, jobs| Ok(due_limit_retries(session, jobs, now)))
+            .with_review_jobs(|session, jobs| Ok(due_retries(session, jobs, now)))
             .await?;
         for retry in &due {
             self.mutate_sync(|state| state.review_jobs().resume_failed(retry))
                 .await?;
             log::info!(
                 target: "lastfm_import",
-                "apply retry batch={} after its Spotify limit ended",
+                "apply automatic retry batch={}",
                 retry.original.batch_id
             );
         }
@@ -174,9 +169,13 @@ impl Service {
             failure.message
         );
         self.mutate_sync(|state| {
-            state
-                .review_jobs()
-                .fail(id, failure.message, failure.code, failure.retry_at);
+            state.review_jobs().fail(
+                id,
+                failure.message,
+                failure.code,
+                failure.retry_at,
+                crate::unix_now(),
+            );
             Ok(())
         })
         .await

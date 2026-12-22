@@ -238,7 +238,7 @@ pub(crate) async fn poll_plays(app: tauri::AppHandle) {
         }
         match state
             .lastfm_import
-            .resume_limited_applies(crate::unix_now())
+            .resume_failed_applies(crate::unix_now())
             .await
         {
             Ok(0) => {}
@@ -247,7 +247,7 @@ pub(crate) async fn poll_plays(app: tauri::AppHandle) {
                 let _ = emit_import_changed(&app, &state.lastfm_import, &state.lastfm).await;
             }
             Err(error) => {
-                log::warn!(target:"lastfm_import","could not retry batches after a Spotify limit: {error}")
+                log::warn!(target:"lastfm_import","could not retry failed batches: {error}")
             }
         }
         if !state.lastfm.state().await.connected {

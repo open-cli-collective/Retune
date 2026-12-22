@@ -137,7 +137,7 @@ async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), S
     )
     .await
     .unwrap_err();
-    jobs.fail(&job.id, failure, ApplyFailureCode::ApplyFailed, None);
+    jobs.fail(&job.id, failure, ApplyFailureCode::ApplyFailed, None, 0);
     let saved = serde_json::to_vec(&queue).unwrap();
     drop(queue);
     let mut restored: Vec<ReviewApplyJob> = serde_json::from_slice(&saved).unwrap();
@@ -253,7 +253,7 @@ mod lifecycle {
                 apply_queue: &mut self.queue.lock().unwrap(),
                 accept_all: &mut None,
             }
-            .fail(id, error.message, error.code, error.retry_at);
+            .fail(id, error.message, error.code, error.retry_at, 0);
             Ok(())
         }
         async fn page(&self, _: &ApplyPlan) -> u32 {

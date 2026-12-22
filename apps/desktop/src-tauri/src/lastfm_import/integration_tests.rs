@@ -12732,31 +12732,48 @@ async fn retry_after_a_later_batch_keeps_both_batches_plays() {
 }
 
 #[tokio::test]
-async fn batches_stopped_by_a_spotify_limit_retry_once_it_ends() {
+async fn failed_batches_retry_themselves_when_due() {
     let directory = tempfile::tempdir().unwrap();
     let (service, session) = shared_track_service(directory.path()).await;
-    for (page, id, code) in [
-        (1, "source", ApplyFailureCode::SpotifyQuotaExhausted),
-        (2, "source-two", ApplyFailureCode::ApplyFailed),
-    ] {
-        accept_shared(&service, &session, page, id).await;
+    let id = |page| format!("{}:{page}", session.cache_id);
+    accept_shared(&service, &session, 1, "source").await;
+    service
+        .fail_apply_job_with(
+            &id(1),
+            ApplyFailure {
+                code: ApplyFailureCode::SpotifyQuotaExhausted,
+                retry_at: Some(100),
+                ..ApplyFailure::apply_failed("limited")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.resume_failed_applies(99).await.unwrap(), 0);
+    assert!(service.next_apply_job().await.is_none());
+    assert_eq!(service.resume_failed_applies(100).await.unwrap(), 1);
+    assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 1);
+    assert_eq!(service.resume_failed_applies(100).await.unwrap(), 0);
+    service.remove_apply_job(&id(1)).await.unwrap();
+
+    // Other failures have no deadline, so each attempt waits longer.
+    accept_shared(&service, &session, 2, "source-two").await;
+    for minutes in [5, 10, 20, 40, 60, 60] {
+        service.claim_apply_job(&id(2)).await.unwrap().unwrap();
+        let before = crate::unix_now();
         service
-            .fail_apply_job_with(
-                &format!("{}:{page}", session.cache_id),
-                ApplyFailure {
-                    code,
-                    retry_at: Some(100),
-                    ..ApplyFailure::apply_failed("stopped")
-                },
-            )
+            .fail_apply_job(&id(2), "offline".into())
             .await
             .unwrap();
+        let retry_at = service.sync_snapshot().await.apply_queue[0]
+            .retry_at
+            .unwrap();
+        assert!((before + minutes * 60..=crate::unix_now() + minutes * 60).contains(&retry_at));
+        assert_eq!(
+            service.resume_failed_applies(retry_at - 1).await.unwrap(),
+            0
+        );
+        assert_eq!(service.resume_failed_applies(retry_at).await.unwrap(), 1);
     }
-    assert_eq!(service.resume_limited_applies(99).await.unwrap(), 0);
-    assert!(service.next_apply_job().await.is_none());
-    assert_eq!(service.resume_limited_applies(100).await.unwrap(), 1);
-    assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 1);
-    assert_eq!(service.resume_limited_applies(100).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -13335,7 +13352,7 @@ fn stale_retry_cannot_recreate_a_finished_job() {
     let id = jobs.apply_queue[0].id.clone();
     jobs.claim(&id).unwrap();
     jobs.checkpoint(&id, ApplyJobStage::Decision).unwrap();
-    jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None);
+    jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None, 0);
     let retry = retune_app::lastfm::review::retry_plan(
         &session,
         jobs.apply_queue,
@@ -14411,6 +14428,22 @@ fn queue_windows_preserve_order_search_and_isolate_snapshots() {
         );
     }
     assert!(views.read(&session, rows()).is_err());
+
+    // An accepted batch that still has to be saved leads every order.
+    for sort in [
+        QueueSort::Plays,
+        QueueSort::Artist,
+        QueueSort::Batch,
+        QueueSort::LastPlayed,
+    ] {
+        let mut items = make();
+        items[59].status = Some(QueueStatus::Failed);
+        let index = views
+            .open(&session, items, sort, "", false, None)
+            .index
+            .unwrap();
+        assert_eq!(index[0].0, 60);
+    }
 }
 
 #[test]

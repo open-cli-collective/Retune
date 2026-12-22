@@ -100,14 +100,14 @@ impl RetryPlan {
     }
 }
 
-/// Batches that only a Spotify limit stopped, now that the limit has ended.
-pub fn due_limit_retries(
+/// Accepted batches finish on their own once whatever stopped them clears.
+pub fn due_retries(
     session: &LastFmImportSessionV2,
     jobs: &[ReviewApplyJob],
     now: u64,
 ) -> Vec<RetryPlan> {
     jobs.iter()
-        .filter(|job| waits_for_limit(job, now))
+        .filter(|job| retry_due(job, now))
         .filter_map(|job| {
             let (_, selected_only) = plans::failed_scope(session, job)?;
             Some(RetryPlan::new(session, jobs, job, selected_only))
@@ -115,13 +115,13 @@ pub fn due_limit_retries(
         .collect()
 }
 
-pub fn waits_for_limit(job: &ReviewApplyJob, now: u64) -> bool {
-    job.status == ApplyJobStatus::Failed
-        && matches!(
-            job.error_code,
-            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
-        )
-        && job.retry_at.is_none_or(|retry_at| retry_at <= now)
+pub fn retry_due(job: &ReviewApplyJob, now: u64) -> bool {
+    job.status == ApplyJobStatus::Failed && job.retry_at.is_none_or(|retry_at| retry_at <= now)
+}
+
+/// 5, 10, 20, 40, then every 60 minutes.
+fn retry_delay(attempt: u32) -> u64 {
+    (300 << attempt.saturating_sub(1).min(4)).min(3_600)
 }
 
 pub fn retry_plan(
@@ -317,6 +317,7 @@ impl ReviewJobs<'_> {
         message: String,
         code: ApplyFailureCode,
         retry_at: Option<u64>,
+        now: u64,
     ) {
         let bulk_job = self
             .apply_queue
@@ -328,7 +329,7 @@ impl ReviewJobs<'_> {
             job.status = ApplyJobStatus::Failed;
             job.error = Some(message);
             job.error_code = Some(code);
-            job.retry_at = retry_at;
+            job.retry_at = retry_at.or(Some(now + retry_delay(job.attempt)));
         }
         if self
             .accept_all
