@@ -282,8 +282,8 @@ button.spotify-page-art:focus-visible { outline: 2px solid var(--focus-ring); ou
 .status-import-link:hover, .status-import-link:focus-visible { text-decoration: underline; }
 .status-sync-link { padding: 0; border: 0; color: var(--accent); background: transparent; font: inherit; font-size: 11px; cursor: pointer; }
 .status-sync-link:hover, .status-sync-link:focus-visible { text-decoration: underline; }
+.status-sync-link:disabled { color: var(--dim); text-decoration: none; cursor: default; }
 .status-spotify { flex: 0 1 auto; }
-.status-cooldown { color: var(--dim); }
 .status-separator { flex: none; color: var(--dim); }
 .sync-status { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .sync-meter { width: 120px; height: 5px; accent-color: var(--accent); }

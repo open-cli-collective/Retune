@@ -172,7 +172,8 @@ consumer responds by fetching an authorized snapshot. Main-only player state,
 startup notices, operation errors, and local-import results use the private
 main channel. Automatic Spotify sync failures use the payload-free
 `spotifySyncError` variant so the frontend can select its closed recovery copy;
-other operation failures use the generic `operationError` fallback. Consumers
+other operation failures use the generic `operationError` fallback. Its payload
+is logged, not shown; the banner points to the Bug tab in Preferences. Consumers
 subscribe before taking their initial snapshot so a change cannot fall between
 snapshot and subscription.
 

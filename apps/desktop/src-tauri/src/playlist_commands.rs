@@ -23,7 +23,7 @@ use tauri::Manager;
 
 use crate::{
     library_commands::BrowseRevision,
-    notify_error, playlists, provider_from,
+    playlists, provider_from,
     spotify_commands::{
         spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
         SpotifyOpenTarget,
@@ -159,7 +159,8 @@ pub(super) async fn sync_playlists(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     lifecycle(app, state.inner())
-        .sync(client, |e| notify_error(app, e))
+        // The connection snapshot already drives the reconnect notice.
+        .sync(client, |hint| log::warn!("{hint}"))
         .await
 }
 

@@ -31,6 +31,7 @@ pub(crate) fn execute_effect(app: &tauri::AppHandle, effect: PlaybackEffect) {
             }
         }
         PlaybackEffect::OperationError(error) => {
+            log::error!("{error}");
             let _ =
                 crate::emit_main_event(app, crate::main_events::MainEvent::OperationError(error));
         }
