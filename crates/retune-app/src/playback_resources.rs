@@ -14,7 +14,6 @@ use crate::{
     playlists::{PlaylistCache, PlaylistSnapshot},
 };
 
-pub const MAX_PLAYBACK_QUEUE: usize = 100_000;
 const MAX_RESOURCE_URI_BYTES: usize = 2_048;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -424,11 +423,6 @@ pub(crate) fn validate_size(len: usize, start_index: usize) -> Result<(), String
     if len == 0 {
         return Err("Playback queue is empty.".into());
     }
-    if len > MAX_PLAYBACK_QUEUE {
-        return Err(format!(
-            "Playback queue cannot contain more than {MAX_PLAYBACK_QUEUE} tracks."
-        ));
-    }
     if start_index >= len {
         return Err("Playback start index is out of range.".into());
     }
@@ -584,7 +578,7 @@ mod tests {
         assert_eq!(start, 2);
         let (tracks, _) = resolve(&library, order(), None);
         assert_eq!(tracks.len(), 2);
-        for rows in [vec![], vec![2], vec![0; MAX_PLAYBACK_QUEUE + 1], vec![0]] {
+        for rows in [vec![], vec![2], vec![0]] {
             assert!(
                 resolve_library(LibraryOrder::Positions(rows), None, &library, &index).is_err()
             );
@@ -697,14 +691,19 @@ mod tests {
             .len(),
             1_001
         );
-        assert!(resolve_cached(
-            &vec![resource(1, "spotify:track:abc"); MAX_PLAYBACK_QUEUE + 1],
-            0,
-            &library,
-            &PlaylistCache::default(),
-            &Mutex::default(),
-        )
-        .is_err());
+        assert_eq!(
+            resolve_cached(
+                &vec![resource(1, "spotify:track:abc"); 100_001],
+                0,
+                &library,
+                &PlaylistCache::default(),
+                &Mutex::default(),
+            )
+            .unwrap()
+            .tracks
+            .len(),
+            100_001
+        );
         assert!(resolve_cached(
             &resources,
             resources.len(),

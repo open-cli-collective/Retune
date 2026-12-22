@@ -16,7 +16,6 @@ const TRACK_PAGE_SIZE: u32 = 50;
 pub const MAX_PLAYLIST_NAME_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_ID_BYTES: usize = 1024;
 pub const MAX_PLAYLIST_URI_BYTES: usize = 4096;
-pub const MAX_PLAYLIST_VECTOR_ITEMS: usize = 10_000;
 
 pub const RECONNECT_HINT: &str = "Reconnect to Spotify to enable playlists (File → Account).";
 pub const STALE_PLAYLIST: &str = "Playlist changed elsewhere — reloaded.";
@@ -36,28 +35,15 @@ pub fn validate_playlist_name(name: &str) -> Result<(), String> {
 }
 
 pub fn validate_playlist_ids(ids: &[String]) -> Result<(), String> {
-    if ids.len() > MAX_PLAYLIST_VECTOR_ITEMS {
-        return Err("Too many playlist IDs were supplied.".into());
-    }
     ids.iter().try_for_each(|id| validate_playlist_id(id))
 }
 
 pub fn validate_playlist_uris(uris: &[String]) -> Result<(), String> {
-    if uris.len() > MAX_PLAYLIST_VECTOR_ITEMS {
-        return Err("Too many track URIs were supplied.".into());
-    }
     if uris
         .iter()
         .any(|uri| uri.is_empty() || uri.len() > MAX_PLAYLIST_URI_BYTES)
     {
         return Err("A track URI is invalid or too long.".into());
-    }
-    Ok(())
-}
-
-pub fn validate_playlist_indices(indices: &[u32]) -> Result<(), String> {
-    if indices.len() > MAX_PLAYLIST_VECTOR_ITEMS {
-        return Err("Too many playlist positions were supplied.".into());
     }
     Ok(())
 }
@@ -458,7 +444,6 @@ pub async fn remove<T: Transport>(
     indices: &[u32],
 ) -> Result<(), PlaylistMutationError> {
     validate_playlist_id(id).map_err(PlaylistMutationError::Other)?;
-    validate_playlist_indices(indices).map_err(PlaylistMutationError::Other)?;
     let playlist = cache
         .playlists
         .iter()

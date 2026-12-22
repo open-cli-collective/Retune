@@ -35,13 +35,11 @@ use crate::{localfiles, notify_error, AppState};
 
 #[cfg(test)]
 use retune_app::track_edits::{
-    apply_track_infos, RatingChange as RatingChangeDto, MAX_LIBRARY_BATCH_IDS,
-    MAX_LIBRARY_METADATA_BYTES,
+    apply_track_infos, RatingChange as RatingChangeDto, MAX_LIBRARY_METADATA_BYTES,
 };
 use retune_app::track_edits::{validate_metadata, GetInfoEdit as TrackEditDto, GetInfoTargets};
 #[cfg(test)]
 use retune_core::model::TrackEdit;
-const MAX_LIBRARY_SELECTION_ITEMS: usize = 1024;
 
 pub(super) fn project_library<T>(
     library: &crate::library_state::LibraryState,
@@ -166,9 +164,6 @@ fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), 
         ("Artist selection", sel.art.as_slice()),
         ("Album selection", sel.alb.as_slice()),
     ] {
-        if values.len() > MAX_LIBRARY_SELECTION_ITEMS {
-            return Err(format!("{label} has too many items."));
-        }
         values
             .iter()
             .try_for_each(|value| validate_metadata(label, value))?;
@@ -1647,7 +1642,7 @@ mod tests {
             .mutate(|library| {
                 apply_track_infos(
                     library,
-                    &vec![id.0; MAX_LIBRARY_BATCH_IDS],
+                    &vec![id.0; 10_001],
                     &TrackEditDto {
                         name: Some("n".repeat(MAX_LIBRARY_METADATA_BYTES)),
                         ..TrackEditDto::default()
@@ -1661,28 +1656,15 @@ mod tests {
         );
         let accepted = state.lock().unwrap().clone();
 
-        for (ids, edit) in [
-            (
-                vec![id.0],
-                TrackEditDto {
-                    cat: Some("g".repeat(MAX_LIBRARY_METADATA_BYTES + 1)),
-                    ..TrackEditDto::default()
-                },
-            ),
-            (
-                vec![id.0; MAX_LIBRARY_BATCH_IDS + 1],
-                TrackEditDto {
-                    cat: Some("Jazz".into()),
-                    ..TrackEditDto::default()
-                },
-            ),
-        ] {
-            assert!(state
-                .mutate(|library| apply_track_infos(library, &ids, &edit))
-                .is_err());
-            assert_eq!(*state.lock().unwrap(), accepted);
-            assert_eq!(store.load().unwrap(), Some(accepted.clone()));
-        }
+        let edit = TrackEditDto {
+            cat: Some("g".repeat(MAX_LIBRARY_METADATA_BYTES + 1)),
+            ..TrackEditDto::default()
+        };
+        assert!(state
+            .mutate(|library| apply_track_infos(library, &[id.0], &edit))
+            .is_err());
+        assert_eq!(*state.lock().unwrap(), accepted);
+        assert_eq!(store.load().unwrap(), Some(accepted));
     }
 
     #[test]
