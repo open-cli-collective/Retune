@@ -305,8 +305,8 @@ function audioCacheGb({ custom, size, text }: AudioCacheDraft): number | undefin
 }
 
 /** Lives above the Audio tab, so a running clear survives switching tabs. */
-function useAudioCacheUsage() {
-  const [usage, setUsage] = useState<AudioCacheUsage>()
+function useAudioCacheUsage(bitrate: number) {
+  const [usage, setUsage] = useState<AudioCacheUsage & { bitrate: number }>()
   const [clearing, setClearing] = useState<'all' | 'other'>()
   const [measureError, setMeasureError] = useState<string>()
   const [clearError, setClearError] = useState<string>()
@@ -316,9 +316,9 @@ function useAudioCacheUsage() {
     if (isClearing.current) return
     const request = ++latest.current
     try {
-      const next = await appGateway.audioCacheUsage()
+      const next = await appGateway.audioCacheUsage(bitrate)
       if (request !== latest.current) return
-      setUsage(next)
+      setUsage({ ...next, bitrate })
       setMeasureError(undefined)
     } catch {
       if (request !== latest.current) return
@@ -326,7 +326,7 @@ function useAudioCacheUsage() {
       setUsage(undefined)
       setMeasureError('Couldn’t measure the audio cache.')
     }
-  }, [])
+  }, [bitrate])
   const clear = async (target: 'all' | 'other') => {
     // Drops the result of a measurement that is still running.
     latest.current++
@@ -335,7 +335,7 @@ function useAudioCacheUsage() {
     setMeasureError(undefined)
     setClearError(undefined)
     try {
-      setUsage(await appGateway.clearAudioCache(target === 'other'))
+      setUsage({ ...await appGateway.clearAudioCache(bitrate, target === 'other'), bitrate })
     } catch {
       setClearError('Couldn’t clear the audio cache. Try again.')
     } finally {
@@ -362,10 +362,11 @@ function AudioCachePreference({ inputRef, cache, limit, draft, onDraft, bitrate,
   builtIn: boolean
 }) {
   const { usage, clearing, error, measure, clear } = cache
-  useEffect(() => { void measure() }, [measure])
+  // Again after a clear, during which the saved quality may have changed.
+  useEffect(() => { if (!clearing) void measure() }, [measure, clearing])
   const size = audioCacheGb(draft)
   // Until OK, this would clear the files of the newly picked quality.
-  const otherBytes = bitrate === savedBitrate ? usage?.otherQualityBytes ?? 0 : 0
+  const otherBytes = usage?.bitrate === savedBitrate && bitrate === savedBitrate ? usage.otherQualityBytes : 0
   const hint = !builtIn ? 'Only used by built-in playback.'
     : size !== undefined && usage !== undefined && usage.bytes > size * bytesPerGb ? 'Least recently played tracks are removed when you click OK.'
       : size !== undefined && `About ${Math.round(size * bytesPerGb / (bitrate * 125 * 3600)).toLocaleString()} hours at this quality.`
@@ -417,7 +418,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const [audioCache, setAudioCache] = useState<AudioCacheDraft>(() => audioCacheSizes.includes(settings.audioCacheGb)
     ? { custom: false, size: settings.audioCacheGb, text: '50' }
     : { custom: true, size: 2, text: String(settings.audioCacheGb) })
-  const cacheUsage = useAudioCacheUsage()
+  const cacheUsage = useAudioCacheUsage(settings.streamingBitrate)
   const cacheSizeInput = useRef<HTMLInputElement>(null)
   const [playThresholdPercent, setPlayThresholdPercent] = useState(settings.playThresholdPercent)
   const [lastfmScrobblingDraft, setLastfmScrobbling] = useState<boolean | null>(null)

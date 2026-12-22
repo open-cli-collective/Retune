@@ -777,25 +777,19 @@ impl Playback {
         lowered
     }
 
-    pub async fn audio_cache_usage(&self) -> Result<AudioCacheUsage, String> {
-        let bitrate = self.streaming_bitrate();
+    /// `bitrate` is the streaming quality that other qualities are told from.
+    pub async fn audio_cache_usage(&self, bitrate: u16) -> Result<AudioCacheUsage, String> {
         self.audio_cache
             .usage(bitrate)
             .await
             .map_err(|error| format!("Could not measure the audio cache: {error}"))
     }
 
-    fn streaming_bitrate(&self) -> u16 {
-        self.audio
-            .lock()
-            .expect("audio settings mutex poisoned")
-            .bitrate
-    }
-
-    /// Clears the cache, or only files not played at the current streaming
-    /// quality, without interrupting playback. Returns what remains.
+    /// Clears the cache, or only files not played at `bitrate`, without
+    /// interrupting playback. Returns what remains.
     pub async fn clear_audio_cache(
         &self,
+        bitrate: u16,
         only_other_qualities: bool,
     ) -> Result<AudioCacheUsage, String> {
         let (live, turn) = {
@@ -811,7 +805,6 @@ impl Playback {
             (live, turn)
         };
         let turn = turn.await;
-        let bitrate = self.streaming_bitrate();
         let qualities = self.audio_cache.qualities();
         turn.run(move |dir| {
             let known = qualities.known();
@@ -841,10 +834,11 @@ impl Playback {
             .lock()
             .expect("audio settings mutex poisoned")
             .cache_gb;
+        let qualities = self.audio_cache.qualities();
         if let Err(error) = turn
             .run(move |dir| {
                 // Dropped here, as freeing a large index is slow.
-                drop(audio_cache::open(dir, limit_gb));
+                drop(audio_cache::open(dir, limit_gb, &qualities));
                 Ok(())
             })
             .await
@@ -3168,7 +3162,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clears_other_qualities_for_the_current_setting() {
+    async fn clears_only_files_of_other_qualities() {
         use librespot_metadata::audio::AudioFileFormat;
         let dir = tempfile::tempdir().unwrap();
         let playback = Playback {
@@ -3190,19 +3184,29 @@ mod tests {
                 (AudioFileFormat::OGG_VORBIS_160, 1),
                 (AudioFileFormat::OGG_VORBIS_320, 2),
             ]));
-        let audio = *playback.audio.lock().unwrap();
         let usage = |bytes, other_quality_bytes| AudioCacheUsage {
             bytes,
             other_quality_bytes,
         };
         for (bitrate, other) in [(160, 200), (320, 100)] {
-            playback.set_audio(AudioSettings { bitrate, ..audio }).await;
-            assert_eq!(playback.audio_cache_usage().await, Ok(usage(700, other)));
+            assert_eq!(
+                playback.audio_cache_usage(bitrate).await,
+                Ok(usage(700, other))
+            );
         }
 
-        assert_eq!(playback.clear_audio_cache(true).await, Ok(usage(600, 0)));
-        assert_eq!(playback.clear_audio_cache(true).await, Ok(usage(600, 0)));
-        assert_eq!(playback.clear_audio_cache(false).await, Ok(usage(0, 0)));
+        assert_eq!(
+            playback.clear_audio_cache(320, true).await,
+            Ok(usage(600, 0))
+        );
+        assert_eq!(
+            playback.clear_audio_cache(320, true).await,
+            Ok(usage(600, 0))
+        );
+        assert_eq!(
+            playback.clear_audio_cache(320, false).await,
+            Ok(usage(0, 0))
+        );
     }
 
     #[tokio::test]
@@ -3213,7 +3217,7 @@ mod tests {
             ..Playback::default()
         };
         let earlier = playback.audio_cache.turn().await;
-        let mut clear = Box::pin(playback.clear_audio_cache(false));
+        let mut clear = Box::pin(playback.clear_audio_cache(320, false));
         assert!(tokio::time::timeout(Duration::from_millis(50), &mut clear)
             .await
             .is_err());
@@ -3433,7 +3437,7 @@ mod tests {
                         playing.set_volume_for_test(17);
                         *playback.backend.lock().await = PlayerBackend::Local(playing);
                         playback.local_active.store(true, Ordering::Release);
-                        playback.clear_audio_cache(false).await.unwrap();
+                        playback.clear_audio_cache(320, false).await.unwrap();
                     }
                     Ok(LocalBackend::with_snapshot_for_test(Snapshot::new(
                         file_tracks(1),
@@ -3469,7 +3473,7 @@ mod tests {
                         if prepared.lock().unwrap().len() == 1 {
                             // Arrives after this attempt has read its settings.
                             if clear {
-                                playback.clear_audio_cache(false).await.unwrap();
+                                playback.clear_audio_cache(320, false).await.unwrap();
                             } else {
                                 playback.set_audio(changed).await;
                             }

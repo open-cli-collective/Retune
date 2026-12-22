@@ -372,9 +372,9 @@ test('app gateway preserves shell command names and argument shapes', async () =
   await app.settings()
   await app.updateSettings(fixture.settingsPatch)
   await app.appearance()
-  await app.audioCacheUsage()
-  await app.clearAudioCache(false)
-  await app.clearAudioCache(true)
+  await app.audioCacheUsage(160)
+  await app.clearAudioCache(160, false)
+  await app.clearAudioCache(320, true)
   await app.openPreferences()
   await app.openLastFmImporter()
   await app.diagnostics()
@@ -384,9 +384,9 @@ test('app gateway preserves shell command names and argument shapes', async () =
     ['get_settings', undefined],
     ['update_settings', { patch: fixture.settingsPatch }],
     ['get_appearance', undefined],
-    ['audio_cache_usage', undefined],
-    ['clear_audio_cache', { onlyOtherQualities: false }],
-    ['clear_audio_cache', { onlyOtherQualities: true }],
+    ['audio_cache_usage', { bitrate: 160 }],
+    ['clear_audio_cache', { bitrate: 160, onlyOtherQualities: false }],
+    ['clear_audio_cache', { bitrate: 320, onlyOtherQualities: true }],
     ['open_preferences', undefined],
     ['open_lastfm_importer', undefined],
     ['load_diagnostics', undefined],

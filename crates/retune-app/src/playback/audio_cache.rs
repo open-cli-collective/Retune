@@ -1,5 +1,6 @@
 //! The on-disk cache of encoded audio kept by the built-in player.
 use std::{
+    collections::HashSet,
     fs,
     future::{poll_fn, Future},
     io,
@@ -19,7 +20,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct AudioCacheUsage {
     pub bytes: u64,
-    /// The part that is not played at the current streaming quality.
+    /// The part that is not played at the requested streaming quality.
     pub other_quality_bytes: u64,
 }
 
@@ -101,19 +102,13 @@ pub(super) struct Turn {
 impl Turn {
     pub(super) async fn open(self, limit_gb: u16) -> Option<Cache> {
         let qualities = Arc::clone(&self.qualities);
-        self.run(move |dir| {
-            let cache = open(dir, limit_gb);
-            if let Some(cache) = &cache {
-                qualities.prune(|file| cache.file_path(file).is_some_and(|path| path.exists()));
-            }
-            Ok(cache)
-        })
-        .await
-        .unwrap_or_else(|error| {
-            log::warn!("Audio cache unavailable: {error}");
-            None
-        })
-        .flatten()
+        self.run(move |dir| Ok(open(dir, limit_gb, &qualities)))
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("Audio cache unavailable: {error}");
+                None
+            })
+            .flatten()
     }
 
     /// Returns `None` when there is no cache directory.
@@ -138,13 +133,18 @@ impl Turn {
 /// Opens the cache. librespot evicts least recently used files down to the
 /// limit here and after every later save, but cannot change a live limit. It
 /// follows symlinks to do so, so a cache holding any is not used.
-pub(super) fn open(app_data_dir: &Path, limit_gb: u16) -> Option<Cache> {
-    open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)
+pub(super) fn open(app_data_dir: &Path, limit_gb: u16, qualities: &QualityIndex) -> Option<Cache> {
+    let (cache, files) = open_with_limit(app_data_dir, u64::from(limit_gb) * GIB)?;
+    // Files evicted just now are forgotten the next time.
+    qualities.prune(&files);
+    Some(cache)
 }
 
-fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
+/// Also returns the files that were cached before any eviction.
+fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<(Cache, HashSet<FileId>)> {
     let audio_path = app_data_dir.join(DIRECTORY);
-    match contains_symlink(&audio_path) {
+    let mut files = HashSet::new();
+    match contains_symlink(&audio_path, &mut files) {
         Ok(false) => {}
         Ok(true) => {
             log::warn!("Audio cache unavailable: it contains a symlink");
@@ -161,7 +161,7 @@ fn open_with_limit(app_data_dir: &Path, limit: u64) -> Option<Cache> {
         Some(audio_path.as_path()),
         Some(limit),
     ) {
-        Ok(cache) => Some(cache),
+        Ok(cache) => Some((cache, files)),
         Err(error) => {
             log::warn!("Audio cache unavailable: {error}");
             None
@@ -233,7 +233,8 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
-fn contains_symlink(path: &Path) -> io::Result<bool> {
+/// Collects the cached files on the way.
+fn contains_symlink(path: &Path, files: &mut HashSet<FileId>) -> io::Result<bool> {
     let metadata = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         metadata => metadata?,
@@ -244,9 +245,10 @@ fn contains_symlink(path: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if kind.is_symlink() || (kind.is_dir() && contains_symlink(&entry.path())?) {
+        if kind.is_symlink() || (kind.is_dir() && contains_symlink(&entry.path(), files)?) {
             return Ok(true);
         }
+        files.extend(file_id(&entry.path()));
     }
     Ok(false)
 }
@@ -282,6 +284,33 @@ fn visit_files(
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    fn open(dir: &Path, limit_gb: u16) -> Option<Cache> {
+        super::open(dir, limit_gb, &QualityIndex::new(None))
+    }
+
+    fn open_with_limit(dir: &Path, limit: u64) -> Option<Cache> {
+        super::open_with_limit(dir, limit).map(|(cache, _)| cache)
+    }
+
+    #[test]
+    fn opening_forgets_the_qualities_of_removed_files() {
+        use crate::playback::audio_quality::tests::files;
+        use librespot_metadata::audio::AudioFileFormat;
+        let dir = tempfile::tempdir().unwrap();
+        let qualities = QualityIndex::new(Some(dir.path().to_owned()));
+        save(&open(dir.path(), 1).unwrap(), 1, 100);
+        qualities.record(&files(&[
+            (AudioFileFormat::OGG_VORBIS_160, 1),
+            (AudioFileFormat::OGG_VORBIS_96, 2),
+        ]));
+
+        super::open(dir.path(), 1, &qualities).unwrap();
+
+        let known = qualities.known();
+        assert!(known.is_other_quality(FileId([1; 20]), 96));
+        assert!(!known.is_other_quality(FileId([2; 20]), 160));
+    }
 
     fn save(cache: &Cache, id: u8, bytes: usize) -> std::path::PathBuf {
         let id = FileId([id; 20]);

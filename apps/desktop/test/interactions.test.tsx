@@ -4040,11 +4040,32 @@ describe('native Preferences window', () => {
     await pick('Very High, 320 kbps')
 
     await clickText(view, 'Clear other qualities')
-    expect(invokeMock).toHaveBeenCalledWith('clear_audio_cache', { onlyOtherQualities: true })
+    expect(invokeMock).toHaveBeenCalledWith('clear_audio_cache', { bitrate: 320, onlyOtherQualities: true })
     await waitFor(() => expect(view.textContent).toContain('1.3 of 2 GB used'))
     expect(view.textContent).not.toContain('at other qualities')
     expect(button('Clear other qualities').disabled).toBe(true)
     expect(button('Clear all').disabled).toBe(false)
+  })
+
+  it('measures other qualities again when the saved quality changes', async () => {
+    let finish!: (usage: AudioCacheUsage) => void
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command !== 'audio_cache_usage') return null
+      return (args as { bitrate: number }).bitrate === 160 ? cacheUsage(2, 0.5) : new Promise<AudioCacheUsage>((resolve) => { finish = resolve })
+    })
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const preferences = (streamingBitrate: number) => <Preferences settings={{ ...defaultSettings, playbackBackend: 'local', streamingBitrate }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />
+    const view = await render(preferences(160))
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-audio-tab')!.click())
+    const button = () => [...view.querySelectorAll('button')].find((item) => item.textContent === 'Clear other qualities')!
+    await waitFor(() => expect(button().disabled).toBe(false))
+
+    await act(async () => view.querySelector<HTMLInputElement>('[aria-label="Very High, 320 kbps"]')!.click())
+    await act(async () => root?.render(preferences(320)))
+    expect(button().disabled).toBe(true)
+    await act(async () => finish(cacheUsage(2, 1.5)))
+    expect(view.textContent).toContain('1.5 GB at other qualities')
+    expect(button().disabled).toBe(false)
   })
 
   it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {

@@ -39,7 +39,7 @@ export type Settings = {
   lastfmScrobbling: boolean
 }
 
-/** `otherQualityBytes` is the part not played at the saved streaming quality. */
+/** `otherQualityBytes` is the part not played at the requested streaming quality. */
 export type AudioCacheUsage = { bytes: number; otherQualityBytes: number }
 
 export type SettingsPatch = Partial<Omit<Settings, 'repeat' | 'shuffle' | 'volume'>>

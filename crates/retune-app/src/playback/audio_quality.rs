@@ -1,8 +1,8 @@
 //! Which streaming qualities each cached Spotify file belongs to.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -59,11 +59,20 @@ const QUALITIES: [(u16, [AudioFileFormat; 7]); 3] = {
 /// One bit per entry in `QUALITIES` whose setting plays the file. A track
 /// without every format has files that serve several settings.
 type Qualities = u8;
+const ALL: Qualities = (1 << QUALITIES.len()) - 1;
 
 #[derive(Clone, Default)]
 pub(super) struct KnownFiles(HashMap<FileId, Qualities>);
 
 impl KnownFiles {
+    /// Returns the file's merged qualities if they changed. Tracks can share a
+    /// file that only some of them have a better alternative to.
+    fn add(&mut self, file: FileId, qualities: Qualities) -> Option<Qualities> {
+        let known = self.0.entry(file).or_default();
+        let merged = *known | qualities;
+        (std::mem::replace(known, merged) != merged).then_some(merged)
+    }
+
     /// Whether the file is only played at settings other than `bitrate`.
     /// Files that have not been identified are not.
     pub(super) fn is_other_quality(&self, file: FileId, bitrate: u16) -> bool {
@@ -102,35 +111,31 @@ impl QualityIndex {
             return;
         };
         let mut known = self.load();
-        let known = &mut known.get_or_insert_default().0;
-        let mut added = String::new();
-        for (file, qualities) in qualities(files) {
-            if known.insert(file, qualities) != Some(qualities) {
-                added.push_str(&line(file, qualities));
-            }
-        }
+        let known = known.get_or_insert_default();
+        let added: String = qualities(files)
+            .into_iter()
+            .filter_map(|(file, qualities)| Some(line(file, known.add(file, qualities)?)))
+            .collect();
         if added.is_empty() {
             return;
         }
-        let saved = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(dir.join(FILE))
-            .and_then(|mut file| file.write_all(added.as_bytes()));
+        // Starts on a new line, as a crash may have cut the last one short.
+        let saved = open_plain(dir, fs::File::options().create(true).append(true))
+            .and_then(|mut file| file.write_all(format!("\n{added}").as_bytes()));
         if let Err(error) = saved {
             log::warn!("Could not save cached audio qualities: {error}");
         }
     }
 
-    /// Forgets files that `is_cached` no longer finds.
-    pub(super) fn prune(&self, is_cached: impl Fn(FileId) -> bool) {
+    /// Forgets files that are not in `cached`.
+    pub(super) fn prune(&self, cached: &HashSet<FileId>) {
         let Some(dir) = &self.app_data_dir else {
             return;
         };
         let mut known = self.load();
         let known = &mut known.get_or_insert_default().0;
         let before = known.len();
-        known.retain(|file, _| is_cached(*file));
+        known.retain(|file, _| cached.contains(file));
         if known.len() == before {
             return;
         }
@@ -165,16 +170,30 @@ fn qualities(files: &AudioFiles) -> HashMap<FileId, Qualities> {
 }
 
 fn read(dir: &Path) -> KnownFiles {
-    match fs::read_to_string(dir.join(FILE)) {
-        // Later lines win. A line cut short by a crash is skipped.
-        Ok(text) => KnownFiles(text.lines().filter_map(parse).collect()),
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                log::warn!("Could not read cached audio qualities: {error}");
+    let mut known = KnownFiles::default();
+    let mut bytes = Vec::new();
+    let read = open_plain(dir, fs::File::options().read(true))
+        .and_then(|mut file| file.read_to_end(&mut bytes));
+    match read {
+        Ok(_) => {
+            // Damaged lines are skipped.
+            for (file, qualities) in String::from_utf8_lossy(&bytes).lines().filter_map(parse) {
+                known.add(file, qualities);
             }
-            KnownFiles::default()
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("Could not read cached audio qualities: {error}"),
     }
+    known
+}
+
+/// Refuses a symlink, whose target may be another file such as a credential.
+fn open_plain(dir: &Path, options: &fs::OpenOptions) -> io::Result<fs::File> {
+    let path = dir.join(FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+    options.open(path)
 }
 
 fn line(file: FileId, qualities: Qualities) -> String {
@@ -184,7 +203,10 @@ fn line(file: FileId, qualities: Qualities) -> String {
 
 fn parse(line: &str) -> Option<(FileId, Qualities)> {
     let (id, qualities) = line.split_once(' ')?;
-    Some((parse_id(id)?, qualities.parse().ok()?))
+    let qualities = qualities.parse().ok()?;
+    (1..=ALL)
+        .contains(&qualities)
+        .then_some((parse_id(id)?, qualities))
 }
 
 pub(super) fn parse_id(hex: &str) -> Option<FileId> {
@@ -248,16 +270,63 @@ pub(super) mod tests {
         let saved = fs::read(dir.path().join(FILE)).unwrap();
         index.record(&track);
         assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), saved);
-        let mut damaged = b"0303\n".to_vec();
-        damaged.extend(&saved);
+        let mut damaged = saved;
+        // A line cut short, then impossible qualities.
+        for (id, rest) in [("05", ""), ("06", " 0"), ("07", " 8")] {
+            damaged.extend(format!("{}{rest}\n", id.repeat(20)).bytes());
+        }
+        damaged.extend(b"\xff0303");
         fs::write(dir.path().join(FILE), damaged).unwrap();
 
+        open().record(&files(&[
+            (AudioFileFormat::OGG_VORBIS_160, 8),
+            (AudioFileFormat::OGG_VORBIS_320, 9),
+        ]));
         let index = open();
-        assert!(index.known().is_other_quality(FileId([2; 20]), 320));
-        index.prune(|file| file == FileId([3; 20]));
+        let known = index.known();
+        for id in [2, 8] {
+            assert!(known.is_other_quality(FileId([id; 20]), 320));
+        }
+        for id in 5..=7 {
+            assert!(!known.is_other_quality(FileId([id; 20]), 320));
+        }
+        index.prune(&HashSet::from([FileId([3; 20])]));
 
         let known = open().known();
         assert!(!known.is_other_quality(FileId([2; 20]), 320));
         assert!(known.is_other_quality(FileId([3; 20]), 160));
+    }
+
+    #[test]
+    fn keeps_a_shared_file_that_another_track_falls_back_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || QualityIndex::new(Some(dir.path().to_owned()));
+        let index = open();
+        index.record(&files(&[(AudioFileFormat::OGG_VORBIS_160, 1)]));
+        index.record(&files(&[
+            (AudioFileFormat::OGG_VORBIS_160, 1),
+            (AudioFileFormat::OGG_VORBIS_320, 2),
+        ]));
+
+        for index in [index, open()] {
+            assert!(!index.known().is_other_quality(FileId([1; 20]), 320));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_reads_or_writes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let linked = dir.path().join("tokens.enc");
+        let content = line(FileId([1; 20]), 2);
+        fs::write(&linked, &content).unwrap();
+        std::os::unix::fs::symlink(&linked, dir.path().join(FILE)).unwrap();
+        let index = QualityIndex::new(Some(dir.path().to_owned()));
+        assert!(!index.known().is_other_quality(FileId([1; 20]), 320));
+
+        index.record(&files(&[(AudioFileFormat::OGG_VORBIS_160, 2)]));
+        index.prune(&HashSet::new());
+
+        assert_eq!(fs::read_to_string(linked).unwrap(), content);
     }
 }
