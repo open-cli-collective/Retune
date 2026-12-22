@@ -30,10 +30,12 @@ impl QueueRowHints {
         session: &LastFmImportSessionV2,
         jobs: &[ReviewApplyJob],
     ) -> BTreeSet<u32> {
-        plans::pending_batches(session, jobs, Some(self))
-            .into_iter()
-            .filter_map(|(_, page)| page)
-            .collect()
+        plans::pending_batches(session, jobs, Some(self), |job| {
+            job.status != ApplyJobStatus::Failed
+        })
+        .into_iter()
+        .filter_map(|(_, page)| page)
+        .collect()
     }
 
     fn rebuild(&mut self, session: &LastFmImportSessionV2, batches: &[ImportBatch]) {

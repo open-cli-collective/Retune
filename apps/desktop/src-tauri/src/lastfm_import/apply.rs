@@ -11,7 +11,9 @@ use super::{
     },
     Service,
 };
-use retune_app::lastfm::review::{finish_decision_with_page, prepare_apply, retry_plan};
+use retune_app::lastfm::review::{
+    due_limit_retries, finish_decision_with_page, prepare_apply, retry_plan, waits_for_limit,
+};
 use retune_core::model::NewTrack;
 
 impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
@@ -78,9 +80,33 @@ impl Service {
         Ok(self.state().await)
     }
 
-    async fn resume_failed_plan(&self, plan: &ApplyPlan) -> Result<(), String> {
-        self.mutate_sync(|state| state.review_jobs().retry(plan))
+    /// Retry what a Spotify limit stopped, once that limit has ended.
+    pub(super) async fn resume_limited_applies(&self, now: u64) -> Result<usize, String> {
+        if !self
+            .inspect_sync(|state| {
+                state
+                    .apply_queue
+                    .iter()
+                    .any(|job| waits_for_limit(job, now))
+            })
             .await
+        {
+            return Ok(0);
+        }
+        let _transition = self.begin_review_transition().await?;
+        let (due, _lease) = self
+            .with_review_jobs(|session, jobs| Ok(due_limit_retries(session, jobs, now)))
+            .await?;
+        for retry in &due {
+            self.mutate_sync(|state| state.review_jobs().resume_failed(retry))
+                .await?;
+            log::info!(
+                target: "lastfm_import",
+                "apply retry batch={} after its Spotify limit ended",
+                retry.original.batch_id
+            );
+        }
+        Ok(due.len())
     }
 
     // Events address the current view. The persisted ID and frozen plan stay unchanged.
@@ -198,7 +224,11 @@ pub(super) async fn apply_page(
         .await?;
     match plan {
         super::PreparedApply::Enqueue(plan) => service.enqueue_apply_plan(plan, None).await?,
-        super::PreparedApply::Retry(plan) => service.resume_failed_plan(&plan).await?,
+        super::PreparedApply::Retry(retry) => {
+            service
+                .mutate_sync(|state| state.review_jobs().resume_failed(&retry))
+                .await?
+        }
     };
     log::info!(
         target: "lastfm_import",

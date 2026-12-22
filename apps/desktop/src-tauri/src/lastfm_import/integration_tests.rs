@@ -11713,7 +11713,7 @@ async fn failed_bulk_apply_is_visible_and_retry_restores_its_cursor() {
 }
 
 #[tokio::test]
-async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
+async fn a_failed_apply_lets_others_run_and_retries_after_them() {
     let directory = tempfile::tempdir().unwrap();
     let service = Service::new(directory.path());
     let session = apply_test_session_with_two_batches();
@@ -11733,7 +11733,7 @@ async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
         .fail_apply_job(&format!("{}:1", session.cache_id), "retry".into())
         .await
         .unwrap();
-    assert!(service.next_apply_job().await.is_none());
+    assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 2);
     assert!(service
         .enqueue_apply_plan(
             apply_test_plan_for(&session, 3, "source-two", "spotify:track:two"),
@@ -11755,9 +11755,9 @@ async fn failed_apply_retry_keeps_frozen_plan_and_queue_order() {
         .unwrap();
     let queue = service.sync_snapshot().await.apply_queue;
     assert_eq!(queue.len(), 2);
-    assert_eq!(queue[0].plan, first);
-    assert_eq!(queue[0].status, ApplyJobStatus::Queued);
-    assert_eq!(queue[1].plan.batch_id, 2);
+    assert_eq!(queue[0].plan.batch_id, 2);
+    assert_eq!(queue[1].plan, first);
+    assert_eq!(queue[1].status, ApplyJobStatus::Queued);
 }
 
 #[tokio::test]
@@ -12635,10 +12635,11 @@ async fn later_queued_plan_uses_prior_queued_history_for_sum_and_highest_modes()
     }
 }
 
-#[tokio::test]
-async fn failed_predecessor_retry_ignores_later_queued_shared_target_history() {
-    let directory = tempfile::tempdir().unwrap();
-    let service = Service::new(directory.path());
+/// Two batches share a track: 3 plays in the first, 2 in the second.
+async fn shared_track_service(
+    directory: &std::path::Path,
+) -> (Arc<Service>, LastFmImportSessionV2) {
+    let service = Service::new(directory);
     let mut session = apply_test_session_with_two_batches();
     for (id, track) in [("source", "Song"), ("source-two", "Song two")] {
         session.matches.insert(
@@ -12654,71 +12655,140 @@ async fn failed_predecessor_retry_ignores_later_queued_shared_target_history() {
         );
     }
     service.save(session.clone()).await.unwrap();
-    let first_options = PageOptions {
-        selected_track_ids: BTreeSet::from(["source".into()]),
-        ..PageOptions::default()
-    };
-    let first = build_apply_plan(
-        &session,
-        "spotify-user",
-        1,
-        "Artist",
-        "Album",
-        &["source".into()],
-        false,
-        first_options,
-    )
-    .unwrap();
-    service
-        .enqueue_apply_plan(first.clone(), None)
-        .await
-        .unwrap();
+    (service, session)
+}
+
+async fn accept_shared(
+    service: &Service,
+    session: &LastFmImportSessionV2,
+    page: u32,
+    id: &str,
+) -> ApplyPlan {
     let (_, sync) = service.snapshot_with_sync().await;
-    let second_session = effective_apply_session(&session, &sync.apply_queue);
-    let second = build_apply_plan(
-        &second_session,
-        "spotify-user",
-        2,
-        "Artist",
-        "Album",
-        &["source-two".into()],
-        false,
-        PageOptions {
-            selected_track_ids: BTreeSet::from(["source-two".into()]),
-            ..PageOptions::default()
-        },
-    )
-    .unwrap();
-    service.enqueue_apply_plan(second, None).await.unwrap();
-    service
-        .claim_apply_job(&format!("{}:1", session.cache_id))
-        .await
-        .unwrap();
-    service
-        .fail_apply_job(&format!("{}:1", session.cache_id), "retry".into())
-        .await
-        .unwrap();
-    let (_, sync) = service.snapshot_with_sync().await;
-    let retry_session = effective_apply_session_for_job(
-        &session,
+    let PreparedApply::Enqueue(plan) = prepare_apply(
+        session,
         &sync.apply_queue,
-        &format!("{}:1", session.cache_id),
-    );
-    let retry = build_apply_plan(
-        &retry_session,
-        "spotify-user",
-        1,
-        "Artist",
-        "Album",
-        &["source".into()],
+        page,
+        ("Artist", "Album"),
+        &[id.into()],
+        false,
         false,
         PageOptions {
-            selected_track_ids: BTreeSet::from(["source".into()]),
+            selected_track_ids: BTreeSet::from([id.into()]),
             ..PageOptions::default()
         },
     )
-    .unwrap();
-    assert_eq!(retry, first);
+    .unwrap() else {
+        panic!("expected new plan")
+    };
+    service
+        .enqueue_apply_plan(plan.clone(), None)
+        .await
+        .unwrap();
+    plan
+}
+
+#[tokio::test]
+async fn retry_after_a_later_batch_keeps_both_batches_plays() {
+    use ApplyJobStage::*;
+    for (failed_at, second_count, retried_count) in
+        [(Upstream, 2, 5), (Local, 2, 5), (Mappings, 5, 3)]
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let (service, session) = shared_track_service(directory.path()).await;
+        let first_id = format!("{}:1", session.cache_id);
+        let first = accept_shared(&service, &session, 1, "source").await;
+        assert_eq!(first.updates[0].play_count, Some(3));
+        service.claim_apply_job(&first_id).await.unwrap().unwrap();
+        service
+            .mark_apply_stage(&first_id, failed_at)
+            .await
+            .unwrap();
+        service
+            .fail_apply_job(&first_id, "offline".into())
+            .await
+            .unwrap();
+
+        // The second batch is accepted and runs while the first stays failed.
+        let second = accept_shared(&service, &session, 2, "source-two").await;
+        assert_eq!(second.updates[0].play_count, Some(second_count));
+        assert_eq!(service.next_apply_job().await.unwrap().plan, second);
+
+        service
+            .retry_failed_apply(
+                &session.cache_id,
+                1,
+                &session.lastfm_username,
+                "spotify-user",
+            )
+            .await
+            .unwrap();
+        let queue = service.sync_snapshot().await.apply_queue;
+        assert_eq!(queue[0].plan, second);
+        assert_eq!(queue[1].stage, failed_at);
+        // Past the local stage the count is already written and is not reused.
+        assert_eq!(queue[1].plan.updates[0].play_count, Some(retried_count));
+    }
+}
+
+#[tokio::test]
+async fn batches_stopped_by_a_spotify_limit_retry_once_it_ends() {
+    let directory = tempfile::tempdir().unwrap();
+    let (service, session) = shared_track_service(directory.path()).await;
+    for (page, id, code) in [
+        (1, "source", ApplyFailureCode::SpotifyQuotaExhausted),
+        (2, "source-two", ApplyFailureCode::ApplyFailed),
+    ] {
+        accept_shared(&service, &session, page, id).await;
+        service
+            .fail_apply_job_with(
+                &format!("{}:{page}", session.cache_id),
+                ApplyFailure {
+                    code,
+                    retry_at: Some(100),
+                    ..ApplyFailure::apply_failed("stopped")
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(service.resume_limited_applies(99).await.unwrap(), 0);
+    assert!(service.next_apply_job().await.is_none());
+    assert_eq!(service.resume_limited_applies(100).await.unwrap(), 1);
+    assert_eq!(service.next_apply_job().await.unwrap().plan.batch_id, 1);
+    assert_eq!(service.resume_limited_applies(100).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn accept_all_skips_a_failed_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let (service, session) = shared_track_service(directory.path()).await;
+    let failed = accept_shared(&service, &session, 1, "source").await;
+    service
+        .fail_apply_job(&format!("{}:1", session.cache_id), "offline".into())
+        .await
+        .unwrap();
+    service
+        .mutate_sync(|state| {
+            state.accept_all = Some(AcceptAllCursor {
+                session_id: session.cache_id.clone(),
+                lastfm_username: session.lastfm_username.clone(),
+                spotify_account_id: "spotify-user".into(),
+                next_batch_index: 0,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(enqueue_next_accept_all_job(&service).await.unwrap());
+    let queued = service.next_apply_job().await.unwrap();
+    assert_eq!(queued.plan.batch_id, 2);
+    service.remove_apply_job(&queued.id).await.unwrap();
+    assert!(!enqueue_next_accept_all_job(&service).await.unwrap());
+    let state = service.sync_snapshot().await;
+    assert!(state.accept_all.is_none());
+    assert_eq!(state.apply_queue.len(), 1);
+    assert_eq!(state.apply_queue[0].plan, failed);
 }
 
 #[tokio::test]
@@ -13266,10 +13336,19 @@ fn stale_retry_cannot_recreate_a_finished_job() {
     jobs.claim(&id).unwrap();
     jobs.checkpoint(&id, ApplyJobStage::Decision).unwrap();
     jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None);
-    jobs.retry(&plan).unwrap();
+    let retry = retune_app::lastfm::review::retry_plan(
+        &session,
+        jobs.apply_queue,
+        &session.cache_id,
+        1,
+        &session.lastfm_username,
+        "spotify-user",
+    )
+    .unwrap();
+    jobs.resume_failed(&retry).unwrap();
     assert_eq!(jobs.claim(&id).unwrap().stage, ApplyJobStage::Decision);
     jobs.remove(&id).unwrap();
-    assert!(jobs.retry(&plan).is_err());
+    assert!(jobs.resume_failed(&retry).is_err());
     assert!(jobs.apply_queue.is_empty());
 }
 
@@ -13623,13 +13702,13 @@ async fn accept_all_skips_completed_work_and_freezes_the_actual_target_index() {
         spotify_account_id: "spotify-user".into(),
         next_batch_index: 0,
     };
-    let target = next_bulk_target(&session, &cursor).unwrap().unwrap();
+    let target = next_bulk_target(&session, &[], &cursor).unwrap().unwrap();
     assert_eq!(target.index, 1);
     let mut changed = session.clone();
     changed.batches.swap(0, 1);
-    assert!(plan_bulk_target(&changed, &cursor, &target).is_err());
+    assert!(plan_bulk_target(&changed, &[], &cursor, &target).is_err());
     session.archived_source_ids.insert("source-two".into());
-    assert!(next_bulk_target(&session, &cursor).unwrap().is_none());
+    assert!(next_bulk_target(&session, &[], &cursor).unwrap().is_none());
     session.archived_source_ids.clear();
     service.save(session).await.unwrap();
     service
@@ -15160,7 +15239,7 @@ fn review_step_follows_frozen_work_and_excludes_completed_history() {
     session.batches.truncate(1);
     session.batches[0].source_ids.push("source-two".into());
     assert_eq!(
-        PreparedApply::Retry(plan.clone()).next_step(&session),
+        PreparedApply::Enqueue(plan.clone()).next_step(&session),
         ReviewStep::Stay
     );
     plan.batch_source_ids = session.batches[0].source_ids.clone();
@@ -15171,7 +15250,7 @@ fn review_step_follows_frozen_work_and_excludes_completed_history() {
     );
     plan.archive_remainder = true;
     assert_eq!(
-        PreparedApply::Retry(plan.clone()).next_step(&session),
+        PreparedApply::Enqueue(plan.clone()).next_step(&session),
         ReviewStep::ArchiveRemainder
     );
     session.decisions.insert(

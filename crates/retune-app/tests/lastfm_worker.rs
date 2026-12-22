@@ -316,7 +316,7 @@ mod lifecycle {
                     apply_queue: &mut host.queue.lock().unwrap(),
                     accept_all: &mut None,
                 }
-                .retry(&plan)
+                .enqueue(plan.clone(), None)
                 .unwrap();
             },
         )

@@ -2946,6 +2946,24 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector('.import-limit-reset')).toBeNull()
   })
 
+  it('shows why a batch could not be accepted, once', async () => {
+    const fixtures = importerFixtures()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'lastfm_import_state') return fixtures.state
+      if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: fixtures.queue.length, nextCursor: null }
+      if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
+      if (command === 'lastfm_import_apply') throw 'Accept All is already applying this Last.fm review.'
+      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'get_appearance') return { theme: 'light' }
+      return null
+    })
+    const view = await render(<LastFmImporter />)
+    await waitFor(() => expect(view.querySelector('#import-review-title')?.textContent).toContain('Release One'))
+    await clickText(view, 'Accept')
+    await waitFor(() => expect(view.textContent).toContain('Couldn’t accept this batch. Accept All is already applying this Last.fm review.'))
+    expect(view.textContent).not.toContain('Couldn’t complete that Last.fm operation')
+  })
+
   it('dismisses a transient Last.fm apply alert while retaining the durable failed batch', async () => {
     const fixtures = importerFixtures()
     let queue: ImportQueueItem[] = fixtures.queue

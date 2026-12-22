@@ -341,7 +341,7 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
             BulkStep::Plan(cursor) => cursor,
         };
         let (target, _lease) = service
-            .with_review_jobs(|session, _| next_bulk_target(session, &cursor))
+            .with_review_jobs(|session, jobs| next_bulk_target(session, jobs, &cursor))
             .await?;
         let Some(target) = target else {
             return service
@@ -359,7 +359,7 @@ async fn enqueue_next_accept_all_job(service: &Service) -> Result<bool, String> 
         )
         .await?;
         let (plan, _plan_lease) = service
-            .with_review_jobs(|session, _| plan_bulk_target(session, &cursor, &target))
+            .with_review_jobs(|session, jobs| plan_bulk_target(session, jobs, &cursor, &target))
             .await?;
         let queued = service
             .mutate_sync(|state| {

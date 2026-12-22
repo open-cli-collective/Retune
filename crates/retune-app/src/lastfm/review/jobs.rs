@@ -49,18 +49,16 @@ pub fn next_bulk_step(jobs: &[ReviewApplyJob], cursor: Option<&AcceptAllCursor>)
     let Some(cursor) = cursor else {
         return BulkStep::Stop;
     };
-    if jobs.iter().any(|job| job.status == ApplyJobStatus::Failed) {
-        BulkStep::Stop
-    } else if jobs.is_empty() {
-        BulkStep::Plan(cursor.clone())
-    } else {
+    if next_job(jobs).is_some() {
         BulkStep::DrainQueue
+    } else {
+        BulkStep::Plan(cursor.clone())
     }
 }
 
+/// A failed job waits for its own retry and never holds up the others.
 pub fn next_job(jobs: &[ReviewApplyJob]) -> Option<&ReviewApplyJob> {
-    jobs.first()
-        .filter(|job| job.status != ApplyJobStatus::Failed)
+    jobs.iter().find(|job| job.status != ApplyJobStatus::Failed)
 }
 
 /// A worker needs only the identifier until it claims a frozen plan.
@@ -78,15 +76,52 @@ impl ApplyWork {
 }
 
 pub fn work_pending(jobs: &[ReviewApplyJob], bulk: bool) -> bool {
-    match jobs.first() {
-        Some(job) => job.status != ApplyJobStatus::Failed,
-        None => bulk,
+    bulk || next_job(jobs).is_some()
+}
+
+#[derive(Clone)]
+pub struct RetryPlan {
+    pub original: ApplyPlan,
+    updates: Vec<HistoryUpdate>,
+    selected_only: bool,
+}
+impl RetryPlan {
+    pub(super) fn new(
+        session: &LastFmImportSessionV2,
+        jobs: &[ReviewApplyJob],
+        job: &ReviewApplyJob,
+        selected_only: bool,
+    ) -> Self {
+        Self {
+            original: job.plan.clone(),
+            updates: plans::retry_updates(session, jobs, job),
+            selected_only,
+        }
     }
 }
 
-pub struct RetryPlan {
-    original: ApplyPlan,
-    selected_only: bool,
+/// Batches that only a Spotify limit stopped, now that the limit has ended.
+pub fn due_limit_retries(
+    session: &LastFmImportSessionV2,
+    jobs: &[ReviewApplyJob],
+    now: u64,
+) -> Vec<RetryPlan> {
+    jobs.iter()
+        .filter(|job| waits_for_limit(job, now))
+        .filter_map(|job| {
+            let (_, selected_only) = plans::failed_scope(session, job)?;
+            Some(RetryPlan::new(session, jobs, job, selected_only))
+        })
+        .collect()
+}
+
+pub fn waits_for_limit(job: &ReviewApplyJob, now: u64) -> bool {
+    job.status == ApplyJobStatus::Failed
+        && matches!(
+            job.error_code,
+            Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)
+        )
+        && job.retry_at.is_none_or(|retry_at| retry_at <= now)
 }
 
 pub fn retry_plan(
@@ -97,14 +132,14 @@ pub fn retry_plan(
     lastfm_username: &str,
     spotify_account_id: &str,
 ) -> Result<RetryPlan, String> {
-    let (plan, selected_only) = jobs
+    let (job, selected_only) = jobs
         .iter()
         .find_map(|job| {
             let (page, selected_only) = plans::failed_scope(session, job)?;
-            (page == batch_id && session.cache_id == session_id)
-                .then_some((&job.plan, selected_only))
+            (page == batch_id && session.cache_id == session_id).then_some((job, selected_only))
         })
         .ok_or_else(|| "This Last.fm apply batch is not failed and retryable.".to_string())?;
+    let plan = &job.plan;
     if plan.lastfm_username != lastfm_username
         || plan.spotify_account_id != spotify_account_id
         || session.lastfm_username != lastfm_username
@@ -115,21 +150,19 @@ pub fn retry_plan(
     {
         return Err("The failed Last.fm apply batch belongs to another account.".into());
     }
-    Ok(RetryPlan {
-        original: plan.clone(),
-        selected_only,
-    })
+    Ok(RetryPlan::new(session, jobs, job, selected_only))
 }
 
 impl ReviewJobs<'_> {
     /// A concurrent worker can finish while the host waits for the writer.
     /// Never recreate a vanished retry at the upstream stage.
     pub fn resume_failed(&mut self, retry: &RetryPlan) -> Result<(), String> {
-        self.resume(&retry.original, None, retry.selected_only)
-    }
-
-    pub fn retry(&mut self, plan: &ApplyPlan) -> Result<(), String> {
-        self.resume(plan, None, false)
+        self.resume(
+            &retry.original,
+            None,
+            retry.selected_only,
+            Some(&retry.updates),
+        )
     }
 
     fn resume(
@@ -137,14 +170,21 @@ impl ReviewJobs<'_> {
         plan: &ApplyPlan,
         bulk_index: Option<usize>,
         selected_only: bool,
+        updates: Option<&[HistoryUpdate]>,
     ) -> Result<(), String> {
-        let Some(job) = self
+        let Some(index) = self
             .apply_queue
-            .iter_mut()
-            .find(|job| job.status == ApplyJobStatus::Failed && job.plan == *plan)
+            .iter()
+            .position(|job| job.status == ApplyJobStatus::Failed && job.plan == *plan)
         else {
             return Err("This Last.fm apply batch is not failed and retryable.".into());
         };
+        // Play counts are totals. Batches queued since the failure left this
+        // one out of theirs, so its own total has to be written after them.
+        let mut job = self.apply_queue.remove(index);
+        if let Some(updates) = updates {
+            job.plan.updates = updates.to_vec();
+        }
         if let Some(index) = job.bulk_index {
             self.accept_all.get_or_insert_with(|| AcceptAllCursor {
                 session_id: plan.session_id.clone(),
@@ -162,6 +202,7 @@ impl ReviewJobs<'_> {
         job.error = None;
         job.error_code = None;
         job.retry_at = None;
+        self.apply_queue.push(job);
         Ok(())
     }
 
@@ -175,8 +216,8 @@ impl ReviewJobs<'_> {
         if self.accept_all.as_ref() != Some(cursor) {
             return Err("Accept All changed before its next batch was queued.".into());
         }
-        if !self.apply_queue.is_empty() {
-            return Ok(next_job(self.apply_queue).is_some());
+        if next_job(self.apply_queue).is_some() {
+            return Ok(true);
         }
         let Some((index, plan)) = step else {
             *self.accept_all = None;
@@ -223,16 +264,7 @@ impl ReviewJobs<'_> {
                         .into(),
                 );
             }
-            return self.resume(&plan, bulk_index, false);
-        }
-        if self
-            .apply_queue
-            .iter()
-            .any(|job| job.status == ApplyJobStatus::Failed)
-        {
-            return Err(
-                "Retry the failed Last.fm apply batch before queuing another batch.".into(),
-            );
+            return self.resume(&plan, bulk_index, false, None);
         }
         if self.accept_all.is_some() && bulk_index.is_none() {
             return Err("Accept All is already applying this Last.fm review.".into());

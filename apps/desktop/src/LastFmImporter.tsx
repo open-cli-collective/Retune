@@ -32,6 +32,11 @@ const emptyState: ImportStateView = { phase: null, username: null, spotifyAccoun
 const invalidApplyResultMessage = 'Retune received an invalid Last.fm import result.'
 type DisplayError = { message: string; code: ImportApplyErrorCode; retryAt: number | null }
 
+// Commands reject with the reason as text. The queue is untouched either way.
+function refusal(what: string, reason: unknown) {
+  return typeof reason === 'string' && reason ? `${what} ${reason}` : `${what} Your import queue is unchanged. Try again.`
+}
+
 function lastfmOperationError() {
   return 'Couldn’t complete that Last.fm operation. Your import queue is unchanged. Try again.'
 }
@@ -590,7 +595,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setApplyState('enqueueing')
       receipt = await optionWrites.accept(currentReview.scope, () => onApply(page, selectedMappedIds, currentReview, shouldArchiveRemainder))
       setApplyState('loading')
-    } catch (error) { setApplyState('error'); setPageError('Couldn’t apply this batch. Your library is unchanged. Try again.'); onError(error) } finally { onMutation(false); setBusy(false) }
+    } catch (error) { setApplyState('error'); setPageError(refusal('Couldn’t accept this batch.', error)) } finally { onMutation(false); setBusy(false) }
     if (receipt) await onApplied(receipt)
   }
   const retry = async () => {
@@ -603,8 +608,7 @@ function ImportPage({ playback, page, onApply, failed, showQueries, onRefresh, o
       setApplyState('ready')
     } catch (error) {
       setApplyState('error')
-      setPageError('Couldn’t retry this batch. Its choices are unchanged. Try again.')
-      onError(error)
+      setPageError(refusal('Couldn’t retry this batch.', error))
     } finally {
       onMutation(false)
       setBusy(false)

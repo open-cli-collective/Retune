@@ -277,8 +277,8 @@ The portable runner guard releases each exclusive slot on return, panic or
 cancellation and then notifies the host to check for idle session parking.
 The apply driver claims queued IDs, runs effects, reports completion against
 the current page and checks for newly queued work after releasing its slot.
-Failed jobs block automatic replay. A durable failure can be explicitly
-retried during handoff. Storage errors stop the runner without a restart loop.
+The driver passes over failed jobs and keeps working on the rest. A durable
+failure can be explicitly retried during handoff. Storage errors stop the runner without a restart loop.
 An idle queue skips bulk planning. Sync status writes skip identical values
 only under the writer gates after recovery and version validation.
 
