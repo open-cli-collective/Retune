@@ -4,6 +4,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   pr-title:
@@ -15,16 +16,19 @@ jobs:
           title: ${{ github.event.pull_request.title }}
 
   rust:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
     with:
       task: rust
 
   frontend:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
     with:
       task: frontend
 
   native:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
     with:
       task: native
@@ -32,6 +36,7 @@ jobs:
       parameters: '{"arch":"arm64","bundle":"app","output":"macos"}'
 
   native-bundles:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Native ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

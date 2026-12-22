@@ -324,6 +324,25 @@ export const currentPlaylistRows = <T>(state: KeyedPlaylistRows<T>, playlistId: 
 export const playlistRowsReady = <T>(state: KeyedPlaylistRows<T>, playlistId: string): boolean =>
   state.playlistId === playlistId && state.status === 'ready'
 
+// Maps positions across a reload by URI and occurrence, so repeated tracks stay
+// distinct. Returns undefined when the order did not change.
+export function remapPositions(before: readonly { uri: string }[], after: readonly { uri: string }[]) {
+  if (before.length === after.length && before.every(({ uri }, index) => uri === after[index].uri)) return
+  const positions = new Map<string, number[]>()
+  after.forEach(({ uri }, index) => {
+    const found = positions.get(uri)
+    if (found) found.push(index)
+    else positions.set(uri, [index])
+  })
+  const seen = new Map<string, number>()
+  const mapped = before.map(({ uri }) => {
+    const occurrence = seen.get(uri) ?? 0
+    seen.set(uri, occurrence + 1)
+    return positions.get(uri)?.[occurrence]
+  })
+  return (index: number): number | undefined => mapped[index]
+}
+
 export const dialogTabTarget = (current: number, count: number, backward: boolean) => {
   if (!count) return null
   if (current < 0) return backward ? count - 1 : 0
@@ -487,9 +506,13 @@ export const contiguousRange = (indices: number[]) => {
     : undefined
 }
 
-export const DRAG_TYPE = 'application/x-retune'
-export const DRAG_LOCAL_TYPE = 'application/x-retune-local'
 export const SYNTHETIC_BASE = 2 ** 40
+
+export const playlistSubjectOf = (tracks: readonly { name: string; uri: string; playlistUri?: string }[]): PlaylistSubject => ({
+  kind: 'tracks',
+  label: tracks.length === 1 ? `Track · ${tracks[0].name}` : `${tracks.length} tracks`,
+  uris: tracks.map((track) => track.playlistUri ?? track.uri),
+})
 
 export const hasLocalTracks = (subject: PlaylistSubject) => subject.kind === 'tracks'
   ? subject.uris.some((uri) => uri.startsWith('file:'))

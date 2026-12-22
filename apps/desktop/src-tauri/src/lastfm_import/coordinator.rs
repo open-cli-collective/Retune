@@ -157,31 +157,25 @@ pub(super) async fn cached_spotify_binding_is_current(
     let Some(expected) = owner.spotify_account_id.as_deref() else {
         return Ok(Some(true));
     };
-    match spotify_membership.inspect(|cached| cached_spotify_identity_matches(expected, cached)) {
-        Some(true)
-            if review_phase_allowed(owner.phase)
-                && lastfm_username(lastfm).await.as_deref()
-                    == Ok(owner.lastfm_username.as_str()) =>
-        {
-            Ok(Some(true))
-        }
-        Some(_) => {
-            service.suspend_for_account_mismatch().await?;
-            Ok(Some(false))
-        }
-        None => Ok(None),
+    if different_account_connected(&owner, lastfm, spotify_membership).await {
+        service.suspend_for_account_mismatch().await?;
+        return Ok(Some(false));
     }
+    if !review_phase_allowed(owner.phase) {
+        return Ok(Some(false));
+    }
+    Ok(spotify_membership.inspect(|cached| cached_spotify_identity_matches(expected, cached)))
 }
 
-pub(super) fn exact_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
-    library.is_exact().then(|| library.account_id.clone())
+pub(super) fn known_account_id(library: &crate::store::SpotifyLibraryState) -> Option<String> {
+    library.known_account().map(str::to_owned)
 }
 
 pub(super) fn cached_spotify_identity_matches(
     expected: &str,
     library: &crate::store::SpotifyLibraryState,
 ) -> Option<bool> {
-    library.is_exact().then_some(library.account_id == expected)
+    library.known_account().map(|account| account == expected)
 }
 
 #[cfg(test)]

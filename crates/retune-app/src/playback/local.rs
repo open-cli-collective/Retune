@@ -19,7 +19,8 @@ use librespot_protocol::authentication::AuthenticationType;
 use tokio::sync::mpsc;
 
 use super::{
-    AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason, PlaybackError, Snapshot,
+    audio_quality::QualityIndex, AudioSettings, LiveClient, NeutralEvent,
+    PlaybackAuthorizationReason, PlaybackError, Snapshot,
 };
 
 const REAUTHORIZED: &str = "Spotify playback was reauthorized. Try again.";
@@ -81,6 +82,7 @@ impl LocalBackend {
         generation: u64,
         volume: u8,
         cache: Option<Cache>,
+        qualities: Arc<QualityIndex>,
         audio: AudioSettings,
     ) -> Result<Self, PlaybackError> {
         let credentials = stored_credentials(client).await?;
@@ -129,7 +131,7 @@ impl LocalBackend {
             move || sink(None, AudioFormat::default()),
         );
         let receiver = player.get_player_event_channel();
-        monitor(receiver, events, generation);
+        monitor(receiver, events, generation, qualities);
         Ok(Self {
             runtime: Some(Runtime {
                 #[cfg(test)]
@@ -435,9 +437,15 @@ fn monitor(
     mut receiver: mpsc::UnboundedReceiver<PlayerEvent>,
     events: mpsc::UnboundedSender<NeutralEvent>,
     generation: u64,
+    qualities: Arc<QualityIndex>,
 ) {
     tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
+            if let PlayerEvent::TrackChanged { audio_item } = &event {
+                let qualities = Arc::clone(&qualities);
+                let files = audio_item.files.clone();
+                tokio::task::spawn_blocking(move || qualities.record(&files));
+            }
             if let PlayerEvent::Preloading { track_id } = &event {
                 if let Ok(uri) = track_id.to_uri() {
                     log::info!(
@@ -785,7 +793,7 @@ mod tests {
     async fn monitor_reports_only_player_event_channel_closure() {
         let (player_events, receiver) = mpsc::unbounded_channel();
         let (events, mut event_receiver) = mpsc::unbounded_channel();
-        monitor(receiver, events, 7);
+        monitor(receiver, events, 7, Arc::new(QualityIndex::new(None)));
 
         tokio::task::yield_now().await;
         assert!(event_receiver.try_recv().is_err());

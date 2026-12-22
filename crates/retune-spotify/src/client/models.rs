@@ -39,6 +39,52 @@ impl Profile {
     }
 }
 
+/// Identify a dropped item in the log: its URI, its name, and the fields
+/// Spotify left null, which are the usual reason it cannot be read.
+fn describe_item(item: &serde_json::Value) -> String {
+    fn null_fields(value: &serde_json::Value, path: &str, found: &mut Vec<String>) {
+        for (key, value) in value.as_object().into_iter().flatten() {
+            let path = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            if value.is_null() {
+                found.push(path);
+            } else {
+                null_fields(value, &path, found);
+            }
+        }
+    }
+    if item.is_null() {
+        return "an empty entry".into();
+    }
+    // Saved items and playlist entries wrap the content in one field.
+    let content = item
+        .as_object()
+        .filter(|fields| !fields.contains_key("uri"))
+        .and_then(|fields| fields.values().find(|value| value.get("uri").is_some()))
+        .unwrap_or(item);
+    let mut nulls = Vec::new();
+    null_fields(item, "", &mut nulls);
+    format!(
+        "uri={:?} name={:?} null fields={nulls:?}",
+        content["uri"].as_str().unwrap_or("missing"),
+        content["name"].as_str().unwrap_or("missing"),
+    )
+}
+
+#[test]
+fn a_dropped_item_is_identified_with_its_null_fields() {
+    assert_eq!(
+        describe_item(&serde_json::json!({"added_at": "2026-01-01", "episode": {
+            "uri": "spotify:episode:1", "name": null, "show": {"publisher": null}
+        }})),
+        r#"uri="spotify:episode:1" name="missing" null fields=["episode.name", "episode.show.publisher"]"#
+    );
+    assert_eq!(describe_item(&serde_json::Value::Null), "an empty entry");
+}
+
 impl<'de, T: DeserializeOwned> Deserialize<'de> for Page<T> {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
@@ -53,12 +99,17 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Page<T> {
         let raw = RawPage::deserialize(deserializer)?;
         let mut items = Vec::with_capacity(raw.items.len());
         let mut skipped = 0;
-        for item in raw.items {
-            match serde_json::from_value(item) {
+        for (index, item) in raw.items.iter().enumerate() {
+            match T::deserialize(item) {
                 Ok(item) => items.push(item),
                 Err(error) => {
                     skipped += 1;
-                    log::warn!("Skipped undecodable item in a Spotify page: {error}");
+                    log::warn!(
+                        "Skipped unreadable Spotify item {} of {} on its page and kept the rest: {}; {error}",
+                        index + 1,
+                        raw.items.len(),
+                        describe_item(item)
+                    );
                 }
             }
         }

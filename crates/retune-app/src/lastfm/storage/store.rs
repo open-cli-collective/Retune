@@ -1,15 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, BufWriter, Seek, Write},
+    io::{self, BufWriter, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use super::{
     model::{CachedRawPage, LastFmSyncState, RawCacheManifest},
-    LASTFM_MAPPINGS_VERSION, LASTFM_SYNC_VERSION, MAX_RAW_CACHE_BYTES,
-    MAX_SERIALIZED_SESSION_BYTES, SESSION_VERSION,
+    repair, LASTFM_MAPPINGS_VERSION, LASTFM_SYNC_VERSION, SESSION_VERSION,
 };
 use crate::lastfm::{
     history::ParsedRecentTracksPage,
@@ -22,7 +21,7 @@ use crate::lastfm::{
     },
 };
 
-use crate::durable_file::{durable_remove, read_limited, sync_parent};
+use crate::durable_file::{durable_remove, sync_parent};
 
 use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
@@ -30,7 +29,8 @@ mod match_journal;
 use crate::lastfm::match_records::{Decoded, Records};
 use match_journal::{MatchFile, MatchJournal};
 
-const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
+// Larger overlays fold into a full checkpoint, which has no size limit.
+const COMPACT_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 const CHECKPOINT_PREFIX: &[u8] = b"{\"reviewCheckpoint\":\"";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -61,9 +61,7 @@ struct Checkpoint {
 }
 
 fn fits(base: u64, size: usize) -> bool {
-    size <= MAX_LAYOUT_BYTES
-        && (size as u64) < base
-        && base.saturating_add(size as u64) <= MAX_SERIALIZED_SESSION_BYTES as u64
+    size <= COMPACT_LAYOUT_BYTES && (size as u64) < base
 }
 
 fn restore_matches(
@@ -121,32 +119,11 @@ fn checkpoint_id(bytes: &[u8]) -> Option<u128> {
     u128::from_str_radix(digits, 16).ok()
 }
 
-// Bound the temporary file as well as memory. Buffer outside the limiter
-// so JSON punctuation does not incur per-byte accounting or system calls.
-struct LimitedFile<'a> {
-    file: &'a mut fs::File,
-    remaining: usize,
-}
-impl Write for LimitedFile<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if data.len() > self.remaining {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        let n = self.file.write(data)?;
-        self.remaining -= n;
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
 fn stream_checkpoint(
     file: &mut fs::File,
     session: &LastFmImportSessionV2,
     id: u128,
-    limit: usize,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     #[derive(serde::Serialize)]
     struct Tagged<'a> {
         #[serde(rename = "reviewCheckpoint")]
@@ -154,43 +131,15 @@ fn stream_checkpoint(
         #[serde(flatten)]
         session: &'a LastFmImportSessionV2,
     }
-    fn encode(file: &mut fs::File, value: &impl serde::Serialize, limit: usize) -> io::Result<()> {
-        let mut out = BufWriter::with_capacity(
-            128 * 1024,
-            LimitedFile {
-                file,
-                remaining: limit,
-            },
-        );
-        serde_json::to_writer(&mut out, value)?;
-        out.flush()
-    }
-    let tagged = Tagged {
-        id: format!("{id:032x}"),
-        session,
-    };
-    match encode(file, &tagged, limit) {
-        Ok(()) => Ok(true),
-        // A session right at the cap may only fit without the optional tag.
-        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
-            file.set_len(0)?;
-            file.rewind()?;
-            encode(file, session, limit)?;
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-const MAX_INCREMENTAL_STATE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_MAPPINGS_BYTES: u64 = 100 * 1024 * 1024;
-const MAX_REVIEW_TRANSACTION_BYTES: u64 = 256 * 1024 * 1024;
-
-fn validate_session_size(size: usize) -> Result<(), String> {
-    if size > MAX_SERIALIZED_SESSION_BYTES {
-        return Err("The Last.fm import session exceeds the 512 MiB safety limit.".into());
-    }
-    Ok(())
+    let mut out = BufWriter::with_capacity(128 * 1024, file);
+    serde_json::to_writer(
+        &mut out,
+        &Tagged {
+            id: format!("{id:032x}"),
+            session,
+        },
+    )?;
+    out.flush()
 }
 
 pub type ReviewTransaction = crate::lastfm::ReviewTransaction<
@@ -307,33 +256,18 @@ impl ReviewTransactionStore {
     }
 
     fn save_encoded(&self, transaction: &EncodedReview) -> Result<(), String> {
-        self.save_encoded_with_limit(transaction, MAX_REVIEW_TRANSACTION_BYTES)
-    }
-
-    fn save_encoded_with_limit(
-        &self,
-        transaction: &EncodedReview,
-        limit: u64,
-    ) -> Result<(), String> {
         // Stream the envelope around the already serialized components. Never
         // allocate a second session-sized buffer or publish an unreadable record.
         crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
             let mut writer = BufWriter::new(file);
             serde_json::to_writer(&mut writer, transaction)?;
-            writer.flush()?;
-            if writer.get_ref().metadata()?.len() > limit {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "The Last.fm review transaction exceeds its safety limit.",
-                ));
-            }
-            Ok(())
+            writer.flush()
         })
         .map_err(|error| format!("Could not save the Last.fm review transaction: {error}"))
     }
 
     fn load(&self) -> Result<Option<ReviewTransaction>, String> {
-        let bytes = match read_limited(&self.path, MAX_REVIEW_TRANSACTION_BYTES) {
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("Could not read the Last.fm review transaction.".into()),
@@ -397,6 +331,45 @@ fn quarantine_file(path: &Path, description: &str) -> Result<PathBuf, String> {
         .map_err(|_| format!("Could not quarantine {description}."))
 }
 
+/// Keep the file as it was before a repair rewrites it.
+fn keep_original(path: &Path, description: &str) -> Result<PathBuf, String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let copy = path.with_file_name(format!("{name}.before-repair-{stamp}"));
+    fs::copy(path, &copy)
+        .map(|_| copy)
+        .map_err(|error| format!("Could not copy {description} before repairing it: {error}"))
+}
+
+fn repaired(path: &Path, description: &str, lost: &repair::Lost) -> Result<Option<String>, String> {
+    let Some(summary) = lost.summary() else {
+        return Ok(None);
+    };
+    let copy = keep_original(path, description)?;
+    log::warn!(
+        "Repaired {description}: left out {summary} and kept the rest; the original is at {}",
+        copy.display()
+    );
+    Ok(Some(format!(
+        "Retune could not read part of {description} ({summary}) and kept the rest."
+    )))
+}
+
+fn set_aside(path: &Path, description: &str, reason: &str) -> Result<String, String> {
+    let kept = quarantine_file(path, description)?;
+    log::error!(
+        "Could not read or repair {description}: {reason}; the file is kept at {}",
+        kept.display()
+    );
+    Ok(format!(
+        "Retune could not read {description} and started a new one. The old file is kept as {}.",
+        kept.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
 fn validate_cache_id(cache_id: &str) -> Result<(), String> {
     let mut components = Path::new(cache_id).components();
     if matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none() {
@@ -457,29 +430,42 @@ impl IncrementalStore {
     }
 
     pub fn load(&self) -> Result<LastFmSyncState, String> {
-        let bytes = match read_limited(&self.path, MAX_INCREMENTAL_STATE_BYTES) {
+        self.load_reporting(&mut Vec::new())
+    }
+
+    /// Load the file, repairing what it can. Adds a message for the user for
+    /// anything that could not be kept.
+    pub fn load_reporting(&self, problems: &mut Vec<String>) -> Result<LastFmSyncState, String> {
+        const NAME: &str = "the Last.fm sync state";
+        let fresh = || LastFmSyncState {
+            version: LASTFM_SYNC_VERSION,
+            ..LastFmSyncState::default()
+        };
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(LastFmSyncState {
-                    version: LASTFM_SYNC_VERSION,
-                    ..LastFmSyncState::default()
-                });
+                return Ok(fresh());
             }
-            Err(_) => {
-                quarantine_file(&self.path, "the Last.fm incremental sync state")?;
-                return Err("Last.fm sync state was quarantined; sync starts from now.".into());
-            }
+            Err(error) => return Err(format!("Could not read {NAME}: {error}")),
         };
-        let state = match serde_json::from_slice::<LastFmSyncState>(&bytes) {
-            Ok(state) => state,
-            Err(_) => {
-                quarantine_file(&self.path, "the Last.fm incremental sync state")?;
-                return Err("Last.fm sync state was quarantined; sync starts from now.".into());
-            }
+        let mut state = match serde_json::from_slice::<LastFmSyncState>(&bytes) {
+            Ok(state) if state.version == LASTFM_SYNC_VERSION => state,
+            _ => match repair::sync_state(&bytes) {
+                Ok((state, lost)) => {
+                    problems.extend(repaired(&self.path, NAME, &lost)?);
+                    self.save(&state)?;
+                    state
+                }
+                Err(reason) => {
+                    problems.push(set_aside(&self.path, NAME, &reason)?);
+                    return Ok(fresh());
+                }
+            },
         };
-        if state.version != LASTFM_SYNC_VERSION || validate_incremental_cache_id(&state).is_err() {
-            quarantine_file(&self.path, "the Last.fm incremental sync state")?;
-            return Err("Last.fm sync state was quarantined; sync starts from now.".into());
+        if let Err(reason) = validate_incremental_cache_id(&state) {
+            // The next sync asks for the same plays again from `synced_through`.
+            log::warn!("Restarting the unfinished Last.fm sync: {reason}");
+            state.active = None;
         }
         Ok(state)
     }
@@ -488,9 +474,6 @@ impl IncrementalStore {
         validate_incremental_cache_id(state)?;
         let bytes = serde_json::value::to_raw_value(state)
             .map_err(|_| "Could not serialize Last.fm incremental sync state.".to_string())?;
-        if bytes.get().len() as u64 > MAX_INCREMENTAL_STATE_BYTES {
-            return Err("The Last.fm incremental sync state exceeds its safety limit.".into());
-        }
         Ok(bytes)
     }
 
@@ -523,43 +506,46 @@ impl MappingsStore {
     }
 
     pub fn load(&self) -> Result<PersistedLastFmMappings, String> {
-        let bytes = match read_limited(&self.path, MAX_MAPPINGS_BYTES) {
+        self.load_reporting(&mut Vec::new())
+    }
+
+    /// Load the file, repairing what it can. Adds a message for the user for
+    /// anything that could not be kept.
+    pub fn load_reporting(
+        &self,
+        problems: &mut Vec<String>,
+    ) -> Result<PersistedLastFmMappings, String> {
+        const NAME: &str = "your saved Last.fm matches";
+        let fresh = || PersistedLastFmMappings {
+            version: LASTFM_MAPPINGS_VERSION,
+            ..PersistedLastFmMappings::default()
+        };
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(PersistedLastFmMappings {
-                    version: LASTFM_MAPPINGS_VERSION,
-                    ..PersistedLastFmMappings::default()
-                });
+                return Ok(fresh());
             }
-            Err(_) => {
-                quarantine_file(&self.path, "the Last.fm mappings")?;
-                return Err(
-                    "Last.fm mappings were quarantined; reusable decisions were reset.".into(),
-                );
-            }
+            Err(error) => return Err(format!("Could not read {NAME}: {error}")),
         };
-        let mappings = match serde_json::from_slice::<PersistedLastFmMappings>(&bytes) {
-            Ok(mappings) => mappings,
-            Err(_) => {
-                quarantine_file(&self.path, "the Last.fm mappings")?;
-                return Err(
-                    "Last.fm mappings were quarantined; reusable decisions were reset.".into(),
-                );
-            }
-        };
-        if mappings.version != LASTFM_MAPPINGS_VERSION {
-            quarantine_file(&self.path, "the Last.fm mappings")?;
-            return Err("Last.fm mappings were quarantined; reusable decisions were reset.".into());
+        match serde_json::from_slice::<PersistedLastFmMappings>(&bytes) {
+            Ok(mappings) if mappings.version == LASTFM_MAPPINGS_VERSION => Ok(mappings),
+            _ => match repair::mappings(&bytes) {
+                Ok((mappings, lost)) => {
+                    problems.extend(repaired(&self.path, NAME, &lost)?);
+                    self.save(&mappings)?;
+                    Ok(mappings)
+                }
+                Err(reason) => {
+                    problems.push(set_aside(&self.path, NAME, &reason)?);
+                    Ok(fresh())
+                }
+            },
         }
-        Ok(mappings)
     }
 
     fn encode(mappings: &PersistedLastFmMappings) -> Result<Json, String> {
         let bytes = serde_json::value::to_raw_value(mappings)
             .map_err(|_| "Could not serialize Last.fm mappings.".to_string())?;
-        if bytes.get().len() as u64 > MAX_MAPPINGS_BYTES {
-            return Err("The Last.fm mappings exceed its safety limit.".into());
-        }
         Ok(bytes)
     }
 
@@ -595,7 +581,7 @@ pub fn normalize_restored_mappings(
 
 pub fn load_mappings_for_recovery(app_data_dir: &Path) -> Result<PersistedLastFmMappings, String> {
     let store = MappingsStore::new(app_data_dir);
-    let bytes = match read_limited(&store.path, MAX_MAPPINGS_BYTES) {
+    let bytes = match fs::read(&store.path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(PersistedLastFmMappings {
@@ -685,24 +671,29 @@ impl ImportSessionStore {
     }
 
     pub fn load(&self) -> Result<Option<LastFmImportSessionV2>, String> {
+        self.load_reporting(&mut Vec::new())
+    }
+
+    /// Load the session, repairing what it can. Adds a message for the user
+    /// for anything that could not be kept.
+    pub fn load_reporting(
+        &self,
+        problems: &mut Vec<String>,
+    ) -> Result<Option<LastFmImportSessionV2>, String> {
+        const NAME: &str = "the saved Last.fm import";
         let before = super::summary::identity(self);
-        let bytes = match read_limited(&self.path, MAX_SERIALIZED_SESSION_BYTES as u64) {
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                self.quarantine()?;
-                self.quarantine_cache_root()?;
-                return Ok(None);
-            }
-            Err(_) => return Err("Could not read the Last.fm import session.".into()),
+            Err(error) => return Err(format!("Could not read {NAME}: {error}")),
         };
         let generation = checkpoint_id(&bytes);
         let read_layout = || match generation {
-            Some(id) => self.read_layout(id, bytes.len()),
+            Some(id) => self.read_layout(id),
             None => Ok(None),
         };
         // Only overlap independent reads. Apply the layout after checking
-        // the base session so corruption and quarantine keep their precedence.
+        // the base session, which may need a repair first.
         let (decoded, layout) = std::thread::scope(|scope| {
             let worker = (generation.is_some()
                 && bytes.len() >= 8 * 1024 * 1024
@@ -722,80 +713,102 @@ impl ImportSessionStore {
             };
             (decoded, layout)
         });
+        let mut lost = repair::Lost::default();
         let mut session = match decoded {
-            Ok(session) => session,
-            Err(_) => {
-                self.quarantine()?;
-                self.quarantine_cache_root()?;
-                return Ok(None);
-            }
+            Ok(session) if session.version == SESSION_VERSION => session,
+            _ => match repair::session(&bytes) {
+                Ok((session, left_out)) => {
+                    lost = left_out;
+                    session
+                }
+                Err(reason) => {
+                    problems.push(set_aside(&self.path, NAME, &reason)?);
+                    self.forget_session()?;
+                    return Ok(None);
+                }
+            },
         };
-        if validate_snapshot_cache_id(&session).is_err() {
-            self.quarantine()?;
-            return Ok(None);
+        let mut changed = lost.summary().is_some();
+        if let Err(reason) = validate_snapshot_cache_id(&session) {
+            log::warn!("Corrected the saved Last.fm import's cache ID: {reason}");
+            session.cache_id = snapshot_cache_id(&session.lastfm_username, session.history_to);
+            changed = true;
         }
-        if session.version != SESSION_VERSION
-            || session.defaults.validate().is_err()
-            || session
-                .page_options
-                .values()
-                .any(|options| options.validate().is_err())
-        {
-            self.quarantine()?;
-            self.quarantine_cache_root()?;
-            return Ok(None);
-        }
-        if (matches!(
+        repair::options(&mut session, &mut lost);
+        problems.extend(repaired(&self.path, NAME, &lost)?);
+        changed |= lost.summary().is_some();
+        if matches!(
             session.phase,
             ImportPhase::Downloading | ImportPhase::Aggregating
-        ) || suspended_source_phase(&session))
-            && self.validate_cache(&session).is_err()
+        ) || suspended_source_phase(&session)
         {
-            self.quarantine()?;
-            self.quarantine_snapshot(&session.cache_id)?;
-            return Ok(None);
+            if let Err(reason) = self.validate_cache(&session) {
+                self.rewind_download(&mut session, &reason);
+                changed = true;
+            }
         }
-        let overlay = match layout? {
-            None => Overlay::Base,
-            Some(StoredLayout {
-                compacted: None,
-                layout: Some(layout),
-                drafts: None,
-                matches: None,
-                ..
-            }) => {
-                layout.restore(&mut session)?;
-                Overlay::Structure
+        let base = lost.summary().is_some().then(|| session.clone());
+        let apply = |session: &mut LastFmImportSessionV2| -> Result<Overlay, String> {
+            Ok(match layout? {
+                None => Overlay::Base,
+                Some(StoredLayout {
+                    compacted: None,
+                    layout: Some(layout),
+                    drafts: None,
+                    matches: None,
+                    ..
+                }) => {
+                    layout.restore(session)?;
+                    Overlay::Structure
+                }
+                Some(StoredLayout {
+                    compacted: None,
+                    layout: None,
+                    drafts: Some(drafts),
+                    matches: None,
+                    ..
+                }) => {
+                    drafts.restore(session)?;
+                    Overlay::Drafts
+                }
+                Some(StoredLayout {
+                    compacted: None,
+                    layout: None,
+                    drafts: None,
+                    matches: Some(Decoded(results)),
+                    ..
+                }) => Overlay::Matches(restore_matches(session, results)?),
+                Some(StoredLayout {
+                    compacted: Some(file),
+                    layout: None,
+                    drafts: None,
+                    matches: None,
+                    ..
+                }) => Overlay::Journal(self.restore_journal(session, file)?),
+                _ => return Err("Invalid Last.fm review overlay.".into()),
+            })
+        };
+        let overlay = match (apply(&mut session), base) {
+            (Ok(overlay), _) => overlay,
+            // The newest edits can refer to entries the repair left out.
+            (Err(reason), Some(base)) => {
+                let kept = keep_original(&self.layout_path(), "the latest Last.fm review edits")?;
+                log::warn!(
+                    "Left out the latest Last.fm review edits, which no longer match the repaired import: {reason}; they are kept at {}",
+                    kept.display()
+                );
+                problems.push("The latest review edits did not fit the repaired import.".into());
+                session = base;
+                Overlay::Base
             }
-            Some(StoredLayout {
-                compacted: None,
-                layout: None,
-                drafts: Some(drafts),
-                matches: None,
-                ..
-            }) => {
-                drafts.restore(&mut session)?;
-                Overlay::Drafts
-            }
-            Some(StoredLayout {
-                compacted: None,
-                layout: None,
-                drafts: None,
-                matches: Some(Decoded(results)),
-                ..
-            }) => Overlay::Matches(restore_matches(&mut session, results)?),
-            Some(StoredLayout {
-                compacted: Some(file),
-                layout: None,
-                drafts: None,
-                matches: None,
-                ..
-            }) => Overlay::Journal(self.restore_journal(&mut session, file, bytes.len())?),
-            _ => return Err("Invalid Last.fm review overlay.".into()),
+            (Err(reason), None) => return Err(reason),
         };
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
         *self.summary_id.lock().unwrap() =
             before.filter(|_| before == super::summary::identity(self));
+        if changed {
+            self.save(&session)?;
+        }
         session.share_release_candidates();
         Ok(Some(session))
     }
@@ -816,13 +829,9 @@ impl ImportSessionStore {
         self.path.with_file_name("lastfm-import-layout.json")
     }
 
-    fn read_layout(
-        &self,
-        generation: u128,
-        base_size: usize,
-    ) -> Result<Option<StoredLayout<ReviewLayout>>, String> {
+    fn read_layout(&self, generation: u128) -> Result<Option<StoredLayout<ReviewLayout>>, String> {
         let path = self.layout_path();
-        let data = match read_limited(&path, MAX_LAYOUT_BYTES as u64) {
+        let data = match fs::read(&path) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("Could not read the Last.fm review layout.".into()),
@@ -830,7 +839,6 @@ impl ImportSessionStore {
         let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
             .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
         if layout.checkpoint == format!("{generation:032x}") {
-            validate_session_size(base_size + data.len())?;
             return Ok(Some(layout));
         }
         Ok(None)
@@ -1010,32 +1018,25 @@ impl ImportSessionStore {
         validate_snapshot_cache_id(session)?;
         let bytes = serde_json::value::to_raw_value(session)
             .map_err(|_| "Could not serialize the Last.fm import session.".to_string())?;
-        validate_session_size(bytes.get().len())?;
         Ok(bytes)
     }
 
     pub fn save(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
         validate_snapshot_cache_id(session)?;
-        self.publish(|file, id| stream_checkpoint(file, session, id, MAX_SERIALIZED_SESSION_BYTES))
+        self.publish(|file, id| stream_checkpoint(file, session, id))
     }
 
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
         self.publish(|file, id| {
             let header = format!("{{\"reviewCheckpoint\":\"{id:032x}\",");
-            let tagged = bytes.len() + header.len() - 1 <= MAX_SERIALIZED_SESSION_BYTES;
-            if tagged {
-                file.write_all(header.as_bytes())?;
-                file.write_all(&bytes[1..])?;
-            } else {
-                file.write_all(bytes)?;
-            }
-            Ok(tagged)
+            file.write_all(header.as_bytes())?;
+            file.write_all(&bytes[1..])
         })
     }
 
     fn publish(
         &self,
-        write: impl FnOnce(&mut fs::File, u128) -> io::Result<bool>,
+        write: impl FnOnce(&mut fs::File, u128) -> io::Result<()>,
     ) -> Result<(), String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
@@ -1043,20 +1044,10 @@ impl ImportSessionStore {
         }
 
         let id = rand::random::<u128>();
-        let mut tagged = false;
         // Publish a fresh generation before retiring the old layout.
-        crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| {
-            tagged = write(file, id)?;
-            Ok(())
-        })
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::FileTooLarge {
-                "The Last.fm import session exceeds the 512 MiB safety limit.".to_string()
-            } else {
-                "Could not save the Last.fm import session.".to_string()
-            }
-        })?;
-        *self.checkpoint.lock().unwrap() = tagged.then_some(Checkpoint {
+        crate::durable_file::atomic_write_stream(&self.path, Some(0o600), |file| write(file, id))
+            .map_err(|error| format!("Could not save the Last.fm import session: {error}"))?;
+        *self.checkpoint.lock().unwrap() = Some(Checkpoint {
             id,
             overlay: Overlay::Base,
         });
@@ -1098,14 +1089,9 @@ impl ImportSessionStore {
         session: &LastFmImportSessionV2,
     ) -> Result<Option<RawCacheManifest>, String> {
         let path = self.manifest_path(&session.cache_id)?;
-        let bytes = match read_limited(&path, MAX_RAW_CACHE_BYTES) {
+        let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(
-                    "The Last.fm import cache manifest exceeds the 100 MB safety limit.".into(),
-                );
-            }
             Err(_) => return Err("Could not read the Last.fm import cache manifest.".into()),
         };
         serde_json::from_slice(&bytes)
@@ -1132,9 +1118,6 @@ impl ImportSessionStore {
         };
         let bytes = serde_json::to_vec(&cached)
             .map_err(|_| "Could not serialize a Last.fm import page.".to_string())?;
-        if bytes.len() as u64 > MAX_RAW_CACHE_BYTES {
-            return Err("The Last.fm import page exceeds the 100 MB safety limit.".into());
-        }
 
         let manifest = self.read_manifest(session)?;
         if let Some(manifest) = &manifest {
@@ -1148,24 +1131,7 @@ impl ImportSessionStore {
             total_pages,
             pages: BTreeMap::new(),
         });
-        let previous = manifest.pages.insert(parsed.page, bytes.len() as u64);
-        let current_size = manifest
-            .pages
-            .values()
-            .copied()
-            .try_fold(0_u64, u64::checked_add)
-            .ok_or_else(|| "The Last.fm import cache size is invalid.".to_string())?;
-        if current_size > MAX_RAW_CACHE_BYTES {
-            match previous {
-                Some(previous) => {
-                    manifest.pages.insert(parsed.page, previous);
-                }
-                None => {
-                    manifest.pages.remove(&parsed.page);
-                }
-            }
-            return Err("The Last.fm import cache exceeds the 100 MB safety limit.".into());
-        }
+        manifest.pages.insert(parsed.page, bytes.len() as u64);
         fs::create_dir_all(self.cache_path(&session.cache_id)?)
             .map_err(|_| "Could not create the Last.fm import cache.".to_string())?;
         crate::durable_file::atomic_write(
@@ -1174,14 +1140,7 @@ impl ImportSessionStore {
             Some(0o600),
         )
         .map_err(|_| "Could not save the Last.fm import page.".to_string())?;
-        let manifest_bytes = serde_json::to_vec(&manifest)
-            .map_err(|_| "Could not serialize the Last.fm import cache manifest.".to_string())?;
-        crate::durable_file::atomic_write(
-            &self.manifest_path(&session.cache_id)?,
-            &manifest_bytes,
-            Some(0o600),
-        )
-        .map_err(|_| "Could not save the Last.fm import cache manifest.".to_string())
+        self.write_manifest(&manifest)
     }
 
     pub fn validate_cache(&self, session: &LastFmImportSessionV2) -> Result<(), String> {
@@ -1226,46 +1185,41 @@ impl ImportSessionStore {
                 return Err("The Last.fm import cache has a non-contiguous page suffix.".into());
             }
         }
-        let total_size = manifest
-            .pages
-            .values()
-            .copied()
-            .try_fold(0_u64, u64::checked_add)
-            .ok_or_else(|| "The Last.fm import cache size is invalid.".to_string())?;
-        if total_size > MAX_RAW_CACHE_BYTES {
-            return Err("The Last.fm import cache exceeds the 100 MB safety limit.".into());
-        }
         for (&page, &recorded_size) in &manifest.pages {
             if page == 0 || page > total_pages {
                 return Err("The Last.fm import cache contains an invalid page.".into());
             }
-            let path = self.page_path(&session.cache_id, page)?;
-            let actual_size = fs::metadata(&path)
-                .map_err(|_| "An acknowledged Last.fm import page is missing.".to_string())?
-                .len();
-            if actual_size != recorded_size || recorded_size > MAX_RAW_CACHE_BYTES {
-                return Err(
-                    "An acknowledged Last.fm import page is oversized or truncated.".into(),
-                );
+            let (actual_size, parsed) = self.read_page(session, total_pages, page)?;
+            if actual_size != recorded_size {
+                return Err("An acknowledged Last.fm import page is truncated.".into());
             }
-            let bytes = read_limited(&path, recorded_size)
-                .map_err(|_| "An acknowledged Last.fm import page is missing.".to_string())?;
-            let cached = serde_json::from_slice::<CachedRawPage>(&bytes)
-                .map_err(|_| "An acknowledged Last.fm import page is corrupt.".to_string())?;
-            if cached.lastfm_username != session.lastfm_username
-                || cached.history_to != session.history_to
-                || cached.total_pages != total_pages
-                || cached.parsed.page != page
-                || cached
-                    .parsed
-                    .total_pages
-                    .is_some_and(|value| value != total_pages)
-            {
-                return Err("An acknowledged Last.fm import page has mismatched metadata.".into());
-            }
-            visit(cached.parsed);
+            visit(parsed);
         }
         Ok(())
+    }
+
+    fn read_page(
+        &self,
+        session: &LastFmImportSessionV2,
+        total_pages: u32,
+        page: u32,
+    ) -> Result<(u64, ParsedRecentTracksPage), String> {
+        let bytes = fs::read(self.page_path(&session.cache_id, page)?)
+            .map_err(|_| "An acknowledged Last.fm import page is missing.".to_string())?;
+        let cached = serde_json::from_slice::<CachedRawPage>(&bytes)
+            .map_err(|_| "An acknowledged Last.fm import page is corrupt.".to_string())?;
+        if cached.lastfm_username != session.lastfm_username
+            || cached.history_to != session.history_to
+            || cached.total_pages != total_pages
+            || cached.parsed.page != page
+            || cached
+                .parsed
+                .total_pages
+                .is_some_and(|value| value != total_pages)
+        {
+            return Err("An acknowledged Last.fm import page has mismatched metadata.".into());
+        }
+        Ok((bytes.len() as u64, cached.parsed))
     }
 
     fn validate_manifest_metadata(
@@ -1311,41 +1265,84 @@ impl ImportSessionStore {
         }
     }
 
-    pub fn quarantine_snapshot(&self, cache_id: &str) -> Result<(), String> {
-        let path = self.cache_path(cache_id)?;
-        if !path.exists() {
-            return Ok(());
+    /// Pages download from the last to the first. Keep the unbroken run of
+    /// readable pages at the end and download again from the first bad one.
+    pub fn rewind_download(&self, session: &mut LastFmImportSessionV2, reason: &str) {
+        let total = session.total_pages.unwrap_or(0);
+        let mut pages = BTreeMap::new();
+        let mut stopped = None;
+        session.included_scrobbles = 0;
+        session.skipped_now_playing = 0;
+        session.skipped_undated = 0;
+        for page in (1..=total).rev() {
+            match self.read_page(session, total, page) {
+                Ok((size, parsed)) => {
+                    pages.insert(page, size);
+                    session.included_scrobbles += parsed
+                        .tracks
+                        .iter()
+                        .filter(|play| play.timestamp < session.history_to)
+                        .count() as u64;
+                    session.skipped_now_playing += parsed.skipped_now_playing;
+                    session.skipped_undated += parsed.skipped_undated;
+                }
+                Err(error) => {
+                    stopped = Some((page, error));
+                    break;
+                }
+            }
         }
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        fs::rename(
-            &path,
-            path.with_file_name(format!("{cache_id}.quarantine-{stamp}")),
-        )
-        .map_err(|_| "Could not quarantine the Last.fm import cache.".to_string())
+        let kept = pages.len() as u32;
+        log::warn!(
+            "The downloaded Last.fm history needs repair: {reason}; kept {kept} of {total} pages; {}",
+            stopped.map_or("no page is damaged".into(), |(page, error)| format!(
+                "downloading again from page {page}: {error}"
+            ))
+        );
+        if total == 0 {
+            session.total_pages = None;
+        }
+        session.downloaded_pages = kept;
+        session.next_page = if total == 0 { 1 } else { total - kept };
+        if session.phase == ImportPhase::Aggregating && session.next_page > 0 {
+            session.phase = ImportPhase::Downloading;
+        }
+        let manifest = RawCacheManifest {
+            version: SESSION_VERSION,
+            cache_id: session.cache_id.clone(),
+            lastfm_username: session.lastfm_username.clone(),
+            history_to: session.history_to,
+            total_pages: total,
+            pages,
+        };
+        let written = if kept == 0 {
+            self.manifest_path(&session.cache_id).and_then(|path| {
+                durable_remove(&path).or_else(|error| match error.kind() {
+                    io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(error.to_string()),
+                })
+            })
+        } else {
+            self.write_manifest(&manifest)
+        };
+        if let Err(error) = written {
+            // The page writer reports the same problem when the download resumes.
+            log::warn!("Could not update the Last.fm page list during a repair: {error}");
+        }
     }
 
-    fn quarantine_cache_root(&self) -> Result<(), String> {
-        reject_symlink(&self.cache_root)?;
-        if !self.cache_root.exists() {
-            return Ok(());
-        }
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        fs::rename(
-            &self.cache_root,
-            self.cache_root
-                .with_file_name(format!("lastfm-import-cache.quarantine-{stamp}")),
+    fn write_manifest(&self, manifest: &RawCacheManifest) -> Result<(), String> {
+        let bytes = serde_json::to_vec(manifest)
+            .map_err(|_| "Could not serialize the Last.fm import cache manifest.".to_string())?;
+        crate::durable_file::atomic_write(
+            &self.manifest_path(&manifest.cache_id)?,
+            &bytes,
+            Some(0o600),
         )
-        .map_err(|_| "Could not quarantine the Last.fm import cache.".to_string())
+        .map_err(|_| "Could not save the Last.fm import cache manifest.".to_string())
     }
 
-    pub fn quarantine(&self) -> Result<(), String> {
-        quarantine_file(&self.path, "the Last.fm import session")?;
+    fn forget_session(&self) -> Result<(), String> {
         *self.checkpoint.lock().unwrap() = None;
         self.retire_layout();
         super::cluster_store::discard(self);
@@ -1384,7 +1381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_wire_format_and_limit_preserve_previous_journal() {
+    fn review_journal_keeps_its_wire_format() {
         let dir = tempfile::tempdir().unwrap();
         let store = ReviewTransactionStore::new(dir.path());
         let session = LastFmImportSessionV2::new("a\"b".into(), "spotify".into(), 42);
@@ -1392,22 +1389,11 @@ mod tests {
             version: LASTFM_MAPPINGS_VERSION,
             ..Default::default()
         };
-        let transaction = ReviewTransaction::migration(
-            Some(session),
-            incremental_state("user", 1, 2),
-            mappings.clone(),
-        );
+        let transaction =
+            ReviewTransaction::migration(Some(session), incremental_state("user", 1, 2), mappings);
         let expected = serde_json::to_vec(&transaction).unwrap();
         let encoded = encode_review(&transaction).unwrap();
-        store.save(&ReviewTransaction::new(None, mappings)).unwrap();
-        let previous = fs::read(&store.path).unwrap();
-        assert!(store
-            .save_encoded_with_limit(&encoded, expected.len() as u64 - 1)
-            .is_err());
-        assert_eq!(fs::read(&store.path).unwrap(), previous);
-        store
-            .save_encoded_with_limit(&encoded, expected.len() as u64)
-            .unwrap();
+        store.save_encoded(&encoded).unwrap();
         assert_eq!(fs::read(&store.path).unwrap(), expected);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
@@ -1467,10 +1453,10 @@ mod tests {
             session.cache_id = invalid.into();
             write_json(&store.path, &session);
 
-            assert!(store.load().unwrap().is_none());
+            let repaired = store.load().unwrap().unwrap();
+            assert_eq!(repaired.cache_id, snapshot_cache_id("user", 42));
             assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
             assert!(store.remove_snapshot(invalid).is_err());
-            assert!(store.quarantine_snapshot(invalid).is_err());
             assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
         }
 
@@ -1485,14 +1471,14 @@ mod tests {
         session.cache_id = absolute.clone();
         write_json(&store.path, &session);
 
-        assert!(store.load().unwrap().is_none());
+        let repaired = store.load().unwrap().unwrap();
+        assert_eq!(repaired.cache_id, snapshot_cache_id("user", 42));
         assert!(store.remove_snapshot(&absolute).is_err());
-        assert!(store.quarantine_snapshot(&absolute).is_err());
         assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
     }
 
     #[test]
-    fn invalid_incremental_cache_ids_are_quarantined_without_cache_access() {
+    fn invalid_incremental_cache_ids_restart_the_range_without_cache_access() {
         for invalid in ["", ".", "..", "../sentinel", "nested/cache"] {
             let directory = tempfile::tempdir().unwrap();
             let store = IncrementalStore::new(directory.path());
@@ -1503,8 +1489,7 @@ mod tests {
             state.active.as_mut().unwrap().cache_id = invalid.into();
             write_json(&store.path, &state);
 
-            assert!(store.load().is_err());
-            assert!(!store.path.exists());
+            assert_eq!(store.load().unwrap().active, None);
             assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
             assert!(incremental_cache_session(&state, "user").is_err());
         }
@@ -1518,8 +1503,7 @@ mod tests {
         state.active.as_mut().unwrap().cache_id = sentinel.to_string_lossy().into_owned();
         write_json(&store.path, &state);
 
-        assert!(store.load().is_err());
-        assert!(!store.path.exists());
+        assert_eq!(store.load().unwrap().active, None);
         assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
         assert!(incremental_cache_session(&state, "user").is_err());
     }
@@ -1551,35 +1535,13 @@ mod tests {
         assert!(store.read_pages(&session).is_err());
         assert!(store.write_page(&session, &page).is_err());
         assert!(store.remove_snapshot(&session.cache_id).is_err());
-        assert!(store.quarantine_snapshot(&session.cache_id).is_err());
-        assert!(store.load().is_err());
-        assert!(!store.path.exists());
+        assert!(store.load().unwrap().is_some());
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"safe");
     }
 
     #[test]
-    fn oversized_sparse_import_session_is_quarantined_before_reading() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = ImportSessionStore::new(directory.path());
-        fs::File::create(&store.path)
-            .unwrap()
-            .set_len(MAX_SERIALIZED_SESSION_BYTES as u64 + 1)
-            .unwrap();
-
-        assert_eq!(store.load().unwrap(), None);
-        assert!(!store.path.exists());
-        assert!(fs::read_dir(directory.path())
-            .unwrap()
-            .flatten()
-            .any(|entry| entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("lastfm-import.json.quarantine-")));
-    }
-
-    #[test]
-    fn streaming_keeps_exact_wire_bytes_and_respects_tag_boundary() {
+    fn streaming_tags_the_exact_session_bytes() {
         let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
         session.lastfm_username = "🎵".repeat(70_000);
         let bytes = serde_json::to_vec(&session).unwrap();
@@ -1587,30 +1549,89 @@ mod tests {
         tagged.extend_from_slice(&bytes[1..]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session");
-        for (limit, expected) in [
-            (tagged.len(), &tagged),
-            (tagged.len() - 1, &bytes),
-            (bytes.len(), &bytes),
-        ] {
-            let mut file = fs::File::create(&path).unwrap();
-            assert_eq!(
-                stream_checkpoint(&mut file, &session, 123, limit).unwrap(),
-                limit == tagged.len()
-            );
-            assert_eq!(fs::read(&path).unwrap(), *expected);
-        }
-        let error = crate::durable_file::atomic_write_stream(&path, Some(0o600), |file| {
-            stream_checkpoint(file, &session, 123, bytes.len() - 1).map(|_| ())
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        stream_checkpoint(&mut fs::File::create(&path).unwrap(), &session, 123).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), tagged);
     }
 
     #[test]
-    fn import_session_size_limit_is_512_mib() {
-        assert!(validate_session_size(MAX_SERIALIZED_SESSION_BYTES).is_ok());
-        assert!(validate_session_size(MAX_SERIALIZED_SESSION_BYTES + 1).is_err());
+    fn unreadable_entries_are_left_out_and_the_rest_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ImportSessionStore::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.phase = ImportPhase::Review;
+        let mut saved = serde_json::to_value(&session).unwrap();
+        let row = |id: &str| {
+            serde_json::json!({"stableId": id, "artist": "A", "album": "B", "track": id,
+                "variants": [], "playCount": 1, "earliest": 1, "latest": 1})
+        };
+        saved["rows"] = serde_json::json!([row("good"), {"stableId": "bad"}]);
+        saved["batches"] = serde_json::json!([
+            {"page": 1, "sourceIds": ["good", "bad"]},
+            {"page": 2, "sourceIds": ["bad"]}
+        ]);
+        saved["decisions"] = serde_json::json!({"good": {"status": "done"}, "bad": 7});
+        let original = serde_json::to_vec(&saved).unwrap();
+        fs::write(&store.path, &original).unwrap();
+
+        let mut problems = Vec::new();
+        let repaired = store.load_reporting(&mut problems).unwrap().unwrap();
+
+        assert_eq!(repaired.rows.len(), 1);
+        assert_eq!(repaired.batches.len(), 1);
+        assert_eq!(repaired.batches[0].source_ids, ["good"]);
+        assert!(repaired.decisions.contains_key("good"));
+        assert_eq!(
+            problems,
+            ["Retune could not read part of the saved Last.fm import (1 history entries, 1 decisions) and kept the rest."]
+        );
+        let copies = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("before-repair")
+            })
+            .map(|entry| fs::read(entry.path()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(copies, [original]);
+        // The repaired file loads cleanly from now on.
+        problems.clear();
+        assert_eq!(store.load_reporting(&mut problems).unwrap(), Some(repaired));
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn a_bad_match_or_queued_play_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let mappings = MappingsStore::new(dir.path());
+        write_json(
+            &mappings.path,
+            &serde_json::json!({"version": LASTFM_MAPPINGS_VERSION, "lastfmUsername": "user",
+                "spotifyAccountId": null, "dormant": false, "mappings": {
+                    "trackMappings": {"good": "spotify:track:1", "bad": 7},
+                    "albumMappings": {}, "ignoredAlbums": [], "ignoredArtists": ["Artist"]}}),
+        );
+        let mut problems = Vec::new();
+        let loaded = mappings.load_reporting(&mut problems).unwrap();
+        assert_eq!(loaded.mappings.track_mappings.len(), 1);
+        assert!(loaded.mappings.ignored_artists.contains("Artist"));
+
+        let sync = IncrementalStore::new(dir.path());
+        let mut state = serde_json::to_value(LastFmSyncState {
+            version: LASTFM_SYNC_VERSION,
+            synced_through: Some(9),
+            ..LastFmSyncState::default()
+        })
+        .unwrap();
+        state["backlog"] = serde_json::json!([
+            {"artist": "A", "album": "B", "track": "C", "timestamp": 1}, null
+        ]);
+        write_json(&sync.path, &state);
+        let loaded = sync.load_reporting(&mut problems).unwrap();
+        assert_eq!((loaded.backlog.len(), loaded.synced_through), (1, Some(9)));
+        assert_eq!(problems.len(), 2);
     }
 }
 

@@ -297,14 +297,13 @@ impl<'a> SyncHealth<'a> {
             Err(error) => Err(error.to_string()),
         }
     }
+}
 
-    fn mark_skipped(&self, skipped: usize, section: &str) {
-        if skipped > 0 {
-            self.partial.store(true, Ordering::Relaxed);
-            log::warn!(
-                "Spotify library snapshot is partial: skipped {skipped} undecodable {section}"
-            );
-        }
+/// One unreadable item stays unreadable on the next sync. Leave it out and
+/// keep everything else.
+fn log_skipped(skipped: usize, section: &str) {
+    if skipped > 0 {
+        log::warn!("Spotify sync skipped {skipped} unreadable {section}");
     }
 }
 
@@ -481,10 +480,8 @@ async fn normalized_album_tracks<T: Transport>(
     let mut offset = 0;
     let mut tracks = vec![];
     let mut expected_total = None;
-    let mut incomplete = false;
     if let Some(page) = album.tracks.clone() {
-        incomplete |= page.skipped > 0;
-        health.mark_skipped(page.skipped, "album tracks");
+        log_skipped(page.skipped, "album tracks");
         let count = (page.items.len() + page.skipped) as u32;
         expected_total = Some(page.total);
         for track in page.items {
@@ -492,7 +489,7 @@ async fn normalized_album_tracks<T: Transport>(
         }
         offset = count;
         if page.total <= offset {
-            return Ok((tracks, incomplete));
+            return Ok((tracks, false));
         }
     }
     loop {
@@ -504,8 +501,7 @@ async fn normalized_album_tracks<T: Transport>(
         else {
             return Ok((tracks, true));
         };
-        incomplete |= page.skipped > 0;
-        health.mark_skipped(page.skipped, "album tracks");
+        log_skipped(page.skipped, "album tracks");
         let count = (page.items.len() + page.skipped) as u32;
         for track in page.items {
             tracks.push(normalized_track(&track, Some(album), added_at));
@@ -515,7 +511,7 @@ async fn normalized_album_tracks<T: Transport>(
             || expected_total.is_some_and(|total| offset >= total)
             || (expected_total.is_none() && page.next.is_none())
         {
-            return Ok((tracks, incomplete));
+            return Ok((tracks, false));
         }
     }
 }
@@ -571,7 +567,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                 else {
                     break 'pages;
                 };
-                health.mark_skipped(page.skipped, "saved tracks");
+                log_skipped(page.skipped, "saved tracks");
                 total.get_or_insert(page.total);
                 let count = (page.items.len() + page.skipped) as u32;
                 let batch = page
@@ -599,7 +595,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                 else {
                     break 'pages;
                 };
-                health.mark_skipped(page.skipped, "saved albums");
+                log_skipped(page.skipped, "saved albums");
                 total.get_or_insert(page.total);
                 let count = (page.items.len() + page.skipped) as u32;
                 let mut batch = vec![];
@@ -640,7 +636,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                 else {
                     break 'pages;
                 };
-                health.mark_skipped(page.skipped, "saved shows");
+                log_skipped(page.skipped, "saved shows");
                 total.get_or_insert(page.total);
                 let count = (page.items.len() + page.skipped) as u32;
                 let mut batch = vec![];
@@ -661,7 +657,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                             interrupted = true;
                             break;
                         };
-                        health.mark_skipped(episodes.skipped, "show episodes");
+                        log_skipped(episodes.skipped, "show episodes");
                         let episode_count = (episodes.items.len() + episodes.skipped) as u32;
                         batch.extend(
                             episodes
@@ -687,7 +683,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                 else {
                     break 'pages;
                 };
-                health.mark_skipped(page.skipped, "saved episodes");
+                log_skipped(page.skipped, "saved episodes");
                 total.get_or_insert(page.total);
                 let count = (page.items.len() + page.skipped) as u32;
                 let batch = page
@@ -704,7 +700,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                 else {
                     break 'pages;
                 };
-                health.mark_skipped(page.skipped, "saved audiobooks");
+                log_skipped(page.skipped, "saved audiobooks");
                 total.get_or_insert(page.total);
                 let count = (page.items.len() + page.skipped) as u32;
                 let mut batch = vec![];
@@ -725,7 +721,7 @@ async fn spotify_library_snapshot<'a, T: Transport>(
                             interrupted = true;
                             break;
                         };
-                        health.mark_skipped(chapters.skipped, "audiobook chapters");
+                        log_skipped(chapters.skipped, "audiobook chapters");
                         let chapter_count = (chapters.items.len() + chapters.skipped) as u32;
                         batch.extend(
                             chapters
@@ -1011,7 +1007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skipped_saved_track_withholds_exact_membership() {
+    async fn unreadable_saved_track_keeps_the_rest() {
         let client = client([Response::json(
             200,
             serde_json::json!({"items": [{"track": {
@@ -1022,8 +1018,11 @@ mod tests {
 
         let snapshot = client_snapshot(&client, LibraryKind::Tracks).await.unwrap();
 
-        assert!(snapshot.partial);
-        assert!(snapshot.saved_tracks.is_none());
+        assert!(!snapshot.partial);
+        assert!(snapshot
+            .saved_tracks
+            .unwrap()
+            .contains_key("spotify:track:1"));
     }
 
     #[tokio::test]
@@ -1111,7 +1110,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skipped_album_track_withholds_exact_membership() {
+    async fn unreadable_album_track_keeps_the_rest_of_the_album() {
         let client = client([Response::json(
             200,
             serde_json::json!({"items": [{"album": {
@@ -1126,12 +1125,15 @@ mod tests {
 
         let snapshot = client_snapshot(&client, LibraryKind::Albums).await.unwrap();
 
-        assert!(snapshot.partial);
-        assert!(snapshot.saved_albums.is_none());
+        assert!(!snapshot.partial);
+        assert_eq!(
+            snapshot.saved_albums.unwrap()["spotify:album:1"].track_uris,
+            ["spotify:track:1"]
+        );
     }
 
     #[tokio::test]
-    async fn skipped_saved_album_withholds_exact_membership() {
+    async fn unreadable_saved_album_keeps_the_others() {
         let client = client([Response::json(
             200,
             serde_json::json!({"items": [{"album": {
@@ -1143,8 +1145,11 @@ mod tests {
 
         let snapshot = client_snapshot(&client, LibraryKind::Albums).await.unwrap();
 
-        assert!(snapshot.partial);
-        assert!(snapshot.saved_albums.is_none());
+        assert!(!snapshot.partial);
+        assert!(snapshot
+            .saved_albums
+            .unwrap()
+            .contains_key("spotify:album:1"));
     }
 
     #[tokio::test]
@@ -1305,7 +1310,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_album_content_rejects_skipped_tracks() {
+    async fn explicit_album_content_leaves_out_unreadable_tracks() {
         let client = client([Response::json(
             200,
             serde_json::json!({
@@ -1318,11 +1323,11 @@ mod tests {
             }),
         )]);
 
-        assert!(album_content(&client, "spotify:album:1", None)
+        let (_, tracks) = album_content(&client, "spotify:album:1", None)
             .await
-            .unwrap_err()
-            .to_string()
-            .contains("incomplete album tracks"));
+            .unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].uri, "spotify:track:1");
     }
 
     #[tokio::test]
@@ -1543,6 +1548,53 @@ mod tests {
         assert!(snapshot.partial);
         assert!(cooldowns["/me/tracks"].deadline > unix_now());
         assert_eq!(cooldowns["/me/tracks"].kind, CooldownKind::Transient);
+    }
+
+    #[tokio::test]
+    async fn interrupted_podcasts_keep_the_saved_music() {
+        let dir = tempfile::tempdir().unwrap();
+        let cooldown_store = FsCooldownStore::new(dir.path());
+        let artist_genres_store = FsArtistGenresStore::new(dir.path());
+        let client = client([
+            Response::json(
+                200,
+                serde_json::json!({"items": [{"track": {
+                    "uri": "spotify:track:1", "name": "One", "duration_ms": 1000,
+                    "artists": [], "album": null
+                }}], "next": null, "total": 1}),
+            ),
+            Response::json(
+                200,
+                serde_json::json!({"items": [], "next": null, "total": 0}),
+            ),
+            Response::rate_limited("3600"),
+            Response::json(
+                200,
+                serde_json::json!({"items": [], "next": null, "total": 0}),
+            ),
+            Response::json(
+                200,
+                serde_json::json!({"items": [], "next": null, "total": 0}),
+            ),
+        ]);
+        let provider = SpotifySyncProvider::for_account(
+            &client,
+            &cooldown_store,
+            &artist_genres_store,
+            "account",
+        )
+        .unwrap();
+
+        let outcome = crate::sync::snapshot(&provider, |_| {}, &|_| {})
+            .await
+            .unwrap();
+
+        assert!(outcome.partial);
+        assert!(outcome
+            .spotify_library
+            .unwrap()
+            .saved_tracks
+            .contains_key("spotify:track:1"));
     }
 
     #[tokio::test]
@@ -1932,7 +1984,7 @@ mod tests {
         );
         assert_eq!(batches[0][0].duration.as_millis(), 2000);
         assert_eq!(batches[0][1].uri, "spotify:episode:2");
-        assert!(snapshot.partial);
+        assert!(!snapshot.partial);
         let requests = client.transport().requests();
         assert_eq!(requests.len(), 3);
         assert!(requests[2].url.contains("offset=2&limit=50"));
@@ -2036,7 +2088,7 @@ mod tests {
         );
         assert_eq!(batches[0][0].duration.as_millis(), 4000);
         assert_eq!(batches[0][1].uri, "spotify:chapter:2");
-        assert!(snapshot.partial);
+        assert!(!snapshot.partial);
         let requests = client.transport().requests();
         assert_eq!(requests.len(), 3);
         assert!(requests[2].url.contains("offset=2&limit=50"));
@@ -2222,7 +2274,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(snapshot.partial);
+        assert!(!snapshot.partial);
         let tracks: Vec<_> = snapshot.batches.concat();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].uri, "spotify:episode:2");

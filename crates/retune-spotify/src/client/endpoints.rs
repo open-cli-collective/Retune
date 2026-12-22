@@ -97,6 +97,15 @@ impl<T: Transport> SpotifyClient<T> {
             .filter_map(|item| {
                 if item.is_local || item.track.is_none() {
                     skipped += 1;
+                    let reason = if item.is_local {
+                        "it is a local file in Spotify"
+                    } else {
+                        "Spotify returned no track for it"
+                    };
+                    log::warn!(
+                        "Skipped an entry of playlist {playlist_id} (page offset {offset}) and kept the rest: uri={:?}; {reason}",
+                        item.track.as_ref().map_or("missing", |track| track.uri.as_str())
+                    );
                     None
                 } else {
                     item.track

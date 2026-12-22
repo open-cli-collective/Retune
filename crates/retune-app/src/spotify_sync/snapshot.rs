@@ -274,20 +274,16 @@ pub async fn snapshot<P: MediaProvider>(
             incoming.extend(batch);
         }
     }
-    let spotify_library = if partial {
-        None
-    } else {
-        match (account_id.clone(), saved_tracks, saved_albums) {
-            (Some(account_id), Some(saved_tracks), Some(saved_albums)) => {
-                Some(SpotifyLibraryState {
-                    account_id,
-                    complete: true,
-                    saved_tracks,
-                    saved_albums,
-                })
-            }
-            _ => None,
-        }
+    // Each section withholds its own membership when it did not finish, so
+    // trouble with podcasts or audiobooks cannot discard saved music.
+    let spotify_library = match (account_id.clone(), saved_tracks, saved_albums) {
+        (Some(account_id), Some(saved_tracks), Some(saved_albums)) => Some(SpotifyLibraryState {
+            account_id,
+            complete: true,
+            saved_tracks,
+            saved_albums,
+        }),
+        _ => None,
     };
     Ok(SnapshotOutcome {
         account_id,
@@ -306,16 +302,14 @@ pub fn candidate_from_snapshot(
     current: &Library,
     first_sync: bool,
     incoming: Vec<retune_core::model::NewTrack>,
-    spotify_library: Option<&SpotifyLibraryState>,
 ) -> Result<Library, String> {
-    build_candidate(current, first_sync, incoming, spotify_library).map(|(library, _)| library)
+    build_candidate(current, first_sync, incoming).map(|(library, _)| library)
 }
 
 fn build_candidate(
     current: &Library,
     first_sync: bool,
     incoming: Vec<retune_core::model::NewTrack>,
-    spotify_library: Option<&SpotifyLibraryState>,
 ) -> Result<(Library, HashMap<String, String>), String> {
     let mut candidate = if first_sync {
         without_fixtures(current)?
@@ -323,35 +317,11 @@ fn build_candidate(
         current.clone()
     };
     let aliases = apply_in_memory_with_aliases(&mut candidate, incoming);
-    if let Some(spotify_library) = spotify_library {
-        prune_unreferenced_spotify_music_with_aliases(&mut candidate, spotify_library, &aliases);
-    }
     Ok((candidate, aliases))
 }
 
-pub fn prune_unreferenced_spotify_music_with_aliases(
-    library: &mut Library,
-    spotify_library: &SpotifyLibraryState,
-    aliases: &HashMap<String, String>,
-) -> usize {
-    if !spotify_library.is_exact() {
-        return 0;
-    }
-    let referenced = referenced_local_uris(library, spotify_library, aliases);
-    let uris = library
-        .tracks()
-        .iter()
-        .filter(|track| {
-            track.source == retune_core::model::SourceId::Music
-                && track.uri.starts_with("spotify:track:")
-                && !referenced.contains(track.uri.as_str())
-                && !library.is_retained(&track.uri)
-        })
-        .map(|track| track.uri.clone())
-        .collect::<Vec<_>>();
-    library.remove_uris(&uris)
-}
-
+/// Drop the tracks of an album the user just removed, unless something else
+/// still supplies them. Sync never deletes library tracks.
 pub fn prune_unreferenced_spotify_tracks_with_aliases(
     library: &mut Library,
     spotify_library: &SpotifyLibraryState,
@@ -477,12 +447,7 @@ pub fn prepare_sync_library(
             .values()
             .any(|album| album.added_at.is_none())
     });
-    let (candidate, aliases) = build_candidate(
-        current_library,
-        first_sync,
-        tracks,
-        spotify_library.as_ref(),
-    )?;
+    let (candidate, aliases) = build_candidate(current_library, first_sync, tracks)?;
     if !needs_dates {
         return Ok((candidate, spotify_library));
     }

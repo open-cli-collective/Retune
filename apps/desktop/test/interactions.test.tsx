@@ -3,7 +3,7 @@
 import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AlbumPageView, ArtistPageView, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import type { AlbumPageView, ArtistPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -137,6 +137,8 @@ afterEach(async () => {
   invokeMock.mockClear()
   vi.useRealTimers()
 })
+
+const cacheUsage = (gb: number, otherGb = 0): AudioCacheUsage => ({ bytes: gb * 1024 ** 3, otherQualityBytes: otherGb * 1024 ** 3 })
 
 const idleLastFmImport = (overrides: Partial<LastFmImportState> = {}): LastFmImportState => ({
   phase: null,
@@ -1043,12 +1045,14 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls).toHaveLength(before)
     expect(facetRow('alb', 'Old Album').classList.contains('active')).toBe(true)
     const menu = view.querySelector<HTMLElement>('[role="menu"]')!
-    const navigation = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!
+    const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    const navigation = actions.at(-1)!
+    expect(actions.slice(0, -1).map((item) => item.textContent)).toEqual(facet === 'alb' ? ['Add to Playlist…'] : [])
     expect(navigation.textContent).toBe(facet === 'alb' ? 'View album in Spotify' : 'View artist albums in Spotify')
-    expect(menu.children[0]).toBe(navigation)
-    expect(menu.children[1].tagName).toBe('HR')
+    expect(navigation.nextElementSibling?.tagName).toBe('HR')
     expect([...menu.querySelectorAll('[role="menuitemcheckbox"]')].map((item) => item.textContent)).toEqual(['Genre', 'Artist', 'Album'])
-    expect(document.activeElement).toBe(navigation)
+    expect(document.activeElement).toBe(actions[0])
+    navigation.focus()
     await act(async () => key(navigation, 'ArrowDown'))
     const checkbox = menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!
     expect(document.activeElement).toBe(checkbox)
@@ -1187,8 +1191,11 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => key(menuItems()[0], 'Escape'))
     await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { external: true, uri: 'spotify:track:external', name: 'External' }) }))
     await contextMenu('.lcd')
-    expect(menuItems()[3].disabled).toBe(true)
+    expect(menuItems().map((item) => [item.textContent, item.disabled])).toEqual([['Add to Library', false], ['Add to Playlist…', false], ['View album in Spotify', false], ['View artist albums in Spotify', false], ['Get Info', true]])
     await act(async () => menuItems()[0].click())
+    expect(invokeMock).toHaveBeenCalledWith('add_spotify_track', { uri: 'spotify:track:external' })
+    await contextMenu('.lcd')
+    await act(async () => menuItems()[1].click())
     expect(invokeMock).toHaveBeenCalledWith('playlists_list', { uris: ['spotify:track:external'] })
     await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { trackId: null, uri: null, elapsed: 0, name: null, isPlaying: false }) }))
     expect(view.querySelector<HTMLInputElement>('[aria-label="Playback position"]')?.value).toBe('0')
@@ -2066,6 +2073,227 @@ describe('mounted native interaction boundaries', () => {
     expect(view.textContent).toContain('Weekly song')
     expect(invokeMock.mock.calls.filter(([command]) => command === 'play_tracks')).toHaveLength(1)
     expect(invokeMock.mock.calls.some(([command]) => ['playlist_add', 'playlist_remove', 'playlist_reorder'].includes(command))).toBe(false)
+  })
+
+  describe('adding from a shadowed playlist', () => {
+    const songs = ['One', 'Two', 'Three'].map((name, index) => ({ ...track(index + 1, name), id: null }))
+    const openShadow = async (rows: () => unknown) => {
+      invokeMock.mockImplementation(async (command) => {
+        if (command === 'get_settings') return defaultSettings
+        if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+        if (command === 'spotify_sync_status') return spotifyStatus()
+        if (command === 'lastfm_state') return { available: false, connected: false }
+        if (command === 'lastfm_import_state') return idleLastFmImport()
+        if (command === 'playlists_list') return [
+          { id: 'weekly', name: 'Weekly', owned: false, owner: 'spotify', itemsAvailable: true, trackCount: 3, shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: null } },
+          { id: 'mine', name: 'Mine', owned: true, owner: 'me', contains: false, itemsAvailable: true, trackCount: 3 },
+        ]
+        if (command === 'playlist_tracks') return rows()
+        return null
+      })
+      const view = await render(<App />)
+      await act(async () => [...view.querySelectorAll<HTMLButtonElement>('.playlist-row')].find((row) => row.textContent?.includes('Weekly'))!.click())
+      const row = (name: string) => [...view.querySelectorAll<HTMLElement>('.playlist-track-row')].find((item) => item.getAttribute('aria-label')?.startsWith(name))!
+      await waitFor(() => expect(row('One')).toBeTruthy())
+      await act(async () => row('One').click())
+      await act(async () => row('Three').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+      const openMenu = async (name: string) => act(async () => row(name).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+      const names = () => [...view.querySelectorAll('.playlist-track-row.selected')].map((item) => item.getAttribute('aria-label')?.split(' by ')[0])
+      return { view, row, openMenu, names }
+    }
+
+    it('adds the selection to an owned playlist and keeps it selected', async () => {
+      const { view, openMenu, names } = await openShadow(() => ({ revision: 'a', rows: songs }))
+      await openMenu('Three')
+      await clickText(document.body, 'Add to Playlist…')
+      const target = [...document.querySelectorAll<HTMLButtonElement>('.playlist-popover-list button')].find((item) => item.textContent?.includes('Mine'))!
+      await act(async () => target.click())
+      expect(invokeMock).toHaveBeenCalledWith('playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] })
+      await emitNativeEvent('playlists-changed', null)
+      await clickText(document.body, 'Done')
+      expect(names()).toEqual(['One', 'Three'])
+      expect(view.querySelector('.playlist-popover')).toBeNull()
+    })
+
+    it('keeps an open menu on its tracks when a background refresh moves them', async () => {
+      const refreshed = deferred<unknown>()
+      let refreshing = false
+      const { openMenu, names } = await openShadow(() => refreshing ? refreshed.promise : { revision: 'a', rows: songs })
+      await openMenu('Three')
+      refreshing = true
+      await emitNativeEvent('playlists-changed', null)
+      expect(names()).toEqual(['One', 'Three'])
+      const added = { ...track(9, 'New'), id: null }
+      await act(async () => refreshed.resolve({ revision: 'b', rows: [added, songs[2], songs[1], songs[0]] }))
+      expect(names()).toEqual(['Three', 'One'])
+      await clickText(document.body, 'Add to Library')
+      expect(invokeMock).toHaveBeenCalledWith('add_spotify_tracks', { uris: [songs[2].uri, songs[0].uri] })
+    })
+
+    describe('dragging onto the sidebar', () => {
+      const pointer = (target: EventTarget, type: string, x: number, y: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y })) })
+      const over = (element: Element | null) => { document.elementFromPoint = () => element }
+      const playlistRow = (view: Element, name: string) => [...view.querySelectorAll('.playlist-row')].find((item) => item.textContent?.includes(name))!
+      const added = () => invokeMock.mock.calls.filter(([command]) => command === 'playlist_add')
+      afterEach(() => { Reflect.deleteProperty(document, 'elementFromPoint') })
+
+      it('adds the selection to an owned playlist without opening it', async () => {
+        const { view, row, names } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        over(mine)
+        await pointer(window, 'pointermove', 40, 200)
+        expect(mine.classList.contains('active')).toBe(true)
+        expect(view.querySelector('.playlist-drag-label')?.textContent).toBe('2 tracks')
+        // The release and the click it causes arrive together.
+        await act(async () => {
+          window.dispatchEvent(new MouseEvent('pointerup', { clientX: 40, clientY: 200 }))
+          ;(mine as HTMLButtonElement).click()
+          row('Three').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        })
+        expect(added()).toEqual([['playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] }]])
+        expect(names()).toEqual(['One', 'Three'])
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
+      })
+
+      it('adds from a reorderable playlist without reordering it, even when the selection is split', async () => {
+        const { view, row } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        await act(async () => (mine as HTMLButtonElement).click())
+        await waitFor(() => expect(row('One').classList.contains('reorderable')).toBe(true))
+        await act(async () => row('One').click())
+        await act(async () => row('Three').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+        row('Three').setPointerCapture = vi.fn()
+        over(row('Two'))
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(row('Three'), 'pointermove', 300, 80)
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        over(mine)
+        await pointer(row('Three'), 'pointermove', -40, 200)
+        expect(view.querySelector('.playlist-drag-label')?.textContent).toBe('2 tracks')
+        await pointer(row('Three'), 'pointerup', -40, 200)
+        expect(added()).toEqual([['playlist_add', { id: 'mine', uris: [songs[0].uri, songs[2].uri] }]])
+        expect(invokeMock.mock.calls.some(([command]) => command === 'playlist_reorder')).toBe(false)
+        expect(view.textContent).not.toContain('contiguous')
+      })
+
+      it('ignores small movements, Escape, and playlists that cannot be edited', async () => {
+        const { view, row } = await openShadow(() => ({ revision: 'a', rows: songs }))
+        const mine = playlistRow(view, 'Mine')
+        over(mine)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 301, 101)
+        await pointer(window, 'pointerup', 301, 101)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 40, 200)
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+        expect(view.querySelector('.playlist-drag-label')).toBeNull()
+        await pointer(window, 'pointerup', 40, 200)
+        const shadow = view.querySelector('.playlist-row.active')!
+        over(shadow)
+        await pointer(row('Three'), 'pointerdown', 300, 100)
+        await pointer(window, 'pointermove', 40, 200)
+        await pointer(window, 'pointerup', 40, 200)
+        expect(added()).toEqual([])
+      })
+    })
+
+    it('closes the menu when a refresh removes its track', async () => {
+      let rows = songs
+      const { view, openMenu, names } = await openShadow(() => ({ revision: String(rows.length), rows }))
+      await openMenu('Three')
+      rows = songs.slice(0, 2)
+      await emitNativeEvent('playlists-changed', null)
+      expect(view.querySelector('[role="menu"]')).toBeNull()
+      expect(names()).toEqual(['One'])
+    })
+  })
+
+  it('adds Spotify search albums and tracks to the library from their menus', async () => {
+    const onAdd = vi.fn(async () => {})
+    const onAddTrack = vi.fn(async () => {})
+    const results = {
+      artists: { items: [], total: 0, nextOffset: null },
+      albums: { items: [{ uri: 'spotify:album:a', name: 'Album A', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }], total: 1, nextOffset: null },
+      tracks: { items: [{ uri: 'spotify:track:t', name: 'Track T', artist: 'Artist', alb: 'Album A', albumUri: null, imageUrl: null, durationSecs: 60, inLibrary: false }], total: 1, nextOffset: null },
+    } as unknown as React.ComponentProps<typeof SpotifySearch>['results']
+    const view = await render(<SpotifySearch query="a" searching={false} results={results} playingUri={null} onAdd={onAdd} onAddTrack={onAddTrack} onRemoveTrack={async () => {}} onPlay={() => {}} onPlaylist={() => {}} onClose={() => {}} onError={() => {}} />)
+    const add = async (name: string) => {
+      const row = [...view.querySelectorAll('.spotify-row')].find((item) => item.querySelector('strong')?.textContent === name)!
+      await act(async () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+      const item = [...view.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === 'Add to Library')!
+      const { disabled } = item
+      await act(async () => item.click())
+      return disabled
+    }
+    expect(await add('Album A')).toBe(false)
+    expect(onAdd).toHaveBeenCalledOnce()
+    expect(await add('Track T')).toBe(false)
+    expect(onAddTrack).toHaveBeenCalledWith('spotify:track:t')
+    expect(await add('Track T')).toBe(true)
+  })
+
+  it('blocks position edits until a changed playlist has reloaded', async () => {
+    const rows = ['One', 'Two'].map((name, index) => track(index + 1, name))
+    const reloaded = deferred<unknown>()
+    let changed = false
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'mine', name: 'Mine', owned: true, itemsAvailable: true, trackCount: 2 }]
+      if (command === 'playlist_tracks') return changed ? reloaded.promise : { revision: 'a', rows }
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    await act(async () => view.querySelector<HTMLElement>('.playlist-track-row')!.click())
+    const remove = () => view.querySelector<HTMLButtonElement>('.playlist-header button')!.disabled
+    expect(remove()).toBe(false)
+    changed = true
+    await emitNativeEvent('playlists-changed', null)
+    expect(view.querySelectorAll('.playlist-track-row')).toHaveLength(2)
+    expect(remove()).toBe(true)
+    expect(view.querySelector('.playlist-track-row.reorderable')).toBeNull()
+    await act(async () => reloaded.resolve({ revision: 'b', rows: [rows[1], rows[0]] }))
+    expect(remove()).toBe(false)
+    expect(view.querySelector('.playlist-track-row.selected')?.getAttribute('aria-label')).toContain('One')
+  })
+
+  it('offers an album or several selected albums to a playlist from the browser', async () => {
+    const tracks = [{ ...track(1, 'A1'), alb: 'A' }, { ...track(2, 'B1'), alb: 'B' }, { ...track(3, 'C1'), alb: 'C' }]
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') {
+        const { alb } = (args as { sel: { alb: string[] } }).sel
+        const shown = tracks.filter((item) => !alb.length || alb.includes(item.alb))
+        return { facets: { cats: ['Rock'], arts: ['Artist'], albs: ['A', 'B', 'C'] }, tracks: shown, albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: shown.length, totalSecs: 1, perSource: { music: 3, podcasts: 0, audiobooks: 0 } } }
+      }
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'mine', name: 'Mine', owned: true, itemsAvailable: true, trackCount: 0 }]
+      return null
+    })
+    const view = await render(<App />)
+    const album = (name: string) => view.querySelector<HTMLButtonElement>(`[data-facet="alb"] button[title="${name}"]`)!
+    await waitFor(() => expect(album('A')).not.toBeNull())
+    const add = async (name: string) => {
+      await act(async () => album(name).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+      await clickText(view, 'Add to Playlist…')
+      await act(async () => document.querySelector<HTMLButtonElement>('.playlist-popover-list button')!.click())
+      await clickText(document.body, 'Done')
+    }
+    await act(async () => album('A').click())
+    await add('C')
+    expect(invokeMock).toHaveBeenCalledWith('playlist_add', { id: 'mine', uris: [tracks[2].uri] })
+    await act(async () => album('B').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+    await add('A')
+    expect(invokeMock).toHaveBeenCalledWith('playlist_add', { id: 'mine', uris: [tracks[0].uri, tracks[1].uri] })
   })
 
   it('starts one read per playlist click and ignores a superseded response', async () => {
@@ -4019,10 +4247,10 @@ describe('native Preferences window', () => {
   })
 
   it('saves a custom audio cache size, rejects an invalid one, and clears immediately', async () => {
-    let usage = 2 * 1024 ** 3
+    let usage = cacheUsage(2)
     invokeMock.mockImplementation(async (command) => {
       if (command === 'audio_cache_usage') return usage
-      if (command === 'clear_audio_cache') return usage = 0
+      if (command === 'clear_audio_cache') return usage = cacheUsage(0)
       return null
     })
     const save = vi.fn()
@@ -4049,7 +4277,7 @@ describe('native Preferences window', () => {
     expect(view.textContent).toContain('Enter a whole number from 1 to 500.')
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Other audio cache size in GB')
 
-    await clickText(view, 'Clear now')
+    await clickText(view, 'Clear all')
     await waitFor(() => expect(view.textContent).toContain('Empty'))
     expect(save).not.toHaveBeenCalled()
 
@@ -4058,14 +4286,79 @@ describe('native Preferences window', () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioCacheGb: 50 }))
   })
 
+  it('clears other qualities only when there are some for the saved quality', async () => {
+    let usage = cacheUsage(2, 0.75)
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'clear_audio_cache') return usage = cacheUsage(1.25)
+      return command === 'audio_cache_usage' ? usage : null
+    })
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const view = await render(<Preferences settings={{ ...defaultSettings, playbackBackend: 'local', streamingBitrate: 320 }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-audio-tab')!.click())
+    const button = (label: string) => [...view.querySelectorAll('button')].find((item) => item.textContent === label)!
+    const pick = (label: string) => act(async () => view.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!.click())
+    await waitFor(() => expect(view.textContent).toContain('2.0 of 2 GB used, 0.8 GB at other qualities'))
+    expect(button('Clear other qualities').disabled).toBe(false)
+
+    await pick('High, 160 kbps')
+    expect(view.textContent).not.toContain('at other qualities')
+    expect(button('Clear other qualities').disabled).toBe(true)
+    expect(button('Clear all').disabled).toBe(false)
+    await pick('Very High, 320 kbps')
+
+    await clickText(view, 'Clear other qualities')
+    expect(invokeMock).toHaveBeenCalledWith('clear_audio_cache', { bitrate: 320, onlyOtherQualities: true })
+    await waitFor(() => expect(view.textContent).toContain('1.3 of 2 GB used'))
+    expect(view.textContent).not.toContain('at other qualities')
+    expect(button('Clear other qualities').disabled).toBe(true)
+    expect(button('Clear all').disabled).toBe(false)
+  })
+
+  it('measures other qualities again when the saved quality changes', async () => {
+    let finish!: (usage: AudioCacheUsage) => void
+    let finishClear!: (usage: AudioCacheUsage) => void
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'clear_audio_cache') return new Promise<AudioCacheUsage>((resolve) => { finishClear = resolve })
+      if (command !== 'audio_cache_usage') return null
+      return (args as { bitrate: number }).bitrate === 160 ? cacheUsage(2, 0.5) : new Promise<AudioCacheUsage>((resolve) => { finish = resolve })
+    })
+    const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
+    const preferences = (streamingBitrate: number) => <Preferences settings={{ ...defaultSettings, playbackBackend: 'local', streamingBitrate }} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />
+    const view = await render(preferences(160))
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-audio-tab')!.click())
+    const button = () => [...view.querySelectorAll('button')].find((item) => item.textContent === 'Clear other qualities')!
+    await waitFor(() => expect(button().disabled).toBe(false))
+
+    await act(async () => view.querySelector<HTMLInputElement>('[aria-label="Very High, 320 kbps"]')!.click())
+    await act(async () => root?.render(preferences(320)))
+    expect(button().disabled).toBe(true)
+    await act(async () => finish(cacheUsage(2, 1.5)))
+    expect(view.textContent).toContain('1.5 GB at other qualities')
+    expect(button().disabled).toBe(false)
+
+    const measurements = () => invokeMock.mock.calls.filter(([command]) => command === 'audio_cache_usage').length
+    const before = measurements()
+    await clickText(view, 'Clear other qualities')
+    await act(async () => finishClear(cacheUsage(2, 1)))
+    expect(measurements()).toBe(before)
+
+    await clickText(view, 'Clear other qualities')
+    await act(async () => view.querySelector<HTMLInputElement>('[aria-label="High, 160 kbps"]')!.click())
+    await act(async () => root?.render(preferences(160)))
+    expect(measurements()).toBe(before)
+    await act(async () => finishClear(cacheUsage(1)))
+    expect(measurements()).toBe(before + 1)
+    expect(view.textContent).toContain('0.5 GB at other qualities')
+  })
+
   it('keeps a preset size when the custom field is only focused, and a clear across tab changes', async () => {
     let failMeasuring!: (error: Error) => void
     let failClearing!: (error: Error) => void
-    const measured = new Promise<number>((_, reject) => { failMeasuring = reject })
-    const cleared = new Promise<number>((_, reject) => { failClearing = reject })
+    const measured = new Promise<AudioCacheUsage>((_, reject) => { failMeasuring = reject })
+    const cleared = new Promise<AudioCacheUsage>((_, reject) => { failClearing = reject })
     let measurements = 0
     invokeMock.mockImplementation(async (command) => {
-      if (command === 'audio_cache_usage') return measurements++ ? 2 * 1024 ** 3 : measured
+      if (command === 'audio_cache_usage') return measurements++ ? cacheUsage(2) : measured
       if (command === 'clear_audio_cache') return cleared
       return null
     })
@@ -4077,7 +4370,7 @@ describe('native Preferences window', () => {
     const input = view.querySelector<HTMLInputElement>('[aria-label="Other audio cache size in GB"]')!
     await act(async () => { input.focus(); input.blur() })
 
-    await clickText(view, 'Clear now')
+    await clickText(view, 'Clear all')
     await act(async () => failMeasuring(new Error('stale')))
     expect(view.textContent).not.toContain('Couldn’t measure')
     await openTab('library')
@@ -4098,14 +4391,14 @@ describe('native Preferences window', () => {
     let measurements = 0
     invokeMock.mockImplementation(async (command) => {
       if (command !== 'audio_cache_usage') return null
-      if (++measurements % 2) return measurements === 1 ? 0 : 2 * 1024 ** 3
+      if (++measurements % 2) return cacheUsage(measurements === 1 ? 0 : 2)
       throw new Error('busy')
     })
     const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
     const view = await render(<Preferences settings={defaultSettings} lastfm={lastfm} lastfmImport={idleLastFmImport()} onZoom={vi.fn()} onCancel={vi.fn()} onLastfm={vi.fn()} onImport={vi.fn()} onSave={vi.fn()} />)
     const openTab = (name: string) => act(async () => view.querySelector<HTMLButtonElement>(`#preferences-${name}-tab`)!.click())
     await openTab('audio')
-    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear now')!
+    const clear = () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Clear all')!
     expect(view.textContent).toContain('Empty')
     expect(clear().disabled).toBe(true)
     await openTab('library')

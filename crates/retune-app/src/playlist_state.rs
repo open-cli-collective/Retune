@@ -57,6 +57,8 @@ fn save_playlist_candidate(
 pub struct PlaylistState<S, P> {
     current: Arc<Mutex<PlaylistSession>>,
     mutation_gate: Arc<AsyncMutex<()>>,
+    // Serializes shadow fetches. Always taken before `mutation_gate`.
+    pub(crate) shadow_gate: AsyncMutex<()>,
     pub(crate) reauth_notified: std::sync::atomic::AtomicBool,
     store: S,
     restore_mutations: Arc<P>,
@@ -110,6 +112,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         Self {
             current: Arc::new(Mutex::new(PlaylistSession::new(current))),
             mutation_gate: Arc::new(AsyncMutex::new(())),
+            shadow_gate: AsyncMutex::new(()),
             reauth_notified: Default::default(),
             store,
             restore_mutations,

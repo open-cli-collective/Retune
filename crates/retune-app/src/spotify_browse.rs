@@ -326,11 +326,6 @@ pub async fn album_content<T: Transport>(
     )
     .await
     .map_err(AlbumContentError::Spotify)?;
-    if album.tracks.as_ref().is_some_and(|page| page.skipped > 0) {
-        return Err(AlbumContentError::Other(
-            "Spotify returned incomplete album tracks; try again later.".into(),
-        ));
-    }
     let normalized: Vec<NewTrack> = album
         .tracks
         .as_ref()

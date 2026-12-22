@@ -5,7 +5,7 @@ use crate::{
     playlist_remote as playlists,
     playlist_state::{PlaylistState, PlaylistStore},
     playlist_view::{playlist_list_view, PlaylistListView},
-    playlists::{CachedPlaylist, PlaylistSnapshot},
+    playlists::{CachedPlaylist, PlaylistCache, PlaylistSnapshot},
     spotify_session::SpotifySession,
 };
 use retune_spotify::tokens::PlaybackCredentials;
@@ -133,6 +133,12 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         let _commit = self.session.commit_revision(revision).await?;
         Ok(candidates)
     }
+    /// Waits for running edits, then releases the mutation gate so that slow
+    /// shadow fetches never hold up playlist edits.
+    async fn settled_cache(&self) -> Result<PlaylistCache, String> {
+        let (_operation, cache) = self.state.begin_mutation().await?;
+        Ok(cache)
+    }
     pub async fn shadow<R: ShadowReader>(
         &self,
         id: String,
@@ -142,7 +148,8 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         playlists::validate_playlist_id(&id)?;
 
         let revision = self.session.revision();
-        let (operation, mut cache) = self.state.begin_mutation().await?;
+        let _fetching = self.state.shadow_gate.lock().await;
+        let cache = self.settled_cache().await?;
         let credentials = shadow_credentials(self.session).await?;
         if account.as_ref().is_some_and(|a| a != &credentials.username) {
             return Err("Spotify account changed. Discover playlists again.".into());
@@ -158,7 +165,11 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         )
         .await
         .map_err(|_| "Shadowing timed out. Existing tracks are unchanged.".to_string())??;
+        let (operation, mut cache) = self.state.begin_mutation().await?;
         if let Some(previous) = cache.playlists.iter_mut().find(|p| p.id == id) {
+            if previous.owned {
+                return Err("Your own playlists already sync with Retune.".into());
+            }
             *previous = fetched;
         } else {
             cache.playlists.push(fetched);
@@ -199,28 +210,26 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
         }
 
         let revision = self.session.revision();
-        let (operation, mut cache) = self.state.begin_mutation().await?;
+        let _fetching = self.state.shadow_gate.lock().await;
+        let cache = self.settled_cache().await?;
         let credentials = shadow_credentials(self.session).await?;
         let now = clock();
-        let indices = cache
+        let due = cache
             .playlists
             .iter()
-            .enumerate()
-            .filter(|(_, p)| {
+            .filter(|p| {
                 id.as_ref().is_none_or(|id| id == &p.id)
                     && p.shadow
                         .as_ref()
                         .is_some_and(|s| s.account == credentials.username && (force || s.due(now)))
             })
-            .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        if indices.is_empty() {
+        if due.is_empty() {
             return Ok(());
         }
         let reader = R::connect(&credentials).await;
-        let mut failure = None;
-        for index in indices {
-            let previous = &cache.playlists[index];
+        let mut results = Vec::with_capacity(due.len());
+        for previous in due {
             let fetched = match &reader {
                 Ok(reader) => tokio::time::timeout(
                     std::time::Duration::from_secs(180),
@@ -236,11 +245,170 @@ impl<S: PlaylistStore, P: WritePolicy, F: Fn() -> Result<(), String> + Clone + S
                 .and_then(|r| r),
                 Err(error) => Err(error.clone()),
             };
-            if let Err(error) = apply_refresh(&mut cache.playlists[index], fetched, clock()) {
+            results.push((previous.id.as_str(), fetched, clock()));
+        }
+        // Edits may have landed during the fetch. Replace only shadows that remain.
+        let (operation, mut current) = self.state.begin_mutation().await?;
+        let mut failure = None;
+        for (id, fetched, attempted) in results {
+            let Some(playlist) = current.playlists.iter_mut().find(|p| {
+                p.id == id
+                    && p.shadow
+                        .as_ref()
+                        .is_some_and(|s| s.account == credentials.username)
+            }) else {
+                continue;
+            };
+            if let Err(error) = apply_refresh(playlist, fetched, attempted) {
                 failure = Some(error);
             }
         }
-        self.save(operation, cache, Some(revision)).await?;
+        self.save(operation, current, Some(revision)).await?;
         failure.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playlists::{Shadow, TRACK_METADATA_VERSION};
+    use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, TokenStore, Tokens};
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    #[derive(Clone)]
+    struct Store;
+    impl PlaylistStore for Store {
+        fn exists(&self) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn load(&self) -> Result<PlaylistCache, String> {
+            unreachable!()
+        }
+        fn save(&self, _: &PlaylistCache) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    #[derive(Default)]
+    struct Policy;
+    impl WritePolicy for Policy {
+        fn ensure_allowed(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn mark_recovery_required(&self) {
+            panic!()
+        }
+    }
+
+    static STARTED: Semaphore = Semaphore::const_new(0);
+    static FINISH: Semaphore = Semaphore::const_new(0);
+    struct SlowReader;
+    impl ShadowReader for SlowReader {
+        async fn connect(_: &PlaybackCredentials) -> Result<Self, String> {
+            Ok(Self)
+        }
+        async fn discover(&self, _: &str) -> Result<Vec<Candidate>, String> {
+            unreachable!()
+        }
+        async fn fetch(
+            &self,
+            _: &str,
+            _: &str,
+            cached: Option<&CachedPlaylist>,
+            _: impl Fn(Progress) + Send + Sync,
+        ) -> Result<CachedPlaylist, String> {
+            STARTED.add_permits(1);
+            FINISH.acquire().await.unwrap().forget();
+            let mut fetched = cached.unwrap().clone();
+            fetched.name = "Refreshed".into();
+            Ok(fetched)
+        }
+    }
+
+    fn playlist(id: &str, shadow: Option<Shadow>) -> CachedPlaylist {
+        CachedPlaylist {
+            id: id.into(),
+            name: id.into(),
+            snapshot_id: "s".into(),
+            owned: shadow.is_none(),
+            owner: None,
+            track_count: 0,
+            tracks: Vec::<String>::new().into(),
+            shadow,
+            track_metadata_version: TRACK_METADATA_VERSION,
+            spotify_tracks: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_shadow_refresh_neither_blocks_nor_overwrites_edits() {
+        let shadow = || {
+            Some(Shadow {
+                account: "user".into(),
+                refreshed_at: 0,
+                attempted_at: 0,
+                error: None,
+            })
+        };
+        let store: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::new(Some(Tokens {
+            access: "access".into(),
+            refresh: "refresh".into(),
+            expires_at: u64::MAX,
+            scopes: String::new(),
+            playback_credentials: Some(PlaybackCredentials {
+                username: "user".into(),
+                auth_data: vec![1],
+            }),
+        })));
+        let session = SpotifySession::configured(
+            "client",
+            Arc::new(CachedTokenStore::new(store)),
+            Default::default(),
+        );
+        for stopped in [false, true] {
+            let state = PlaylistState::<_, Policy>::new(
+                PlaylistCache {
+                    playlists: vec![playlist("shadow", shadow()), playlist("mine", None)],
+                },
+                Store,
+            );
+            let service = PlaylistLifecycle {
+                state: &state,
+                session: &session,
+                changed: || Ok(()),
+            };
+            let refresh = service.refresh::<SlowReader>(None, true, || 100, |_| {});
+            let edit = async {
+                STARTED.acquire().await.unwrap().forget();
+                let (operation, mut cache) =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), state.begin_mutation())
+                        .await
+                        .expect("a shadow refresh blocked a playlist edit")
+                        .unwrap();
+                cache.playlists[1].name = "Edited".into();
+                if stopped {
+                    cache.playlists.remove(0);
+                }
+                drop(state.commit(operation, cache).await.unwrap());
+                FINISH.add_permits(1);
+            };
+            let (refreshed, ()) = tokio::join!(refresh, edit);
+            refreshed.unwrap();
+            let names = state
+                .snapshot()
+                .unwrap()
+                .playlists
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                if stopped {
+                    vec!["Edited"]
+                } else {
+                    vec!["Refreshed", "Edited"]
+                }
+            );
+        }
     }
 }

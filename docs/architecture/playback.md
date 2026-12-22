@@ -231,7 +231,9 @@ usable while signed out of Last.fm or Spotify.
   limit is applied directly when no session does so. Clearing
   deletes files through the live session's cache, so its eviction accounting
   stays correct and playback continues from the already open file. Opening,
-  clearing and trimming run one at a time. A cache holding symlinks is not
+  clearing and trimming run one at a time. Each played track's file IDs are
+  recorded with the quality settings that play them, so that files for other
+  settings can be cleared on their own. A cache holding symlinks is not
   used, because eviction would follow them.
 - Spotify Connect controls the active Spotify device through the Web API and
   polls its state. Queue requests read at most 200 URIs directly from active
