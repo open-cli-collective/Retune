@@ -133,6 +133,15 @@ Medians of three alternating release runs against `c98258d` on macOS with concur
 
 The headless `spotify_navigation` tests assert these request counts on every run. Times are simulated at 200 ms per request and count only requests, so they show waiting saved rather than real latency. Ranges depend on which of two simultaneous requests goes first. The last row assumes releases loaded within the hour and an expired follow state. A click during a sync waits for at most the one request already in flight, so requests have no priorities. IPC and rendering are excluded, and all of this stays outside the fixed totals.
 
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Closed windows released
+
+| macOS native process | Tauri 2.11.5 | Tauri 2.13.1 |
+| --- | ---: | ---: |
+| Native windows alive after closing every importer window | 23 after 22 closes | 1 after 4 closes |
+| Footprint change while reopening the importer | +0.6 MiB per open | None (82.3 to 81.6 MiB) |
+
+`tao` 0.35.3 retained each new window twice and released it once, so every closed importer or Preferences window stayed in memory with its AppKit objects. A 46-minute run of an isolated release app covered local playback, library search, playlists, Spotify artists and albums, and the importer, using fake Spotify and Last.fm servers. On repeated content the native process grew steadily while WebKit's processes leveled off. A two-minute run without the importer kept no extra objects. The after column comes from about four minutes of reopening, and Preferences was not opened in either run. The per-open figure divides total growth by importer opens. This stays outside the fixed totals.
+
 ### [#191](https://github.com/open-cli-collective/Retune/pull/191) · Artwork delivery and reuse
 
 | Component | Before | After |
