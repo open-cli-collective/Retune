@@ -858,6 +858,7 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
   await spotify.search('needle', 20)
   await spotify.albumPage(album.uri)
   await spotify.artistPage('artist-id')
+  await spotify.artistFollowing('artist-id')
   await spotify.artistAlbums('artist-id', 40)
   await spotify.followArtist('artist-id', true)
   await spotify.addAlbum(album)
@@ -888,6 +889,7 @@ test('Spotify gateway preserves every command name and camel-case argument', asy
     ['spotify_search', { query: 'needle', offset: 20 }],
     ['spotify_album_page', { uri: 'spotify:album:a' }],
     ['spotify_artist_page', { artistId: 'artist-id' }],
+    ['spotify_artist_following', { artistId: 'artist-id' }],
     ['spotify_artist_albums', { artistId: 'artist-id', offset: 40 }],
     ['spotify_follow_artist', { artistId: 'artist-id', follow: true }],
     ['add_spotify_album', album],

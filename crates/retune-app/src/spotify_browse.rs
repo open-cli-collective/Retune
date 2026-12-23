@@ -6,11 +6,15 @@ use crate::{
 };
 use retune_core::model::{AlbumKey, Library, NewTrack, Rating, SourceId};
 use retune_spotify::{
-    client::{Album, Artist, Image, Page, SearchSource, SpotifyClient, Transport},
+    client::{Album, Artist, HttpTransport, Image, Page, SearchSource, SpotifyClient, Transport},
     spotify_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+mod artists;
+pub use artists::{RecentArtist, RecentArtists};
+
 const SEARCH_PAGE_SIZE: u32 = 10;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -492,7 +496,6 @@ pub struct ArtistPageView {
     pub name: String,
     pub descriptor: String,
     pub image_url: Option<String>,
-    pub following: bool,
 }
 
 use crate::{spotify_session::SpotifySession, spotify_sync::PublishedMembership};
@@ -788,37 +791,82 @@ pub fn required_artist_follow_state(
     })
 }
 
+/// Follow state is separate, so an artist we know opens without a request and
+/// a refused follow lookup cannot hide the page.
 pub async fn artist_page(
     session: &SpotifySession,
     artist_id: &str,
 ) -> Result<ArtistPageView, String> {
     let provider = session.provider()?;
     let revision = session.revision_for(&provider)?;
-    let id = spotify_id(artist_id, "artist")?;
     let artist = provider
-        .artist(id)
+        .artist(spotify_id(artist_id, "artist")?)
         .await
         .map_err(|error| error.to_string())?;
-    let following = required_artist_follow_state(id, provider.is_following_artist(id).await)?;
     let _grant = session.commit_revision(revision).await?;
     Ok(ArtistPageView {
-        id: artist.id.clone(),
-        name: artist.name.clone(),
         descriptor: artist_descriptor(&artist),
         image_url: image_url(&artist.images),
-        following,
+        id: artist.id,
+        name: artist.name,
     })
 }
 
-pub async fn follow_artist<T: Transport>(
-    provider: &SpotifyClient<T>,
+pub async fn artist_following(
+    session: &SpotifySession,
+    artist_id: &str,
+    now: u64,
+) -> Result<bool, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let id = spotify_id(artist_id, "artist")?;
+    let following = session
+        .recent_artists()
+        .visit(revision, id)
+        .following(provider.as_ref(), id, now)
+        .await?;
+    let _grant = session.commit_revision(revision).await?;
+    Ok(following)
+}
+
+/// The caller holds the grant that came with `provider`.
+pub async fn follow_artist(
+    session: &SpotifySession,
+    provider: &SpotifyClient<HttpTransport>,
     artist_id: &str,
     follow: bool,
+    now: u64,
 ) -> Result<(), String> {
-    provider
-        .follow_artist(spotify_id(artist_id, "artist")?, follow)
+    let id = spotify_id(artist_id, "artist")?;
+    session
+        .recent_artists()
+        .visit(session.revision_for(provider)?, id)
+        .follow(provider, id, follow, now)
         .await
-        .map_err(|e| e.to_string())
+}
+
+pub async fn artist_albums(
+    session: &SpotifySession,
+    cooldowns: &impl ArtistCooldowns,
+    artist_id: &str,
+    offset: u32,
+    now: u64,
+    format_time: impl Fn(u64) -> String,
+    snapshot: impl FnOnce() -> (BrowseSnapshot, Arc<PublishedMembership>),
+) -> Result<ArtistAlbumsPage, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let id = spotify_id(artist_id, "artist")?;
+    let outcome = session
+        .recent_artists()
+        .visit(revision, id)
+        .releases(provider.as_ref(), cooldowns, id, offset, now, format_time)
+        .await;
+    let _grant = session.commit_revision(revision).await?;
+    let mut page = outcome?;
+    let (library, membership) = snapshot();
+    mark_album_membership(library.library(), membership.state(), &mut page.albums);
+    Ok(page)
 }
 
 #[cfg(test)]

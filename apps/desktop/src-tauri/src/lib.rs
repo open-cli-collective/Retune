@@ -1354,6 +1354,7 @@ pub fn run() {
             spotify_commands::spotify_search,
             spotify_commands::spotify_album_page,
             spotify_commands::spotify_artist_page,
+            spotify_commands::spotify_artist_following,
             spotify_commands::spotify_follow_artist,
             spotify_commands::spotify_artist_albums,
             spotify_commands::add_spotify_album,

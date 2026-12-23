@@ -11,6 +11,7 @@ use crate::{
     stored_connection_state, unix_now, AppState, ConnectionState, LoopbackListener, OpenerExt,
     Pkce,
 };
+#[cfg(test)]
 pub(super) use browse::mark_album_membership;
 #[cfg(test)]
 pub(super) fn mark_track_membership(
@@ -30,8 +31,10 @@ use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
 use retune_core::model::Library;
+#[cfg(test)]
+use retune_spotify::client::{SpotifyClient, Transport};
 use retune_spotify::{
-    client::{HttpTransport, SpotifyClient, Track as SpotifyTrack, Transport},
+    client::{HttpTransport, Track as SpotifyTrack},
     tokens::{PlaybackCredentials, TokenStore, Tokens},
 };
 use serde::{Deserialize, Serialize};
@@ -530,6 +533,7 @@ pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, no
     record_sync_schedule(settings, partial, now, None)
 }
 
+#[cfg(test)]
 pub(super) async fn artist_albums_outcome<T: Transport>(
     provider: &SpotifyClient<T>,
     cooldown_store: &FsCooldownStore,
@@ -1056,13 +1060,28 @@ pub(super) async fn spotify_artist_page(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub(super) async fn spotify_artist_following(
+    state: tauri::State<'_, AppState>,
+    artist_id: String,
+) -> Result<bool, String> {
+    browse::artist_following(&state.spotify_session, &artist_id, unix_now()).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub(super) async fn spotify_follow_artist(
     state: tauri::State<'_, AppState>,
     artist_id: String,
     follow: bool,
 ) -> Result<(), String> {
     let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
-    browse::follow_artist(provider.as_ref(), &artist_id, follow).await
+    browse::follow_artist(
+        &state.spotify_session,
+        provider.as_ref(),
+        &artist_id,
+        follow,
+        unix_now(),
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1072,26 +1091,24 @@ pub(super) async fn spotify_artist_albums(
     offset: u32,
 ) -> Result<ArtistAlbumsPage, String> {
     let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
-    let revision = state.spotify_session.revision_for(&provider)?;
-    let outcome = artist_albums_outcome(
-        provider.as_ref(),
+    let display_now = chrono::Local::now();
+    let page = browse::artist_albums(
+        &state.spotify_session,
         &state.cooldown_store,
         &artist_id,
         offset,
         unix_now(),
-        chrono::Local::now(),
+        |deadline| provider::format_resume_time(deadline, display_now),
+        || {
+            (
+                state.library.browse_snapshot(None),
+                state.spotify_membership.published(),
+            )
+        },
     )
     .await;
     let _ = emit_spotify_sync_status(&app);
-    let _grant = state.spotify_session.commit_revision(revision).await?;
-    let mut page = outcome?;
-    mark_album_membership(
-        &state.library.read_snapshot(),
-        state.spotify_membership.published().state(),
-        &mut page.albums,
-    );
-    Ok(page)
+    page
 }
 
 #[tauri::command]

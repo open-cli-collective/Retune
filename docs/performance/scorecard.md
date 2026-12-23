@@ -122,6 +122,17 @@ Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic
 
 Medians of three alternating release runs against `c98258d` on macOS with concurrent workstation activity. 15 samples per case before and 25 after, using synthetic three-track plans in temporary directories. Before, postponing or removing a save was itself a full sync write. Now each appends one record to a separate journal. With few waiting saves, disk synchronization dominates and sync writes barely change. `audit_waiting_saves` excludes Spotify requests and UI and stays outside the fixed totals.
 
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Returning to a Spotify artist
+
+| Step | Requests, before | Requests, after | Header ready, before | Header ready, after |
+| --- | ---: | ---: | ---: | ---: |
+| Open an unfamiliar artist | 3 | 3 | 400–600 ms | 200–400 ms |
+| Back to the artist from an album | 2 | 0 | 200–400 ms | 0 ms |
+| Reload one extra release page after going back | 1 | 0 | – | – |
+| Open a known artist while Spotify refuses requests | 2, page fails | 1, page opens | – | 0 ms |
+
+The headless `spotify_navigation` tests assert these request counts on every run. Times are simulated at 200 ms per request and count only requests, so they show waiting saved rather than real latency. Ranges depend on which of two simultaneous requests goes first. The last row assumes releases loaded within the hour and an expired follow state. A click during a sync waits for at most the one request already in flight, so requests have no priorities. IPC and rendering are excluded, and all of this stays outside the fixed totals.
+
 ### [#191](https://github.com/open-cli-collective/Retune/pull/191) · Artwork delivery and reuse
 
 | Component | Before | After |
