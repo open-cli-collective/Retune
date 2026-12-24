@@ -50,6 +50,10 @@ sessions that coordinate writes. It also owns cross-file commit and recovery
 for Spotify library sync and backup restore. The desktop acquires the component
 gates and publishes the committed snapshots while holding them.
 
+Services start background work through `retune_app::tasks`, so a host needs no
+async runtime of its own. The desktop supplies Tauri's; other hosts get one on
+first use.
+
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
 shell owns the runtime and IPC. Playback orchestration lives in
@@ -63,7 +67,7 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | App-data stores and startup recovery, the Spotify sync provider, settings, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-app` | App-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `apps/desktop/src-tauri` | Commands, menus, librespot shadow reader, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

@@ -4,7 +4,7 @@ use retune_app::lastfm::backlog::BacklogReconciler;
 use retune_app::lastfm::mutation::{self, SessionMutation};
 #[cfg(test)]
 use retune_app::lastfm::publication;
-use retune_app::lastfm::publication::{HistoryOwner, PublicationHost};
+use retune_app::lastfm::publication::PublicationHost;
 
 use super::store::{DeferredSaves, ImportStorage, LoadedImport};
 async fn load_importer_stores<T: Send + 'static>(
@@ -127,16 +127,6 @@ impl<T: Default> DirtyWriteQueue<T> {
             pending: Arc::new(Mutex::new(T::default())),
             running: Arc::new(AtomicBool::new(false)),
         }
-    }
-}
-
-impl HistoryOwner for crate::lastfm::Service {
-    async fn commit(
-        &self,
-        user: &str,
-        write: impl std::future::Future<Output = Result<(), String>> + Send,
-    ) -> Result<bool, String> {
-        Ok(self.with_import_owner(user, || write).await?.is_some())
     }
 }
 
@@ -1765,7 +1755,7 @@ impl Service {
         lastfm: Option<&crate::lastfm::Service>,
     ) -> Result<(), String> {
         struct TestOwner;
-        impl HistoryOwner for TestOwner {
+        impl retune_app::lastfm::publication::HistoryOwner for TestOwner {
             async fn commit(
                 &self,
                 _: &str,

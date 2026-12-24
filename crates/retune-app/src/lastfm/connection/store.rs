@@ -115,12 +115,12 @@ impl PendingTokenStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) struct SaveBlocker {
     pub(super) entered: std::sync::mpsc::Sender<()>,
     pub(super) release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SaveBlocker {
     pub(super) fn pause(&self) {
         let _ = self.entered.send(());
@@ -135,7 +135,7 @@ impl SaveBlocker {
 #[derive(Clone)]
 pub(super) struct QueueStore {
     pub(super) path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) blocker: Option<Arc<SaveBlocker>>,
 }
 
@@ -168,7 +168,7 @@ impl QueueStore {
     pub(super) fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             path: dir.as_ref().join("lastfm-scrobbles.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             blocker: None,
         }
     }
@@ -212,9 +212,9 @@ impl QueueStore {
     pub(super) fn save_ledger(&self, ledger: &ScrobbleLedgerV2) -> Result<(), String> {
         let bytes = serde_json::to_vec(ledger)
             .map_err(|_| "Could not serialize the Last.fm scrobble ledger.".to_string())?;
-        crate::persistence::atomic_write(&self.path, &bytes, None)
+        crate::durable_file::atomic_write(&self.path, &bytes, None)
             .map_err(|_| "Could not save the Last.fm scrobble ledger.".to_string())?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(blocker) = &self.blocker {
             blocker.pause();
         }
@@ -234,10 +234,10 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec(value)
         .map_err(|_| "Could not serialize a Last.fm credential.".to_string())?;
-    crate::persistence::atomic_write(path, &bytes, Some(0o600))
+    crate::durable_file::atomic_write(path, &bytes, Some(0o600))
         .map_err(|_| "Could not save the Last.fm credential.".to_string())
 }
 fn remove_file(path: &Path) -> Result<(), String> {
-    crate::persistence::durable_remove(path)
+    crate::durable_file::durable_remove(path)
         .map_err(|_| "Could not remove a Last.fm local store.".into())
 }

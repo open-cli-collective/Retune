@@ -925,6 +925,7 @@ fn finish_startup(
             option_env!("RETUNE_LASTFM_API_KEY"),
             option_env!("RETUNE_LASTFM_SHARED_SECRET"),
         ),
+        env!("CARGO_PKG_VERSION"),
         Arc::new(move |_| {
             let _ = emit_main(&lastfm_app, "lastfm-changed", ());
             let _ = lastfm_app.emit_to("preferences", "lastfm-changed", ());
@@ -1219,6 +1220,7 @@ fn finish_startup(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    retune_app::tasks::use_runtime(tauri::async_runtime::handle().inner().clone());
     let builder = tauri::Builder::default();
     // Retune installs its own menu as soon as settings are available. Avoid
     // making AppKit initialize a temporary Edit menu during window creation.

@@ -380,9 +380,9 @@ emits the ordinary connector state and starts deferred importer work. This
 deliberately supersedes the older SOLID audit's single-phase-construction wording:
 native credential stores may block, and TAURI-016 requires the main window and
 unrelated startup work to remain responsive while they load. The stable
-`lastfm::Service` facade owns that lifecycle; `lastfm/api.rs` owns signed request
-execution, `lastfm/store.rs` owns credential and ledger persistence, and
-`lastfm/listening.rs` owns generation-scoped eligibility and receipt decoding.
+`lastfm::Service` facade owns that lifecycle; `connection/api.rs` owns signed request
+execution, `connection/store.rs` owns credential and ledger persistence, and
+`connection/listening.rs` owns generation-scoped eligibility and receipt decoding.
 Fake request executors replace only transport, so authentication, scrobble, HTTP
 status, and JSON tests exercise the same parameter/signature/response path as
 release requests.

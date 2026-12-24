@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -10,18 +10,14 @@ use super::Service;
 
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 pub(super) const RESPONSE_BODY_LIMIT: usize = 8 * 1024 * 1024;
-const USER_AGENT: &str = concat!("Retune/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone)]
-pub(crate) struct Credentials {
+pub struct Credentials {
     pub(super) api_key: String,
     pub(super) shared_secret: String,
 }
 
-pub(crate) fn credentials_from(
-    api_key: Option<&str>,
-    shared_secret: Option<&str>,
-) -> Option<Credentials> {
+pub fn credentials_from(api_key: Option<&str>, shared_secret: Option<&str>) -> Option<Credentials> {
     let api_key = api_key?.trim();
     let shared_secret = shared_secret?.trim();
     (!api_key.is_empty() && !shared_secret.is_empty()).then(|| Credentials {
@@ -60,12 +56,14 @@ pub(super) trait RequestExecutor: Send + Sync {
 }
 
 pub(super) struct HttpRequestExecutor {
+    user_agent: String,
     client: tokio::sync::OnceCell<Client>,
 }
 
 impl HttpRequestExecutor {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(host_version: &str) -> Self {
         Self {
+            user_agent: format!("Retune/{host_version}"),
             client: tokio::sync::OnceCell::new(),
         }
     }
@@ -74,10 +72,11 @@ impl HttpRequestExecutor {
         // Loading platform TLS and proxy settings can block the calling thread.
         self.client
             .get_or_try_init(|| async {
-                tokio::task::spawn_blocking(|| {
+                let user_agent = self.user_agent.clone();
+                tokio::task::spawn_blocking(move || {
                     Client::builder()
                         .timeout(Duration::from_secs(20))
-                        .user_agent(USER_AGENT)
+                        .user_agent(user_agent)
                         .build()
                 })
                 .await
@@ -91,7 +90,7 @@ impl HttpRequestExecutor {
 #[cfg(test)]
 #[tokio::test]
 async fn lastfm_http_client_is_lazy_and_shared_across_concurrent_requests() {
-    let executor = HttpRequestExecutor::new();
+    let executor = HttpRequestExecutor::new("test");
     assert!(!executor.client.initialized());
     let (a, b) = tokio::join!(executor.client(), executor.client());
     assert!(std::ptr::eq(a.unwrap(), b.unwrap()));
@@ -149,16 +148,16 @@ pub(super) async fn collect_response_body_with_limit(
     Ok(body)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-pub(crate) struct FakeRequestExecutor {
+pub struct FakeRequestExecutor {
     responses: std::sync::Mutex<VecDeque<Result<RequestResponse, Failure>>>,
     requests: std::sync::Mutex<Vec<Vec<(String, String)>>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl FakeRequestExecutor {
-    pub(crate) fn queue_json(&self, value: Value) {
+    pub fn queue_json(&self, value: Value) {
         self.queue_response(200, serde_json::to_vec(&value).unwrap());
     }
 
@@ -172,6 +171,7 @@ impl FakeRequestExecutor {
             }));
     }
 
+    #[cfg(test)]
     pub(super) fn queue_network_failure(&self) {
         self.responses
             .lock()
@@ -179,7 +179,7 @@ impl FakeRequestExecutor {
             .push_back(Err(Failure::Network));
     }
 
-    pub(crate) fn requests(&self) -> Vec<Vec<(String, String)>> {
+    pub fn requests(&self) -> Vec<Vec<(String, String)>> {
         self.requests
             .lock()
             .expect("Last.fm fake request mutex poisoned")
@@ -187,7 +187,7 @@ impl FakeRequestExecutor {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RequestExecutor for FakeRequestExecutor {
     fn post(
         &self,

@@ -1,4 +1,4 @@
-pub(crate) use retune_app::lastfm::reconciliation::{AcceptedScrobbleReceipt, ScrobbleMetadata};
+pub use crate::lastfm::reconciliation::{AcceptedScrobbleReceipt, ScrobbleMetadata};
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
