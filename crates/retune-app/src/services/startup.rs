@@ -265,7 +265,7 @@ impl Services {
     /// Saves what is still in memory and stops the background work. Call once
     /// before the process exits, or before opening the same folder again.
     pub async fn shutdown(self: &Arc<Self>) {
-        self.sync_orchestrator.cancel_retry();
+        self.sync_orchestrator.close();
         match tokio::time::timeout(Duration::from_secs(3), self.playback_effects.shutdown()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("{error}"),

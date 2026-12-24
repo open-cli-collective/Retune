@@ -665,9 +665,9 @@ cache changes are serialized together; refresh responses commit only while the
 grant they started from remains current.
 
 Last.fm release session keys use the native credential store with service
-`com.rianjs.retune` and account `lastfm-session`. A data folder with any other
-name than the desktop's `com.rianjs.retune` has its own account, which adds a
-hash of its path, so connecting there leaves the desktop's session alone. The
+`com.rianjs.retune` and account `lastfm-session`. Any data folder other
+than the desktop's own has its own account, which adds a hash of its path, so
+connecting there leaves the desktop's session alone. The
 username is stored beside
 that credential value and is never sent to the frontend except as connected
 account display state. Debug builds and local bundles use

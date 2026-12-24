@@ -4295,6 +4295,7 @@ dependencies = [
  "cc",
  "chrono",
  "cpal",
+ "dirs",
  "flate2",
  "keyring",
  "librespot-audio",

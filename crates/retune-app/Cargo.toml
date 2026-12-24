@@ -31,6 +31,7 @@ librespot-playback = { version = "0.8", default-features = false, features = ["r
 cpal = "0.18.2"
 rtrb = "0.4"
 rand = "0.9"
+dirs = "7"
 ring = "0.17"
 
 [target.'cfg(target_os = "macos")'.dependencies]

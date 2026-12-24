@@ -61,8 +61,10 @@ fn open(cli: Cli) -> Result<(Session, Option<args::Command>), Error> {
             ),
             events,
             open_url: Arc::new(|url| {
-                events::write(json!({ "event": "open-url", "url": url }));
-                Ok(())
+                // Nothing can be authorized with a link that nobody sees.
+                events::write(json!({ "event": "open-url", "url": url }))
+                    .then_some(())
+                    .ok_or_else(|| "Nobody reads the events, so the link was not shown.".into())
             }),
         },
     )?;

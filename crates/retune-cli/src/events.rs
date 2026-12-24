@@ -61,9 +61,10 @@ static LINES: LazyLock<mpsc::SyncSender<Line>> = LazyLock::new(|| {
 
 /// One line on the error output. The services report from the thread that
 /// drives playback, so this never waits. If nobody reads what is written, new
-/// lines are dropped, and `status` still tells the current state.
-pub fn write(value: Value) {
-    let _ = LINES.try_send(Line::Text(format!("{value}\n")));
+/// lines are dropped, and `status` still tells the current state. Returns
+/// whether the line will be written.
+pub fn write(value: Value) -> bool {
+    LINES.try_send(Line::Text(format!("{value}\n"))).is_ok()
 }
 
 /// Gives what was reported a moment to be written before the program ends.

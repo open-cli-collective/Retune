@@ -10,6 +10,9 @@ struct Gate {
     running: bool,
     rerun_pending: bool,
     retry: Option<tokio::task::JoinHandle<()>>,
+    /// The retry whose sync is running.
+    awake: Option<tokio::task::AbortHandle>,
+    closed: bool,
 }
 
 pub struct SyncRun {
@@ -65,7 +68,9 @@ impl SyncOrchestrator {
         Self::admit(&self.gate, &mut gate)
     }
     fn admit(owner: &Arc<Mutex<Gate>>, gate: &mut Gate) -> Option<SyncRun> {
-        if gate.running {
+        if gate.closed {
+            None
+        } else if gate.running {
             gate.rerun_pending = true;
             None
         } else {
@@ -76,6 +81,21 @@ impl SyncOrchestrator {
             })
         }
     }
+    /// Stops retries for good, including one that is running.
+    pub fn close(&self) {
+        let mut gate = self.gate.lock().expect("sync gate mutex poisoned");
+        gate.closed = true;
+        let retries = [
+            gate.awake.take(),
+            gate.retry.take().map(|task| task.abort_handle()),
+        ];
+        // An aborted run can take the gate when it is dropped.
+        drop(gate);
+        for retry in retries.into_iter().flatten() {
+            retry.abort();
+        }
+    }
+
     pub fn cancel_retry(&self) {
         if let Some(retry) = self
             .gate
@@ -94,6 +114,9 @@ impl SyncOrchestrator {
         execute: impl FnOnce(SyncRun) -> F + Send + 'static,
     ) {
         let mut gate = self.gate.lock().expect("sync gate mutex poisoned");
+        if gate.closed {
+            return;
+        }
         let owner = Arc::downgrade(&self.gate);
         let task = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
@@ -106,7 +129,7 @@ impl SyncOrchestrator {
                 if gate.retry.as_ref().map(|task| task.id()) != Some(tokio::task::id()) {
                     return;
                 }
-                gate.retry.take();
+                gate.awake = gate.retry.take().map(|task| task.abort_handle());
                 Self::admit(&owner, &mut gate)
             };
             if let Some(run) = run {
@@ -251,5 +274,34 @@ mod tests {
         })
         .await
         .expect("cancelling a retry must stop its owned task promptly");
+    }
+
+    #[tokio::test]
+    async fn closing_stops_a_running_retry_and_admits_no_other() {
+        let owner = SyncOrchestrator::default();
+        let held = Arc::new(());
+        let (started, running) = tokio::sync::oneshot::channel();
+        let hold = Arc::clone(&held);
+        owner.schedule_retry(std::time::Duration::ZERO, move |_run| async move {
+            let _hold = hold;
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        running.await.unwrap();
+
+        owner.close();
+        let hold = Arc::clone(&held);
+        owner.schedule_retry(std::time::Duration::ZERO, move |_| async move {
+            let _hold = hold;
+            std::future::pending::<()>().await;
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while Arc::strong_count(&held) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both retries are gone");
+        assert!(owner.begin().is_none());
     }
 }

@@ -1573,12 +1573,15 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             path
         };
-        let (desktop, one, two) = (folder(CREDENTIAL_SERVICE), folder("one"), folder("two"));
-        assert_eq!(store::session_account(&desktop), SESSION_ACCOUNT);
-        let account = store::session_account(&one);
-        assert_eq!(account, store::session_account(&one.join("../one")));
-        assert_ne!(account, store::session_account(&two));
-        assert_ne!(account, SESSION_ACCOUNT);
+        let (desktop, backup) = (folder("app"), folder("backup"));
+        let copy = folder("backup/app");
+        let account = |path: &Path| store::session_account(path, Some(&desktop));
+        assert_eq!(account(&desktop), SESSION_ACCOUNT);
+        assert_eq!(account(&backup.join("../app")), SESSION_ACCOUNT);
+        // The same name somewhere else is another folder.
+        assert_ne!(account(&copy), SESSION_ACCOUNT);
+        assert_ne!(account(&copy), account(&backup));
+        assert_ne!(store::session_account(&desktop, None), SESSION_ACCOUNT);
     }
 
     fn queued_scrobble(timestamp: u64) -> Scrobble {

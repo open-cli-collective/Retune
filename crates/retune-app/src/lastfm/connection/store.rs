@@ -48,11 +48,10 @@ impl SessionStore for FileSessionStore {
 
 /// The desktop's own folder keeps the original name. Any other folder has its
 /// own account, because its scrobbles belong to whoever is connected there.
-pub(super) fn session_account(app_data_dir: &Path) -> String {
-    let folder = app_data_dir
-        .canonicalize()
-        .unwrap_or_else(|_| app_data_dir.to_owned());
-    if folder.file_name() == Some(CREDENTIAL_SERVICE.as_ref()) {
+pub(super) fn session_account(app_data_dir: &Path, desktop: Option<&Path>) -> String {
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let folder = resolved(app_data_dir);
+    if desktop.is_some_and(|desktop| resolved(desktop) == folder) {
         return SESSION_ACCOUNT.into();
     }
     let path = folder.as_os_str().as_encoded_bytes();
@@ -69,7 +68,10 @@ pub(super) struct KeyringSessionStore {
 }
 impl KeyringSessionStore {
     pub(super) fn new(app_data_dir: &Path) -> Result<Self, String> {
-        keyring::Entry::new(CREDENTIAL_SERVICE, &session_account(app_data_dir))
+        // The desktop shell keeps its data here on every platform.
+        let desktop = dirs::data_dir().map(|dir| dir.join(CREDENTIAL_SERVICE));
+        let account = session_account(app_data_dir, desktop.as_deref());
+        keyring::Entry::new(CREDENTIAL_SERVICE, &account)
             .map(|entry| Self { entry })
             .map_err(|_| "Last.fm credential storage is unavailable.".to_string())
     }
