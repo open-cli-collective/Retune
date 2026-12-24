@@ -1,18 +1,23 @@
 # Retune architecture
 
-Retune is a single-process Tauri desktop application. React renders views and
-invokes Tauri commands. The Rust application shell composes a pure library
-domain, Spotify integration, local-audio support, persistence, and playback.
+Retune is a single-process application with two hosts. The desktop is a Tauri
+shell whose React views invoke commands. `retune-cli` does the same work without
+a window. Both open `retune_app::services::Services`, which composes a pure
+library domain, Spotify integration, local-audio support, persistence, and
+playback.
 
 ```text
 React UI
    │ Tauri commands/events
    ▼
-desktop application shell
+desktop application shell      retune-cli
+   │                              │
+   └──────────────┬───────────────┘
+                  ▼
+retune-app        app-data files and startup, settings, Last.fm connection and importer, library and playlist sessions, playback controller, reducer and backends
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
-   ├── retune-audio      local-file scan, tags, decoding
-   └── retune-app        app-data files and startup, settings, Last.fm connection and importer, library and playlist sessions, playback controller, reducer and backends
+   └── retune-audio      local-file scan, tags, decoding
 ```
 
 The desktop uses the Tauri-independent `retune_app::Application` facade for
@@ -77,6 +82,7 @@ translate IPC arguments into `Services` calls.
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
 | `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-cli` | Every player and importer action as a command or a line of input, results as JSON, events on the error output |
 | `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

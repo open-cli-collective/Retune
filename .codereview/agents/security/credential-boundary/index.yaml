@@ -4,6 +4,7 @@ model_tier: medium
 effort: high
 file_globs:
   - "crates/retune-app/**"
+  - "crates/retune-cli/**"
   - "crates/retune-spotify/src/auth.rs"
   - "crates/retune-spotify/src/tokens.rs"
   - "crates/retune-spotify/src/lib.rs"

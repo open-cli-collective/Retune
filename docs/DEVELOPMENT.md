@@ -36,6 +36,20 @@ they do not carry the release certificate identity. On macOS, for
 local release-mode testing without repeated native
 credential prompts, run `scripts/build-install.sh` from the repository root.
 
+Run Retune without a window through the same services:
+
+```sh
+cargo run -p retune-cli -- --data-dir /tmp/retune add-files ~/Music
+cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk
+```
+
+Without a command it reads one command per line and answers each with one line
+of JSON. `--help` lists the commands. The data folder has no default: two
+programs cannot use one folder at the same time, and older desktop versions do
+not check. Debug builds keep development tokens in that folder in plain text.
+A new desktop command needs a counterpart in `crates/retune-cli/src/coverage.rs`,
+or the reason it needs a window.
+
 For direct local Tauri development, create `.env.lastfm.local` with those two
 `RETUNE_*` assignments, run `chmod 600 .env.lastfm.local`, then source it before
 starting Tauri:
