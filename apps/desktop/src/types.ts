@@ -162,7 +162,6 @@ export type ArtistPageView = {
   name: string
   descriptor: string
   imageUrl: string | null
-  following: boolean
 }
 
 export type ArtistAlbumsPage = { albums: SearchAlbum[]; nextOffset: number | null; total: number }

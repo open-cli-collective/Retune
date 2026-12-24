@@ -25,11 +25,6 @@ type MetadataKey = (
 );
 
 impl MediaKeys {
-    #[cfg(test)]
-    pub(crate) fn disabled() -> Self {
-        Self { controls: None }
-    }
-
     pub(crate) fn spawn(
         _app: &tauri::AppHandle,
         handle_control: impl Fn(MediaControl) + Send + Sync + 'static,

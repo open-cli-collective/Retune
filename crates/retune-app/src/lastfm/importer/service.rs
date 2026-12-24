@@ -1,0 +1,3552 @@
+use super::cluster_store::ClusterStore;
+use super::*;
+use crate::lastfm::backlog::BacklogReconciler;
+use crate::lastfm::mutation::{self, SessionMutation};
+#[cfg(test)]
+use crate::lastfm::publication;
+use crate::lastfm::publication::PublicationHost;
+
+use super::store::{DeferredSaves, ImportStorage, LoadedImport};
+async fn load_importer_stores<T: Send + 'static>(
+    load: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    crate::tasks::spawn_blocking(load)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub struct MappingsRestore {
+    current: tokio::sync::OwnedMutexGuard<PersistedLastFmMappings>,
+    _persistence_gate: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl MappingsRestore {
+    pub fn snapshot(&self) -> PersistedLastFmMappings {
+        self.current.clone()
+    }
+
+    pub fn install_recovered(&mut self, next: PersistedLastFmMappings) {
+        *self.current = next;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn requires_spotify_ownership(session: &LastFmImportSessionV2) -> bool {
+    ImportOwnerPhase::from(session).requires_spotify_ownership()
+}
+
+pub(super) use crate::lastfm::reconciliation::ImportOwnerPhase;
+
+pub(super) use crate::lastfm::residency::QueueEdit;
+type SessionResidency = crate::lastfm::residency::SessionResidency<crate::store::Cooldown>;
+
+use mutation::SessionWrite;
+
+pub struct SessionSnapshot {
+    pub(super) session: Arc<LastFmImportSessionV2>,
+    _lease: SessionLease,
+}
+
+impl SessionSnapshot {
+    /// Keep the review resident without forcing a copy at publication.
+    pub(super) fn into_lease(self) -> SessionLease {
+        self._lease
+    }
+}
+
+impl std::ops::Deref for SessionSnapshot {
+    type Target = LastFmImportSessionV2;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+use crate::lastfm::residency::{ReviewActivity, ReviewHost};
+pub(super) type SessionLease = crate::lastfm::residency::SessionLease<Service>;
+impl ReviewHost for Service {
+    fn activity(&self) -> &ReviewActivity {
+        &self.activity
+    }
+    fn request_park(&self) {
+        self.schedule_park_if_closed();
+    }
+}
+
+pub struct Service {
+    pub(super) self_weak: std::sync::Weak<Service>,
+    pub(super) store: ImportSessionStore,
+    pub(super) incremental_store: IncrementalStore,
+    pub(super) mappings_store: MappingsStore,
+    pub(super) review_transaction_store: ReviewTransactionStore,
+    session: Arc<Mutex<SessionResidency>>,
+    review_session: std::sync::Mutex<ReviewSession>,
+    queue_hints: std::sync::Mutex<QueueRowHints>,
+    cluster_cache: Arc<std::sync::Mutex<ClusterStore>>,
+    pub(super) sync_state: Arc<Mutex<Arc<LastFmSyncState>>>,
+    sync_mutation_gate: Arc<Mutex<()>>,
+    pub(super) deferred_saves: DeferredSaves<crate::restore_latch::RestoreMutationState>,
+    review_transition: Mutex<()>,
+    pub(super) mappings: Arc<Mutex<PersistedLastFmMappings>>,
+    persistence_gate: Arc<Mutex<()>>,
+    session_writes: Arc<DirtyWriteQueue<Option<SessionWrite>>>,
+    review_writes: Arc<DirtyWriteQueue>,
+    pub(super) reconciliation_lock: Mutex<()>,
+    pub(super) lazy_match_lock: Mutex<()>,
+    pub(super) running: Arc<AtomicBool>,
+    pub(super) apply_running: Arc<AtomicBool>,
+    pub(super) sync_running: Arc<AtomicBool>,
+    activity: ReviewActivity,
+    pub(super) restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
+    hydration: std::sync::atomic::AtomicU8,
+}
+
+pub type RunnerGuard = crate::lastfm::worker::RunnerGuard<Service>;
+
+impl crate::lastfm::worker::RunnerOwner for Service {
+    fn runner_released(&self) {
+        self.schedule_park_if_closed();
+    }
+}
+
+// ponytail: one coalescing writer is enough for local importer metadata.
+struct DirtyWriteQueue<T = bool> {
+    pending: Arc<Mutex<T>>,
+    running: Arc<AtomicBool>,
+}
+
+fn request_park_after_write(service: &std::sync::Weak<Service>) {
+    if let Some(service) = service.upgrade() {
+        service.schedule_park_if_closed();
+    }
+}
+
+impl<T: Default> DirtyWriteQueue<T> {
+    fn new() -> Self {
+        Self {
+            pending: Arc::new(Mutex::new(T::default())),
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl PublicationHost for Service {
+    fn history_store(&self) -> &ImportSessionStore {
+        &self.store
+    }
+    async fn persistence_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.persistence_gate.clone().lock_owned().await
+    }
+    async fn current_owner(&self) -> Option<ImportOwnerPhase> {
+        self.owner_phase().await
+    }
+    fn clusters(&self) -> Arc<std::sync::Mutex<ClusterStore>> {
+        self.cluster_cache.clone()
+    }
+    async fn refresh_backlog(&self, user: &str, account: Option<&str>) -> Result<(), String> {
+        self.sync_backlog_into_review(user, account).await
+    }
+}
+
+impl Service {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Arc<Self> {
+        let service = Self::new_with_restore_state(
+            app_data_dir,
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        service.set_importer_window_open(true);
+        service
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_with_restore_state(
+        app_data_dir: impl AsRef<Path>,
+        restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
+    ) -> Arc<Self> {
+        let service = Self::new_unhydrated_with_restore_state(app_data_dir, restore_mutations);
+        let loaded = service
+            .review_files()
+            .load()
+            .expect("Last.fm storage recovery failed");
+        let super::store::StoredSession::Resident(session) = loaded.session else {
+            unreachable!("full load cannot park")
+        };
+        *service.session.try_lock().unwrap() = SessionResidency::resident(session.map(|s| *s));
+        *service.sync_state.try_lock().unwrap() = Arc::new(loaded.sync_state);
+        service
+            .deferred_saves
+            .try_install(loaded.deferred_saves)
+            .unwrap();
+        *service.mappings.try_lock().unwrap() = loaded.mappings;
+        service.hydration.store(1, Ordering::Release);
+        service
+    }
+
+    pub fn new_unhydrated_with_restore_state(
+        app_data_dir: impl AsRef<Path>,
+        restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
+    ) -> Arc<Self> {
+        let files = ImportStorage::new(app_data_dir);
+        Arc::new_cyclic(|self_weak| Self {
+            self_weak: self_weak.clone(),
+            store: files.sessions,
+            incremental_store: files.sync,
+            mappings_store: files.mappings,
+            review_transaction_store: files.journal,
+            review_session: Default::default(),
+            queue_hints: Default::default(),
+            cluster_cache: Default::default(),
+            session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
+            sync_state: Arc::new(Mutex::new(Arc::new(LastFmSyncState {
+                version: LASTFM_SYNC_VERSION,
+                sync_problem: Some("Retune is still loading Last.fm import state.".into()),
+                ..LastFmSyncState::default()
+            }))),
+            sync_mutation_gate: Arc::new(Mutex::new(())),
+            deferred_saves: DeferredSaves::new(Arc::clone(&restore_mutations)),
+            review_transition: Mutex::new(()),
+            mappings: Arc::new(Mutex::new(PersistedLastFmMappings {
+                version: LASTFM_MAPPINGS_VERSION,
+                ..PersistedLastFmMappings::default()
+            })),
+            persistence_gate: Arc::new(Mutex::new(())),
+            session_writes: Arc::new(DirtyWriteQueue::new()),
+            review_writes: Arc::new(DirtyWriteQueue::new()),
+            reconciliation_lock: Mutex::new(()),
+            lazy_match_lock: Mutex::new(()),
+            running: Arc::new(AtomicBool::new(false)),
+            apply_running: Arc::new(AtomicBool::new(false)),
+            sync_running: Arc::new(AtomicBool::new(false)),
+            activity: Default::default(),
+            restore_mutations,
+            hydration: std::sync::atomic::AtomicU8::new(0),
+        })
+    }
+
+    pub(super) fn ensure_hydrated(&self) -> Result<(), String> {
+        (self.hydration.load(Ordering::Acquire) == 1)
+            .then_some(())
+            .ok_or_else(|| "Retune is still loading Last.fm import state.".to_string())
+    }
+
+    pub(super) fn is_hydrated(&self) -> bool {
+        self.hydration.load(Ordering::Acquire) == 1
+    }
+
+    pub fn set_importer_window_open(&self, open: bool) {
+        self.activity.set_visible(open);
+        if !open {
+            self.schedule_park_if_closed();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn close_importer_window_and_park(&self) -> Result<(), String> {
+        self.activity.set_visible(false);
+        self.park_if_closed().await
+    }
+
+    fn schedule_park_if_closed(&self) {
+        if self.activity.visible() {
+            return;
+        }
+        let Some(service) = self.self_weak.upgrade() else {
+            return;
+        };
+        crate::tasks::spawn(async move {
+            if let Err(error) = service.park_if_closed().await {
+                log::warn!(target: "lastfm_import", "Could not park idle Last.fm importer state: {error}");
+            }
+        });
+    }
+
+    fn can_park(&self) -> bool {
+        self.activity
+            .can_park(self.is_working(), self.has_queued_writer())
+    }
+
+    /// A download, sync or apply worker is running.
+    pub(crate) fn is_working(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+            || self.apply_running.load(Ordering::Acquire)
+            || self.sync_running.load(Ordering::Acquire)
+    }
+
+    pub(super) fn has_queued_writer(&self) -> bool {
+        self.session_writes.running.load(Ordering::Acquire)
+            || self.review_writes.running.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_for_queued_writes(&self) {
+        loop {
+            let session_pending = self.session_writes.pending.lock().await.is_some();
+            let review_pending = *self.review_writes.pending.lock().await;
+            if !session_pending
+                && !review_pending
+                && !self.session_writes.running.load(Ordering::Acquire)
+                && !self.review_writes.running.load(Ordering::Acquire)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    pub async fn park_if_closed(&self) -> Result<(), String> {
+        if !self.can_park() {
+            return Ok(());
+        }
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        if !self.can_park() {
+            drop(persistence_gate);
+            return Ok(());
+        }
+        self.restore_mutations.ensure_allowed()?;
+        let session_pending = self.session_writes.pending.lock().await.is_some();
+        let review_pending = *self.review_writes.pending.lock().await;
+        if session_pending
+            || review_pending
+            || self.session_writes.running.load(Ordering::Acquire)
+            || self.review_writes.running.load(Ordering::Acquire)
+        {
+            drop(persistence_gate);
+            return Ok(());
+        }
+        let Some(service) = self.self_weak.upgrade() else {
+            return Ok(());
+        };
+        // A closed-window startup may already have a verified summary.
+        // Writers are excluded by the gate. Never skip on lock contention.
+        if self
+            .session
+            .try_lock()
+            .is_ok_and(|slot| !matches!(&*slot, SessionResidency::Resident(Some(_), _)))
+        {
+            return Ok(());
+        }
+        // Computing the view and validating batch coverage can both scan the
+        // full history. Keep the gate through publication even on cancellation.
+        crate::tasks::spawn_blocking(move || {
+            let payload = {
+                let mut slot = service.session.blocking_lock();
+                // Resident readers acquire their leases under this same lock. Recheck after taking
+                // it so a read that passed the earlier atomic preflight cannot race this eviction.
+                if !service.can_park() {
+                    return;
+                }
+                let Some(payload) = slot.park(&service.store, || {
+                    service.sync_state.blocking_lock().clone()
+                }) else {
+                    return;
+                };
+                service
+                    .review_session
+                    .lock()
+                    .expect("review session poisoned")
+                    .clear();
+                *service.queue_hints.lock().expect("queue hints poisoned") =
+                    QueueRowHints::default();
+                payload
+            };
+            payload.save_summary(&service.store);
+            drop(persistence_gate);
+            drop(payload);
+        })
+        .await
+        .map_err(|error| format!("Last.fm import session cleanup task stopped: {error}"))?;
+        Ok(())
+    }
+
+    async fn ensure_session_resident_under_gate(
+        &self,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let Some(owner) = self.session.lock().await.reload_owner()? else {
+            return Ok(gate);
+        };
+        let store = self.store.clone();
+        let sync = self.sync_state.clone();
+        // A legacy checkpoint can need a write. Cancellation must not release
+        // the gate while the blocking task can still publish that upgrade.
+        let (session, gate) = crate::tasks::spawn_blocking(move || {
+            let session = store.reopen(&owner, || sync.blocking_lock().clone())?;
+            Ok::<_, String>((session, gate))
+        })
+        .await
+        .map_err(|error| format!("Last.fm import reload task stopped: {error}"))??;
+        self.session.lock().await.install(session)?;
+        Ok(gate)
+    }
+
+    async fn lock_resident_session(
+        &self,
+    ) -> Result<tokio::sync::OwnedMutexGuard<SessionResidency>, String> {
+        self.ensure_hydrated()?;
+        loop {
+            let slot = Arc::clone(&self.session).lock_owned().await;
+            if matches!(&*slot, SessionResidency::Resident(_, _)) {
+                return Ok(slot);
+            }
+            if matches!(&*slot, SessionResidency::Unhydrated) {
+                return Err("Retune is still loading Last.fm import state.".into());
+            }
+            drop(slot);
+
+            // Reads of resident state never wait for a persistence queue's disk I/O. Only a
+            // parked session needs the gate, so it cannot be reloaded from beneath a writer.
+            let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+            let persistence_gate = self
+                .ensure_session_resident_under_gate(persistence_gate)
+                .await?;
+            let slot = Arc::clone(&self.session).lock_owned().await;
+            if matches!(&*slot, SessionResidency::Resident(_, _)) {
+                // Keep the slot locked across this handoff. Callers acquire their lease before
+                // releasing it, which prevents park_if_closed from evicting the just-reloaded
+                // payload in the gap between releasing the gate and acquiring a lease.
+                drop(persistence_gate);
+                return Ok(slot);
+            }
+            if matches!(&*slot, SessionResidency::Unhydrated) {
+                return Err("Retune is still loading Last.fm import state.".into());
+            }
+            drop(slot);
+            drop(persistence_gate);
+        }
+    }
+
+    fn session_lease(&self) -> SessionLease {
+        SessionLease::acquire(&self.self_weak.upgrade().expect("live importer"))
+    }
+
+    pub async fn hydrate(&self) -> Result<(), String> {
+        let files = self.review_files();
+        let closed = !self.activity.visible();
+        let LoadedImport {
+            session,
+            sync_state,
+            deferred_saves,
+            mappings,
+        } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
+            .await??;
+        *self.session.lock().await = session.into();
+        *self.sync_state.lock().await = Arc::new(sync_state);
+        self.deferred_saves.install(deferred_saves).await;
+        *self.mappings.lock().await = mappings;
+        self.hydration.store(1, Ordering::Release);
+        self.schedule_park_if_closed();
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restore_mutations(&self) -> Arc<crate::restore_latch::RestoreMutationState> {
+        Arc::clone(&self.restore_mutations)
+    }
+
+    pub async fn sync_status(&self) -> super::model::SyncStatus {
+        self.sync_state.lock().await.status(
+            self.sync_running.load(Ordering::Acquire),
+            self.deferred_saves.waiting(),
+        )
+    }
+
+    pub async fn state(&self) -> ImportStateView {
+        if self.hydration.load(Ordering::Acquire) != 1 {
+            let mut view = state_view(None);
+            view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
+            return view;
+        }
+        let session = self.session.lock().await;
+        let sync = self.sync_state.lock().await;
+        let (mut view, review) = match &*session {
+            SessionResidency::Resident(Some(s), _) if s.phase == ImportPhase::Suspended => {
+                (state_view(Some(s)), None)
+            }
+            SessionResidency::Resident(Some(s), changes) => (
+                ImportStateView::with_progress(Some(s), ReviewProgress::default()),
+                Some((s, changes, PendingApplies::capture(s, &sync.apply_queue))),
+            ),
+            SessionResidency::Resident(None, _) => (state_view(None), None),
+            SessionResidency::Parked { view, .. } => (view.as_ref().clone(), None),
+            SessionResidency::Unhydrated => {
+                let mut view = state_view(None);
+                view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
+                (view, None)
+            }
+        };
+        view.set_sync(
+            sync.status(
+                self.sync_running.load(Ordering::Acquire),
+                self.deferred_saves.waiting(),
+            ),
+            sync.accept_all.is_some(),
+        );
+        drop(sync);
+        if let Some((s, changes, pending)) = review {
+            let progress = changes.progress(s, &pending);
+            view.remaining = progress.remaining;
+            view.matched_scrobbles = progress.matched_scrobbles;
+        }
+        view
+    }
+
+    pub(super) async fn snapshot_for_work(&self) -> Result<Option<SessionSnapshot>, String> {
+        let slot = self.lock_resident_session().await?;
+        let snapshot = match &*slot {
+            SessionResidency::Resident(Some(session), _) => {
+                let lease = self.session_lease();
+                Some(SessionSnapshot {
+                    session: session.clone(),
+                    _lease: lease,
+                })
+            }
+            SessionResidency::Resident(None, _) => None,
+            SessionResidency::Parked { .. } => {
+                return Err("Last.fm import session remained parked after reload.".into());
+            }
+            SessionResidency::Unhydrated => {
+                return Err("Retune is still loading Last.fm import state.".into());
+            }
+        };
+        drop(slot);
+        Ok(snapshot)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn snapshot(&self) -> Option<LastFmImportSessionV2> {
+        self.snapshot_for_work()
+            .await
+            .expect("Last.fm import snapshot should load in test")
+            .map(|snapshot| Arc::unwrap_or_clone(snapshot.session))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn install_session_for_test(&self, session: LastFmImportSessionV2) {
+        *self.session.lock().await = SessionResidency::resident(Some(session));
+    }
+
+    pub(crate) async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
+        match &*self.session.lock().await {
+            SessionResidency::Resident(Some(session), _) => {
+                Some(ImportOwnerPhase::from(session.as_ref()))
+            }
+            SessionResidency::Parked { owner, .. } => Some(owner.clone()),
+            SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => None,
+        }
+    }
+
+    pub(super) async fn has_session(&self) -> bool {
+        match &*self.session.lock().await {
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Parked { .. } => true,
+            SessionResidency::Unhydrated | SessionResidency::Resident(None, _) => false,
+        }
+    }
+
+    // Return a residency lease without keeping the session locked across provider calls.
+    pub(super) async fn read_review<R>(
+        &self,
+        read: impl FnOnce(&LastFmImportSessionV2) -> R,
+    ) -> Result<(R, SessionLease), String> {
+        let slot = self.lock_resident_session().await?;
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        let lease = self.session_lease();
+        Ok((read(session), lease))
+    }
+
+    // Keep the session resident through durable enqueue. No lock crosses the write.
+    pub(super) async fn with_review_jobs<R>(
+        &self,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob]) -> Result<R, String>,
+    ) -> Result<(R, SessionLease), String> {
+        let slot = self.lock_resident_session().await?;
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        let lease = self.session_lease();
+        let sync = self.sync_state.lock().await;
+        let result = read(session, &sync.apply_queue);
+        drop(sync);
+        drop(slot);
+        Ok((result?, lease))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn snapshot_with_sync_for_work(
+        &self,
+    ) -> Result<(Option<SessionSnapshot>, LastFmSyncState), String> {
+        let slot = self.lock_resident_session().await?;
+        let session = match &*slot {
+            SessionResidency::Resident(Some(session), _) => {
+                let lease = self.session_lease();
+                Some(SessionSnapshot {
+                    session: session.clone(),
+                    _lease: lease,
+                })
+            }
+            SessionResidency::Resident(None, _) => None,
+            SessionResidency::Parked { .. } => {
+                return Err("Last.fm import session remained parked after reload.".into());
+            }
+            SessionResidency::Unhydrated => {
+                return Err("Retune is still loading Last.fm import state.".into());
+            }
+        };
+        // Preserve the session -> sync lock order to keep the returned pair coherent with the
+        // persisted review transaction snapshot.
+        let sync = self.sync_state.lock().await.as_ref().clone();
+        drop(slot);
+        Ok((session, sync))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn snapshot_with_sync(
+        &self,
+    ) -> (Option<LastFmImportSessionV2>, LastFmSyncState) {
+        let (session, sync) = self
+            .snapshot_with_sync_for_work()
+            .await
+            .expect("Last.fm import session should load in test");
+        (
+            session.map(|snapshot| Arc::unwrap_or_clone(snapshot.session)),
+            sync,
+        )
+    }
+
+    pub(super) async fn inspect_sync<T>(&self, read: impl FnOnce(&LastFmSyncState) -> T) -> T {
+        let state = self.sync_state.lock().await;
+        read(&state)
+    }
+
+    pub(super) async fn committed_sync(&self) -> Arc<LastFmSyncState> {
+        self.sync_state.lock().await.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) async fn sync_snapshot(&self) -> LastFmSyncState {
+        self.sync_state.lock().await.as_ref().clone()
+    }
+
+    pub(super) async fn mutate_sync<R, F>(&self, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut LastFmSyncState) -> Result<R, String>,
+        R: Send + 'static,
+    {
+        self.mutate_sync_unless(|_| None, mutation).await
+    }
+
+    // Check for a no-op only after recovery and serialization with other writers.
+    pub(super) async fn mutate_sync_unless<R: Send + 'static>(
+        &self,
+        unchanged: impl FnOnce(&LastFmSyncState) -> Option<R>,
+        mutation: impl FnOnce(&mut LastFmSyncState) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let mutation_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
+        let mut next = {
+            let state = self.sync_state.lock().await;
+            if state.version == LASTFM_SYNC_VERSION {
+                if let Some(result) = unchanged(&state) {
+                    return Ok(result);
+                }
+            }
+            state.as_ref().clone()
+        };
+        let result = mutation(&mut next)?;
+        next.version = LASTFM_SYNC_VERSION;
+        let store = self.incremental_store.clone();
+        let current = Arc::clone(&self.sync_state);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        crate::tasks::spawn(async move {
+            let next = crate::tasks::spawn_blocking(move || {
+                store.save(&next)?;
+                Ok::<_, String>(next)
+            })
+            .await
+            .map_err(|error| format!("Last.fm incremental sync persistence task stopped: {error}"))
+            .and_then(|saved| saved)
+            .inspect_err(|_| restore_mutations.mark_recovery_required())?;
+            *current.lock().await = Arc::new(next);
+            drop(mutation_gate);
+            drop(persistence_gate);
+            Ok::<_, String>(result)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    pub(super) async fn mappings_for(
+        &self,
+        lastfm_username: &str,
+        spotify_account_id: Option<&str>,
+    ) -> Result<LastFmMappings, String> {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let mappings = self.mappings.lock().await.clone();
+        if mappings.lastfm_username.as_deref() != Some(lastfm_username)
+            || mappings.spotify_account_id.as_deref() != spotify_account_id
+        {
+            return Ok(LastFmMappings::default());
+        }
+        if mappings.dormant {
+            self.restore_mutations.ensure_allowed()?;
+            let mut active = mappings.clone();
+            active.dormant = false;
+            if let Err(error) = self
+                .commit_mappings(persistence_gate, active.clone(), ())
+                .await
+            {
+                log::warn!("Last.fm mappings remain dormant: {error}");
+                return Ok(LastFmMappings::default());
+            }
+            return Ok(active.mappings);
+        }
+        Ok(mappings.mappings.clone())
+    }
+
+    async fn commit_mappings<R: Send + 'static>(
+        &self,
+        persistence_gate: tokio::sync::OwnedMutexGuard<()>,
+        next: PersistedLastFmMappings,
+        result: R,
+    ) -> Result<R, String> {
+        let store = self.mappings_store.clone();
+        let current = Arc::clone(&self.mappings);
+        let persisted = next.clone();
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        crate::tasks::spawn(async move {
+            let save = match crate::tasks::spawn_blocking(move || store.save(&persisted)).await {
+                Ok(save) => save,
+                Err(error) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(format!(
+                        "Last.fm mappings persistence task stopped: {error}"
+                    ));
+                }
+            };
+            if let Err(error) = save {
+                restore_mutations.mark_recovery_required();
+                return Err(error);
+            }
+            *current.lock().await = next;
+            drop(persistence_gate);
+            Ok::<_, String>(result)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    fn review_files(&self) -> ImportStorage {
+        ImportStorage {
+            journal: self.review_transaction_store.clone(),
+            sessions: self.store.clone(),
+            sync: self.incremental_store.clone(),
+            mappings: self.mappings_store.clone(),
+        }
+    }
+
+    async fn recover_pending_review_transaction(
+        &self,
+        persistence_gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let _session_lease = self.session_lease();
+        let sync_gate = Arc::clone(&self.sync_mutation_gate);
+        let transactions = self.review_transaction_store.clone();
+        let sessions = self.store.clone();
+        let sync = self.incremental_store.clone();
+        let mappings = self.mappings_store.clone();
+        let current_session = Arc::clone(&self.session);
+        let current_sync = Arc::clone(&self.sync_state);
+        let current_mappings = Arc::clone(&self.mappings);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        restore_mutations.ensure_allowed()?;
+        crate::tasks::spawn(async move {
+            let _sync_gate = sync_gate.lock_owned().await;
+            let recovered = match crate::tasks::spawn_blocking(move || {
+                transactions.recover(&sessions, &sync, &mappings)
+            })
+            .await
+            {
+                Ok(Ok(recovered)) => recovered,
+                Ok(Err(error)) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(error);
+                }
+                Err(error) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(format!(
+                        "Last.fm review transaction recovery task stopped: {error}"
+                    ));
+                }
+            };
+            if let Some(recovered) = recovered {
+                let mut session = current_session.lock().await;
+                let mut sync = current_sync.lock().await;
+                let mut mappings = current_mappings.lock().await;
+                if let Some(restored) = recovered.session {
+                    *session = SessionResidency::resident(Some(restored));
+                }
+                if let Some(sync_state) = recovered.sync_state {
+                    *sync = Arc::new(sync_state);
+                }
+                *mappings = recovered.mappings;
+            }
+            Ok::<_, String>(persistence_gate)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    async fn mutate_review_state<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+            PersistedLastFmMappings,
+        ) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), String>,
+        R: Send + 'static,
+    {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
+        let _session_lease = self.session_lease();
+        let previous_session = match &*self.session.lock().await {
+            SessionResidency::Resident(session, _) => session.as_deref().cloned(),
+            _ => unreachable!("Last.fm session must be resident under persistence gate"),
+        };
+        let previous_mappings = self.mappings.lock().await.clone();
+        let (next_session, next_mappings, result) =
+            mutation(previous_session, previous_mappings.clone())?;
+        let session_unchanged = matches!(
+            &*self.session.lock().await,
+            SessionResidency::Resident(Some(current), _) if current.as_ref() == &next_session
+        );
+        if session_unchanged && previous_mappings == next_mappings {
+            return Ok(result);
+        }
+        self.restore_mutations.ensure_allowed()?;
+        let transaction = ReviewTransaction::new(Some(next_session), next_mappings);
+        let files = self.review_files();
+        let current_session = Arc::clone(&self.session);
+        let current_mappings = Arc::clone(&self.mappings);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        crate::tasks::spawn(async move {
+            let saved = crate::tasks::spawn_blocking(move || {
+                files.commit(&transaction)?;
+                Ok::<_, String>((
+                    transaction.session.expect("transaction session"),
+                    transaction.mappings,
+                ))
+            })
+            .await;
+            let (next_session, next_mappings) = match saved {
+                Ok(Ok(saved)) => saved,
+                Ok(Err(error)) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(error);
+                }
+                Err(error) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(format!(
+                        "Last.fm review transaction persistence task stopped: {error}"
+                    ));
+                }
+            };
+            let mut session = current_session.lock().await;
+            let mut mappings = current_mappings.lock().await;
+            session.publish(Some(next_session), edit);
+            *mappings = next_mappings;
+            drop(persistence_gate);
+            Ok::<_, String>(result)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    async fn mutate_review_state_queued<R, F>(&self, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+            PersistedLastFmMappings,
+        ) -> Result<(LastFmImportSessionV2, PersistedLastFmMappings, R), String>,
+        R: Send + 'static,
+    {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
+        let _session_lease = self.session_lease();
+        let previous_session = match &*self.session.lock().await {
+            SessionResidency::Resident(session, _) => session.as_deref().cloned(),
+            _ => unreachable!("Last.fm session must be resident under persistence gate"),
+        };
+        let previous_mappings = self.mappings.lock().await.clone();
+        let (next_session, next_mappings, result) =
+            mutation(previous_session, previous_mappings.clone())?;
+        let session_unchanged = matches!(
+            &*self.session.lock().await,
+            SessionResidency::Resident(Some(current), _) if current.as_ref() == &next_session
+        );
+        if session_unchanged && previous_mappings == next_mappings {
+            drop(persistence_gate);
+            return Ok(result);
+        }
+        self.restore_mutations.ensure_allowed()?;
+        self.store.require_full_checkpoint();
+        self.session
+            .lock()
+            .await
+            .publish(Some(next_session), QueueEdit::Unchanged);
+        *self.mappings.lock().await = next_mappings;
+        self.enqueue_review_save().await;
+        drop(persistence_gate);
+        Ok(result)
+    }
+
+    pub(super) async fn save_mappings_for(
+        &self,
+        lastfm_username: &str,
+        spotify_account_id: Option<&str>,
+        mappings: LastFmMappings,
+    ) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let current = self.mappings.lock().await.clone();
+        self.restore_mutations.ensure_allowed()?;
+        if current
+            .lastfm_username
+            .as_deref()
+            .is_some_and(|existing| existing != lastfm_username)
+            || current
+                .spotify_account_id
+                .as_deref()
+                .is_some_and(|existing| Some(existing) != spotify_account_id)
+        {
+            return Err("Last.fm mappings belong to another account and are dormant.".into());
+        }
+        let next = PersistedLastFmMappings {
+            version: LASTFM_MAPPINGS_VERSION,
+            lastfm_username: Some(lastfm_username.to_owned()),
+            spotify_account_id: spotify_account_id.map(ToOwned::to_owned),
+            dormant: false,
+            mappings,
+        };
+        self.commit_mappings(persistence_gate, next, ()).await
+    }
+
+    pub async fn export_mappings(&self) -> PersistedLastFmMappings {
+        self.mappings.lock().await.clone()
+    }
+
+    pub async fn begin_mappings_restore(&self) -> Result<MappingsRestore, String> {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let current = Arc::clone(&self.mappings).lock_owned().await;
+        self.restore_mutations.ensure_allowed()?;
+        Ok(MappingsRestore {
+            current,
+            _persistence_gate: persistence_gate,
+        })
+    }
+
+    pub async fn backfill_completed_mappings(&self) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        let Some(session) = self.snapshot_for_work().await? else {
+            return Ok(());
+        };
+        if !review_phase_allowed(session.phase) || session.spotify_account_id.is_none() {
+            return Ok(());
+        }
+        let username = session.lastfm_username.clone();
+        let spotify_account_id = session.spotify_account_id.clone();
+        let selected_ids = session
+            .page_options
+            .values()
+            .flat_map(|options| options.selected_track_ids.iter())
+            .collect::<BTreeSet<_>>();
+        let mut mappings = self
+            .mappings_for(&username, spotify_account_id.as_deref())
+            .await?;
+        let before = mappings.clone();
+        let source_batches = source_batch_map(&session);
+        for row in &session.rows {
+            let source_key = session
+                .incremental_source_keys
+                .get(&row.stable_id)
+                .cloned()
+                .unwrap_or_else(|| row.stable_id.clone());
+            let decision = default_decision(&session, &row.stable_id);
+            match decision.status {
+                RowStatus::IgnoredAlbum => {
+                    mappings
+                        .ignored_albums
+                        .insert(source_album_key(&row.artist, &row.album));
+                    continue;
+                }
+                RowStatus::IgnoredArtist => {
+                    mappings
+                        .ignored_artists
+                        .insert(normalize_for_match(&row.artist));
+                    continue;
+                }
+                RowStatus::Done => {}
+                RowStatus::Pending | RowStatus::Skipped => continue,
+            }
+            if !selected_ids.contains(&row.stable_id) {
+                continue;
+            }
+            let Some(result) = session.matches.get(&row.stable_id) else {
+                continue;
+            };
+            let batch_id = source_batches.get(&row.stable_id).copied();
+            let collection_shaped = batch_id
+                .is_some_and(|batch_id| batch_is_collection_shaped_for_id(&session, batch_id));
+            let Some(track_uri) = matched_track_uri_for_row(result, row, collection_shaped) else {
+                continue;
+            };
+            mappings
+                .track_mappings
+                .insert(source_key, track_uri.clone());
+            if !collection_shaped {
+                if let Some(album_uri) = result
+                    .selected_uri
+                    .as_deref()
+                    .filter(|uri| uri.starts_with("spotify:album:"))
+                {
+                    let album = mappings
+                        .album_mappings
+                        .entry(source_album_key(&row.artist, &row.album))
+                        .or_default();
+                    album.spotify_album_uri = album_uri.to_owned();
+                    album
+                        .track_uris_by_name
+                        .insert(normalize_for_match(&row.track), track_uri);
+                }
+            }
+        }
+        if mappings != before {
+            self.save_mappings_for(&username, spotify_account_id.as_deref(), mappings)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn sync_backlog_into_review(
+        &self,
+        username: &str,
+        spotify_account_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let sync = self.committed_sync().await;
+        let service = self.self_weak.upgrade().expect("live importer");
+        let username = username.to_owned();
+        let account = spotify_account_id.map(str::to_owned);
+        let lease = self.session_lease();
+        // The worker owns both guards through publication even if the caller cancels.
+        crate::tasks::spawn_blocking(move || {
+            let _lease = lease;
+            let _gate = gate;
+            BacklogReconciler {
+                slot: &service.session,
+                clusters: &service.cluster_cache,
+                store: &service.store,
+            }
+            .reconcile(
+                &sync,
+                &username,
+                account.as_deref(),
+                crate::unix_now(),
+                service.has_queued_writer(),
+                || service.restore_mutations.mark_recovery_required(),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    pub(super) async fn sweep_backlog_with_mappings(
+        &self,
+        library: &crate::store::LibraryState,
+        username: &str,
+        spotify_account_id: &str,
+    ) -> Result<(), String> {
+        crate::lastfm::transaction::sweep_backlog(library, self, username, spotify_account_id).await
+    }
+
+    pub(super) fn claim_sync_runner(&self) -> Option<RunnerGuard> {
+        RunnerGuard::claim(&self.sync_running, &self.self_weak)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn save(&self, session: LastFmImportSessionV2) -> Result<(), String> {
+        self.mutate_session(|_| Ok((Some(session), ()))).await
+    }
+
+    fn start_session_writer(&self) {
+        let queue = Arc::clone(&self.session_writes);
+        if queue.running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let store = self.store.clone();
+        let persistence_gate = Arc::clone(&self.persistence_gate);
+        let current = Arc::clone(&self.session);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        let service = self.self_weak.clone();
+        crate::tasks::spawn(async move {
+            loop {
+                let persistence_gate = persistence_gate.clone().lock_owned().await;
+                if restore_mutations.ensure_allowed().is_err() {
+                    queue.running.store(false, Ordering::Release);
+                    drop(persistence_gate);
+                    request_park_after_write(&service);
+                    return;
+                }
+                let dirty = {
+                    let mut pending = queue.pending.lock().await;
+                    std::mem::take(&mut *pending)
+                };
+                let Some(write) = dirty else {
+                    queue.running.store(false, Ordering::Release);
+                    drop(persistence_gate);
+                    request_park_after_write(&service);
+                    return;
+                };
+                let next = {
+                    let current = current.lock().await;
+                    match &*current {
+                        SessionResidency::Resident(session, _) => session.clone(),
+                        SessionResidency::Parked { .. } | SessionResidency::Unhydrated => {
+                            restore_mutations.mark_recovery_required();
+                            queue.running.store(false, Ordering::Release);
+                            drop(persistence_gate);
+                            request_park_after_write(&service);
+                            return;
+                        }
+                    }
+                };
+                let Some(next) = next else {
+                    // A durable invalidation can supersede a queued session while this worker
+                    // waits for the gate. The invalidation already removed its persisted state;
+                    // never resurrect that stale snapshot.
+                    drop(persistence_gate);
+                    continue;
+                };
+                let result = crate::tasks::spawn_blocking({
+                    let store = store.clone();
+                    move || write.persist(&store, &next)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => drop(persistence_gate),
+                    Ok(Err(error)) => {
+                        restore_mutations.mark_recovery_required();
+                        queue.running.store(false, Ordering::Release);
+                        log::error!(
+                            target: "lastfm_import",
+                            "queued metadata save failed; restart Retune to recover: {error}"
+                        );
+                        drop(persistence_gate);
+                        request_park_after_write(&service);
+                        return;
+                    }
+                    Err(error) => {
+                        restore_mutations.mark_recovery_required();
+                        queue.running.store(false, Ordering::Release);
+                        log::error!(
+                            target: "lastfm_import",
+                            "queued metadata save task stopped; restart Retune to recover: {error}"
+                        );
+                        drop(persistence_gate);
+                        request_park_after_write(&service);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn enqueue_review_save(&self) {
+        let queue = Arc::clone(&self.review_writes);
+        *queue.pending.lock().await = true;
+        if queue.running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let files = self.review_files();
+        let persistence_gate = Arc::clone(&self.persistence_gate);
+        let current_session = Arc::clone(&self.session);
+        let current_mappings = Arc::clone(&self.mappings);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        let service = self.self_weak.clone();
+        crate::tasks::spawn(async move {
+            loop {
+                let persistence_gate = persistence_gate.clone().lock_owned().await;
+                if restore_mutations.ensure_allowed().is_err() {
+                    queue.running.store(false, Ordering::Release);
+                    drop(persistence_gate);
+                    request_park_after_write(&service);
+                    return;
+                }
+                let dirty = {
+                    let mut pending = queue.pending.lock().await;
+                    std::mem::take(&mut *pending)
+                };
+                if !dirty {
+                    queue.running.store(false, Ordering::Release);
+                    drop(persistence_gate);
+                    request_park_after_write(&service);
+                    return;
+                }
+                let session = {
+                    let current_session = current_session.lock().await;
+                    match &*current_session {
+                        SessionResidency::Resident(session, _) => session.as_deref().cloned(),
+                        SessionResidency::Parked { .. } | SessionResidency::Unhydrated => {
+                            restore_mutations.mark_recovery_required();
+                            queue.running.store(false, Ordering::Release);
+                            drop(persistence_gate);
+                            request_park_after_write(&service);
+                            return;
+                        }
+                    }
+                };
+                let mappings = current_mappings.lock().await.clone();
+                let transaction = ReviewTransaction::new(session, mappings);
+                let result = crate::tasks::spawn_blocking({
+                    let files = files.clone();
+                    move || files.commit(&transaction)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => drop(persistence_gate),
+                    Ok(Err(error)) => {
+                        restore_mutations.mark_recovery_required();
+                        queue.running.store(false, Ordering::Release);
+                        log::error!(
+                            target: "lastfm_import",
+                            "queued review save failed; restart Retune to recover: {error}"
+                        );
+                        drop(persistence_gate);
+                        request_park_after_write(&service);
+                        return;
+                    }
+                    Err(error) => {
+                        restore_mutations.mark_recovery_required();
+                        queue.running.store(false, Ordering::Release);
+                        log::error!(
+                            target: "lastfm_import",
+                            "queued review save task stopped; restart Retune to recover: {error}"
+                        );
+                        drop(persistence_gate);
+                        request_park_after_write(&service);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) async fn mutate_session<R, F>(&self, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        R: Send + 'static,
+    {
+        self.mutate_session_edit(QueueEdit::Rebuild, mutation).await
+    }
+
+    async fn mutate_session_edit<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        R: Send + 'static,
+    {
+        self.mutate_session_with_edit(|session| {
+            mutation(session).map(|(next, result)| (next, result, edit))
+        })
+        .await
+    }
+
+    pub(super) async fn mutate_session_with_edit<R, F>(&self, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R, QueueEdit), String>,
+        R: Send + 'static,
+    {
+        self.commit_session(|previous| {
+            let (next, result, edit) = mutation(previous.cloned())?;
+            Ok((SessionMutation::replacement(previous, next, edit), result))
+        })
+        .await
+    }
+
+    async fn commit_session<R: Send + 'static>(
+        &self,
+        prepare: impl FnOnce(
+            Option<&LastFmImportSessionV2>,
+        ) -> Result<(Option<SessionMutation>, R), String>,
+    ) -> Result<R, String> {
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let gate = self.ensure_session_resident_under_gate(gate).await?;
+        let _lease = self.session_lease();
+        let restore = Arc::clone(&self.restore_mutations);
+        mutation::commit(gate, &self.session, &self.store, prepare, move || {
+            restore.mark_recovery_required()
+        })
+        .await
+    }
+
+    async fn mutate_session_queued<R, F>(&self, edit: QueueEdit, mutation: F) -> Result<R, String>
+    where
+        F: FnOnce(
+            Option<LastFmImportSessionV2>,
+        ) -> Result<(Option<LastFmImportSessionV2>, R), String>,
+        R: Send + 'static,
+    {
+        self.queue_session_change(|previous| {
+            let (next, result) = mutation(previous.cloned())?;
+            let changed = next.as_ref() != previous;
+            Ok((
+                changed.then_some(move |slot: &mut SessionResidency| {
+                    slot.publish(next, edit);
+                    SessionWrite::Checkpoint
+                }),
+                result,
+            ))
+        })
+        .await
+    }
+
+    // The gate pins the current revision while we prepare without holding the
+    // session mutex. Release our read reference before copy-on-write publication.
+    async fn queue_session_change<R, Commit>(
+        &self,
+        prepare: impl FnOnce(Option<&LastFmImportSessionV2>) -> Result<(Option<Commit>, R), String>,
+    ) -> Result<R, String>
+    where
+        Commit: FnOnce(&mut SessionResidency) -> SessionWrite,
+    {
+        self.ensure_hydrated()?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        let persistence_gate = self
+            .ensure_session_resident_under_gate(persistence_gate)
+            .await?;
+        let _session_lease = self.session_lease();
+        let previous = match &*self.session.lock().await {
+            SessionResidency::Resident(session, _) => session.clone(),
+            _ => unreachable!("Last.fm session must be resident under persistence gate"),
+        };
+        let (commit, result) = prepare(previous.as_deref())?;
+        drop(previous);
+        if let Some(commit) = commit {
+            self.restore_mutations.ensure_allowed()?;
+            // No cancellation point between publication and scheduling persistence.
+            let mut pending = self.session_writes.pending.lock().await;
+            let has_session = {
+                let mut slot = self.session.lock().await;
+                let write = commit(&mut slot);
+                if matches!(&*slot, SessionResidency::Resident(Some(_), _)) {
+                    write.queue(&mut pending);
+                } else {
+                    self.store.require_full_checkpoint();
+                }
+                if matches!(*pending, Some(SessionWrite::Checkpoint))
+                    || self.review_writes.running.load(Ordering::Acquire)
+                {
+                    self.store.require_full_checkpoint();
+                }
+                matches!(&*slot, SessionResidency::Resident(Some(_), _))
+            };
+            if has_session {
+                self.start_session_writer();
+            }
+        }
+        drop(persistence_gate);
+        Ok(result)
+    }
+
+    async fn edit_collection<R>(
+        &self,
+        username: &str,
+        account: &str,
+        batch_id: u32,
+        activation: Option<(&str, &str)>,
+        edit: impl FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+    ) -> Result<R, String>
+    where
+        R: Send + 'static,
+    {
+        self.queue_session_change(|current| {
+            let current =
+                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let (patch, result) =
+                CollectionPatch::stage(current, username, account, batch_id, activation, edit)?;
+            Ok((
+                patch.map(|patch| {
+                    let draft_only = patch.is_choice_only(current);
+                    move |slot: &mut SessionResidency| {
+                        let SessionResidency::Resident(Some(session), changes) = slot else {
+                            unreachable!("collection pinned under persistence gate")
+                        };
+                        patch.apply(Arc::make_mut(session));
+                        changes.changed(batch_id);
+                        if draft_only {
+                            SessionWrite::Draft
+                        } else {
+                            SessionWrite::Checkpoint
+                        }
+                    }
+                }),
+                result,
+            ))
+        })
+        .await
+    }
+
+    async fn mutate_owned_session_blocking<R, F>(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        allowed_phase: fn(ImportPhase) -> bool,
+        edit: QueueEdit,
+        mutation: F,
+    ) -> Result<R, String>
+    where
+        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+        R: Send + 'static,
+    {
+        self.mutate_session_edit(edit, |session| {
+            let Some(mut session) = session else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            if session.lastfm_username != username
+                || session
+                    .spotify_account_id
+                    .as_deref()
+                    .is_some_and(|bound| bound != spotify_account_id)
+                || !allowed_phase(session.phase)
+            {
+                return Err(
+                    "The Last.fm import is no longer active for this account or phase.".into(),
+                );
+            }
+            if session.spotify_account_id.is_none() {
+                session.spotify_account_id = Some(spotify_account_id.to_owned());
+            }
+            let (session, result) = mutation(session)?;
+            Ok((Some(session), result))
+        })
+        .await
+    }
+
+    #[allow(dead_code)]
+    async fn mutate_owned_session<R, F>(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        allowed_phase: fn(ImportPhase) -> bool,
+        edit: QueueEdit,
+        mutation: F,
+    ) -> Result<R, String>
+    where
+        F: FnOnce(LastFmImportSessionV2) -> Result<(LastFmImportSessionV2, R), String>,
+        R: Send + 'static,
+    {
+        #[cfg(test)]
+        return self
+            .mutate_owned_session_blocking(
+                username,
+                spotify_account_id,
+                allowed_phase,
+                edit,
+                mutation,
+            )
+            .await;
+        #[cfg(not(test))]
+        self.mutate_session_queued(edit, |session| {
+            let Some(mut session) = session else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            if session.lastfm_username != username
+                || session
+                    .spotify_account_id
+                    .as_deref()
+                    .is_some_and(|bound| bound != spotify_account_id)
+                || !allowed_phase(session.phase)
+            {
+                return Err(
+                    "The Last.fm import is no longer active for this account or phase.".into(),
+                );
+            }
+            if session.spotify_account_id.is_none() {
+                session.spotify_account_id = Some(spotify_account_id.to_owned());
+            }
+            let (session, result) = mutation(session)?;
+            Ok((Some(session), result))
+        })
+        .await
+    }
+
+    pub(crate) async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
+        self.mutate_session(|session| {
+            let Some(mut session) = session else {
+                return Ok((None, ()));
+            };
+            session.suspend_for_account_change();
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
+    pub async fn migrate_spotify_account_id(
+        &self,
+        legacy_id: &str,
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        if legacy_id == account_id {
+            return Ok(());
+        }
+        // Not part of the transaction below. Every full Spotify sync repeats
+        // this migration, so an interrupted one finishes then.
+        self.deferred_saves
+            .rename_account(legacy_id, account_id)
+            .await?;
+        let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let persistence_gate = self
+            .recover_pending_review_transaction(persistence_gate)
+            .await?;
+        // A parked session retains its owner. Check that small record before
+        // loading a potentially very large historical import.
+        let migrate_session = self
+            .owner_phase()
+            .await
+            .is_some_and(|owner| owner.spotify_account_id.as_deref() == Some(legacy_id));
+        let _session_lease = self.session_lease();
+        let sync_gate = Arc::clone(&self.sync_mutation_gate).lock_owned().await;
+        if !migrate_session
+            && self.mappings.lock().await.spotify_account_id.as_deref() != Some(legacy_id)
+        {
+            let sync = self.sync_state.lock().await;
+            if sync.spotify_account_id.as_deref() != Some(legacy_id)
+                && !sync
+                    .apply_queue
+                    .iter()
+                    .any(|job| job.plan.spotify_account_id == legacy_id)
+                && !sync
+                    .accept_all
+                    .as_ref()
+                    .is_some_and(|cursor| cursor.spotify_account_id == legacy_id)
+            {
+                return Ok(());
+            }
+        }
+        let persistence_gate = if migrate_session {
+            self.ensure_session_resident_under_gate(persistence_gate)
+                .await?
+        } else {
+            persistence_gate
+        };
+        let next_session = if migrate_session {
+            let current = self.session.lock().await;
+            let SessionResidency::Resident(Some(session), _) = &*current else {
+                unreachable!("session loaded under persistence gate")
+            };
+            let mut next = session.as_ref().clone();
+            next.spotify_account_id = Some(account_id.to_owned());
+            Some(next)
+        } else {
+            None
+        };
+        let mut next_sync = self.sync_state.lock().await.as_ref().clone();
+        if next_sync.spotify_account_id.as_deref() == Some(legacy_id) {
+            next_sync.spotify_account_id = Some(account_id.to_owned());
+        }
+        for job in &mut next_sync.apply_queue {
+            if job.plan.spotify_account_id == legacy_id {
+                job.plan.spotify_account_id = account_id.to_owned();
+            }
+        }
+        if let Some(cursor) = next_sync.accept_all.as_mut() {
+            if cursor.spotify_account_id == legacy_id {
+                cursor.spotify_account_id = account_id.to_owned();
+            }
+        }
+        let mut next_mappings = self.mappings.lock().await.clone();
+        if next_mappings.spotify_account_id.as_deref() == Some(legacy_id) {
+            next_mappings.spotify_account_id = Some(account_id.to_owned());
+        }
+        self.restore_mutations.ensure_allowed()?;
+        let transaction = ReviewTransaction::migration(next_session, next_sync, next_mappings);
+        let files = self.review_files();
+        let current_session = Arc::clone(&self.session);
+        let current_sync = Arc::clone(&self.sync_state);
+        let current_mappings = Arc::clone(&self.mappings);
+        let restore_mutations = Arc::clone(&self.restore_mutations);
+        crate::tasks::spawn(async move {
+            let saved = crate::tasks::spawn_blocking(move || {
+                files.commit(&transaction)?;
+                Ok::<_, String>(transaction)
+            })
+            .await;
+            let committed = match saved {
+                Ok(Ok(committed)) => committed,
+                Ok(Err(error)) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(error);
+                }
+                Err(error) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(format!(
+                        "Last.fm account migration persistence task stopped: {error}"
+                    ));
+                }
+            };
+            let mut session = current_session.lock().await;
+            let mut sync = current_sync.lock().await;
+            let mut mappings = current_mappings.lock().await;
+            if let Some(updated) = committed.session {
+                *session = SessionResidency::resident(Some(updated));
+            }
+            *sync = Arc::new(committed.sync_state.expect("migration includes sync state"));
+            *mappings = committed.mappings;
+            drop(sync_gate);
+            drop(persistence_gate);
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Reopen a review once its accounts match again. A suspended download
+    /// also needs a runner, so startup, reconnect or the user resumes that.
+    pub(super) async fn resume_suspended_review(&self, username: &str) -> Result<bool, String> {
+        match self.snapshot_for_work().await? {
+            Some(session) if suspended_source_phase(&session) => return Ok(false),
+            Some(_) => {}
+            None => return Ok(true),
+        }
+        self.start_or_resume(username, 0, None).await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn start_or_resume(
+        &self,
+        username: &str,
+        history_to: u64,
+        defaults: Option<ImportDefaults>,
+    ) -> Result<ImportStateView, String> {
+        self.ensure_hydrated()?;
+        if let Some(defaults) = &defaults {
+            defaults.validate()?;
+        }
+        let result = self
+            .mutate_session(|current| {
+                let session = match current {
+                    Some(mut session) => {
+                        if suspended_source_phase(&session) {
+                            if let Err(reason) = self.store.validate_cache(&session) {
+                                self.store.rewind_download(&mut session, &reason);
+                            }
+                        }
+                        if let Err(error) = session.resume_history(username) {
+                            return Ok((Some(session), Err(error)));
+                        }
+                        session
+                    }
+                    None => LastFmImportSessionV2::new_with_defaults(
+                        username.to_owned(),
+                        history_to,
+                        defaults.unwrap_or_default(),
+                    ),
+                };
+                let view = state_view(Some(&session));
+                Ok((Some(session), Ok(view)))
+            })
+            .await?;
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) async fn set_metadata(
+        &self,
+        total_pages: u32,
+        total_scrobbles: u64,
+    ) -> Result<ImportStateView, String> {
+        self.mutate_session(|current| {
+            let Some(mut session) = current else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            session.record_history_metadata(total_pages, total_scrobbles)?;
+            let view = state_view(Some(&session));
+            Ok((Some(session), view))
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn checkpoint_page(
+        &self,
+        page: u32,
+        parsed: ParsedRecentTracksPage,
+    ) -> Result<ImportStateView, String> {
+        let snapshot = self
+            .snapshot_for_work()
+            .await?
+            .ok_or("No Last.fm import session is active.")?;
+        crate::lastfm::history_worker::HistoryDownload::new(self, &snapshot)
+            .checkpoint(page, parsed)
+            .await?;
+        Ok(self.state().await)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn checkpoint_incremental_page(
+        &self,
+        username: &str,
+        page: u32,
+        parsed: ParsedRecentTracksPage,
+    ) -> Result<(), String> {
+        let state = self.committed_sync().await;
+        crate::lastfm::download::checkpoint_page(
+            self,
+            username,
+            state.active.as_ref().unwrap(),
+            page,
+            parsed,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn aggregate_cached(
+        &self,
+        lastfm: Option<&crate::lastfm::connection::Service>,
+    ) -> Result<(), String> {
+        struct TestOwner;
+        impl crate::lastfm::publication::HistoryOwner for TestOwner {
+            async fn commit(
+                &self,
+                _: &str,
+                write: impl std::future::Future<Output = Result<(), String>> + Send,
+            ) -> Result<bool, String> {
+                write.await?;
+                Ok(true)
+            }
+        }
+        let session = self
+            .snapshot_for_work()
+            .await?
+            .ok_or("No Last.fm import session is active.")?;
+        match lastfm {
+            Some(connector) => publication::publish_history(self, connector, session).await,
+            None => publication::publish_history(self, &TestOwner, session).await,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn set_retryable_error(
+        &self,
+        error: Option<RetryableError>,
+    ) -> Result<(), String> {
+        self.mutate_session(|session| {
+            let Some(mut session) = session else {
+                return Ok((None, ()));
+            };
+            if session.phase == ImportPhase::Suspended {
+                return Ok((Some(session), ()));
+            }
+            session.retryable_error = error;
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
+    pub(super) async fn set_match(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        result: MatchResult,
+    ) -> Result<(), String> {
+        self.set_matches(username, spotify_account_id, batch_id, vec![result], None)
+            .await
+    }
+
+    pub(super) async fn set_matches(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        results: Vec<MatchResult>,
+        persisted_default_count_mode: Option<CountMode>,
+    ) -> Result<(), String> {
+        self.commit_session(|previous| {
+            let change = SessionMutation::matches(
+                previous,
+                username,
+                spotify_account_id,
+                batch_id,
+                results,
+                persisted_default_count_mode,
+            )?;
+            // A draft can already be visible while its writer awaits this gate.
+            // Include it in the durable match save before returning success.
+            if change.is_some() && self.session_writes.running.load(Ordering::Acquire) {
+                self.store.require_full_checkpoint();
+            }
+            Ok((change, ()))
+        })
+        .await
+    }
+
+    pub(super) async fn rerank_cached_detail(
+        &self,
+        owner: &CollectionDetail,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        let _transition = self.begin_collection_edit(owner.batch_id).await?;
+        self.mutate_session_edit(QueueEdit::Batch(owner.batch_id), |session| {
+            let mut session = session
+                .filter(|s| owner.is_current(s))
+                .ok_or_else(|| "Last.fm collection changed while loading details.".to_string())?;
+            rerank_collection_session(&mut session, owner.batch_id, membership, mappings)?;
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn rerank_collection_batch(
+        &self,
+        batch_id: u32,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        self.mutate_session_edit(QueueEdit::Batch(batch_id), |session| {
+            let Some(mut session) = session else {
+                return Err("No Last.fm import session is active.".into());
+            };
+            rerank_collection_session(&mut session, batch_id, membership, mappings)?;
+            Ok((Some(session), ()))
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn activate_collection_batch(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        self.edit_collection(
+            username,
+            spotify_account_id,
+            batch_id,
+            Some((artist, album)),
+            |mut session| {
+                activate_collection_session(
+                    &mut session,
+                    batch_id,
+                    artist,
+                    album,
+                    membership,
+                    mappings,
+                )
+                .map(|source_album| (session, source_album))
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn begin_collection_edit(
+        &self,
+        batch_id: u32,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let transition = self.begin_review_transition().await?;
+        ensure_review_mutable(self).await?;
+        let (_, _lease) = self
+            .with_review_jobs(|session, jobs| check_unfrozen_batches(session, jobs, &[batch_id]))
+            .await?;
+        Ok(transition)
+    }
+
+    pub(super) async fn finish_album_request(
+        &self,
+        binding: &AccountBinding,
+        request: AlbumRequest,
+        candidate: Option<CollectionAlbumCandidate>,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<String, String> {
+        let batch_id = request.batch_id();
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        let adding = request.adding();
+        let finish = |session| request.finish(session, candidate, membership, mappings);
+        // Previews previously awaited durable reranking. Add retains queued persistence.
+        if adding {
+            self.edit_collection(
+                &binding.lastfm_username,
+                &binding.spotify_account_id,
+                batch_id,
+                None,
+                finish,
+            )
+            .await
+        } else {
+            self.mutate_owned_session_blocking(
+                &binding.lastfm_username,
+                &binding.spotify_account_id,
+                review_phase_allowed,
+                QueueEdit::Batch(batch_id),
+                finish,
+            )
+            .await
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn cache_collection_album(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        candidate: CollectionAlbumCandidate,
+    ) -> Result<(), String> {
+        let (request, _lease) = self
+            .read_review(|session| {
+                AlbumRequest::prepare(session, batch_id, artist, &candidate.matching.uri, false)
+            })
+            .await?;
+        self.finish_album_request(
+            &AccountBinding {
+                lastfm_username: username.into(),
+                spotify_account_id: spotify_account_id.into(),
+            },
+            request?,
+            Some(candidate),
+            &CollectionMembership::default(),
+            &LastFmMappings::default(),
+        )
+        .await
+        .map(drop)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn add_collection_album(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        candidate: Option<CollectionAlbumCandidate>,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        let (request, _lease) = self
+            .read_review(|session| AlbumRequest::prepare(session, batch_id, artist, uri, true))
+            .await?;
+        self.finish_album_request(
+            &AccountBinding {
+                lastfm_username: username.into(),
+                spotify_account_id: spotify_account_id.into(),
+            },
+            request?,
+            candidate,
+            membership,
+            mappings,
+        )
+        .await
+        .map(drop)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn seed_collection_albums(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        target: CollectionTarget,
+        candidates: Vec<CollectionAlbumCandidate>,
+        selected_uri: Option<String>,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<(), String> {
+        let batch_id = target.batch_id();
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            target.seed(session, candidates, selected_uri, membership, mappings)
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn remove_collection_album(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        membership: &dyn CollectionLookup,
+        mappings: &LastFmMappings,
+    ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            remove_collection_selection(session, batch_id, artist, uri, membership, mappings)
+        })
+        .await
+    }
+
+    pub(super) async fn set_collection_album_import(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let _transition = self.begin_collection_edit(batch_id).await?;
+        self.edit_collection(username, spotify_account_id, batch_id, None, |session| {
+            set_collection_import(session, batch_id, artist, uri, enabled)
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn set_count_mode(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        target_uri: &str,
+        mode: CountMode,
+    ) -> Result<(), String> {
+        self.mutate_review_state(QueueEdit::Unchanged, |session, persisted| {
+            let (session, persisted) = set_count_mode_in_review(
+                session,
+                persisted,
+                username,
+                spotify_account_id,
+                target_uri,
+                mode,
+            )?;
+            Ok((session, persisted, ()))
+        })
+        .await
+    }
+
+    pub(super) async fn set_count_mode_queued(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        target_uri: &str,
+        mode: CountMode,
+    ) -> Result<(), String> {
+        self.mutate_review_state_queued(|session, persisted| {
+            let (session, persisted) = set_count_mode_in_review(
+                session,
+                persisted,
+                username,
+                spotify_account_id,
+                target_uri,
+                mode,
+            )?;
+            Ok((session, persisted, ()))
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn set_search_terms(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        search_terms: bool,
+    ) -> Result<(), String> {
+        self.mutate_owned_session(
+            username,
+            spotify_account_id,
+            review_phase_allowed,
+            QueueEdit::Unchanged,
+            |mut session| {
+                session.search_terms = search_terms;
+                Ok((session, ()))
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn set_search_terms_queued(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        search_terms: bool,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        return self
+            .set_search_terms(username, spotify_account_id, search_terms)
+            .await;
+        #[cfg(not(test))]
+        self.mutate_owned_session(
+            username,
+            spotify_account_id,
+            review_phase_allowed,
+            QueueEdit::Unchanged,
+            |mut session| {
+                session.search_terms = search_terms;
+                Ok((session, ()))
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn queue_view(
+        self: &Arc<Self>,
+        request: QueueRequest,
+        cooldown: Option<crate::store::Cooldown>,
+    ) -> Result<Option<QueueWindow>, String> {
+        // Move the guard and lease together. Neither cancellation nor a newer
+        // open may replace the resident session during snapshot publication.
+        let mut resident = self.lock_resident_session().await?;
+        let lease = self.session_lease();
+        let service = Arc::clone(self);
+        crate::tasks::spawn_blocking(move || {
+            let _lease = lease;
+            let SessionResidency::Resident(Some(session), changes) = &mut *resident else {
+                return Ok(None);
+            };
+            if session.phase == ImportPhase::Suspended {
+                return Ok(None);
+            }
+            if matches!(request, QueueRequest::Open { .. }) {
+                let jobs = service.sync_state.blocking_lock().apply_queue.clone();
+                let mut hints = service.queue_hints.lock().expect("queue hints poisoned");
+                return service
+                    .review_session
+                    .lock()
+                    .expect("review session poisoned")
+                    .refresh(
+                        session,
+                        &mut hints,
+                        &jobs,
+                        changes,
+                        cooldown.map(|c| c.deadline),
+                        request,
+                    )
+                    .map(Some);
+            }
+            service
+                .review_session
+                .lock()
+                .expect("review session poisoned")
+                .read(session, request)
+                .map(Some)
+        })
+        .await
+        .map_err(|_| "Last.fm queue projection failed.".to_string())?
+    }
+
+    pub async fn queue_page(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {
+        if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
+            return Err(format!(
+                "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
+            ));
+        }
+        let session = self.lock_resident_session().await?;
+        let session_lease = self.session_lease();
+        let result = match &*session {
+            SessionResidency::Resident(Some(session), _)
+                if session.phase != ImportPhase::Suspended =>
+            {
+                let sync = self.sync_state.lock().await;
+                self.queue_hints.lock().expect("queue hints poisoned").page(
+                    Some(session),
+                    &sync.apply_queue,
+                    cursor,
+                    limit,
+                )
+            }
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Resident(None, _) => {
+                queue_page_view(None, &[], cursor, limit)
+            }
+            SessionResidency::Parked { .. } => {
+                Err("Last.fm import session remained parked after reload.".into())
+            }
+            SessionResidency::Unhydrated => {
+                Err("Retune is still loading Last.fm import state.".into())
+            }
+        };
+        drop(session);
+        drop(session_lease);
+        result
+    }
+
+    pub(super) async fn classify_detail(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailWork, SessionLease)>, String> {
+        self.inspect_detail(key, detail_work).await
+    }
+
+    pub(super) async fn prepare_detail_search(
+        &self,
+        key: &ReviewBatchKey,
+    ) -> Result<Option<(DetailSearch, SessionLease)>, String> {
+        self.inspect_detail(key, detail_search).await
+    }
+
+    async fn inspect_detail<T>(
+        &self,
+        key: &ReviewBatchKey,
+        read: impl FnOnce(&LastFmImportSessionV2, &[ReviewApplyJob], u32, &str, &str) -> Option<T>,
+    ) -> Result<Option<(T, SessionLease)>, String> {
+        let slot = self.lock_resident_session().await?;
+        let lease = self.session_lease();
+        let SessionResidency::Resident(Some(session), _) = &*slot else {
+            return Ok(None);
+        };
+        let sync = self.sync_state.lock().await;
+        Ok(read(
+            session,
+            &sync.apply_queue,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+        )
+        .map(|work| (work, lease)))
+    }
+
+    pub(super) fn ready_neighbor(
+        &self,
+        key: ReviewBatchKey,
+        username: &str,
+        catalog: super::review::CollectionSnapshot,
+    ) -> Option<ImportPageView> {
+        // An optional read never reloads the importer or queues behind a writer.
+        let (session, sync) = {
+            let slot = self.session.try_lock().ok()?;
+            let SessionResidency::Resident(Some(session), _) = &*slot else {
+                return None;
+            };
+            if !review_phase_allowed(session.phase)
+                || session.lastfm_username != username
+                || !catalog.matches_owner(session.spotify_account_id.as_deref()?)
+            {
+                return None;
+            }
+            let sync = self.sync_state.try_lock().ok()?;
+            (session.clone(), sync.clone())
+        };
+        let mut page = self.queue_hints.try_lock().ok()?.ready_detail_page(
+            &session,
+            &sync.apply_queue,
+            key.batch_id,
+            &key.artist,
+            &key.album,
+        )?;
+        super::review::project_snapshot_matches(&mut page, &catalog);
+        Some(page)
+    }
+
+    pub async fn page_for_work(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<ImportPageView>, String> {
+        let session = self.lock_resident_session().await?;
+        let session_lease = self.session_lease();
+        let result = match &*session {
+            SessionResidency::Resident(Some(session), _)
+                if session.phase != ImportPhase::Suspended =>
+            {
+                let sync = self.sync_state.lock().await;
+                Ok(self
+                    .queue_hints
+                    .lock()
+                    .expect("queue hints poisoned")
+                    .detail_page(session, &sync.apply_queue, batch_id, artist, album))
+            }
+            SessionResidency::Resident(Some(_), _) | SessionResidency::Resident(None, _) => {
+                Ok(None)
+            }
+            SessionResidency::Parked { .. } => {
+                Err("Last.fm import session remained parked after reload.".into())
+            }
+            SessionResidency::Unhydrated => {
+                Err("Retune is still loading Last.fm import state.".into())
+            }
+        };
+        drop(session);
+        drop(session_lease);
+        result
+    }
+
+    #[cfg(test)]
+    pub async fn page(&self, batch_id: u32, artist: &str, album: &str) -> Option<ImportPageView> {
+        self.page_for_work(batch_id, artist, album)
+            .await
+            .expect("Last.fm import page should load in test")
+    }
+
+    #[cfg(test)]
+    pub(super) async fn update_options(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        options: PageOptions,
+    ) -> Result<(), String> {
+        options.validate()?;
+        self.mutate_owned_session(
+            username,
+            spotify_account_id,
+            review_phase_allowed,
+            QueueEdit::Display(batch_id),
+            |session| {
+                let mut session = Arc::new(session);
+                DraftEdit::Options(options).publish(
+                    &mut session,
+                    username,
+                    spotify_account_id,
+                    batch_id,
+                    artist,
+                    album,
+                )?;
+                Ok((Arc::unwrap_or_clone(session), ()))
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn update_options_queued(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        options: ReviewControls,
+    ) -> Result<(), String> {
+        self.publish_draft_edit(
+            username,
+            spotify_account_id,
+            batch_id,
+            artist,
+            album,
+            DraftEdit::Controls(options),
+        )
+        .await
+    }
+
+    async fn publish_draft_edit(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        edit: DraftEdit<'_>,
+    ) -> Result<(), String> {
+        self.ensure_hydrated()?;
+        let gate = Arc::clone(&self.persistence_gate).lock_owned().await;
+        let gate = self.recover_pending_review_transaction(gate).await?;
+        let _gate = self.ensure_session_resident_under_gate(gate).await?;
+        let _lease = self.session_lease();
+        // Acquire both guards before publication. Cancellation cannot separate
+        // a visible edit from invalidation and scheduling its durable write.
+        let mut pending = self.session_writes.pending.lock().await;
+        let mut slot = self.session.lock().await;
+        let SessionResidency::Resident(Some(session), changes) = &mut *slot else {
+            return Err("No Last.fm import session is active.".into());
+        };
+        self.restore_mutations.ensure_allowed()?;
+        let binding = session.spotify_account_id.is_none();
+        if edit.publish(
+            session,
+            username,
+            spotify_account_id,
+            batch_id,
+            artist,
+            album,
+        )? {
+            SessionWrite::Draft.queue(&mut pending);
+            if binding
+                || matches!(*pending, Some(SessionWrite::Checkpoint))
+                || self.review_writes.running.load(Ordering::Acquire)
+            {
+                self.store.require_full_checkpoint();
+            }
+            changes.display_changed(batch_id);
+            self.start_session_writer();
+        }
+        Ok(())
+    }
+
+    // Outermost lock for operations that can change membership or freeze a
+    // plan. A cancelled caller can leave a detached durable write in flight.
+    // Wait for it to publish before inspecting the session and job queue.
+    pub(super) async fn begin_review_transition(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let transition = self.review_transition.lock().await;
+        let writer = Arc::clone(&self.persistence_gate).lock_owned().await;
+        drop(self.recover_pending_review_transaction(writer).await?);
+        Ok(transition)
+    }
+
+    pub(super) async fn combine_batches(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_ids: &[u32],
+    ) -> Result<(u32, String, String), String> {
+        let _transition = self.begin_review_transition().await?;
+        let (_, _lease) = self
+            .with_review_jobs(|session, jobs| check_unfrozen_batches(session, jobs, batch_ids))
+            .await?;
+        self.mutate_owned_session(
+            username,
+            spotify_account_id,
+            review_phase_allowed,
+            QueueEdit::Rebuild,
+            |mut session| {
+                let result = combine_review_batches(&mut session, batch_ids)?;
+                Ok((session, result))
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn rename_batch(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        artist: &str,
+        album: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        self.publish_draft_edit(
+            username,
+            spotify_account_id,
+            batch_id,
+            artist,
+            album,
+            DraftEdit::Rename(name),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn review_action(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        action: ReviewAction,
+        artist: &str,
+        album: &str,
+    ) -> Result<(), String> {
+        let edit = match action {
+            ReviewAction::ArchiveBatch | ReviewAction::UnarchiveBatch => QueueEdit::Batch(batch_id),
+            // Album and artist scope can span several independently numbered batches.
+            _ => QueueEdit::Rebuild,
+        };
+        self.mutate_review_state(edit, |session, persisted| {
+            let (session, persisted) = apply_review_action(
+                session,
+                persisted,
+                username,
+                spotify_account_id,
+                batch_id,
+                action,
+                artist,
+                album,
+            )?;
+            Ok((session, persisted, ()))
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    pub(super) async fn commit_rows(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        ids: &[String],
+        artist: &str,
+        album: &str,
+        options: PageOptions,
+    ) -> Result<ImportStateView, String> {
+        self.mutate_owned_session(
+            username,
+            spotify_account_id,
+            review_phase_allowed,
+            QueueEdit::Batch(batch_id),
+            |mut session| {
+                let Some(batch) = requested_batch(&session, batch_id, artist, album) else {
+                    return Err("Unknown Last.fm import review batch.".into());
+                };
+                if ids
+                    .iter()
+                    .any(|id| !batch.source_ids.iter().any(|source_id| source_id == id))
+                {
+                    return Err(
+                        "A selected source row does not belong to this review batch.".into(),
+                    );
+                }
+                let include_historical_play_counts = options.include_historical_play_counts;
+                let selected_track_ids = options.selected_track_ids.clone();
+                session
+                    .page_options
+                    .insert(batch_options_key(batch_id), options);
+                let default_count_mode = session.default_count_mode;
+                for id in ids {
+                    if include_historical_play_counts && selected_track_ids.contains(id) {
+                        if let Some(target) = session
+                            .matches
+                            .get(id)
+                            .and_then(|result| matched_track_uri(result, id))
+                        {
+                            session
+                                .count_modes
+                                .entry(target)
+                                .or_insert(default_count_mode);
+                        }
+                    }
+                    session.decisions.insert(
+                        id.clone(),
+                        RowDecision {
+                            status: RowStatus::Done,
+                        },
+                    );
+                }
+                if session.remaining() == 0 {
+                    session.phase = ImportPhase::Done;
+                }
+                let view = state_view(Some(&session));
+                Ok((session, view))
+            },
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn select_match(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        source_id: &str,
+        uri: &str,
+    ) -> Result<(String, String), String> {
+        self.select_matches(
+            username,
+            spotify_account_id,
+            batch_id,
+            &[(source_id.to_owned(), uri.to_owned())],
+        )
+        .await
+    }
+
+    pub(super) async fn select_matches(
+        &self,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        selections: &[(String, String)],
+    ) -> Result<(String, String), String> {
+        if selections.is_empty() {
+            return Err("No Spotify matches were selected.".into());
+        }
+        let transition = self.begin_collection_edit(batch_id).await?;
+        self.select_under_transition(
+            &transition,
+            username,
+            spotify_account_id,
+            batch_id,
+            selections,
+        )
+        .await
+    }
+
+    // Accept All already owns the transition and its active cursor excludes
+    // manual edits. Both paths use the same atomic batch patch.
+    pub(super) async fn select_under_transition(
+        &self,
+        _transition: &tokio::sync::MutexGuard<'_, ()>,
+        username: &str,
+        spotify_account_id: &str,
+        batch_id: u32,
+        selections: &[(String, String)],
+    ) -> Result<(String, String), String> {
+        self.queue_session_change(|current| {
+            let current =
+                current.ok_or_else(|| "No Last.fm import session is active.".to_string())?;
+            let (patch, identity) = CollectionPatch::stage(
+                current,
+                username,
+                spotify_account_id,
+                batch_id,
+                None,
+                |session| select_matches_in_session(session, batch_id, selections),
+            )?;
+            Ok((
+                patch.map(|patch| {
+                    let write = patch.picker_write(current);
+                    move |slot: &mut SessionResidency| {
+                        let SessionResidency::Resident(Some(session), changes) = slot else {
+                            unreachable!("picker pinned under persistence gate")
+                        };
+                        patch.apply(Arc::make_mut(session));
+                        changes.display_changed(batch_id);
+                        write
+                    }
+                }),
+                identity,
+            ))
+        })
+        .await
+    }
+
+    pub(crate) fn claim_runner(&self) -> Option<RunnerGuard> {
+        self.ensure_hydrated().ok()?;
+        RunnerGuard::claim(&self.running, &self.self_weak)
+    }
+}
+
+#[tokio::test]
+#[ignore = "release draft publication and flush timing on an isolated review copy"]
+async fn audit_draft_publication() {
+    let session: LastFmImportSessionV2 = serde_json::from_slice(
+        &std::fs::read(std::env::var("RETUNE_APPLY_FIXTURE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let item = queue_page_view(Some(&session), &[], 0, 1)
+        .unwrap()
+        .items
+        .remove(0);
+    let user = session.lastfm_username.clone();
+    let account = session.spotify_account_id.clone().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::new(directory.path());
+    service.set_importer_window_open(true);
+    let controls = super::page_view(
+        Some(&session),
+        &LastFmSyncState::default(),
+        item.page,
+        &item.artist,
+        &item.album,
+    )
+    .unwrap()
+    .controls;
+    service.install_session_for_test(session).await;
+    let control_dir = tempfile::tempdir().unwrap();
+    let control = ImportSessionStore::new(control_dir.path());
+    for n in 0..6 {
+        for kind in ["options", "rename"] {
+            let options = PageOptions {
+                rating: Some(1 + n % 5),
+                ..PageOptions::default()
+            };
+            let name = format!("Audit {n}");
+            let start = std::time::Instant::now();
+            let edit = if kind == "rename" {
+                DraftEdit::Rename(&name)
+            } else {
+                DraftEdit::Controls(ReviewControls {
+                    rating: options.rating,
+                    ..controls.clone()
+                })
+            };
+            service
+                .publish_draft_edit(&user, &account, item.page, &item.artist, &item.album, edit)
+                .await
+                .unwrap();
+            let elapsed = start.elapsed();
+            service.wait_for_queued_writes().await;
+            let flush = start.elapsed();
+            let read = std::time::Instant::now();
+            let disk = service.store.load().unwrap().unwrap();
+            let reload = read.elapsed();
+            let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
+            assert!(snapshot.session.as_ref() == &disk);
+            let bytes = std::fs::metadata(service.store.layout_path())
+                .or_else(|_| std::fs::metadata(service.store.path()))
+                .unwrap()
+                .len();
+            if kind == "rename" {
+                assert_eq!(
+                    disk.batches
+                        .iter()
+                        .find(|b| b.page == item.page)
+                        .unwrap()
+                        .presentation_name
+                        .as_ref(),
+                    Some(&name)
+                );
+            } else {
+                assert_eq!(
+                    disk.page_options
+                        .get(&batch_options_key(item.page))
+                        .unwrap()
+                        .rating,
+                    options.rating
+                );
+            }
+            // Compare store calls directly. The queued drain helper above
+            // checks for completion only once every 10 ms.
+            let start = std::time::Instant::now();
+            control.save(&disk).unwrap();
+            let full = start.elapsed();
+            let start = std::time::Instant::now();
+            control.save_drafts_or_checkpoint(&disk).unwrap();
+            let draft = start.elapsed();
+            eprintln!(
+                "STORE {kind} full={} draft={}",
+                full.as_nanos(),
+                draft.as_nanos()
+            );
+            eprintln!(
+                "DRAFT {kind} publish={} flush={} reload={reload:?} bytes={bytes}",
+                elapsed.as_nanos(),
+                flush.as_nanos()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod hydration_tests {
+    use std::{sync::Arc, time::Duration};
+
+    use super::{load_importer_stores, model::*, ImportSessionStore, Service, SessionResidency};
+
+    #[tokio::test]
+    #[ignore = "release timing of park and first leased read"]
+    async fn audit_residency() {
+        for titles in [0usize, 1, 1000] {
+            let count = if titles == 0 { 0 } else { 20_000 };
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            if count == 0 {
+                let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+                session.phase = ImportPhase::Review;
+                service.save(session).await.unwrap();
+            } else {
+                service
+                    .mutate_sync(|sync| {
+                        sync.lastfm_username = Some("user".into());
+                        sync.spotify_account_id = Some("spotify".into());
+                        sync.backlog = (0..count)
+                            .map(|i| ExternalScrobble {
+                                artist: "Artist".into(),
+                                album: "Album".into(),
+                                track: format!("Song {}", i % titles),
+                                timestamp: i as u64 + 1,
+                                submitted: None,
+                            })
+                            .collect();
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                service
+                    .sync_backlog_into_review("user", Some("spotify"))
+                    .await
+                    .unwrap();
+            }
+            service.wait_for_queued_writes().await;
+            let expected = service.state().await;
+            let mut park = Vec::new();
+            let mut reopen = Vec::new();
+            for _ in 0..32 {
+                let start = std::time::Instant::now();
+                service.close_importer_window_and_park().await.unwrap();
+                park.push(start.elapsed().as_nanos());
+                assert!(matches!(
+                    *service.session.lock().await,
+                    SessionResidency::Parked { .. }
+                ));
+                service.set_importer_window_open(true);
+                let start = std::time::Instant::now();
+                let lease = service.snapshot_for_work().await.unwrap().unwrap();
+                reopen.push(start.elapsed().as_nanos());
+                assert_eq!(service.state().await, expected);
+                drop(lease);
+            }
+            for (name, mut times) in [("park", park), ("reopen", reopen)] {
+                times.remove(0);
+                times.sort_unstable();
+                eprintln!(
+                    "RESIDENCY {name} plays={count} titles={titles} median_ns={} p95_ns={}",
+                    times[15], times[29]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "release timings from committed backlog to published review"]
+    async fn audit_backlog_sync() {
+        for (count, titles) in [(800, 400), (20_000, 1000)] {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            let play = |i: usize| ExternalScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: format!("Song {}", i % titles),
+                timestamp: i as u64 + 1,
+                submitted: None,
+            };
+            service
+                .mutate_sync(|sync| {
+                    sync.lastfm_username = Some("user".into());
+                    sync.spotify_account_id = Some("spotify".into());
+                    sync.backlog = (0..count).map(play).collect();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            service
+                .mutate_session(|s| {
+                    let mut session = s.unwrap();
+                    for row in &session.rows {
+                        session.decisions.insert(
+                            row.stable_id.clone(),
+                            RowDecision {
+                                status: RowStatus::Done,
+                            },
+                        );
+                    }
+                    Ok((Some(session), ()))
+                })
+                .await
+                .unwrap();
+            let mut expected = count;
+            for mode in ["unchanged", "repeat", "parked"] {
+                if mode == "parked" {
+                    service.close_importer_window_and_park().await.unwrap();
+                }
+                let mut times = Vec::new();
+                for _ in 0..32 {
+                    if mode != "unchanged" {
+                        // Simulate a committed event. Exclude sync-file persistence.
+                        Arc::make_mut(&mut *service.sync_state.lock().await)
+                            .backlog
+                            .push(play(expected));
+                        expected += 1;
+                    }
+                    let start = std::time::Instant::now();
+                    service
+                        .sync_backlog_into_review("user", Some("spotify"))
+                        .await
+                        .unwrap();
+                    times.push(start.elapsed().as_nanos());
+                    assert_eq!(service.state().await.matched_scrobbles, expected as u64);
+                    assert_eq!(
+                        matches!(
+                            *service.session.lock().await,
+                            SessionResidency::Parked { .. }
+                        ),
+                        mode == "parked"
+                    );
+                }
+                times.remove(0);
+                times.sort_unstable();
+                eprintln!(
+                    "SYNC_REVIEW {mode} plays={count} median_ns={} p95_ns={}",
+                    times[15], times[29]
+                );
+            }
+        }
+    }
+
+    async fn wait_until_parked(service: &Service) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    &*service.session.lock().await,
+                    SessionResidency::Parked { .. }
+                ) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("closed importer session should be parked");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delayed_importer_store_load_does_not_block_the_async_worker() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (release, released) = std::sync::mpsc::channel();
+        let load = {
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                load_importer_stores(move || {
+                    started.notify_one();
+                    released.recv().unwrap();
+                    7
+                })
+                .await
+            })
+        };
+        started.notified().await;
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            tokio::time::sleep(Duration::from_millis(1)),
+        )
+        .await
+        .expect("delayed importer storage must not block the Tokio worker");
+        release.send(()).unwrap();
+        assert_eq!(load.await.unwrap().unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn mutation_is_rejected_until_hydration_installs_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new_unhydrated_with_restore_state(
+            directory.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (release, released) = std::sync::mpsc::channel();
+        let hydration = {
+            let service = Arc::clone(&service);
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                load_importer_stores(move || {
+                    started.notify_one();
+                    released.recv().unwrap();
+                })
+                .await
+                .unwrap();
+                service.hydrate().await
+            })
+        };
+        started.notified().await;
+        assert!(!service.is_hydrated());
+        assert_eq!(
+            service
+                .mutate_sync(|state| {
+                    state.sync_problem = None;
+                    Ok(())
+                })
+                .await
+                .unwrap_err(),
+            "Retune is still loading Last.fm import state."
+        );
+        assert_eq!(
+            service.state().await.sync_problem.as_deref(),
+            Some("Retune is still loading Last.fm import state.")
+        );
+        release.send(()).unwrap();
+        hydration.await.unwrap().unwrap();
+        assert!(service.is_hydrated());
+        service
+            .mutate_sync(|state| {
+                state.sync_problem = None;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_hydration_parks_an_idle_importer_without_opening_its_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        ImportSessionStore::new(directory.path())
+            .save(&session)
+            .unwrap();
+        let service = Service::new_unhydrated_with_restore_state(
+            directory.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+
+        service.hydrate().await.unwrap();
+        wait_until_parked(&service).await;
+
+        assert!(service.has_session().await);
+        assert_eq!(service.state().await.username.as_deref(), Some("user"));
+    }
+
+    #[tokio::test]
+    async fn idle_restart_restores_status_without_loading_rows_and_rejects_stale_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = Service::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = ImportPhase::Review;
+        original.save(session.clone()).await.unwrap();
+        let expected = original.state().await;
+        original.close_importer_window_and_park().await.unwrap();
+        let restart = || {
+            Service::new_unhydrated_with_restore_state(
+                dir.path(),
+                Arc::new(crate::restore_latch::RestoreMutationState::default()),
+            )
+        };
+        let next = restart();
+        next.hydrate().await.unwrap();
+        assert_eq!(next.state().await, expected);
+        assert!(matches!(
+            *next.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        next.set_importer_window_open(true);
+        assert_eq!(next.snapshot().await.unwrap(), session);
+
+        let cache = dir.path().join("lastfm-import-summary.cache");
+        let bytes = std::fs::read(&cache).unwrap();
+        let sync = LastFmSyncState::default();
+        let load = |sync: &LastFmSyncState| {
+            super::store::summary::load::<crate::store::Cooldown>(&next.store, sync)
+        };
+        assert!(load(&sync).is_some());
+        assert!(load(&LastFmSyncState {
+            spotify_account_id: Some("other".into()),
+            ..Default::default()
+        })
+        .is_none());
+        std::fs::write(&cache, b"broken").unwrap();
+        assert!(load(&sync).is_none());
+        std::fs::write(&cache, bytes).unwrap();
+        let layout = dir.path().join("lastfm-import-layout.json");
+        std::fs::write(&layout, b"broken").unwrap();
+        assert!(restart().hydrate().await.is_err());
+        std::fs::remove_file(layout).unwrap();
+        let mut changed = session;
+        changed.search_terms = !changed.search_terms;
+        next.store.save(&changed).unwrap();
+        assert!(load(&sync).is_none());
+        let refreshed = restart();
+        refreshed.hydrate().await.unwrap();
+        assert_eq!(refreshed.state().await.search_terms, changed.search_terms);
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_session_lease_defers_then_retries_parking() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut expected = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        expected.phase = super::ImportPhase::Review;
+        service.save(expected.clone()).await.unwrap();
+        let snapshot = service.snapshot_for_work().await.unwrap().unwrap();
+
+        service.set_importer_window_open(false);
+        tokio::time::timeout(Duration::from_millis(250), service.park_if_closed())
+            .await
+            .expect("parking should not wait for an active lease")
+            .unwrap();
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Resident(Some(_), _)
+        ));
+
+        drop(snapshot);
+        wait_until_parked(&service).await;
+        let reloaded = service.snapshot_for_work().await.unwrap().unwrap();
+        assert_eq!(reloaded.session.as_ref(), &expected);
+        assert_eq!(service.state().await.username.as_deref(), Some("user"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queued_save_completes_before_the_tail_retry_parks() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut expected = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        expected.phase = super::ImportPhase::Review;
+        let hook = crate::store::SaveHook::new(false);
+        service.store.arm_save(Arc::clone(&hook));
+
+        service
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| {
+                Ok((Some(expected.clone()), ()))
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("queued save should reach its store hook");
+        hook.wait_until_reached();
+
+        service.set_importer_window_open(false);
+        tokio::time::timeout(Duration::from_millis(250), service.park_if_closed())
+            .await
+            .expect("parking should return while a queued writer is active")
+            .unwrap();
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Resident(Some(_), _)
+        ));
+
+        hook.release();
+        tokio::time::timeout(Duration::from_secs(5), service.wait_for_queued_writes())
+            .await
+            .expect("queued save should finish");
+        wait_until_parked(&service).await;
+
+        let reloaded = Service::new(directory.path());
+        assert_eq!(reloaded.snapshot().await, Some(expected));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_queued_save_keeps_the_session_resident_for_recovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut expected = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        expected.phase = super::ImportPhase::Review;
+        let hook = crate::store::SaveHook::new(true);
+        service.store.arm_save(Arc::clone(&hook));
+
+        service
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| Ok((Some(expected), ())))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("queued save should reach its store hook");
+        hook.wait_until_reached();
+        hook.release();
+        tokio::time::timeout(Duration::from_secs(5), service.wait_for_queued_writes())
+            .await
+            .expect("failed queued save should finish");
+
+        assert!(service.close_importer_window_and_park().await.is_err());
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Resident(Some(_), _)
+        ));
+        assert!(service.has_session().await);
+    }
+
+    #[tokio::test]
+    async fn parked_repeats_reload_when_the_summary_is_oversized_or_incomplete() {
+        for oversized in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let service = Service::new(directory.path());
+            service.set_importer_window_open(true);
+            let play = ExternalScrobble {
+                artist: "Artist".into(),
+                album: "Album".into(),
+                track: if oversized {
+                    // Exceed the byte cap with a short normalized search term.
+                    format!("Song{}", " ".repeat(1024 * 1024))
+                } else {
+                    "Song".into()
+                },
+                timestamp: 1,
+                submitted: None,
+            };
+            service
+                .mutate_sync(|sync| {
+                    sync.lastfm_username = Some("user".into());
+                    sync.spotify_account_id = Some("spotify".into());
+                    sync.backlog.push(play.clone());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+
+            if !oversized {
+                service
+                    .mutate_session(|session| {
+                        let mut session = session.unwrap();
+                        session.batches.clear();
+                        Ok((Some(session), ()))
+                    })
+                    .await
+                    .unwrap();
+            }
+            service.close_importer_window_and_park().await.unwrap();
+            assert!(matches!(
+                &*service.session.lock().await,
+                SessionResidency::Parked { review: None, .. }
+            ));
+            service
+                .mutate_sync(|sync| {
+                    sync.backlog.push(play);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            // Suppress automatic eviction so we can observe the fallback reload.
+            service.set_importer_window_open(true);
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            let slot = service.session.lock().await;
+            let SessionResidency::Resident(Some(session), _) = &*slot else {
+                panic!("missing summary should force a reload");
+            };
+            assert_eq!(session.rows.len(), 1);
+            assert_eq!(session.rows[0].play_count, 2);
+            assert_eq!(session.batches.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn parked_repeats_refresh_matched_counts_without_reopening_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        service.set_importer_window_open(true);
+        let play = ExternalScrobble {
+            artist: "Artist".into(),
+            album: "Album".into(),
+            track: "Song".into(),
+            timestamp: 1,
+            submitted: None,
+        };
+        service
+            .mutate_sync(|sync| {
+                sync.lastfm_username = Some("user".into());
+                sync.spotify_account_id = Some("spotify".into());
+                sync.backlog.push(play.clone());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        service
+            .mutate_session(|session| {
+                let mut session = session.unwrap();
+                session.decisions.insert(
+                    session.rows[0].stable_id.clone(),
+                    RowDecision {
+                        status: RowStatus::Done,
+                    },
+                );
+                Ok((Some(session), ()))
+            })
+            .await
+            .unwrap();
+        service.close_importer_window_and_park().await.unwrap();
+        let original = std::fs::read(service.store.path()).unwrap();
+        for count in 2..=3 {
+            service
+                .mutate_sync(|sync| {
+                    sync.backlog.push(play.clone());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            service
+                .sync_backlog_into_review("user", Some("spotify"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                &*service.session.lock().await,
+                SessionResidency::Parked { .. }
+            ));
+            assert_eq!(service.state().await.matched_scrobbles, count);
+        }
+        assert_eq!(std::fs::read(service.store.path()).unwrap(), original);
+        // The summary predates both repeats. Replay absolute totals from
+        // the durable backlog before any detail is loaded.
+        let restarted = Service::new_unhydrated_with_restore_state(
+            directory.path(),
+            Arc::new(crate::restore_latch::RestoreMutationState::default()),
+        );
+        restarted.hydrate().await.unwrap();
+        assert!(matches!(
+            &*restarted.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        assert_eq!(restarted.state().await.matched_scrobbles, 3);
+        service.set_importer_window_open(true);
+        assert_eq!(service.snapshot().await.unwrap().rows[0].play_count, 3);
+        assert_eq!(service.state().await.matched_scrobbles, 3);
+        service.close_importer_window_and_park().await.unwrap();
+        service
+            .mutate_sync(|sync| {
+                sync.backlog.push(ExternalScrobble {
+                    track: "New".into(),
+                    ..play
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        service
+            .sync_backlog_into_review("user", Some("spotify"))
+            .await
+            .unwrap();
+        assert_eq!(service.store.load().unwrap().unwrap().rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_detail_search_reparks_a_closed_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        let key = super::ReviewBatchKey {
+            batch_id: 42,
+            artist: "missing".into(),
+            album: "missing".into(),
+        };
+        assert!(service.prepare_detail_search(&key).await.unwrap().is_none());
+        wait_until_parked(&service).await;
+    }
+
+    #[tokio::test]
+    async fn unrelated_migration_does_not_reopen_a_parked_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        std::fs::remove_file(service.store.path()).unwrap();
+        service
+            .migrate_spotify_account_id("other", "new")
+            .await
+            .unwrap();
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+        assert!(!service.store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn cancelled_reopen_keeps_writers_out_until_quarantine_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
+        session.phase = ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.close_importer_window_and_park().await.unwrap();
+        service.set_importer_window_open(true);
+        std::fs::write(service.store.path(), b"{").unwrap();
+        let hook = crate::store::SaveHook::new(false);
+        service.store.arm_quarantine(hook.clone());
+        let reader = tokio::spawn({
+            let service = service.clone();
+            async move {
+                let _ = service.snapshot_for_work().await;
+            }
+        });
+        let reached = tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        reached.unwrap();
+        hook.wait_until_reached();
+        reader.abort();
+        let cancelled = reader.await;
+        let blocked = service.persistence_gate.try_lock().is_err();
+        hook.release();
+        assert!(cancelled.unwrap_err().is_cancelled());
+        assert!(blocked);
+        let _guard = tokio::time::timeout(Duration::from_secs(5), service.persistence_gate.lock())
+            .await
+            .unwrap();
+        assert!(matches!(
+            *service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_parked_reload_keeps_the_cached_owner_and_reports_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = super::ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service.set_importer_window_open(false);
+        wait_until_parked(&service).await;
+        std::fs::remove_file(service.store.path()).unwrap();
+
+        let reload = service.snapshot_for_work().await;
+        assert!(matches!(
+            reload,
+            Err(ref error) if error.contains("parked Last.fm import session is missing from disk")
+        ));
+        assert!(service.has_session().await);
+        assert_eq!(service.state().await.username.as_deref(), Some("user"));
+        assert!(matches!(
+            &*service.session.lock().await,
+            SessionResidency::Parked { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn queued_session_mutation_publishes_memory_immediately() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let session = super::LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        service
+            .mutate_session_queued(super::QueueEdit::Rebuild, |_| {
+                Ok((Some(session.clone()), ()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(service.snapshot().await, Some(session));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queued_review_save_keeps_mappings_after_session_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mappings = PersistedLastFmMappings {
+            version: super::LASTFM_MAPPINGS_VERSION,
+            lastfm_username: Some("user".into()),
+            spotify_account_id: Some("spotify".into()),
+            mappings: LastFmMappings {
+                default_count_mode: CountMode::Overwrite,
+                ..LastFmMappings::default()
+            },
+            ..PersistedLastFmMappings::default()
+        };
+        *service.session.lock().await = super::SessionResidency::resident(None);
+        *service.mappings.lock().await = mappings.clone();
+
+        service.enqueue_review_save().await;
+        tokio::time::timeout(Duration::from_secs(5), service.wait_for_queued_writes())
+            .await
+            .expect("queued review save should finish");
+
+        let reloaded = Service::new(directory.path());
+        assert!(reloaded.snapshot().await.is_none());
+        assert_eq!(reloaded.export_mappings().await, mappings);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queued_review_save_cannot_overwrite_newer_durable_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = Service::new(directory.path());
+        let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
+        session.phase = ImportPhase::Review;
+        service.save(session).await.unwrap();
+        service
+            .save_mappings_for("user", Some("spotify"), LastFmMappings::default())
+            .await
+            .unwrap();
+
+        let hook = crate::store::SaveHook::new(false);
+        service.mappings_store.arm_save(Arc::clone(&hook));
+        let queued = {
+            let service = Arc::clone(&service);
+            tokio::spawn(async move {
+                service
+                    .set_count_mode_queued(
+                        "user",
+                        "spotify",
+                        "spotify:track:queued",
+                        CountMode::Zero,
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hook.is_reached() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("queued review save should reach its store hook");
+        hook.wait_until_reached();
+
+        let durable = {
+            let service = Arc::clone(&service);
+            tokio::spawn(async move { service.set_search_terms("user", "spotify", true).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!durable.is_finished());
+
+        hook.release();
+        queued.await.unwrap().unwrap();
+        durable.await.unwrap().unwrap();
+
+        let reloaded = Service::new(directory.path());
+        let session = reloaded.snapshot().await.unwrap();
+        assert!(session.search_terms);
+        assert_eq!(session.default_count_mode, CountMode::Zero);
+        assert_eq!(
+            reloaded
+                .mappings_for("user", Some("spotify"))
+                .await
+                .unwrap()
+                .default_count_mode,
+            CountMode::Zero
+        );
+    }
+}

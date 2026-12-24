@@ -3,11 +3,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use retune_audio::{FileSource, FileSourceStatus};
-use rodio::{OutputStream, OutputStreamBuilder, Sink};
+use retune_audio::FileSource;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use super::NeutralEvent;
+use super::{
+    output::{Control, Output, Queued},
+    NeutralEvent,
+};
+
+/// Decoded audio kept ready, so that slow storage cannot interrupt playback.
+const QUEUED: Duration = Duration::from_secs(2);
+/// How often the queue is topped up. This leaves 1.5 seconds in reserve.
+const CHECK: Duration = Duration::from_millis(500);
 
 enum Command {
     Load {
@@ -20,7 +27,6 @@ enum Command {
     Play,
     Pause,
     Seek(u64),
-    Volume(u8),
     Stop(Option<Stopped>),
 }
 
@@ -31,8 +37,13 @@ struct Stopped {
 }
 
 struct Active {
-    sink: Sink,
-    source_status: FileSourceStatus,
+    source: FileSource,
+    /// The source has no more samples. They may still be playing.
+    decoded: bool,
+    paused: bool,
+    /// The position at `mark` in the output.
+    start: Duration,
+    mark: u64,
     generation: u64,
     request_id: u64,
     uri: String,
@@ -42,6 +53,7 @@ struct Active {
 pub(super) struct FileEngine {
     commands: Result<mpsc::Sender<Command>, String>,
     events: tokio_mpsc::UnboundedSender<NeutralEvent>,
+    control: Control,
     generation: u64,
     request_id: u64,
     uri: Option<String>,
@@ -71,12 +83,18 @@ impl FileEngine {
     ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let worker_events = events.clone();
-        let commands = spawn(Box::new(move || run(receiver, worker_events, volume)))
-            .map(|_| commands)
-            .map_err(|error| format!("File playback is unavailable: {error}"));
+        let control = Control::default();
+        control.set_gain(sink_volume(volume));
+        let worker_control = control.clone();
+        let commands = spawn(Box::new(move || {
+            run(receiver, worker_events, worker_control)
+        }))
+        .map(|_| commands)
+        .map_err(|error| format!("File playback is unavailable: {error}"));
         Self {
             commands,
             events,
+            control,
             generation,
             request_id: 0,
             uri: None,
@@ -92,6 +110,11 @@ impl FileEngine {
 
     pub(super) fn is_active(&self) -> bool {
         self.uri.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn volume(&self) -> u8 {
+        self.volume
     }
 
     #[cfg(test)]
@@ -129,11 +152,11 @@ impl FileEngine {
     }
 
     pub(super) fn toggle(&mut self) -> Result<(), String> {
-        self.set_playing(!self.playing)
+        self.set_playing(!self.is_playing())
     }
 
     pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), String> {
-        if self.playing == playing {
+        if self.is_playing() == playing {
             return Ok(());
         }
         if playing {
@@ -141,6 +164,11 @@ impl FileEngine {
         } else {
             self.pause()
         }
+    }
+
+    /// Losing every audio device pauses playback without a command.
+    fn is_playing(&self) -> bool {
+        self.playing && !self.control.is_interrupted()
     }
 
     pub(super) fn pause(&mut self) -> Result<(), String> {
@@ -168,7 +196,7 @@ impl FileEngine {
 
     pub(super) fn set_volume(&mut self, volume: u8) {
         self.volume = volume;
-        let _ = self.send(Command::Volume(volume));
+        self.control.set_gain(sink_volume(volume));
     }
 
     pub(super) fn stop(&mut self) {
@@ -217,14 +245,15 @@ enum WorkerWait {
     Retire,
 }
 
-// Unrelated commands such as volume updates must not extend the grace period.
+// `active` holds when a playing track needs attention, or `None` if it is paused.
+// Unrelated commands must not extend the grace period.
 fn worker_wait(
-    paused: Option<bool>,
+    active: Option<Option<Duration>>,
     has_output: bool,
     deadline: &mut Option<Instant>,
     now: Instant,
 ) -> WorkerWait {
-    if paused.is_none() && has_output {
+    if active.is_none() && has_output {
         let end = *deadline.get_or_insert_with(|| now + Duration::from_secs(3));
         return if now >= end {
             WorkerWait::Retire
@@ -233,31 +262,28 @@ fn worker_wait(
         };
     }
     *deadline = None;
-    match paused {
-        Some(false) => WorkerWait::Timed(Duration::from_millis(100)),
-        Some(true) | None => WorkerWait::Park,
-    }
+    active.flatten().map_or(WorkerWait::Park, WorkerWait::Timed)
 }
 
 fn run(
     commands: mpsc::Receiver<Command>,
     events: tokio_mpsc::UnboundedSender<NeutralEvent>,
-    mut volume: u8,
+    control: Control,
 ) {
-    let mut stream = None;
+    let mut output = Output::new(control, QUEUED);
     let mut runtime: Option<Active> = None;
     let mut deadline = None;
     loop {
         let command = match worker_wait(
-            runtime.as_ref().map(|active| active.sink.is_paused()),
-            stream.is_some(),
+            runtime.as_ref().map(|active| active.next_check(&output)),
+            output.is_open(),
             &mut deadline,
             Instant::now(),
         ) {
             WorkerWait::Park => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
             WorkerWait::Timed(duration) => commands.recv_timeout(duration),
             WorkerWait::Retire => {
-                stream = None;
+                output.close();
                 continue;
             }
         };
@@ -269,34 +295,23 @@ fn run(
                 position_ms,
                 playing,
             }) => {
-                if let Some(current) = runtime.take() {
-                    current.sink.stop();
-                }
+                runtime = None;
+                output.discard();
                 match load(
-                    &mut stream,
+                    &mut output,
                     generation,
                     request_id,
                     uri.clone(),
                     position_ms,
                     playing,
-                    volume,
                 ) {
-                    Ok(loaded) => {
-                        let _ = events.send(if playing {
-                            NeutralEvent::Playing {
-                                generation,
-                                request_id,
-                                uri,
-                                position_ms,
-                            }
-                        } else {
-                            NeutralEvent::Paused {
-                                generation,
-                                request_id,
-                                uri,
-                                position_ms,
-                            }
-                        });
+                    Ok((loaded, None)) => {
+                        loaded.report_playing(&events, &output);
+                        runtime = Some(loaded);
+                    }
+                    // The file is fine. Play tries the devices again.
+                    Ok((mut loaded, Some(error))) => {
+                        loaded.interrupted(&error, &events, &output);
                         runtime = Some(loaded);
                     }
                     Err(error) => {
@@ -310,33 +325,34 @@ fn run(
                 }
             }
             Ok(Command::Play) => {
-                if let Some(current) = &runtime {
-                    current.sink.play();
-                    let _ = events.send(NeutralEvent::Playing {
-                        generation: current.generation,
-                        request_id: current.request_id,
-                        uri: current.uri.clone(),
-                        position_ms: position_ms(&current.sink),
-                    });
+                if let Some(current) = &mut runtime {
+                    let position = current.position(&output);
+                    match output.play() {
+                        Ok(queued) => {
+                            current.paused = false;
+                            if queued == Queued::Dropped {
+                                current.seek(&mut output, position);
+                            }
+                            current.report_playing(&events, &output);
+                        }
+                        Err(error) => {
+                            current.seek(&mut output, position);
+                            current.interrupted(&error, &events, &output);
+                        }
+                    }
                 }
             }
             Ok(Command::Pause) => {
-                if let Some(current) = &runtime {
-                    current.sink.pause();
-                    let _ = events.send(NeutralEvent::Paused {
-                        generation: current.generation,
-                        request_id: current.request_id,
-                        uri: current.uri.clone(),
-                        position_ms: position_ms(&current.sink),
-                    });
+                if let Some(current) = &mut runtime {
+                    output.pause();
+                    current.paused = true;
+                    current.report_playing(&events, &output);
                 }
             }
             Ok(Command::Seek(seconds)) => {
-                if let Some(current) = &runtime {
+                if let Some(current) = &mut runtime {
                     let position = Duration::from_secs(seconds);
-                    if let Err(error) = current.sink.try_seek(position) {
-                        log::warn!("File seek failed: {error}");
-                    } else {
+                    if current.seek(&mut output, position) {
                         let _ = events.send(NeutralEvent::Seeked {
                             generation: current.generation,
                             request_id: current.request_id,
@@ -346,16 +362,9 @@ fn run(
                     }
                 }
             }
-            Ok(Command::Volume(next)) => {
-                volume = next;
-                if let Some(current) = &runtime {
-                    current.sink.set_volume(sink_volume(volume));
-                }
-            }
             Ok(Command::Stop(stopped)) => {
-                if let Some(current) = runtime.take() {
-                    current.sink.stop();
-                }
+                runtime = None;
+                output.discard();
                 if let Some(stopped) = stopped {
                     let _ = events.send(NeutralEvent::Stopped {
                         generation: stopped.generation,
@@ -371,26 +380,131 @@ fn run(
         let Some(current) = &mut runtime else {
             continue;
         };
-        if !current.sink.is_paused() && current.sink.empty() {
+        if current.paused {
+            continue;
+        }
+        if let Err(error) = current.feed(&mut output) {
+            current.interrupted(&error, &events, &output);
+        } else if current.decoded && output.queued().is_zero() {
             let event = terminal_event(
                 current.generation,
                 current.request_id,
                 &current.uri,
-                current.source_status.take_failure(),
+                current.source.status().take_failure(),
             );
             let _ = events.send(event);
             runtime = None;
-        } else if !current.sink.is_paused() && current.last_tick.elapsed() >= Duration::from_secs(1)
-        {
+        } else if current.last_tick.elapsed() >= Duration::from_secs(1) {
             current.last_tick = Instant::now();
             let _ = events.send(NeutralEvent::PositionChanged {
                 generation: current.generation,
                 request_id: current.request_id,
                 uri: current.uri.clone(),
-                position_ms: position_ms(&current.sink),
+                position_ms: duration_ms(current.position(&output)),
             });
         }
     }
+}
+
+impl Active {
+    /// Where the listener is: what the device has taken since the last seek.
+    fn position(&self, output: &Output) -> Duration {
+        self.start + output.played_since(self.mark)
+    }
+
+    fn seek(&mut self, output: &mut Output, position: Duration) -> bool {
+        if let Err(error) = self.source.seek(position) {
+            log::warn!("File seek failed: {error}");
+            return false;
+        }
+        output.discard();
+        self.start = position;
+        self.mark = output.mark();
+        self.decoded = false;
+        true
+    }
+
+    /// Keeps the output supplied, and continues on a new device at the same
+    /// position if the old one went away.
+    fn feed(&mut self, output: &mut Output) -> Result<(), String> {
+        let position = self.position(output);
+        match output.recover() {
+            Ok(Queued::Kept) => {}
+            Ok(Queued::Dropped) => {
+                self.seek(output, position);
+            }
+            Err(error) => {
+                // Continue from here once there is a device again.
+                self.seek(output, position);
+                return Err(error);
+            }
+        }
+        output.pump();
+        if !self.decoded {
+            self.decoded = fill(&mut self.source, output)?;
+        }
+        Ok(())
+    }
+
+    /// When to look at the output again, or `None` while paused.
+    fn next_check(&self, output: &Output) -> Option<Duration> {
+        let next = if self.decoded {
+            output.queued().min(CHECK)
+        } else {
+            CHECK
+        };
+        (!self.paused).then_some(next.max(Duration::from_millis(10)))
+    }
+
+    /// Pauses because no device can play, which nobody asked for.
+    fn interrupted(
+        &mut self,
+        error: &str,
+        events: &tokio_mpsc::UnboundedSender<NeutralEvent>,
+        output: &Output,
+    ) {
+        log::warn!("File playback paused at {}: {error}", self.uri);
+        self.paused = true;
+        let _ = events.send(NeutralEvent::Interrupted {
+            generation: self.generation,
+            request_id: self.request_id,
+            uri: self.uri.clone(),
+            position_ms: duration_ms(self.position(output)),
+        });
+    }
+
+    fn report_playing(&self, events: &tokio_mpsc::UnboundedSender<NeutralEvent>, output: &Output) {
+        let (generation, request_id, uri) = (self.generation, self.request_id, self.uri.clone());
+        let position_ms = duration_ms(self.position(output));
+        let _ = events.send(if self.paused {
+            NeutralEvent::Paused {
+                generation,
+                request_id,
+                uri,
+                position_ms,
+            }
+        } else {
+            NeutralEvent::Playing {
+                generation,
+                request_id,
+                uri,
+                position_ms,
+            }
+        });
+    }
+}
+
+/// Decodes until the output has enough. Returns whether the file ended.
+fn fill(source: &mut FileSource, output: &mut Output) -> Result<bool, String> {
+    let format = (source.channels(), source.sample_rate());
+    while output.wants_audio() {
+        let Some(samples) = source.read() else {
+            output.finish();
+            return Ok(true);
+        };
+        output.write(samples, format)?;
+    }
+    Ok(false)
 }
 
 fn terminal_event(
@@ -415,43 +529,36 @@ fn terminal_event(
     }
 }
 
+/// Opens the file, and tells why it is paused if no device can play it.
 fn load(
-    stream: &mut Option<OutputStream>,
+    output: &mut Output,
     generation: u64,
     request_id: u64,
     uri: String,
     position_ms: u32,
     playing: bool,
-    volume: u8,
-) -> Result<Active, String> {
+) -> Result<(Active, Option<String>), String> {
     let path = retune_audio::path_from_file_uri(&uri)?;
-    let source = FileSource::open_at(path, Duration::from_millis(u64::from(position_ms)))
-        .map_err(|error| error.to_string())?;
-    let source_status = source.status();
-    if stream.is_none() {
-        let mut output =
-            OutputStreamBuilder::open_default_stream().map_err(|error| error.to_string())?;
-        output.log_on_drop(false);
-        *stream = Some(output);
-    }
-    let sink = Sink::connect_new(stream.as_ref().expect("output stream initialized").mixer());
-    sink.set_volume(sink_volume(volume));
-    sink.append(source);
-    if !playing {
-        sink.pause();
-    }
-    Ok(Active {
-        sink,
-        source_status,
+    let start = Duration::from_millis(u64::from(position_ms));
+    let source = FileSource::open_at(path, start).map_err(|error| error.to_string())?;
+    let failure = if playing {
+        output.play().err()
+    } else {
+        output.pause();
+        None
+    };
+    let active = Active {
+        source,
+        decoded: false,
+        paused: !playing || failure.is_some(),
+        start,
+        mark: output.mark(),
         generation,
         request_id,
         uri,
         last_tick: Instant::now(),
-    })
-}
-
-fn position_ms(sink: &Sink) -> u32 {
-    duration_ms(sink.get_pos())
+    };
+    Ok((active, failure))
 }
 
 fn duration_ms(duration: Duration) -> u32 {
@@ -501,13 +608,10 @@ mod tests {
         assert_eq!(wait(None, true, 4), Retire);
         assert_eq!(wait(None, false, 4), Park);
         assert_eq!(wait(None, true, 5), Timed(Duration::from_secs(3)));
-        assert_eq!(wait(Some(true), true, 6), Park);
-        assert_eq!(wait(Some(true), true, 20), Park);
+        assert_eq!(wait(Some(None), true, 6), Park);
+        assert_eq!(wait(Some(None), true, 20), Park);
         assert_eq!(wait(None, true, 21), Timed(Duration::from_secs(3)));
-        assert_eq!(
-            wait(Some(false), true, 22),
-            Timed(Duration::from_millis(100))
-        );
+        assert_eq!(wait(Some(Some(CHECK)), true, 22), Timed(CHECK));
         assert_eq!(wait(None, true, 25), Timed(Duration::from_secs(3)));
     }
 
@@ -515,7 +619,7 @@ mod tests {
     fn idle_worker_wakes_for_commands_and_exits_on_disconnect() {
         let (events, mut updates) = tokio_mpsc::unbounded_channel();
         let (commands, receiver) = mpsc::channel();
-        let worker = std::thread::spawn(move || run(receiver, events, 0));
+        let worker = std::thread::spawn(move || run(receiver, events, Control::default()));
         commands
             .send(Command::Stop(Some(Stopped {
                 generation: 7,
@@ -535,6 +639,131 @@ mod tests {
         ));
         drop(commands);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn play_works_after_a_lost_device_paused_playback() {
+        let (events, _receiver) = tokio_mpsc::unbounded_channel();
+        let (commands, receiver) = mpsc::channel();
+        let mut engine =
+            FileEngine::with_spawner(events, 7, 50, |_| Err(std::io::Error::other("unused")));
+        engine.commands = Ok(commands);
+        engine.uri = Some("file:///song.wav".into());
+        engine.playing = true;
+
+        engine.set_playing(true).unwrap();
+        assert!(receiver.try_recv().is_err(), "it is already playing");
+
+        engine.control.interrupt_for_test();
+        engine.toggle().unwrap();
+        assert!(matches!(receiver.try_recv(), Ok(Command::Play)));
+    }
+
+    #[test]
+    fn losing_every_device_pauses_a_file_where_it_was() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let control = Control::default();
+        let mut output = Output::for_test(control.clone(), QUEUED, (2, 48_000));
+        let mut active = Active {
+            source: FileSource::open(fixture).unwrap(),
+            decoded: false,
+            paused: false,
+            start: Duration::ZERO,
+            mark: output.mark(),
+            generation: 1,
+            request_id: 1,
+            uri: String::new(),
+            last_tick: Instant::now(),
+        };
+        active.feed(&mut output).unwrap();
+        output.take_for_test(48_000);
+
+        control.remove_devices_for_test();
+        control.lose_device_for_test();
+        assert!(active.feed(&mut output).is_err());
+        assert!(control.is_interrupted());
+        assert_eq!(active.position(&output), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn losing_the_device_while_feeding_does_not_queue_the_rest_of_the_file() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let control = Control::default();
+        let mut output = Output::for_test(control.clone(), QUEUED, (2, 48_000));
+        let mut source = FileSource::open(fixture).unwrap();
+        control.lose_device_for_test();
+
+        assert!(!output.wants_audio());
+        assert!(!fill(&mut source, &mut output).unwrap(), "more to decode");
+        assert_eq!(output.queued(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_file_waits_for_a_device_instead_of_being_unavailable() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let (events, mut receiver) = tokio_mpsc::unbounded_channel();
+        let mut engine = FileEngine::new(events, 7, 50);
+        engine.control.remove_devices_for_test();
+        let interrupted = |event: &NeutralEvent| {
+            assert!(!matches!(event, NeutralEvent::Unavailable { .. }));
+            matches!(
+                event,
+                NeutralEvent::Interrupted {
+                    position_ms: 500,
+                    ..
+                }
+            )
+        };
+
+        engine
+            .load(&retune_audio::file_uri(&fixture), true, 500)
+            .unwrap();
+        recv_until(&mut receiver, Duration::from_secs(5), interrupted);
+        assert!(!engine.is_playing());
+
+        engine.toggle().unwrap();
+        recv_until(&mut receiver, Duration::from_secs(5), interrupted);
+    }
+
+    #[test]
+    fn feeding_decodes_ahead_and_seeking_replaces_what_is_queued() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let mut output = Output::for_test(Control::default(), QUEUED, (2, 44_100));
+        let mut active = Active {
+            source: FileSource::open(fixture).unwrap(),
+            decoded: false,
+            paused: false,
+            start: Duration::ZERO,
+            mark: output.mark(),
+            generation: 1,
+            request_id: 1,
+            uri: String::new(),
+            last_tick: Instant::now(),
+        };
+        let near = |a: Duration, b: f64| (a.as_secs_f64() - b).abs() < 0.05;
+
+        active.feed(&mut output).unwrap();
+        assert!(near(output.queued(), 2.0), "{:?}", output.queued());
+        assert!(!active.decoded);
+        assert_eq!(active.next_check(&output), Some(CHECK));
+
+        output.take_for_test(44_100);
+        assert!(near(active.position(&output), 0.5));
+        assert!(active.seek(&mut output, Duration::from_secs(1)));
+        assert_eq!(output.queued(), Duration::ZERO);
+        assert_eq!(active.position(&output), Duration::from_secs(1));
+
+        active.feed(&mut output).unwrap();
+        assert!(active.decoded);
+        assert!(near(output.queued(), 1.4), "{:?}", output.queued());
+        while !output.queued().is_zero() {
+            output.take_for_test(8_820);
+        }
+        assert!(near(active.position(&output), 2.4));
     }
 
     #[test]
@@ -622,6 +851,7 @@ mod tests {
         let mut engine = FileEngine {
             commands: Ok(commands),
             events,
+            control: Control::default(),
             generation: 7,
             request_id: 0,
             uri: None,

@@ -627,6 +627,23 @@ impl<S: OverlayStore, P: WritePolicy, M: Fn() -> std::sync::Arc<PublishedMembers
 fn removed_tracks(library: &Library, membership: &PublishedMembership) -> Vec<DecisionTrack> {
     decision_tracks(library, membership, library.removed_tracks().iter())
 }
+/// Tell the host after a committed edit, including one whose save reported an
+/// error after replacing the published library.
+pub async fn notify_edit<S: OverlayStore, P: WritePolicy, T>(
+    library: &LibraryState<S, P>,
+    edit: impl std::future::Future<Output = Result<T, String>>,
+    notify: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    let before = library.read_snapshot();
+    let result = edit.await;
+    if result.is_ok() || !std::sync::Arc::ptr_eq(&before, &library.read_snapshot()) {
+        let emitted = notify();
+        // Preserve the persistence error even if delivery also failed.
+        return result.and_then(|value| emitted.map(|()| value));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

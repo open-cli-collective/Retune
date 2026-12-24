@@ -86,6 +86,7 @@ playlists, but cannot load or edit their tracks.
 * [Library domain](docs/architecture/library.md)
 * [Spotify integration](docs/architecture/spotify.md)
 * [Playback](docs/architecture/playback.md)
+* [Audio output and hardware acceleration by platform](docs/hardware-acceleration.md)
 * [Persistence](docs/architecture/persistence.md)
 * [Installation and Spotify setup](docs/INSTALL.md)
 * [Development and validation](docs/DEVELOPMENT.md)

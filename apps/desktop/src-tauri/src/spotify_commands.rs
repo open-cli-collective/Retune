@@ -1,17 +1,19 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
-
 use crate::{
-    auth, emit_connection_state_async, emit_main, emit_main_event, empty_player_state, main_events,
-    playlist_commands,
-    provider::{self, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
-    provider_from, resolve_track_artwork,
-    settings_commands::set_auto_connect,
-    spotify_membership::{self, SpotifyActionFailure},
-    store::{self, FsCooldownStore, SpotifyLibraryState},
-    stored_connection_state, unix_now, AppState, ConnectionState, LoopbackListener, OpenerExt,
-    Pkce,
+    provider::{ArtistAlbumsPage, SearchResults},
+    AppState,
 };
-pub(super) use browse::mark_album_membership;
+use retune_app::artwork::Cover;
+use retune_app::services::{ConnectionState, SpotifySyncStatus};
+#[cfg(test)]
+use retune_app::spotify_browse as browse;
+#[cfg(test)]
+pub(super) use retune_app::spotify_browse::mark_album_membership;
+#[cfg(test)]
+use {
+    crate::store::SpotifyLibraryState,
+    retune_core::model::Library,
+    std::{path::PathBuf, sync::Arc},
+};
 #[cfg(test)]
 pub(super) fn mark_track_membership(
     library: &Library,
@@ -24,413 +26,29 @@ pub(super) fn mark_track_membership(
         tracks,
     )
 }
-use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session};
-use retune_app::spotify_actions as actions;
-use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
+use retune_app::spotify_browse::{AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
-use retune_core::model::Library;
-use retune_spotify::{
-    client::{HttpTransport, SpotifyClient, Track as SpotifyTrack, Transport},
-    tokens::{PlaybackCredentials, TokenStore, Tokens},
-};
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use retune_spotify::client::{SpotifyClient, Transport};
+use serde::Deserialize;
 use tauri::Manager;
 
 #[cfg(test)]
 use retune_app::spotify_session::SpotifySession;
 
-pub(super) async fn sync_spotify(app: &tauri::AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let Some(run) = state.sync_orchestrator.begin() else {
-        return Ok(());
-    };
-    let _ = emit_spotify_sync_status(app);
-    run_sync_loop(app, run).await
-}
-
-const SPOTIFY_SYNC_ERROR: &str = "Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.";
-const SPOTIFY_SYNC_FAILURE_LOG_CATEGORY: &str = "spotify_sync_failed";
-
-/// Every sync starts with `/me`, so its refusal pauses syncing. It says nothing
-/// about browsing or playback, so it stays out of the shared cooldown store.
-fn sync_refused_until(state: &AppState) -> Option<u64> {
-    provider_from(state).ok()?.limited_until("/me", unix_now())
-}
-
-fn sync_pause(
-    stored: Option<store::Cooldown>,
-    refused_until: Option<u64>,
-) -> Option<store::Cooldown> {
-    let refused = refused_until.map(|deadline| store::Cooldown {
-        kind: store::CooldownKind::Transient,
-        deadline,
-    });
-    stored
-        .into_iter()
-        .chain(refused)
-        .max_by_key(|cooldown| cooldown.deadline)
-}
-
-fn active_sync_pause(state: &AppState, now: u64) -> Result<Option<store::Cooldown>, String> {
-    let stored = state
-        .cooldown_store
-        .effective_cooldown(now)
-        .map_err(|error| error.to_string())?;
-    Ok(sync_pause(stored, sync_refused_until(state)))
-}
-
-/// The status bar explains a refused sync and when it resumes. Nothing the user
-/// does can end it sooner, so it is not an error.
-fn translate_spotify_sync_result<T>(
-    result: Result<T, String>,
-    refused: bool,
-) -> Result<(), String> {
-    match result {
-        Err(_) if !refused => Err(SPOTIFY_SYNC_ERROR.to_string()),
-        _ => Ok(()),
-    }
-}
-
-async fn run_sync_loop(
-    app: &tauri::AppHandle,
-    run: retune_app::spotify_sync::SyncRun,
-) -> Result<(), String> {
-    let result = run
-        .until_idle(|| async {
-            let result = sync_spotify_inner(app).await;
-            if !result.as_ref().is_ok_and(|completion| completion.partial) {
-                let _ = emit_main(app, "sync-progress", "");
-            }
-            result
-        })
-        .await;
-    let fallback_deadline = if result.is_err() {
-        record_failed_sync_schedule(app).await
-    } else {
-        None
-    };
-    let _ = emit_spotify_sync_status(app);
-    if let Ok(SyncCompletion {
-        auto_resume: Some(deadline),
-        ..
-    }) = &result
-    {
-        schedule_auto_resume(app, *deadline);
-    } else if let Some(deadline) = fallback_deadline {
-        schedule_auto_resume(app, deadline);
-    }
-    if result.is_err() {
-        log::error!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
-    }
-    let refused = sync_refused_until(&app.state::<AppState>()).is_some();
-    translate_spotify_sync_result(result, refused)
-}
-
-async fn record_failed_sync_schedule(app: &tauri::AppHandle) -> Option<u64> {
-    let state = app.state::<AppState>();
-    let token_store = Arc::clone(&state.token_store);
-    let connected =
-        match tauri::async_runtime::spawn_blocking(move || stored_connection_state(&token_store))
-            .await
-        {
-            Ok(Ok(connection)) => connection.connected,
-            Ok(Err(error)) => {
-                log::warn!("Could not inspect Spotify connection after sync failure: {error}");
-                false
-            }
-            Err(error) => {
-                log::warn!("Could not inspect Spotify connection after sync failure: {error}");
-                false
-            }
-        };
-    if !connected {
-        return None;
-    }
-    let now = unix_now();
-    let cooldown = match active_sync_pause(&state, now) {
-        Ok(cooldown) => cooldown,
-        Err(error) => {
-            log::warn!("Could not inspect Spotify cooldown after sync failure: {error}");
-            None
-        }
-    };
-    let cooldown_deadline = cooldown.map(|cooldown| cooldown.deadline);
-    let settings = match state
-        .settings
-        .mutate_private(|settings| {
-            schedule_next_sync(settings, now, cooldown_deadline);
-            Ok(())
-        })
-        .await
-    {
-        Ok((_, settings)) => settings,
-        Err(error) => {
-            log::warn!("Could not persist Spotify retry schedule after sync failure: {error}");
-            return None;
-        }
-    };
-    effective_sync_deadline(
-        scheduled_sync_deadline(settings.next_spotify_sync, settings.last_full_sync),
-        cooldown,
-        now,
-    )
-}
-
-pub(super) fn schedule_auto_resume(app: &tauri::AppHandle, deadline: u64) {
-    let now = unix_now();
-    let delay = Duration::from_secs(deadline.saturating_sub(now));
-    let handle = app.clone();
-    app.state::<AppState>()
-        .sync_orchestrator
-        .schedule_retry(delay, move |run| async move {
-            let _ = emit_spotify_sync_status(&handle);
-            if Box::pin(run_sync_loop(&handle, run)).await.is_err() {
-                crate::notify_spotify_sync_error(&handle);
-            }
-        });
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SpotifySyncStatus {
-    connected: bool,
-    running: bool,
-    last_full_sync: Option<u64>,
-    next_sync: Option<u64>,
-    cooldown: Option<store::Cooldown>,
-}
-
-pub(super) fn spotify_sync_status_snapshot(
-    app: &tauri::AppHandle,
-) -> Result<SpotifySyncStatus, String> {
-    let state = app.state::<AppState>();
-    let now = unix_now();
-    let cooldown = active_sync_pause(&state, now)?;
-    let settings = state.settings.shared();
-    let next_sync = scheduled_sync_deadline(settings.next_spotify_sync, settings.last_full_sync);
-    Ok(SpotifySyncStatus {
-        connected: stored_connection_state(&state.token_store)?.connected,
-        running: state.sync_orchestrator.running(),
-        last_full_sync: settings.last_full_sync,
-        next_sync: effective_sync_deadline(next_sync, cooldown, now),
-        cooldown,
-    })
-}
-
-pub(super) fn emit_spotify_sync_status(app: &tauri::AppHandle) -> Result<(), String> {
-    emit_main(app, "spotify-sync-status-changed", ()).map_err(|error| error.to_string())
-}
-
 #[tauri::command]
 pub(super) async fn spotify_sync_status(
-    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
 ) -> Result<SpotifySyncStatus, String> {
-    let state = app.state::<AppState>();
-    let now = unix_now();
-    if state
-        .settings
-        .shared()
-        .next_spotify_sync
-        .is_some_and(|deadline| deadline <= now)
-    {
-        state
-            .settings
-            .mutate_private(|settings| {
-                if settings
-                    .next_spotify_sync
-                    .is_some_and(|deadline| deadline <= now)
-                {
-                    settings.next_spotify_sync = None;
-                }
-                Ok(())
-            })
-            .await?;
-    }
-    tauri::async_runtime::spawn_blocking(move || spotify_sync_status_snapshot(&app))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-struct SyncCompletion {
-    partial: bool,
-    auto_resume: Option<u64>,
+    state.services.sync_status().await
 }
 
 #[cfg(test)]
 pub(super) use retune_app::spotify_sync::record_sync_schedule;
-use retune_app::spotify_sync::schedule_next_sync;
-pub(super) use retune_app::spotify_sync::scheduled_sync_deadline;
-
-pub(super) fn effective_sync_deadline(
-    next_sync: Option<u64>,
-    cooldown: Option<store::Cooldown>,
-    now: u64,
-) -> Option<u64> {
-    cooldown
-        .filter(|cooldown| cooldown.deadline > now)
-        .map(|cooldown| cooldown.deadline)
-        .or_else(|| next_sync.filter(|deadline| *deadline > now))
-}
 
 #[cfg(test)]
 pub(super) use retune_app::spotify_sync::SyncProgressState;
-const GENRES_DEGRADED_MSG: &str =
-    "Imported without genres (Spotify rate limit) — genres will fill in on a later sync.";
-
-pub(super) fn partial_import_message(
-    detail: &str,
-    quota_exhausted: bool,
-    earliest_cooldown: Option<u64>,
-    now: chrono::DateTime<chrono::Local>,
-) -> String {
-    earliest_cooldown.map_or_else(
-        || {
-            if quota_exhausted {
-                if detail.is_empty() {
-                    "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.".into()
-                } else {
-                    format!("Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it.")
-                }
-            } else if detail.is_empty() {
-                "Partial import (Spotify rate limit) — run File → Sync later to finish.".into()
-            } else {
-                format!("Partial import ({detail}) — run File → Sync later to finish.")
-            }
-        },
-        |deadline| {
-            let time = provider::format_resume_time(deadline, now);
-            if quota_exhausted && detail.is_empty() {
-                format!("Partial import (Spotify Development Mode quota) — will finish automatically after {time}.")
-            } else if quota_exhausted {
-                format!("Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}.")
-            } else if detail.is_empty() {
-                format!("Partial import — will finish automatically after {time}.")
-            } else {
-                format!("Partial import — {detail} — will finish automatically after {time}.")
-            }
-        },
-    )
-}
-
-async fn sync_spotify_inner(app: &tauri::AppHandle) -> Result<SyncCompletion, String> {
-    log::info!("Starting Spotify sync");
-    let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    let importer = &state.lastfm_import;
-    let result =
-        SpotifySyncApplication {
-            session: &state.spotify_session,
-            membership: &state.spotify_membership,
-            library: &state.library,
-            settings: &state.settings,
-            restore_mutations: &state.restore_mutations,
-            store: DesktopSyncStore {
-                membership: state.sync_membership_store.clone(),
-                dir: app_data_dir,
-                #[cfg(test)]
-                hook: None,
-            },
-        }
-        .execute(
-            provider.as_ref(),
-            |client, account| {
-                SpotifySyncProvider::for_account(
-                    client,
-                    &state.cooldown_store,
-                    &state.artist_genres_store,
-                    account,
-                )
-            },
-            |legacy, account| async move {
-                importer.migrate_spotify_account_id(&legacy, &account).await
-            },
-            |event| match event {
-                SyncEvent::Phase(phase) => {
-                    log::info!("{phase}");
-                    emit_main(app, "sync-progress", phase).map_err(|e| e.to_string())
-                }
-                SyncEvent::Count(count) => {
-                    emit_main(app, "sync-progress-count", count).map_err(|e| e.to_string())
-                }
-            },
-            unix_now,
-        )
-        .await?;
-    let SpotifySyncResult {
-        genres_degraded,
-        partial,
-        quota_exhausted,
-        progress,
-        earliest_cooldown,
-        request_counts,
-        library_changed,
-        session_commit,
-    } = result;
-    {
-        let library = state.library.lock().expect("library mutex poisoned");
-        log::info!(
-            "Spotify sync applied; {} library tracks",
-            library.tracks().len()
-        );
-    }
-    if library_changed {
-        emit_main(app, "library-changed", ()).map_err(|error| error.to_string())?;
-    }
-    if partial {
-        let detail = progress
-            .iter()
-            .map(|progress| match progress.total {
-                Some(total) => format!("{} of {total} {}", progress.done, progress.label),
-                None => format!("{} pending", progress.label),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let message = partial_import_message(
-            &detail,
-            quota_exhausted,
-            earliest_cooldown,
-            chrono::Local::now(),
-        );
-        log::warn!("{message}");
-        if genres_degraded {
-            log::warn!("{GENRES_DEGRADED_MSG}");
-        }
-        emit_main(app, "sync-progress", message).map_err(|error| error.to_string())?;
-    } else if genres_degraded {
-        log::warn!("{GENRES_DEGRADED_MSG}");
-        emit_main(app, "sync-progress", GENRES_DEGRADED_MSG).map_err(|error| error.to_string())?;
-    }
-    log::info!(
-        "sync requests:{}",
-        request_counts
-            .iter()
-            .map(|(family, count)| format!(" {family}={count}"))
-            .collect::<String>()
-    );
-    drop(session_commit);
-    if let Err(error) = playlist_commands::sync_playlists(app, provider.as_ref()).await {
-        log::warn!("Playlist sync failed: {error}");
-    }
-    let next_sync = effective_sync_deadline(
-        state.settings.shared().next_spotify_sync,
-        state
-            .cooldown_store
-            .effective_cooldown(unix_now())
-            .map_err(|error| error.to_string())?,
-        unix_now(),
-    );
-    Ok(SyncCompletion {
-        partial,
-        auto_resume: next_sync,
-    })
-}
-
-use retune_app::spotify_sync::{SpotifySyncApplication, SpotifySyncResult, SyncEvent};
 #[cfg(test)]
 fn prepare_sync_library(
     library: &Library,
@@ -438,59 +56,26 @@ fn prepare_sync_library(
     tracks: Vec<retune_core::model::NewTrack>,
     membership: Option<SpotifyLibraryState>,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    retune_app::spotify_sync::prepare_sync_library(library, first, tracks, membership, unix_now)
+    retune_app::spotify_sync::prepare_sync_library(
+        library,
+        first,
+        tracks,
+        membership,
+        crate::unix_now,
+    )
 }
 
 #[cfg(test)]
 use retune_app::spotify_sync::SyncCommitReceipt;
-#[derive(Clone)]
-struct DesktopSyncStore {
-    membership: store::FsSpotifyLibraryStore,
-    dir: PathBuf,
-    #[cfg(test)]
-    hook: Option<(usize, Arc<crate::store::SaveHook>)>,
-}
-impl retune_app::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState>
-    for DesktopSyncStore
-{
-    fn files_present(&self) -> bool {
-        crate::store::FsOverlayStore::new(&self.dir)
-            .exists()
-            .unwrap_or(false)
-            && self.membership.exists().unwrap_or(false)
-    }
-    fn commit(
-        self,
-        changes: retune_app::spotify_sync::Changes,
-        policy: &crate::restore_latch::RestoreMutationState,
-    ) -> Result<(SpotifyLibraryState, Library, store::Settings), String> {
-        use crate::spotify_sync_commit::{Journal, Store};
-        #[cfg(test)]
-        let store = if let Some((boundary, hook)) = self.hook {
-            Store::pausing_before(&self.dir, boundary, hook)
-        } else {
-            Store::new(&self.dir)
-        };
-        #[cfg(not(test))]
-        let store = Store::new(&self.dir);
-        store
-            .with_membership(self.membership)
-            .commit(
-                Journal::applying(changes.membership, changes.library, changes.settings),
-                policy,
-            )
-            .map(|c| (c.membership.after, c.library.after, c.settings.after))
-    }
-}
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn commit_sync_state(
-    membership: crate::spotify_membership::SpotifyMembershipGuard,
-    library: crate::library_state::LibraryState,
+    membership: retune_app::spotify_membership::SpotifyMembershipGuard,
+    library: crate::store::LibraryState,
     settings: crate::store::SettingsState,
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     app_data_dir: PathBuf,
-    library_transaction: crate::library_state::LibraryTransactionGuard,
+    library_transaction: retune_app::persistence::LibraryTransactionGuard,
     next_membership: SpotifyLibraryState,
     next_library: Library,
     partial: bool,
@@ -504,11 +89,13 @@ async fn commit_sync_state(
         library,
         settings,
         restore_mutations,
-        DesktopSyncStore {
-            membership: store::FsSpotifyLibraryStore::new(&app_data_dir),
-            dir: app_data_dir,
-            #[cfg(test)]
-            hook: commit_hook,
+        {
+            let mut files = retune_app::spotify_sync_commit::SyncFiles::new(
+                &app_data_dir,
+                crate::store::FsSpotifyLibraryStore::new(&app_data_dir),
+            );
+            files.hook = commit_hook;
+            files
         },
         library_transaction,
         next_membership,
@@ -526,13 +113,18 @@ pub(super) use retune_app::spotify_sync::{
     rebase_sync_membership, reconcile_spotify_account, remember_playback_profile_id,
 };
 #[cfg(test)]
-pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, now: u64) -> bool {
+pub(super) fn record_full_sync(
+    settings: &mut crate::store::Settings,
+    partial: bool,
+    now: u64,
+) -> bool {
     record_sync_schedule(settings, partial, now, None)
 }
 
+#[cfg(test)]
 pub(super) async fn artist_albums_outcome<T: Transport>(
     provider: &SpotifyClient<T>,
-    cooldown_store: &FsCooldownStore,
+    cooldown_store: &crate::store::FsCooldownStore,
     artist_id: &str,
     offset: u32,
     now: u64,
@@ -544,37 +136,9 @@ pub(super) async fn artist_albums_outcome<T: Transport>(
         artist_id,
         offset,
         now,
-        |deadline| provider::format_resume_time(deadline, display_now),
+        |deadline| crate::provider::format_resume_time(deadline, display_now),
     )
     .await
-}
-
-impl browse::ArtistCooldowns for FsCooldownStore {
-    async fn active(&self, now: u64) -> Result<Option<browse::Cooldown>, String> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            store
-                .cooldown_for("/artists", now)
-                .map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-    async fn record(
-        &self,
-        endpoint: &str,
-        kind: browse::CooldownKind,
-        deadline: u64,
-        now: u64,
-    ) -> Result<(), String> {
-        let store = self.clone();
-        let endpoint = endpoint.to_owned();
-        tokio::task::spawn_blocking(move || {
-            spotify_membership::record_cooldown(&store, &endpoint, kind, deadline, now)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -603,43 +167,6 @@ pub(super) fn spotify_item_link(
     })
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum SpotifyDestination {
-    Album,
-    Artist,
-}
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub(super) enum SpotifyNavigation {
-    Album { uri: String, highlight: String },
-    Artist { id: String },
-}
-
-pub(super) fn spotify_track_destination(
-    track: &SpotifyTrack,
-    destination: SpotifyDestination,
-) -> Result<SpotifyNavigation, String> {
-    match destination {
-        SpotifyDestination::Album => track
-            .album
-            .as_ref()
-            .map(|album| SpotifyNavigation::Album {
-                uri: album.uri.clone(),
-                highlight: track.uri.clone(),
-            })
-            .ok_or_else(|| "Spotify album is unavailable.".into()),
-        SpotifyDestination::Artist => track
-            .artists
-            .first()
-            .map(|artist| SpotifyNavigation::Artist {
-                id: artist.id.clone(),
-            })
-            .ok_or_else(|| "Spotify artist is unavailable.".into()),
-    }
-}
-
 #[cfg(test)]
 pub(super) fn album_page_view(
     library: &Library,
@@ -655,307 +182,60 @@ pub(super) fn album_page_view(
 #[cfg(test)]
 use retune_app::spotify_actions::album_library_uris;
 
-fn web_oauth_tokens(access: String, refresh: String, expires_at: u64, scopes: String) -> Tokens {
-    Tokens {
-        access,
-        refresh,
-        expires_at,
-        scopes,
-        playback_credentials: None,
-    }
-}
-
 #[tauri::command]
-pub(super) async fn connection_state(app: tauri::AppHandle) -> Result<ConnectionState, String> {
-    let token_store = Arc::clone(&app.state::<AppState>().token_store);
-    tauri::async_runtime::spawn_blocking(move || stored_connection_state(&token_store))
-        .await
-        .map_err(|error| error.to_string())?
+pub(super) async fn connection_state(
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionState, String> {
+    state.services.connection().await
 }
 
 #[tauri::command]
 pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String> {
-    let client_id = app
-        .state::<AppState>()
-        .settings
-        .shared()
-        .spotify_client_id
-        .trim()
-        .to_owned();
-    if client_id.is_empty() {
-        app.state::<AppState>().playback.login_failed();
-        return Err("Spotify Client ID is missing. Add it in Preferences, then try again.".into());
-    }
-    let app_state = app.state::<AppState>();
-    let Some(attempt) = app_state
-        .spotify_session
-        .begin_login(client_id.clone(), &app_state.playback)?
-    else {
-        return Ok(());
-    };
-
-    finish_connection(&app, &attempt, client_id).await?;
-    let claim = attempt.finish_login();
-    crate::playback_commands::resume_pending(&app, claim).await;
-    sync_spotify(&app).await
-}
-
-async fn finish_connection(
-    app: &tauri::AppHandle,
-    attempt: &retune_app::spotify_session::SpotifyOAuthAttempt<'_>,
-    client_id: String,
-) -> Result<(), String> {
-    // Fixed port: Spotify matches redirect URIs exactly, so the dashboard
-    // registration must be http://127.0.0.1:8898/callback.
-    let listener =
-        LoopbackListener::bind_on(auth::OAUTH_LOOPBACK_PORT).map_err(|error| error.to_string())?;
-    let redirect_uri = listener.redirect_uri().map_err(|error| error.to_string())?;
-    let oauth_state = auth::random_state();
-    let pkce = Pkce::generate();
-    let url = auth::authorize_url(&client_id, &redirect_uri, &oauth_state, &pkce.challenge)
-        .map_err(|error| error.to_string())?;
-    app.opener()
-        .open_url(url.to_string(), None::<String>)
-        .map_err(|error| error.to_string())?;
-    let cancelled = attempt.cancellation_flag();
-    let callback = tauri::async_runtime::spawn_blocking(move || {
-        listener.accept_path_cancelled(
-            &oauth_state,
-            auth::WEB_CALLBACK_PATH,
-            Duration::from_secs(180),
-            &cancelled,
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
-    let token = auth::exchange_code(
-        &HttpTransport::new(),
-        &client_id,
-        &callback.code,
-        &redirect_uri,
-        &pkce.verifier,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    let refresh = token
-        .refresh_token
-        .ok_or_else(|| "Spotify did not return a refresh token".to_string())?;
-    let now = unix_now();
-    let state = app.state::<AppState>();
-    let current_client_id = state.settings.shared().spotify_client_id.trim().to_owned();
-    let mut commit = attempt.commit_replacement(&current_client_id).await?;
-    let mut membership = state.spotify_membership.lock().await;
-    let granted_scopes = token.scope.unwrap_or_else(|| auth::SCOPES.clone());
-    commit = membership
-        .replace_owned(SpotifyLibraryState::default(), commit)
-        .await
-        .map_err(|error| error.to_string())?;
-    let tokens = web_oauth_tokens(
-        token.access_token,
-        refresh,
-        now.saturating_add(token.expires_in),
-        granted_scopes,
-    );
-    let token_store = Arc::clone(&state.token_store);
-    tauri::async_runtime::spawn_blocking(move || token_store.save(&tokens))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    state.spotify_session.publish_replacement(
-        &commit,
-        &client_id,
-        Arc::clone(&state.token_store),
-        Arc::clone(&state.spotify_catalog),
-    )?;
-    set_auto_connect(app, true).await?;
-    emit_connection_state_async(app).await?;
-    Ok(())
+    app.state::<AppState>().services.connect_spotify().await
 }
 
 #[tauri::command]
 pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
-    let expected_tokens = provider
-        .load_tokens()
+    app.state::<AppState>()
+        .services
+        .authorize_spotify_playback()
         .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Connect to Spotify before authorizing playback.".to_string())?;
-    let attempt = state
-        .spotify_session
-        .begin_oauth(expected_tokens.access.clone())?;
-    let client_id = SessionConfig::default().client_id;
-    let listener =
-        LoopbackListener::bind_on(auth::OAUTH_LOOPBACK_PORT).map_err(|error| error.to_string())?;
-    let redirect_uri = listener
-        .redirect_uri_for(auth::PLAYBACK_CALLBACK_PATH)
-        .map_err(|error| error.to_string())?;
-    let oauth_state = auth::random_state();
-    let pkce = Pkce::generate();
-    let url = auth::authorize_url_with_scopes(
-        &client_id,
-        &redirect_uri,
-        &oauth_state,
-        &pkce.challenge,
-        auth::PLAYBACK_SCOPE,
-    )
-    .map_err(|error| error.to_string())?;
-    app.opener()
-        .open_url(url.to_string(), None::<String>)
-        .map_err(|error| error.to_string())?;
-    let cancelled = attempt.cancellation_flag();
-    let callback = tauri::async_runtime::spawn_blocking(move || {
-        listener.accept_path_cancelled(
-            &oauth_state,
-            auth::PLAYBACK_CALLBACK_PATH,
-            Duration::from_secs(180),
-            &cancelled,
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
-    let token = auth::exchange_code(
-        provider.transport(),
-        &client_id,
-        &callback.code,
-        &redirect_uri,
-        &pkce.verifier,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-
-    let session = Session::new(SessionConfig::default(), None);
-    session
-        .connect(Credentials::with_access_token(token.access_token), false)
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = session.login5().auth_token().await {
-        session.shutdown();
-        return Err(error.to_string());
-    }
-    let playback_username = session.username();
-    let playback_auth_data = session.auth_data();
-    session.shutdown();
-
-    let web_account_id = match expected_tokens
-        .playback_credentials
-        .as_ref()
-        .map(|credentials| credentials.username.trim())
-        .filter(|username| !username.is_empty())
-    {
-        Some(username) => username.to_owned(),
-        None => {
-            provider
-                .me()
-                .await
-                .map_err(|error| {
-                    format!("Could not identify the connected Spotify account: {error}")
-                })?
-                .id
-        }
-    };
-    let playback_credentials =
-        playback_credentials(&web_account_id, playback_username, playback_auth_data)?;
-    let _commit = attempt.commit(&expected_tokens.access).await?;
-    let _membership_guard = state.spotify_membership.lock().await;
-    let mut tokens = provider
-        .load_tokens()
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Connect to Spotify before authorizing playback.".to_string())?;
-    let expected = tokens.clone();
-    tokens.playback_credentials = Some(playback_credentials);
-    if !provider
-        .replace_tokens_if_current(&expected, &tokens)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Err(
-            "The Spotify connection changed during playback authorization. Try again.".into(),
-        );
-    }
-    emit_connection_state_async(&app).await?;
-    let claim = state.playback.take_retry(true, true);
-    drop(_membership_guard);
-    drop(_commit);
-    drop(attempt);
-    crate::playback_commands::resume_pending(&app, claim).await;
-    Ok(())
-}
-
-fn playback_credentials(
-    web_account_id: &str,
-    username: String,
-    auth_data: Vec<u8>,
-) -> Result<PlaybackCredentials, String> {
-    if username.is_empty() || auth_data.is_empty() {
-        return Err("Spotify did not return reusable playback credentials.".into());
-    }
-    if username != web_account_id {
-        return Err(
-            "Playback authorization used a different Spotify account. Try again with the account connected to Retune."
-                .into(),
-        );
-    }
-    Ok(PlaybackCredentials {
-        username,
-        auth_data,
-    })
 }
 
 #[tauri::command]
 pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    state.spotify_session.invalidate().await;
-    state.sync_orchestrator.cancel_retry();
-    let client = provider_from(&state).ok();
-    state.playback.stop(client.as_deref()).await?;
-    state.playback.switch_to_connect().await;
-    set_auto_connect(&app, false).await?;
-    let mut membership = state.spotify_membership.lock().await;
-    membership
-        .replace(SpotifyLibraryState::default())
-        .await
-        .map_err(|error| error.to_string())?;
-    drop(membership);
-    let token_store = Arc::clone(&state.token_store);
-    tauri::async_runtime::spawn_blocking(move || token_store.clear())
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    emit_connection_state_async(&app).await?;
-    let shuffle = state.settings.shared().shuffle;
-    emit_main_event(
-        &app,
-        main_events::MainEvent::PlayerState(empty_player_state(shuffle)),
-    )
-    .map_err(|error| error.to_string())
+    app.state::<AppState>().services.disconnect_spotify().await
 }
 
-fn local_cover_response(art: Option<retune_audio::Artwork>) -> tauri::ipc::Response {
-    match art {
-        Some(image) => tauri::ipc::Response::new(image.bytes),
-        None => tauri::ipc::Response::new("null".to_owned()),
-    }
+/// Local covers travel as raw bytes, Spotify covers as a link.
+fn cover_response(cover: Option<Cover>) -> Result<tauri::ipc::Response, String> {
+    let url = match cover {
+        Some(Cover::Image(image)) => return Ok(tauri::ipc::Response::new(image.bytes)),
+        Some(Cover::Url(url)) => Some(url),
+        None => None,
+    };
+    serde_json::to_string(&url)
+        .map(tauri::ipc::Response::new)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 #[test]
-fn local_covers_use_raw_ipc_and_absence_is_json_null() {
+fn covers_use_raw_bytes_links_or_null() {
     use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let body = |cover| cover_response(cover).unwrap().body().unwrap();
     let bytes = vec![0xff, 0xd8, 0xff, 0];
-    let art = retune_audio::Artwork {
+    let image = retune_audio::Artwork {
         bytes: bytes.clone(),
         mime: None,
     };
     assert!(
-        matches!(local_cover_response(Some(art)).body().unwrap(),InvokeResponseBody::Raw(raw) if raw==bytes)
+        matches!(body(Some(Cover::Image(image))), InvokeResponseBody::Raw(raw) if raw == bytes)
     );
     assert!(
-        matches!(local_cover_response(None).body().unwrap(),InvokeResponseBody::Json(json) if json=="null")
+        matches!(body(Some(Cover::Url("link".into()))), InvokeResponseBody::Json(json) if json == "\"link\"")
     );
+    assert!(matches!(body(None), InvokeResponseBody::Json(json) if json == "null"));
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -964,37 +244,13 @@ pub(super) async fn track_artwork(
     uri: String,
     min_width: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
-    let local_path = crate::authorized_local_artwork_path(
-        &state.library.lock().expect("library mutex poisoned"),
-        &uri,
-    )?;
-    if let Some(path) = local_path {
-        let cache = state.local_artwork_cache.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            cache
-                .read(&uri, &path, min_width.unwrap_or(64))
-                .map(local_cover_response)
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    let provider = provider_from(&state).ok();
-    let url = resolve_track_artwork(
-        provider.as_deref(),
-        &state.local_artwork_cache,
-        Ok(None),
-        &uri,
-        min_width.unwrap_or(64).clamp(1, 2048),
-    )
-    .await?;
-    serde_json::to_string(&url)
-        .map(tauri::ipc::Response::new)
-        .map_err(|e| e.to_string())
+    let min_width = min_width.unwrap_or(64).clamp(1, 2048);
+    cover_response(state.artwork(&uri, min_width).await?)
 }
 
 #[tauri::command]
 pub(super) async fn sync_from_spotify(app: tauri::AppHandle) -> Result<(), String> {
-    sync_spotify(&app).await
+    app.state::<AppState>().services.sync_spotify().await
 }
 
 #[tauri::command]
@@ -1003,34 +259,10 @@ pub(super) async fn spotify_search(
     query: String,
     offset: u32,
 ) -> Result<SearchResults, String> {
-    let state = app.state::<AppState>();
-    browse::search_page(
-        &state.spotify_session,
-        &query,
-        offset,
-        |source| {
-            let store = state.cooldown_store.clone();
-            let app = app.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    store
-                        .clear_quota_after_search(source, unix_now())
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let _ = emit_spotify_sync_status(&app);
-                Ok(())
-            }
-        },
-        || {
-            (
-                state.library.browse_snapshot(None),
-                state.spotify_membership.published(),
-            )
-        },
-    )
-    .await
+    app.state::<AppState>()
+        .services
+        .search_spotify(&query, offset)
+        .await
 }
 
 #[tauri::command]
@@ -1038,13 +270,7 @@ pub(super) async fn spotify_album_page(
     state: tauri::State<'_, AppState>,
     uri: String,
 ) -> Result<AlbumPageView, String> {
-    browse::album_page(&state.spotify_session, &uri, || {
-        (
-            state.library.browse_snapshot(None),
-            state.spotify_membership.published(),
-        )
-    })
-    .await
+    state.services.spotify_album(&uri).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1052,7 +278,15 @@ pub(super) async fn spotify_artist_page(
     state: tauri::State<'_, AppState>,
     artist_id: String,
 ) -> Result<ArtistPageView, String> {
-    browse::artist_page(&state.spotify_session, &artist_id).await
+    state.services.spotify_artist(&artist_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub(super) async fn spotify_artist_following(
+    state: tauri::State<'_, AppState>,
+    artist_id: String,
+) -> Result<bool, String> {
+    state.services.follows_artist(&artist_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1061,8 +295,7 @@ pub(super) async fn spotify_follow_artist(
     artist_id: String,
     follow: bool,
 ) -> Result<(), String> {
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
-    browse::follow_artist(provider.as_ref(), &artist_id, follow).await
+    state.services.follow_artist(&artist_id, follow).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1071,27 +304,10 @@ pub(super) async fn spotify_artist_albums(
     artist_id: String,
     offset: u32,
 ) -> Result<ArtistAlbumsPage, String> {
-    let state = app.state::<AppState>();
-    let provider = provider_from(&state)?;
-    let revision = state.spotify_session.revision_for(&provider)?;
-    let outcome = artist_albums_outcome(
-        provider.as_ref(),
-        &state.cooldown_store,
-        &artist_id,
-        offset,
-        unix_now(),
-        chrono::Local::now(),
-    )
-    .await;
-    let _ = emit_spotify_sync_status(&app);
-    let _grant = state.spotify_session.commit_revision(revision).await?;
-    let mut page = outcome?;
-    mark_album_membership(
-        &state.library.read_snapshot(),
-        state.spotify_membership.published().state(),
-        &mut page.albums,
-    );
-    Ok(page)
+    app.state::<AppState>()
+        .services
+        .spotify_artist_albums(&artist_id, offset)
+        .await
 }
 
 #[tauri::command]
@@ -1101,43 +317,18 @@ pub(super) async fn add_spotify_album(
     name: String,
     artist: String,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    let library_owner = state.library.owner();
-    actions::save_album_locked(
-        provider.as_ref(),
-        &mut membership,
-        &library_owner,
-        &state.cooldown_store,
-        &uri,
-        &name,
-        &artist,
-        unix_now(),
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .save_spotify_album(&uri, &name, &artist)
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    actions::remove_album(
-        provider.as_ref(),
-        &mut membership,
-        &state.library.owner(),
-        &state.cooldown_store,
-        uri,
-        unix_now,
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    drop(membership);
-    drop(_grant);
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .unsave_spotify_album(uri)
+        .await
 }
 
 #[tauri::command]
@@ -1150,52 +341,24 @@ pub(super) async fn add_spotify_tracks(
     app: tauri::AppHandle,
     uris: Vec<String>,
 ) -> Result<Vec<u64>, String> {
-    validate_spotify_track_uris(&uris)?;
-    let state = app.state::<AppState>();
-    let library_owner = state.library.owner();
-    let cached_tracks = state.playlists.cached_library_tracks(&uris);
-    let ids = actions::save_tracks(
-        &state.spotify_session,
-        &state.spotify_membership,
-        &library_owner,
-        &state.cooldown_store,
-        uris,
-        cached_tracks,
-        unix_now(),
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(ids)
+    app.state::<AppState>()
+        .services
+        .save_spotify_tracks(uris)
+        .await
 }
-
-use retune_app::spotify_actions::validate_spotify_track_uris;
 
 #[tauri::command]
 pub(super) async fn remove_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    let excluded = actions::remove_track(
-        provider.as_ref(),
-        &mut membership,
-        &state.library.owner(),
-        &state.cooldown_store,
-        uri,
-        unix_now,
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    drop(membership);
-    drop(_grant);
-    if let Some(id) = excluded {
-        state.playback.exclude_track(id).await;
-    }
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .unsave_spotify_track(uri)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
+    use retune_app::spotify_actions::validate_spotify_track_uris;
+    use retune_app::spotify_membership::SpotifyMembership;
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
     use retune_core::model::{AlbumKey, EffectiveRating, Library, NewTrack, Rating, SourceId};
@@ -1205,16 +368,13 @@ mod tests {
     };
 
     use super::{
-        album_page_view, commit_sync_state, playback_credentials, prepare_sync_library,
-        rating_view, rebase_sync_membership, remember_playback_profile_id,
-        required_artist_follow_state, sync_pause, translate_spotify_sync_result,
-        validate_spotify_track_uris, web_oauth_tokens, SpotifySession, SPOTIFY_SYNC_ERROR,
-        SPOTIFY_SYNC_FAILURE_LOG_CATEGORY,
+        album_page_view, commit_sync_state, prepare_sync_library, rating_view,
+        rebase_sync_membership, remember_playback_profile_id, required_artist_follow_state,
+        SpotifySession,
     };
     use crate::{
-        library_state::LibraryState,
         restore_latch::RestoreMutationState,
-        spotify_membership::SpotifyMembership,
+        store::LibraryState,
         store::{
             FsOverlayStore, FsSettingsStore, FsSpotifyLibraryStore, OverlayStore, SaveHook,
             SavedAlbumRecord, Settings, SettingsState, SpotifyLibraryState,
@@ -1394,16 +554,17 @@ mod tests {
             (0..50000)
                 .map(|i| metadata_track(&format!("spotify:track:{i}"), "Rock", "Artist", "Album")),
         );
-        let membership = crate::spotify_membership::PublishedMembership::new(SpotifyLibraryState {
-            account_id: "account".into(),
-            complete: true,
-            saved_tracks: library
-                .tracks()
-                .iter()
-                .map(|t| (t.uri.clone(), None))
-                .collect(),
-            ..Default::default()
-        });
+        let membership =
+            retune_app::spotify_membership::PublishedMembership::new(SpotifyLibraryState {
+                account_id: "account".into(),
+                complete: true,
+                saved_tracks: library
+                    .tracks()
+                    .iter()
+                    .map(|t| (t.uri.clone(), None))
+                    .collect(),
+                ..Default::default()
+            });
         let mut album = spotify_album();
         let page = album.tracks.as_mut().unwrap();
         page.items = (0..12)
@@ -1700,45 +861,6 @@ mod tests {
     }
 
     #[test]
-    fn spotify_sync_result_translation_is_safe_and_actionable() {
-        assert!(translate_spotify_sync_result::<()>(Ok(()), false).is_ok());
-
-        let canary = "response-body-access-token";
-        let error = translate_spotify_sync_result::<()>(Err(canary.to_owned()), false).unwrap_err();
-        assert!(translate_spotify_sync_result::<()>(Err(canary.to_owned()), true).is_ok());
-
-        assert_eq!(error, SPOTIFY_SYNC_ERROR);
-        let log_message = format!("Spotify sync failed ({SPOTIFY_SYNC_FAILURE_LOG_CATEGORY})");
-        assert!(!log_message.contains(canary));
-        assert!(!SPOTIFY_SYNC_FAILURE_LOG_CATEGORY.contains(canary));
-    }
-
-    #[test]
-    fn sync_pause_lasts_until_the_later_refusal() {
-        let stored = crate::store::Cooldown {
-            kind: crate::store::CooldownKind::Quota,
-            deadline: 200,
-        };
-        assert_eq!(sync_pause(None, None), None);
-        assert_eq!(sync_pause(Some(stored), None), Some(stored));
-        assert_eq!(sync_pause(Some(stored), Some(100)), Some(stored));
-        assert_eq!(sync_pause(Some(stored), Some(300)).unwrap().deadline, 300);
-        assert_eq!(sync_pause(None, Some(300)).unwrap().deadline, 300);
-    }
-
-    #[test]
-    fn web_oauth_replacement_requires_playback_reauthorization() {
-        let tokens = web_oauth_tokens(
-            "new-access".into(),
-            "new-refresh".into(),
-            10,
-            "scope".into(),
-        );
-
-        assert!(tokens.playback_credentials.is_none());
-    }
-
-    #[test]
     fn album_library_actions_use_only_the_album_uri() {
         assert_eq!(
             super::album_library_uris("spotify:album:album"),
@@ -1746,35 +868,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn playback_credentials_require_both_session_parts() {
-        assert!(playback_credentials("user", String::new(), vec![1]).is_err());
-        assert!(playback_credentials("user", "user".into(), vec![]).is_err());
-        assert_eq!(
-            playback_credentials("user", "user".into(), vec![1, 2, 3])
-                .unwrap()
-                .auth_data,
-            [1, 2, 3]
-        );
-    }
-
-    #[test]
-    fn playback_credentials_reject_a_different_web_account() {
-        let error = playback_credentials("web-user", "playback-user".into(), vec![1])
-            .err()
-            .unwrap();
-
-        assert!(error.contains("different Spotify account"));
-    }
-
     #[tokio::test]
     async fn sync_retains_profile_id_for_playback_authorization() {
-        let store = InMemoryTokenStore::new(Some(web_oauth_tokens(
-            "access".into(),
-            "refresh".into(),
-            10,
-            "scope".into(),
-        )));
+        let store = InMemoryTokenStore::new(Some(retune_spotify::tokens::Tokens {
+            access: "access".into(),
+            refresh: "refresh".into(),
+            expires_at: 10,
+            scopes: "scope".into(),
+            playback_credentials: None,
+        }));
         let client = SpotifyClient::new("client", FakeTransport::default(), store);
 
         remember_playback_profile_id(&client, "web-user")
@@ -1939,12 +1041,8 @@ mod tests {
         let path = dir.path();
         use retune_app::spotify_sync::SyncStore;
         let present = || {
-            super::DesktopSyncStore {
-                membership: FsSpotifyLibraryStore::new(path),
-                dir: path.into(),
-                hook: None,
-            }
-            .files_present()
+            retune_app::spotify_sync_commit::SyncFiles::new(path, FsSpotifyLibraryStore::new(path))
+                .files_present()
         };
         assert!(!present());
         FsOverlayStore::new(path).save(&Library::new()).unwrap();

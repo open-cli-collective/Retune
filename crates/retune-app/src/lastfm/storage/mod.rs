@@ -25,6 +25,7 @@ use std::path::Path;
 pub struct LoadedImport<L = ()> {
     pub session: StoredSession<L>,
     pub sync_state: LastFmSyncState,
+    pub deferred_saves: DeferredQueue,
     pub mappings: PersistedLastFmMappings,
 }
 pub enum StoredSession<L = ()> {
@@ -71,6 +72,16 @@ impl ImportStorage {
         let mut load_problems = Vec::new();
 
         let mut sync_state = incremental_store.load_reporting(&mut load_problems)?;
+        let deferred_saves = DeferredQueue::load(
+            incremental_store.directory(),
+            &sync_state.legacy_deferred_saves,
+            &mut load_problems,
+        )?;
+        // The journal already holds these. A crash before this save only
+        // compares them again.
+        if !std::mem::take(&mut sync_state.legacy_deferred_saves).is_empty() {
+            incremental_store.save(&sync_state)?;
+        }
         let mappings = mappings_store.load_reporting(&mut load_problems)?;
         if closed && load_problems.is_empty() {
             if let Some((owner, view, review)) = summary::load::<L>(store, &sync_state) {
@@ -81,6 +92,7 @@ impl ImportStorage {
                         review,
                     },
                     sync_state,
+                    deferred_saves,
                     mappings,
                 });
             }
@@ -110,6 +122,7 @@ impl ImportStorage {
         Ok(LoadedImport {
             session: StoredSession::Resident(session.map(Box::new)),
             sync_state,
+            deferred_saves,
             mappings,
         })
     }

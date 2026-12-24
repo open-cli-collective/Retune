@@ -229,14 +229,14 @@ queue, retains a residency lease through enqueue, and executes durable effects.
 A host can call `retune_app::lastfm::storage::ImportStorage::new(root).load()`
 on a blocking thread to recover transactions and load the full importer.
 Hosts serialize writes per directory. Closed windows can opt into a verified
-summary with `load_with_summary` and supply their own rate-limit type. The desktop
-`lastfm_import` facade hosts the serialized runtime and Spotify calls.
+summary with `load_with_summary` and supply their own rate-limit type.
+`retune_app::lastfm::importer` hosts the serialized runtime and Spotify calls.
 The Rust service receives compact Last.fm `SourceRow` values, searches through the shared Spotify
 client, persists candidates and choices in the import session, and projects an
 `ImportPageView` to React. `retune-core` receives only resolved library mutations
 and remains free of network, async, filesystem, Tauri, and matching concerns.
 
-`lastfm_import/commands.rs` is the sole Tauri and `AppState` shell. Each command
+The desktop's `lastfm_import/commands.rs` is the sole Tauri and `AppState` shell. Each command
 maps IPC values, resolves one importer `UseCases` bundle, makes one application
 call, and adapts its result to typed events or output. The Tauri-free
 `application` module adapts review, matching, incremental reconciliation and

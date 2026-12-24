@@ -4,6 +4,7 @@ model_tier: large
 effort: high
 file_globs:
   - "crates/retune-app/**"
+  - "crates/retune-cli/**"
   - "Cargo.toml"
   - "crates/**/Cargo.toml"
   - "crates/retune-core/**"

@@ -1,15 +1,9 @@
-pub(crate) use retune_app::library_view::{rating_view, RatingView};
+use retune_app::library_view::TrackInfoView;
 use retune_app::{
-    library_view::SelectionDto, track_selection::TrackSelection, Application, BrowseRequest,
+    library_view::SelectionDto, track_selection::TrackSelection, BrowseRequest, InitialMusic,
     NavigationTarget,
 };
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-};
+use std::sync::Mutex;
 #[cfg(test)]
 use {
     retune_app::{
@@ -25,13 +19,13 @@ use {
 use {retune_core::search::SearchIndex, std::sync::OnceLock};
 
 use retune_app::suggestions::{genre_values as collect_genre_values, MetadataValues};
-use retune_core::model::{AlbumKey, Library, Rating, SourceId, TrackId, TrackRecord};
+use retune_core::model::{Library, SourceId};
 #[cfg(test)]
 use retune_spotify::normalize::UNCATEGORIZED;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::Manager;
 
-use crate::{localfiles, notify_error, AppState};
+use crate::AppState;
 
 #[cfg(test)]
 use retune_app::track_edits::{
@@ -42,32 +36,26 @@ use retune_app::track_edits::{validate_metadata, GetInfoEdit as TrackEditDto, Ge
 use retune_core::model::TrackEdit;
 
 pub(super) fn project_library<T>(
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     project: impl FnOnce(&Library) -> T,
 ) -> T {
     let snapshot = library.read_snapshot();
     project(&snapshot)
 }
 
+/// The first screen, prepared while the window is still loading.
 pub(super) struct BrowseRevision {
-    pub(super) application: Application,
     metadata: u64,
     initial: Mutex<Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>>,
 }
 impl BrowseRevision {
-    // Reserve the initial music revision before exposing the state to commands.
     // The first browse consumes the worker, even if it needs a different view.
-    pub(super) fn startup(library: &crate::library_state::LibraryState) -> Self {
-        let snapshot = library.browse_snapshot(None);
-        let metadata = snapshot.metadata;
-        let (application, music) = Application::with_initial_music(snapshot);
-        let initial = Some(tauri::async_runtime::spawn_blocking(move || {
-            serde_json::to_string(&music.project())
-        }));
+    pub(super) fn startup(music: InitialMusic) -> Self {
         Self {
-            application,
-            metadata,
-            initial: Mutex::new(initial),
+            metadata: music.metadata(),
+            initial: Mutex::new(Some(tauri::async_runtime::spawn_blocking(move || {
+                serde_json::to_string(&music.project())
+            }))),
         }
     }
 
@@ -94,70 +82,6 @@ impl BrowseRevision {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TrackInfoView {
-    id: u64,
-    uri: String,
-    local_path: Option<String>,
-    source: SourceId,
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
-    orig_cat: Option<String>,
-    rating: Option<RatingView>,
-    inherited_rating: Option<u8>,
-    enabled: bool,
-    play_count: u32,
-    added_at: Option<u64>,
-    last_played_at: Option<u64>,
-    sources: retune_app::track_edits::LibrarySources,
-    merged_sources: Vec<retune_app::track_edits::DecisionTrack>,
-    latest_merge_at: Option<u64>,
-}
-
-impl TrackInfoView {
-    fn from_track(
-        library: &Library,
-        track: &TrackRecord,
-        membership: &retune_app::spotify_sync::PublishedMembership,
-    ) -> Self {
-        Self {
-            enabled: track.enabled,
-            play_count: track.play_count,
-            added_at: track.added_at,
-            last_played_at: track.last_played_at,
-            sources: retune_app::track_edits::library_sources(library, membership, &track.uri),
-            merged_sources: library
-                .merge_sources(track.id)
-                .into_iter()
-                .map(|original| {
-                    retune_app::track_edits::DecisionTrack::from_track(
-                        library, membership, original,
-                    )
-                })
-                .collect(),
-            latest_merge_at: library.latest_merge_at(track.id),
-            id: track.id.0,
-            uri: track.uri.clone(),
-            local_path: localfiles::path_from_file_uri(&track.uri)
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned()),
-            source: track.source,
-            name: track.name.clone(),
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            cat: track.cat.clone(),
-            orig_cat: track.orig_cat.clone(),
-            rating: library.effective_rating(track).map(rating_view),
-            inherited_rating: library
-                .album_rating(&AlbumKey::of(track))
-                .map(Rating::stars),
-        }
-    }
-}
-
 fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), String> {
     for (label, values) in [
         ("Genre selection", sel.cat.as_slice()),
@@ -172,93 +96,6 @@ fn validate_browse_input(sel: &SelectionDto, query: Option<&str>) -> Result<(), 
         validate_metadata("Search query", query)?;
     }
     Ok(())
-}
-
-fn run_local_import(
-    app: &tauri::AppHandle,
-    paths: &[PathBuf],
-) -> Result<localfiles::ImportSummary, String> {
-    let state = app.state::<AppState>();
-    let summary = prepare_and_commit_import(&state.library, || localfiles::prepare_paths(paths))?;
-    for failure in &summary.failed {
-        log::warn!(
-            "local import failed for {}: {}",
-            failure.path,
-            failure.reason
-        );
-    }
-    crate::emit_main(app, "library-changed", ()).map_err(|error| error.to_string())?;
-    if let Some(error) = format_import_failures(&summary) {
-        crate::emit_main_event(app, crate::main_events::MainEvent::OperationError(error))
-            .map_err(|error| error.to_string())?;
-    }
-    crate::emit_main_event(
-        app,
-        crate::main_events::MainEvent::LocalImportComplete(summary.clone()),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(summary)
-}
-
-fn prepare_and_commit_import(
-    library: &crate::library_state::LibraryState,
-    prepare: impl FnOnce() -> localfiles::PreparedImport,
-) -> Result<localfiles::ImportSummary, String> {
-    let prepared = prepare();
-    library.mutate(move |library| Ok(localfiles::commit_prepared(library, prepared)))
-}
-
-pub(super) fn launch_local_import(app: tauri::AppHandle, paths: Vec<PathBuf>) {
-    let Some(_claim) =
-        LocalImportClaim::acquire(Arc::clone(&app.state::<AppState>().local_import_active))
-    else {
-        notify_error(&app, "A local import is already running.".into());
-        return;
-    };
-    let _ = crate::emit_main(&app, "local-import-started", ());
-    drop(tauri::async_runtime::spawn_blocking(move || {
-        let _claim = _claim;
-        if let Err(error) = run_local_import(&app, &paths) {
-            notify_error(&app, error);
-            let _ = crate::emit_main(&app, "local-import-failed", ());
-        }
-    }));
-}
-
-struct LocalImportClaim(Arc<AtomicBool>);
-
-impl LocalImportClaim {
-    fn acquire(active: Arc<AtomicBool>) -> Option<Self> {
-        active
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-            .then_some(Self(active))
-    }
-}
-
-impl Drop for LocalImportClaim {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-fn format_import_failures(summary: &localfiles::ImportSummary) -> Option<String> {
-    if summary.failure_count == 0 {
-        return None;
-    }
-    let mut lines = summary
-        .failed
-        .iter()
-        .take(5)
-        .map(|failure| format!("{} — {}", failure.path, failure.reason))
-        .collect::<Vec<_>>();
-    if summary.failure_count > lines.len() {
-        lines.push(format!("+ {} more", summary.failure_count - lines.len()));
-    }
-    Some(format!(
-        "Some files could not be imported:\n{}",
-        lines.join("\n")
-    ))
 }
 
 #[cfg(test)]
@@ -308,7 +145,7 @@ pub(super) async fn set_library_display_order(
     stats: Option<u64>,
     positions: Vec<u32>,
 ) -> Option<u64> {
-    app.state::<BrowseRevision>()
+    app.state::<AppState>()
         .application
         .set_display_order(revision, stats, positions)
 }
@@ -358,8 +195,8 @@ pub(super) async fn browse(
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let revisions = app.state::<BrowseRevision>();
-        let application = &revisions.application;
+        let state = app.state::<AppState>();
+        let application = &state.application;
         let request = BrowseRequest {
             source,
             query,
@@ -424,14 +261,10 @@ pub(super) async fn click_track_star(
     id: u64,
     stars: u8,
 ) -> Result<(), String> {
-    let rating = Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .library
-            .click_track_star(TrackId(id), rating)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>()
+        .services
+        .click_track_star(id, stars)
+        .await
 }
 
 #[tauri::command]
@@ -440,20 +273,10 @@ pub(super) async fn set_track_enabled(
     id: u64,
     enabled: bool,
 ) -> Result<(), String> {
-    let mutation_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        mutation_app
-            .state::<AppState>()
-            .library
-            .set_track_enabled(TrackId(id), enabled)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let state = app.state::<AppState>();
-    if !enabled {
-        state.playback.exclude_track(id).await;
-    }
-    Ok(())
+    app.state::<AppState>()
+        .services
+        .set_track_enabled(id, enabled)
+        .await
 }
 
 #[tauri::command]
@@ -464,33 +287,15 @@ pub(super) async fn set_album_rating(
     alb: String,
     stars: Option<u8>,
 ) -> Result<(), String> {
-    validate_metadata("Artist", &art)?;
-    validate_metadata("Album", &alb)?;
-    let rating = stars
-        .map(|stars| Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string()))
-        .transpose()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .library
-            .set_album_rating(AlbumKey { source, art, alb }, rating)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>()
+        .services
+        .rate_album(source, art, alb, stars)
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn get_track(app: tauri::AppHandle, id: u64) -> Result<TrackInfoView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let membership = state.spotify_membership.published();
-        let library = state.library.read_snapshot();
-        let track = library
-            .get(TrackId(id))
-            .ok_or_else(|| format!("unknown track id {id}"))?;
-        Ok(TrackInfoView::from_track(&library, track, &membership))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>().services.track_info(id).await
 }
 
 #[tauri::command]
@@ -499,31 +304,10 @@ pub(super) async fn edit_track(
     id: u64,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    save_info(&app, GetInfoTargets::One(id), edit).await
-}
-
-async fn save_info(
-    app: &tauri::AppHandle,
-    targets: GetInfoTargets,
-    edit: TrackEditDto,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let writer = app.clone();
-    crate::library_track_commands::notify_edit(
-        &state.library,
-        async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                writer
-                    .state::<AppState>()
-                    .library
-                    .save_get_info(targets, edit)
-            })
-            .await
-            .map_err(|error| error.to_string())?
-        },
-        || crate::emit_main(app, "library-changed", ()).map_err(|error| error.to_string()),
-    )
-    .await
+    app.state::<AppState>()
+        .services
+        .edit_tracks(GetInfoTargets::One(id), edit)
+        .await
 }
 
 #[tauri::command]
@@ -532,18 +316,26 @@ pub(super) async fn set_track_infos(
     ids: Vec<u64>,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    save_info(&app, GetInfoTargets::Batch(ids), edit).await
+    app.state::<AppState>()
+        .services
+        .edit_tracks(GetInfoTargets::Batch(ids), edit)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
+    use retune_app::library_view::RatingView;
+    use retune_core::model::{AlbumKey, Rating, TrackId};
+    use std::{
+        sync::{mpsc, Arc},
+        time::Duration,
+    };
 
     use retune_core::model::NewTrack;
 
     use crate::{
         fixture,
-        library_state::LibraryState,
+        store::LibraryState,
         store::{FsOverlayStore, OverlayStore},
     };
 
@@ -597,52 +389,6 @@ mod tests {
             eprintln!("INFO {count} {:?}", times[2]);
             assert_eq!(store.load().unwrap().unwrap(), state.snapshot());
         }
-    }
-
-    #[test]
-    fn local_import_claim_is_single_flight_and_releases_on_drop() {
-        let active = Arc::new(AtomicBool::new(false));
-        let claim = LocalImportClaim::acquire(Arc::clone(&active)).unwrap();
-        assert!(LocalImportClaim::acquire(Arc::clone(&active)).is_none());
-        drop(claim);
-        assert!(LocalImportClaim::acquire(active).is_some());
-    }
-
-    #[test]
-    fn slow_import_preparation_does_not_block_reads_or_lose_a_concurrent_write() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(LibraryState::new(
-            Library::new(),
-            FsOverlayStore::new(directory.path()),
-        ));
-        let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let worker_state = Arc::clone(&state);
-        let worker = std::thread::spawn(move || {
-            prepare_and_commit_import(&worker_state, || {
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                localfiles::prepare_paths(Vec::<PathBuf>::new())
-            })
-            .unwrap()
-        });
-        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-
-        assert_eq!(state.lock().unwrap().tracks().len(), 0);
-        state
-            .mutate(|library| {
-                library.add(metadata_track(
-                    "spotify:track:concurrent",
-                    "Rock",
-                    "Artist",
-                    "Album",
-                ));
-                Ok(())
-            })
-            .unwrap();
-        release_tx.send(()).unwrap();
-        assert_eq!(worker.join().unwrap().imported, 0);
-        assert_eq!(state.lock().unwrap().tracks().len(), 1);
     }
 
     #[test]
@@ -730,7 +476,12 @@ mod tests {
         let state = LibraryState::new(fixture::library(), FsOverlayStore::new(directory.path()));
         let source = SourceId::Music;
         let empty = SelectionDto::default();
-        let revisions = BrowseRevision::startup(&state);
+        let start = || {
+            let (application, music) =
+                retune_app::Application::with_initial_music(state.browse_snapshot(None));
+            (application, BrowseRevision::startup(music))
+        };
+        let (application, revisions) = start();
         let snapshot = state.browse_snapshot(None);
         let task = revisions
             .take_initial(&snapshot, source, &empty, None)
@@ -738,7 +489,7 @@ mod tests {
         assert!(revisions
             .take_initial(&snapshot, source, &empty, None)
             .is_none());
-        let live = serde_json::to_string(&revisions.application.inspect(
+        let live = serde_json::to_string(&application.inspect(
             &snapshot,
             BrowseRequest {
                 source,
@@ -751,13 +502,13 @@ mod tests {
         .unwrap();
         assert_eq!(task.await.unwrap().unwrap(), live);
 
-        let filtered = BrowseRevision::startup(&state);
+        let (_, filtered) = start();
         assert!(filtered
             .take_initial(&state.browse_snapshot(None), source, &empty, Some("q"))
             .is_none());
         assert!(filtered.initial.lock().unwrap().is_none());
-        let played = BrowseRevision::startup(&state);
-        let edited = BrowseRevision::startup(&state);
+        let (_, played) = start();
+        let (_, edited) = start();
         let library = state.read_snapshot();
         let track = &library.tracks()[0];
         state.record_play(&track.uri, 123).unwrap();
@@ -1290,7 +1041,7 @@ mod tests {
         let mut library = Library::new();
         let local_path = std::env::temp_dir().join("Rétune song.mp3");
         let local = library.add(metadata_track(
-            &localfiles::file_uri(&local_path),
+            &retune_app::local_files::file_uri(&local_path),
             "Genre",
             "Artist",
             "Album",
@@ -1310,31 +1061,6 @@ mod tests {
         assert_eq!(
             TrackInfoView::from_track(&library, library.get(spotify).unwrap(), &Default::default())
                 .local_path,
-            None
-        );
-    }
-
-    #[test]
-    fn import_failure_message_is_bounded() {
-        let failures = (1..=7)
-            .map(|index| localfiles::FailedImport {
-                path: format!("file-{index}"),
-                reason: "bad".into(),
-            })
-            .collect::<Vec<_>>();
-
-        let summary = localfiles::ImportSummary {
-            failure_count: failures.len(),
-            failed: failures,
-            ..localfiles::ImportSummary::default()
-        };
-        let message = format_import_failures(&summary).unwrap();
-        assert!(message.contains("file-1 — bad"));
-        assert!(message.contains("file-5 — bad"));
-        assert!(!message.contains("file-6 — bad"));
-        assert!(message.ends_with("+ 2 more"));
-        assert_eq!(
-            format_import_failures(&localfiles::ImportSummary::default()),
             None
         );
     }

@@ -13,7 +13,16 @@ use retune_audio::Artwork;
 use crate::durable_file as persistence;
 use retune_core::model::Library;
 
-pub async fn spotify_cover<T: retune_spotify::client::Transport>(
+/// Where a frontend finds a cover.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cover {
+    /// A public link to load.
+    Url(String),
+    /// Read from a local audio file.
+    Image(Artwork),
+}
+
+async fn spotify_cover<T: retune_spotify::client::Transport>(
     client: &retune_spotify::client::SpotifyClient<T>,
     id: &str,
     min_width: u32,
@@ -31,6 +40,55 @@ pub async fn spotify_cover<T: retune_spotify::client::Transport>(
         );
     }
     crate::spotify_browse::image_url_at_least(&client.track_images(id).await, min_width)
+}
+
+/// `local_path` is the file behind a local `uri`, already checked against the
+/// library. Spotify covers stay links; they are never copied to disk.
+pub(crate) async fn cover<T: retune_spotify::client::Transport>(
+    client: Option<&retune_spotify::client::SpotifyClient<T>>,
+    cache: &LocalArtworkCache,
+    local_path: Option<PathBuf>,
+    uri: &str,
+    min_width: u32,
+) -> Result<Option<Cover>, String> {
+    let local_cache = cache.clone();
+    let local_uri = uri.to_owned();
+    cover_with(client, local_path, uri, min_width, move |path| {
+        local_cache.read(&local_uri, &path, min_width)
+    })
+    .await
+}
+
+async fn cover_with<T, F>(
+    client: Option<&retune_spotify::client::SpotifyClient<T>>,
+    local_path: Option<PathBuf>,
+    uri: &str,
+    min_width: u32,
+    read_local: F,
+) -> Result<Option<Cover>, String>
+where
+    T: retune_spotify::client::Transport,
+    F: FnOnce(PathBuf) -> Result<Option<Artwork>, String> + Send + 'static,
+{
+    let id = local_path
+        .is_none()
+        .then(|| crate::spotify_provider::spotify_id(uri, "track").ok())
+        .flatten();
+    if local_path.is_none() && id.is_none() {
+        return Ok(None);
+    }
+    let artwork = if let Some(path) = local_path {
+        crate::tasks::spawn_blocking(move || read_local(path))
+            .await
+            .map_err(|error| error.to_string())??
+            .map(Cover::Image)
+    } else {
+        let client = client.ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?;
+        spotify_cover(client, id.expect("validated Spotify track URI"), min_width)
+            .await
+            .map(Cover::Url)
+    };
+    Ok(artwork)
 }
 
 pub fn authorized_local_artwork_path(
@@ -568,8 +626,14 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
-    use super::{encode_entry, LocalArtworkCache, SourceStamp};
+    use super::{
+        authorized_local_artwork_path, cover, cover_with, encode_entry, Cover, LocalArtworkCache,
+        SourceStamp,
+    };
     use retune_audio::Artwork;
+    use retune_core::model::Library;
+    use retune_spotify::client::{fake_client, FakeTransport, Response, SpotifyClient};
+    use std::path::PathBuf;
 
     fn artwork(bytes: &[u8]) -> Artwork {
         Artwork {
@@ -1200,5 +1264,195 @@ mod tests {
             .map(|entry| entry.unwrap().metadata().unwrap().len())
             .sum::<u64>();
         assert!(total <= two_entries);
+    }
+
+    #[tokio::test]
+    async fn covers_resolve_requested_sizes_from_spotify_catalog() {
+        let track = serde_json::json!({
+            "uri": "spotify:track:track",
+            "name": "Track",
+            "album": {
+                "id": "album",
+                "uri": "spotify:album:album",
+                "name": "Album",
+                "images": [
+                    {"url": "large", "width": 300},
+                    {"url": "small", "width": 64},
+                    {"url": "tiny", "width": 63}
+                ]
+            }
+        });
+        let client = fake_client(
+            [
+                Response::json(200, track.clone()),
+                Response::json(
+                    200,
+                    serde_json::json!({"uri": "spotify:track:missing", "name": "Missing"}),
+                ),
+            ],
+            "",
+        );
+        let local_cache = LocalArtworkCache::new("unused");
+        assert_eq!(
+            cover(Some(&client), &local_cache, None, "spotify:track:track", 64)
+                .await
+                .unwrap(),
+            Some(Cover::Url("small".into()))
+        );
+        assert_eq!(
+            cover(Some(&client), &local_cache, None, "spotify:track:track", 64)
+                .await
+                .unwrap(),
+            Some(Cover::Url("small".into()))
+        );
+        assert_eq!(
+            cover(
+                Some(&client),
+                &local_cache,
+                None,
+                "spotify:track:track",
+                300
+            )
+            .await
+            .unwrap(),
+            Some(Cover::Url("large".into()))
+        );
+        assert_eq!(
+            cover(Some(&client), &local_cache, None, "spotify:album:album", 64)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            cover(
+                Some(&client),
+                &local_cache,
+                None,
+                "spotify:track:missing",
+                64
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            cover(
+                Some(&client),
+                &local_cache,
+                None,
+                "spotify:track:missing",
+                64
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            cover(
+                Some(&client),
+                &local_cache,
+                None,
+                "spotify:track:../albums",
+                64
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(client.transport().requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn local_track_artwork_uses_disk_cache_across_requested_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = LocalArtworkCache::new(dir.path().join("artwork-cache"));
+        let tagged = dir.path().join("tagged.mp3");
+        let tagged_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio-tagged.mp3");
+        std::fs::copy(&tagged_fixture, &tagged).unwrap();
+        let uri = crate::local_files::file_uri(&tagged.canonicalize().unwrap());
+
+        let artwork = cover(
+            None::<&SpotifyClient<FakeTransport>>,
+            &cache,
+            Some(tagged.clone()),
+            &uri,
+            64,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let original = retune_audio::read_tags(&tagged_fixture)
+            .unwrap()
+            .artwork
+            .unwrap();
+        assert_eq!(artwork, Cover::Image(original));
+        assert_eq!(
+            cover(
+                None::<&SpotifyClient<FakeTransport>>,
+                &cache,
+                Some(tagged.clone()),
+                &uri,
+                300
+            )
+            .await
+            .unwrap(),
+            Some(artwork)
+        );
+
+        let wav = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        assert_eq!(
+            cover(
+                None::<&SpotifyClient<FakeTransport>>,
+                &cache,
+                Some(wav.clone()),
+                &crate::local_files::file_uri(&wav),
+                64
+            )
+            .await
+            .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn slow_local_artwork_read_does_not_block_the_async_worker() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (release, released) = std::sync::mpsc::channel();
+        let resolver = {
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                cover_with(
+                    None::<&SpotifyClient<FakeTransport>>,
+                    Some(PathBuf::from("slow.mp3")),
+                    "file:///slow.mp3",
+                    64,
+                    move |_| {
+                        started.notify_one();
+                        // Bounded, or a regression would hang the test.
+                        released.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(None)
+                    },
+                )
+                .await
+            })
+        };
+        started.notified().await;
+
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            tokio::time::sleep(Duration::from_millis(1)),
+        )
+        .await
+        .expect("slow tag I/O must not block the Tokio worker");
+        release.send(()).unwrap();
+        assert_eq!(resolver.await.unwrap().unwrap(), None);
+    }
+
+    #[test]
+    fn local_artwork_requires_membership() {
+        let library = Library::new();
+        assert!(authorized_local_artwork_path(&library, "file:///etc/passwd").is_err());
     }
 }

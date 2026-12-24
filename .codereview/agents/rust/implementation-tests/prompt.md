@@ -23,6 +23,16 @@ Check the changed code for:
 - Playback: generation/request/URI identity rejects late backend events; the
   controller/reducer, not a backend, owns queue advancement, play counts, and
   visible state; transitions and cancellation cannot affect a newer track.
+- Platforms: code that compiles everywhere needs its dependencies everywhere.
+  `ring` was declared under the macOS target while shared code used it, so
+  every macOS check passed and Windows and Linux did not build (#205). When
+  code or a dependency moves, compare each `[target]` table and `cfg` with
+  its callers, including imports used on one platform only.
+- Audio devices: a missing, lost or stalled device, or a format it rejects,
+  falls back or pauses with the position kept. It never ends the player.
+  librespot's player panics when a sink's `start` returns an error. The
+  device callback does not wait, allocate or log. Read
+  docs/hardware-acceleration.md before judging output code.
 - Tests: meaningful behavior has a test that fails without the change, with
   error paths and boundary conditions covered when relevant. Tests are
   hermetic: use temporary paths, fake providers/backends, deterministic data,

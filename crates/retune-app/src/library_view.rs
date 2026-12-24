@@ -755,6 +755,69 @@ fn project_selection<'a>(
     }
 }
 
+/// Everything Get Info shows for one track.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackInfoView {
+    pub id: u64,
+    pub uri: String,
+    pub local_path: Option<String>,
+    pub source: SourceId,
+    pub name: String,
+    pub art: String,
+    pub alb: String,
+    pub cat: String,
+    pub orig_cat: Option<String>,
+    pub rating: Option<RatingView>,
+    pub inherited_rating: Option<u8>,
+    pub enabled: bool,
+    pub play_count: u32,
+    pub added_at: Option<u64>,
+    pub last_played_at: Option<u64>,
+    pub sources: crate::track_edits::LibrarySources,
+    pub merged_sources: Vec<crate::track_edits::DecisionTrack>,
+    pub latest_merge_at: Option<u64>,
+}
+
+impl TrackInfoView {
+    pub fn from_track(
+        library: &Library,
+        track: &TrackRecord,
+        membership: &crate::spotify_sync::PublishedMembership,
+    ) -> Self {
+        Self {
+            enabled: track.enabled,
+            play_count: track.play_count,
+            added_at: track.added_at,
+            last_played_at: track.last_played_at,
+            sources: crate::track_edits::library_sources(library, membership, &track.uri),
+            merged_sources: library
+                .merge_sources(track.id)
+                .into_iter()
+                .map(|original| {
+                    crate::track_edits::DecisionTrack::from_track(library, membership, original)
+                })
+                .collect(),
+            latest_merge_at: library.latest_merge_at(track.id),
+            id: track.id.0,
+            uri: track.uri.clone(),
+            local_path: crate::local_files::path_from_file_uri(&track.uri)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()),
+            source: track.source,
+            name: track.name.clone(),
+            art: track.art.clone(),
+            alb: track.alb.clone(),
+            cat: track.cat.clone(),
+            orig_cat: track.orig_cat.clone(),
+            rating: library.effective_rating(track).map(rating_view),
+            inherited_rating: library
+                .album_rating(&AlbumKey::of(track))
+                .map(Rating::stars),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

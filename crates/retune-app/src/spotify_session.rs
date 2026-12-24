@@ -10,12 +10,15 @@ use std::sync::{
     Arc, Mutex,
 };
 
+pub type Provider = SpotifyClient<HttpTransport>;
+
 #[derive(Default)]
 pub struct SpotifySession {
     state: Mutex<SpotifySessionState>,
     commit_gate: Arc<tokio::sync::RwLock<()>>,
     changed: tokio::sync::Notify,
     cancel_preparation: tokio::sync::Notify,
+    recent_artists: crate::spotify_browse::RecentArtists,
 }
 
 #[derive(Default)]
@@ -124,6 +127,10 @@ impl SpotifySession {
             .filter(|current| std::ptr::eq(*current, client))
             .map(|_| state.revision)
             .ok_or_else(|| "The Spotify connection changed. Try again.".into())
+    }
+
+    pub(crate) fn recent_artists(&self) -> &crate::spotify_browse::RecentArtists {
+        &self.recent_artists
     }
 
     pub fn revision(&self) -> u64 {

@@ -1,0 +1,120 @@
+//! Opens an app-data directory. Every host starts here, before it creates
+//! sessions, so interrupted writes are recovered once and in the same order.
+use crate::{
+    playlists::PlaylistCache,
+    restore, spotify_sync_commit,
+    store::{
+        Cooldown, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
+        FsSpotifyLibraryStore, OverlayStore, Settings, SpotifyLibraryState, StoreError,
+    },
+};
+use retune_core::model::{Library, LibraryFingerprint};
+use std::{
+    fs::{File, TryLockError},
+    path::Path,
+};
+
+/// Held for as long as a program uses a data folder. Each program keeps the
+/// library in memory and writes whole files, so a second one would undo the
+/// first one's changes. The system releases it when the process ends.
+pub struct DataFolderLock {
+    _file: Option<File>,
+}
+
+impl DataFolderLock {
+    fn acquire(app_data_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(app_data_dir.join("retune.lock"))
+            .map_err(|error| error.to_string())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: Some(file) }),
+            Err(TryLockError::WouldBlock) => Err(format!(
+                "Another Retune is using {}. Close it and try again.",
+                app_data_dir.display()
+            )),
+            // Some network folders cannot lock. That must not stop Retune.
+            Err(TryLockError::Error(error)) => {
+                log::warn!("Could not lock the data folder: {error}");
+                Ok(Self { _file: None })
+            }
+        }
+    }
+}
+
+pub struct StartupFiles {
+    pub lock: DataFolderLock,
+    pub library: Library,
+    pub fingerprints: LibraryFingerprint,
+    /// Tell the user when their library was set aside as unreadable.
+    pub recovery_notice: Option<String>,
+    pub spotify_library: SpotifyLibraryState,
+    pub spotify_library_store: FsSpotifyLibraryStore,
+    pub playlists: PlaylistCache,
+    pub settings: Settings,
+    pub startup_cooldown: Option<Cooldown>,
+}
+
+/// Blocks on file I/O and may write: it finishes interrupted transactions and
+/// creates missing files. Fails while another process has the folder open.
+/// `first_library` supplies the library of a new install.
+pub fn load(
+    app_data_dir: &Path,
+    first_library: impl FnOnce() -> Library,
+) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+    let lock = DataFolderLock::acquire(app_data_dir)?;
+    spotify_sync_commit::Store::new(app_data_dir)
+        .recover()
+        .map_err(std::io::Error::other)?;
+    restore::RestoreStore::new(app_data_dir)
+        .recover()
+        .map_err(std::io::Error::other)?;
+    let store = FsOverlayStore::new(app_data_dir);
+    let mut fingerprints = Default::default();
+    let (library, recovery_notice, needs_save) = match store
+        .load_with_fingerprints(Some(&mut fingerprints))
+    {
+        Ok(Some(library)) => (library, None, false),
+        Ok(None) => {
+            let library = first_library();
+            (library, None, true)
+        }
+        Err(StoreError::Import(error)) => {
+            let corrupt = store.quarantine_corrupt()?;
+            let library = Library::new();
+            (
+            library,
+            Some(format!(
+                "Retune could not load your library ({error}). The corrupt file was moved to {} and an empty library was started.",
+                corrupt.display()
+            )),
+            true,
+        )
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if needs_save {
+        store.save(&library)?;
+    }
+    let spotify_library_store = FsSpotifyLibraryStore::new(app_data_dir);
+    let spotify_library = spotify_library_store.load()?;
+    let playlists = FsPlaylistStore::new(app_data_dir).load()?;
+    let settings = FsSettingsStore::new(app_data_dir).load_for_startup()?;
+    let startup_cooldown = FsCooldownStore::new(app_data_dir)
+        .effective_cooldown(crate::unix_now())
+        .map_err(std::io::Error::other)?;
+    Ok(StartupFiles {
+        lock,
+        library,
+        fingerprints,
+        recovery_notice,
+        spotify_library,
+        spotify_library_store,
+        playlists,
+        settings,
+        startup_cooldown,
+    })
+}

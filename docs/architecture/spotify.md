@@ -169,6 +169,20 @@ clear the quota cooldown. The application checks and records artist release
 cooldowns through a host store and accepts a local deadline formatter. Desktop
 cooldown reads and writes on these paths run on the blocking pool.
 
+`SpotifySession` keeps what it already loaded for the 32 most recently opened
+artists, in memory only. Loaded releases are reused for an hour and follow state
+for five minutes. Asking for a release page that is already loaded returns every
+loaded page, so a view that comes back shows them all. A new session revision
+drops everything, so accounts never share entries. Overlapping reads share one
+request, failures are not remembered, and library membership is marked on every
+read. Reuse comes before the cooldown check, so loaded releases still open while
+Spotify refuses requests.
+
+Follow state has its own command. The artist page opens without it, and a failed
+lookup affects only the Follow button. Frontends ask for it after the artist,
+because the request gate sends one request at a time. There is no speculative
+loading: it would spend quota on pages nobody opened.
+
 ## Explicit library changes
 
 `retune_app::spotify_actions` sequences saves, history preservation, remote
@@ -437,7 +451,7 @@ requests contents for owned or collaborative playlists. Other playlists can be
 explicitly **shadowed** using the separately authorized librespot metadata path;
 shadows never write to the source playlist.
 
-`shadow_playlists::Reader` opens a short-lived metadata-only session using the
+`retune_app::shadow_playlists::Reader` opens a short-lived metadata-only session using the
 shared token store's verified playback credentials. It creates no audio player
 and shuts down even on cancellation. Discovery pages the account's saved
 rootlist, including saved Discover Weekly and Release Radar playlists omitted

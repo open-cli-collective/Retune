@@ -90,12 +90,12 @@ case; it is not a replacement for the production filtering contract.
 
 3. **[P2] Startup backfill does quadratic work and saves on every no-op run.**
 
-   [backfill_metadata](../apps/desktop/src-tauri/src/localfiles.rs#L122)
+   [backfill_metadata](../crates/retune-app/src/local_files.rs)
    collects an update for every track, even if all fields are present, and calls
    `fill_missing_metadata` separately for every ID. Each call rescans the vector.
    [Startup](../apps/desktop/src-tauri/src/lib.rs#L1313)
    invokes this through
-   [LibraryOwner::mutate](../apps/desktop/src-tauri/src/library_state.rs#L222),
+   [LibraryOwner::mutate](../crates/retune-app/src/persistence.rs),
    which clones, serializes, and saves regardless of the returned `false`. That
    holds the mutation gates while doing approximately 728 ms of unnecessary CPU
    work at 50k, plus the unmeasured copy and disk costs.
@@ -142,7 +142,7 @@ case; it is not a replacement for the production filtering contract.
    quadratic, then repeats a sort-key-count property already covered by the small
    adjacent test. Running that single test took 10.37 seconds (test execution,
    excluding compilation). The importer
-   [pagination test](../apps/desktop/src-tauri/src/lastfm_import/integration_tests.rs#L4050)
+   [pagination test](../crates/retune-app/src/lastfm/importer/integration_tests.rs#L4050)
    checks output order and bounds, not its name's claim about materialization.
 
    `delete:` remove the fixed per-row counters, production `*_counted` plumbing,
@@ -153,12 +153,12 @@ case; it is not a replacement for the production filtering contract.
 
 6. **[P2, shrink] Last.fm collection previews recompute identical match work.**
 
-   [collection_track_statuses](../apps/desktop/src-tauri/src/lastfm_import/review.rs#L410)
+   [collection_track_statuses](../crates/retune-app/src/lastfm/importer/review.rs#L410)
    loops candidate track URI × eligible source row × selected track. The exact
    matching-URI set for a row is rebuilt inside the outer URI loop even though
    it does not depend on that URI. The comparison function also normalizes strings
    on each call. In
-   [collection_match_view](../apps/desktop/src-tauri/src/lastfm_import/review.rs#L546),
+   [collection_match_view](../crates/retune-app/src/lastfm/importer/review.rs#L546),
    the baseline status totals are calculated once, then recalculated for every
    cached candidate. Selected albums get full preview calculations once for the
    selected-album summary, throwing away their status vectors, and again for the
@@ -172,11 +172,11 @@ case; it is not a replacement for the production filtering contract.
 
 7. **[P2, shrink] Import pagination clones all batches before selecting a page.**
 
-   [queue_page](../apps/desktop/src-tauri/src/lastfm_import/service.rs#L1868)
+   [queue_page](../crates/retune-app/src/lastfm/importer/service.rs#L1868)
    receives a borrow-capable batch projection, then immediately clones every
    visible `ImportBatch`, including all its source ID strings, before taking
    `cursor..end`. It also scans all source rows per page. The single-page
-   [page projection](../apps/desktop/src-tauri/src/lastfm_import/service.rs#L1925)
+   [page projection](../crates/retune-app/src/lastfm/importer/service.rs#L1925)
    clones all batches too. The existing 23,132-batch test passes despite this.
 
    Smallest repair: retain borrowed batch references and only construct owned
@@ -192,14 +192,14 @@ case; it is not a replacement for the production filtering contract.
    it to `from_value`. Using `as_object_mut()` and `remove("library")` keeps the
    same validation/error sequence and moves the subtree instead. This applies to
    normal library startup through
-   [FsOverlayStore::load](../apps/desktop/src-tauri/src/store.rs#L1564).
+   [FsOverlayStore::load](../crates/retune-app/src/store/mod.rs#L768).
    The experiment reduces 50k parsing/validation from 106.3 ms to 73.5 ms and avoids
    the duplicate JSON tree. Peak RSS was not measured.
 
    Two other concrete move opportunities are
-   [import session save](../apps/desktop/src-tauri/src/lastfm_import/service.rs#L860)
+   [import session save](../crates/retune-app/src/lastfm/importer/service.rs#L860)
    (`next.clone()`) and
-   [playlist commit](../apps/desktop/src-tauri/src/playlist_state.rs#L134)
+   [playlist commit](../crates/retune-app/src/playlist_state.rs)
    (`let saved = next.clone()`). Move the candidate into the blocking save task,
    return it on success, then publish it. Retain the outer owned completion and
    mutation guards so cancellation cannot separate disk from memory. These two

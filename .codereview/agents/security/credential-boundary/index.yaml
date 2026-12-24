@@ -4,15 +4,13 @@ model_tier: medium
 effort: high
 file_globs:
   - "crates/retune-app/**"
+  - "crates/retune-cli/**"
   - "crates/retune-spotify/src/auth.rs"
   - "crates/retune-spotify/src/tokens.rs"
   - "crates/retune-spotify/src/lib.rs"
   - "crates/retune-spotify/Cargo.toml"
   - "apps/desktop/src-tauri/src/lib.rs"
-  - "apps/desktop/src-tauri/src/provider.rs"
-  - "apps/desktop/src-tauri/src/store.rs"
   - "apps/desktop/src-tauri/src/spotify_commands.rs"
-  - "apps/desktop/src-tauri/src/playback/**"
   - "apps/desktop/src/**/*auth*"
   - "apps/desktop/src/**/*token*"
   - "apps/desktop/src/**/*lastfm*"

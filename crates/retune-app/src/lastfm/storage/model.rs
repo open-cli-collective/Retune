@@ -50,13 +50,18 @@ pub struct LastFmSyncState {
     pub apply_queue: Vec<ReviewApplyJob>,
     #[serde(default)]
     pub accept_all: Option<AcceptAllCursor>,
-    /// Spotify saves a limit refused. Their play counts are already applied.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deferred_saves: Vec<ApplyPlan>,
+    /// Older versions kept waiting Spotify saves here. Loading moves them to
+    /// their own journal.
+    #[serde(
+        default,
+        rename = "deferredSaves",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub legacy_deferred_saves: Vec<ApplyPlan>,
 }
 
 impl LastFmSyncState {
-    pub fn status(&self, syncing: bool) -> SyncStatus {
+    pub fn status(&self, syncing: bool, pending_spotify_saves: usize) -> SyncStatus {
         SyncStatus {
             syncing,
             sync_progress: self.active.as_ref().map(|range| SyncProgress {
@@ -66,7 +71,7 @@ impl LastFmSyncState {
             sync_problem: self.sync_problem.clone(),
             last_synced_at: self.last_synced_at,
             pending_review: self.backlog.len(),
-            pending_spotify_saves: self.deferred_saves.len(),
+            pending_spotify_saves,
         }
     }
 }

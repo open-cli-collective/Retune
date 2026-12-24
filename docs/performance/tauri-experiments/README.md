@@ -274,7 +274,7 @@ Rust test process, not the installed app, WebView, or graphics allocations.
 Reproduce with a private copy of `lastfm-import.json`:
 
 ```sh
-rtk proxy env RETUNE_LASTFM_MEMORY_FIXTURE=/path/to/private-copy.json cargo test --quiet --release -p retune-desktop --lib lastfm_import::integration_tests::memory_experiment::real_session_park_reload_memory_experiment -- --ignored --exact --test-threads=1 --nocapture
+rtk proxy env RETUNE_LASTFM_MEMORY_FIXTURE=/path/to/private-copy.json cargo test --quiet --release -p retune-app --lib lastfm::importer::integration_tests::memory_experiment::real_session_park_reload_memory_experiment -- --ignored --exact --test-threads=1 --nocapture
 ```
 
 The final ownership-only run measured `phys_footprint` with `/usr/bin/footprint`;

@@ -279,16 +279,29 @@ function SpotifyArtistPage({ id, backLabel, adding, membership, onBack, onAlbum,
   const [albums, setAlbums] = useState<{ id: string; page: ArtistAlbumsPage }>({ id, page: { albums: [], nextOffset: 0, total: 0 } })
   const [loadingAlbums, setLoadingAlbums] = useState(true)
   const [albumsError, setAlbumsError] = useState<string>()
+  const [follow, setFollow] = useState<{ id: string; status: 'loading' | 'error' | 'ready'; following: boolean }>({ id, status: 'loading', following: false })
   const [toggling, setToggling] = useState(false)
   const artistGeneration = useRef(0)
+  const followGeneration = useRef(0)
   const albumsGeneration = useRef(0)
+  const loadFollow = useCallback(() => {
+    setFollow({ id, status: 'loading', following: false })
+    void loadCurrentGeneration(followGeneration,
+      () => spotifyGateway.artistFollowing(id),
+      (following) => setFollow({ id, status: 'ready', following }),
+      () => setFollow({ id, status: 'error', following: false }))
+  }, [id])
   const loadArtist = useCallback(() => {
     setLoaded({ id, status: 'loading' })
     void loadCurrentGeneration(artistGeneration,
       () => spotifyGateway.artistPage(id),
-      (page) => setLoaded({ id, status: 'ready', page }),
+      (page) => {
+        setLoaded({ id, status: 'ready', page })
+        // Requests go out one at a time, so this must not get ahead of the page.
+        loadFollow()
+      },
       (error) => setLoaded({ id, status: 'error', error: String(error) }))
-  }, [id])
+  }, [id, loadFollow])
   useEffect(() => {
     let active = true
     setAlbums({ id, page: { albums: [], nextOffset: 0, total: 0 } })
@@ -307,13 +320,14 @@ function SpotifyArtistPage({ id, backLabel, adding, membership, onBack, onAlbum,
         setAlbumsError(String(error))
         setLoadingAlbums(false)
       })
-    return () => { active = false; artistGeneration.current += 1; albumsGeneration.current += 1 }
+    return () => { active = false; artistGeneration.current += 1; albumsGeneration.current += 1; followGeneration.current += 1 }
   }, [id, loadArtist])
   const artist = loaded.id === id ? loaded : { id, status: 'loading' as const }
   const discography = albums.id === id ? albums.page : { albums: [], nextOffset: 0, total: 0 }
   if (artist.status === 'error') return <div className="spotify-page"><SpotifyPageBack label={backLabel} onBack={onBack} /><ErrorNotice className="spotify-page-error" actions={<button type="button" onClick={loadArtist}>Retry</button>}><strong>Artist details are unavailable.</strong><small>Your search results are unchanged. Try another network or VPN, then retry.</small></ErrorNotice></div>
   if (artist.status !== 'ready' || artist.page.id !== id) return <div className="spotify-page"><SpotifyPageBack label={backLabel} onBack={onBack} /><div className="spotify-stub">Loading artist…</div></div>
   const page = artist.page
+  const followState = follow.id === id ? follow : { id, status: 'loading' as const, following: false }
   const loadMore = async () => {
     if (discography.nextOffset === null || loadingAlbums) return
     const offset = discography.nextOffset
@@ -333,15 +347,13 @@ function SpotifyArtistPage({ id, backLabel, adding, membership, onBack, onAlbum,
       })
   }
   const toggleFollow = async () => {
-    const following = !page.following
-    const next = { ...page, following }
-    setLoaded({ id, status: 'ready', page: next })
+    const following = !followState.following
+    setFollow({ id, status: 'ready', following })
     setToggling(true)
     try {
       await spotifyGateway.followArtist(page.id, following)
     } catch {
-      const restored = { ...page, following: !following }
-      setLoaded({ id, status: 'ready', page: restored })
+      setFollow((current) => current.id === id ? { id, status: 'ready', following: !following } : current)
       onError('Couldn’t confirm the artist follow state. Refresh Spotify and try again.')
     } finally {
       setToggling(false)
@@ -356,7 +368,9 @@ function SpotifyArtistPage({ id, backLabel, adding, membership, onBack, onAlbum,
         <h1>{page.name}</h1>
         <div className="spotify-page-meta">{page.descriptor}{discography.total ? ` · ${discography.total} albums and singles` : ''}</div>
         <div className="spotify-page-actions">
-          <button disabled={toggling} onClick={() => void toggleFollow()}>{page.following ? '✓ Following' : '+ Follow'}</button>
+          {followState.status === 'error'
+            ? <button title="Couldn’t read whether you follow this artist." onClick={loadFollow}>Retry follow status</button>
+            : <button disabled={toggling || followState.status === 'loading'} onClick={() => void toggleFollow()}>{followState.status === 'loading' ? 'Checking follow status…' : followState.following ? '✓ Following' : '+ Follow'}</button>}
         </div>
       </div>
     </header>

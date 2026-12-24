@@ -80,6 +80,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     search: (query: string, offset: number) => invoke<SpotifyResults>('spotify_search', { query, offset }),
     albumPage: (uri: string) => invoke<AlbumPageView>('spotify_album_page', { uri }),
     artistPage: (artistId: string) => invoke<ArtistPageView>('spotify_artist_page', { artistId }),
+    artistFollowing: (artistId: string) => invoke<boolean>('spotify_artist_following', { artistId }),
     artistAlbums: (artistId: string, offset: number) => invoke<ArtistAlbumsPage>('spotify_artist_albums', { artistId, offset }),
     followArtist: (artistId: string, follow: boolean) => invoke<void>('spotify_follow_artist', { artistId, follow }),
     addAlbum: (album: { uri: string; name: string; artist: string }) => invoke<void>('add_spotify_album', album),

@@ -32,6 +32,7 @@ const APP_COMMANDS: &[&str] = &[
     "spotify_search",
     "spotify_album_page",
     "spotify_artist_page",
+    "spotify_artist_following",
     "spotify_follow_artist",
     "spotify_artist_albums",
     "add_spotify_album",

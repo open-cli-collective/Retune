@@ -1,0 +1,169 @@
+//! Player actions and the work that follows from playback.
+use super::{AppEvent, Services};
+use crate::{
+    library::BrowseSnapshot,
+    playback::{
+        PendingRetry, PlayOutcome, PlayRequest, PlaybackDurableEffect, PlaybackEffect,
+        PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest, TransportPreference,
+    },
+    playlists::{PlaylistCache, PlaylistSnapshot},
+    unix_now,
+};
+use std::sync::Arc;
+
+impl PlaybackSources for Services {
+    fn library(&self) -> BrowseSnapshot {
+        self.library.browse_snapshot(None)
+    }
+    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
+        self.playlists.read_snapshot()
+    }
+    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
+        self.playlists
+            .authorized_playlist(&self.spotify_session, id)
+            .await
+    }
+}
+
+impl Services {
+    fn requests(&self) -> PlaybackRequests<'_, Self> {
+        PlaybackRequests {
+            application: &self.application,
+            player: &self.playback,
+            session: &self.spotify_session,
+            sources: self,
+            catalog: &self.spotify_catalog,
+        }
+    }
+
+    pub async fn play(
+        self: &Arc<Self>,
+        request: PlayRequest,
+        disconnected_target: Option<&str>,
+    ) -> Result<PlayOutcome, String> {
+        self.requests()
+            .start(request, disconnected_target, |effect| {
+                self.handle_playback(effect)
+            })
+            .await
+    }
+
+    pub async fn preload(&self, request: PreloadRequest<'_>) {
+        self.playback.preload(self, request).await;
+    }
+
+    pub async fn set_playing(&self, playing: bool) -> Result<(), String> {
+        let client = self.provider().ok();
+        self.playback.set_playing(client.as_deref(), playing).await
+    }
+
+    pub async fn toggle_playback(&self) -> Result<(), String> {
+        let client = self.provider().ok();
+        self.playback.toggle(client.as_deref()).await
+    }
+
+    /// 1 plays the next track, -1 the previous one.
+    pub async fn step(self: &Arc<Self>, direction: i8) -> Result<(), String> {
+        self.requests()
+            .step(direction, |effect| self.handle_playback(effect))
+            .await
+    }
+
+    pub async fn seek(&self, seconds: u64) -> Result<(), String> {
+        let client = self.provider().ok();
+        self.playback.seek(client.as_deref(), seconds).await
+    }
+
+    /// Volume, repeat and shuffle. They apply at once and are saved.
+    pub async fn set_transport(&self, preference: TransportPreference) -> Result<(), String> {
+        self.playback
+            .set_preference(
+                &self.settings,
+                &self.spotify_session,
+                preference,
+                |previous, current| self.settings_changed(previous, current),
+                |event| self.emit(AppEvent::Player(event)),
+            )
+            .await
+    }
+
+    pub(super) async fn resume_pending(self: &Arc<Self>, claim: Option<PendingRetry>) {
+        if let Err(error) = self
+            .requests()
+            .resume(claim, |effect| self.handle_playback(effect))
+            .await
+        {
+            self.notify_error(error);
+        }
+    }
+
+    pub(super) fn handle_playback(self: &Arc<Self>, effect: PlaybackEffect) {
+        match effect {
+            PlaybackEffect::PlayerState(event) => {
+                let _ = self.emit(AppEvent::Player(event));
+            }
+            PlaybackEffect::OperationError(error) => self.notify_error(error),
+            PlaybackEffect::OperationRecovered => {
+                let _ = self.emit(AppEvent::OperationRecovered);
+            }
+            PlaybackEffect::ConnectionRefresh => {
+                let services = Arc::clone(self);
+                crate::tasks::spawn(async move {
+                    if let Err(error) = services.publish_connection().await {
+                        services.notify_error(error);
+                    }
+                });
+            }
+            PlaybackEffect::AuthorizationRequired(prompt) => {
+                let _ = self.emit(AppEvent::PlaybackAuthorizationRequired(prompt));
+            }
+            PlaybackEffect::Persist(effect) => {
+                if let Err(error) = self.playback_effects.submit(effect) {
+                    self.notify_error(error);
+                }
+            }
+        }
+    }
+
+    /// Saves play counts and scrobbles in order, apart from the player.
+    /// Returns the listener, which only ends when it is aborted.
+    pub(super) fn start_playback(
+        self: &Arc<Self>,
+        worker: PlaybackWorker,
+    ) -> tokio::task::JoinHandle<()> {
+        let services = Arc::clone(self);
+        crate::tasks::spawn(worker.run(move |effect| {
+            let services = Arc::clone(&services);
+            async move {
+                match effect {
+                    PlaybackDurableEffect::RecordPlay(uri) => services.record_play(uri).await,
+                    PlaybackDurableEffect::Listening(fact) => {
+                        services.lastfm.handle_listening_fact(fact).await;
+                    }
+                }
+            }
+        }));
+        let resolver = Arc::clone(self);
+        let handler = Arc::clone(self);
+        crate::tasks::spawn(self.playback.listen(
+            move || resolver.provider(),
+            move |effect| handler.handle_playback(effect),
+        ))
+    }
+
+    async fn record_play(self: &Arc<Self>, uri: String) {
+        let services = Arc::clone(self);
+        match crate::tasks::spawn_blocking(move || services.library.record_play(&uri, unix_now()))
+            .await
+        {
+            Ok(Ok(true)) => {
+                if let Err(error) = self.emit(AppEvent::LibraryChanged) {
+                    self.notify_error(error);
+                }
+            }
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => self.notify_error(error),
+            Err(error) => self.notify_error(error.to_string()),
+        }
+    }
+}

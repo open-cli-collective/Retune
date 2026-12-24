@@ -1,18 +1,10 @@
-pub(super) use retune_app::settings::reconcile_lastfm_scrobbling_profile;
-#[cfg(test)]
-use retune_app::settings::LastFmScrobblingProfile;
-use retune_app::settings_session::SettingsCommit;
-use std::sync::Arc;
-
 use serde::Serialize;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{
     emit_main,
-    playback::{AudioSettings, PlaybackBackend},
-    provider_from,
-    store::{Settings, SettingsPatch, SettingsState, SettingsView, Theme},
-    unix_now, AppState,
+    store::{SettingsPatch, SettingsView, Theme},
+    AppState,
 };
 
 #[tauri::command]
@@ -57,19 +49,16 @@ pub(super) fn get_appearance(state: tauri::State<'_, AppState>) -> Appearance {
 
 pub(crate) fn emit_settings_changed(
     app: &tauri::AppHandle,
-    previous: &Settings,
-    current: &Settings,
+    theme: Option<Theme>,
 ) -> Result<(), String> {
     emit_main(app, "settings-changed", ()).map_err(|error| error.to_string())?;
     app.emit_to("preferences", "settings-changed", ())
         .map_err(|error| error.to_string())?;
-    if previous.theme != current.theme {
+    if let Some(theme) = theme {
         app.emit_to(
             "lastfm-importer",
             "appearance-changed",
-            Appearance {
-                theme: current.theme,
-            },
+            Appearance { theme },
         )
         .map_err(|error| error.to_string())?;
     }
@@ -100,160 +89,24 @@ pub(super) async fn clear_audio_cache(
 
 #[tauri::command]
 pub(super) async fn update_settings(
-    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     patch: SettingsPatch,
 ) -> Result<(), String> {
-    patch.validate()?;
-    let state = app.state::<AppState>();
-    let lastfm_username = if patch.lastfm_scrobbling == Some(true) {
-        state.lastfm.state().await.username
-    } else {
-        None
-    };
-    let SettingsCommit {
-        client_id_changed,
-        audio_changed,
-        backend_changed,
-        settings,
-    } = state
-        .settings
-        .patch(
-            patch,
-            lastfm_username.as_deref(),
-            unix_now,
-            |previous, current| emit_settings_changed(&app, previous, current),
-        )
-        .await?;
-    if backend_changed {
-        state
-            .playback
-            .set_requested_backend(settings.playback_backend);
-    }
-    // Local activation is intentionally lazy: playback owns authorization
-    // prompts, and unrelated preference saves must remain offline-safe.
-    match settings.playback_backend {
-        PlaybackBackend::Connect if state.playback.is_local_active().await => {
-            state.playback.switch_to_connect().await;
-        }
-        PlaybackBackend::Connect | PlaybackBackend::Local => {}
-    }
-    state.lastfm.set_enabled(settings.lastfm_scrobbling).await;
-    state
-        .playback
-        .set_play_threshold_percent(settings.play_threshold_percent)
-        .await;
-    // Reported last, so that the saved settings always take effect.
-    let menu_synced = match &state.menu_checks {
-        Some(menu_checks) => menu_checks.sync(&settings).map_err(|error| {
+    state.services.update_settings(patch).await?;
+    // A clicked check item has already toggled itself, even if nothing changed.
+    match &state.menu_checks {
+        Some(menu_checks) => menu_checks.sync(&state.settings.shared()).map_err(|error| {
             format!("Settings were saved, but menu state could not be updated: {error}")
         }),
         None => Ok(()),
-    };
-    if audio_changed {
-        let cache_limit_lowered = state
-            .playback
-            .set_audio(AudioSettings {
-                bitrate: settings.streaming_bitrate,
-                normalize: settings.normalize_volume,
-                gapless: settings.gapless,
-                cache_gb: settings.audio_cache_gb,
-            })
-            .await;
-        if state.playback.is_local_active().await {
-            state.playback.invalidate_local().await;
-            if let Ok(client) = provider_from(&state) {
-                if let Err(error) = state.playback.revalidate(client.as_ref()).await {
-                    log::warn!("Audio settings applied; session recreation deferred: {error}");
-                }
-            }
-        }
-        // After any old session is gone, so it cannot refill past the new limit.
-        if cache_limit_lowered {
-            state.playback.trim_audio_cache().await;
-        }
     }
-    if client_id_changed {
-        state.playback.begin_play_intent();
-        state
-            .spotify_session
-            .reconfigure(
-                &settings.spotify_client_id,
-                Arc::clone(&state.token_store),
-                Arc::clone(&state.spotify_catalog),
-            )
-            .await;
-    }
-    menu_synced
-}
-
-pub(super) async fn set_lastfm_scrobbling(
-    app: &tauri::AppHandle,
-    enabled: bool,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let username = if enabled {
-        state.lastfm.state().await.username
-    } else {
-        None
-    };
-    state
-        .settings
-        .mutate(
-            |settings| {
-                settings.lastfm_scrobbling = enabled;
-                if let Some(username) = username.as_deref() {
-                    reconcile_lastfm_scrobbling_profile(settings, username, unix_now());
-                }
-                Ok(())
-            },
-            |previous, current| emit_settings_changed(app, previous, current),
-        )
-        .await?;
-    Ok(())
-}
-
-pub(crate) async fn set_auto_connect(
-    app: &tauri::AppHandle,
-    auto_connect: bool,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    state
-        .settings
-        .mutate(
-            |settings| {
-                settings.auto_connect = auto_connect;
-                Ok(())
-            },
-            |previous, current| emit_settings_changed(app, previous, current),
-        )
-        .await?;
-    Ok(())
-}
-
-pub(crate) async fn history_cutoff_for_import(
-    settings: &SettingsState,
-    username: &str,
-) -> Result<u64, String> {
-    let (cutoff, _) = settings
-        .mutate(
-            |settings| {
-                reconcile_lastfm_scrobbling_profile(settings, username, unix_now());
-                settings
-                    .lastfm_scrobbling_profile
-                    .as_ref()
-                    .map(|profile| profile.started_at)
-                    .ok_or_else(|| "Could not establish the Last.fm history cutoff.".to_string())
-            },
-            |_, _| Ok(()),
-        )
-        .await?;
-    Ok(cutoff)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{FsSettingsStore, SaveHook};
+    use crate::store::{FsSettingsStore, SaveHook, SettingsState};
+    use crate::{playback::PlaybackBackend, store::Settings};
     use std::{
         collections::BTreeMap,
         sync::{
@@ -263,26 +116,23 @@ mod tests {
     };
 
     #[test]
-    fn history_cutoff_is_persisted_for_the_account() {
-        let temp = tempfile::tempdir().unwrap();
-        let settings = SettingsState::new(Settings::default(), FsSettingsStore::new(temp.path()));
+    fn settings_patch_matches_the_shared_frontend_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/ipc-contracts.json")).unwrap();
+        let patch: SettingsPatch =
+            serde_json::from_value(fixture["settingsPatch"].clone()).unwrap();
 
-        let cutoff =
-            tauri::async_runtime::block_on(history_cutoff_for_import(&settings, "listener"))
-                .unwrap();
-
-        assert!(cutoff > 0);
+        assert_eq!(patch.theme, Some(Theme::Dark));
+        assert_eq!(patch.sort_column, Some(None));
+        assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
         assert_eq!(
-            tauri::async_runtime::block_on(history_cutoff_for_import(&settings, "listener")),
-            Ok(cutoff)
+            patch.playback_backend,
+            Some(retune_app::playback::PlaybackBackend::Local)
         );
-        assert_eq!(
-            settings.snapshot().lastfm_scrobbling_profile,
-            Some(LastFmScrobblingProfile {
-                username: "listener".into(),
-                started_at: cutoff,
-            })
-        );
+        assert_eq!(patch.streaming_bitrate, Some(320));
+        assert_eq!(patch.audio_cache_gb, Some(50));
+        assert_eq!(patch.play_threshold_percent, Some(90));
+        assert_eq!(patch.lastfm_scrobbling, Some(false));
     }
 
     #[tokio::test]
@@ -301,7 +151,7 @@ mod tests {
             },
         ] {
             let result = state
-                .patch(patch, None, unix_now, |_, _| Ok(()))
+                .patch(patch, None, crate::unix_now, |_, _| Ok(()))
                 .await
                 .unwrap();
             assert!(!result.backend_changed);
@@ -317,7 +167,7 @@ mod tests {
                     ..SettingsPatch::default()
                 },
                 None,
-                unix_now,
+                crate::unix_now,
                 |_, _| Ok(()),
             )
             .await
@@ -376,7 +226,7 @@ mod tests {
 
             let result = tauri::async_runtime::block_on(async {
                 state
-                    .patch(patch, None, unix_now, move |_, _| {
+                    .patch(patch, None, crate::unix_now, move |_, _| {
                         event_count.fetch_add(1, Ordering::SeqCst);
                         Ok(())
                     })

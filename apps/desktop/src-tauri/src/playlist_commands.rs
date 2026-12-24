@@ -1,34 +1,15 @@
-use retune_app::playlist_lifecycle::{Edit, PlaylistLifecycle};
-use retune_app::playlists::{PlaylistSnapshot, RowPlan};
-fn lifecycle<'a>(
-    app: &tauri::AppHandle,
-    state: &'a AppState,
-) -> PlaylistLifecycle<
-    'a,
-    crate::store::FsPlaylistStore,
-    crate::restore_latch::RestoreMutationState,
-    impl Fn() -> Result<(), String> + Clone + Send + 'static,
-> {
-    let app = app.clone();
-    PlaylistLifecycle {
-        state: &state.playlists,
-        session: &state.spotify_session,
-        changed: move || crate::emit_main(&app, "playlists-changed", ()).map_err(|e| e.to_string()),
-    }
-}
-
-use retune_app::playlist_view::{playlist_track_views, PlaylistListView, PlaylistTracksReply};
+use retune_app::playlist_view::PlaylistListView;
+use retune_app::{
+    playlist_remote as playlists,
+    services::{SpotifyDestination, SpotifyNavigation},
+    shadow_playlists,
+};
 
 use tauri::Manager;
 
 use crate::{
-    library_commands::BrowseRevision,
-    playlists, provider_from,
-    spotify_commands::{
-        spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
-        SpotifyOpenTarget,
-    },
-    track_id, AppState, SpotifyProvider,
+    spotify_commands::{spotify_item_link, SpotifyOpenTarget},
+    AppState,
 };
 
 #[tauri::command(rename_all = "camelCase")]
@@ -37,8 +18,8 @@ pub(super) async fn playlists_list(
     uris: Option<Vec<String>>,
 ) -> Result<Vec<PlaylistListView>, String> {
     state
-        .playlists
-        .list(&state.spotify_session, uris.as_deref().unwrap_or_default())
+        .services
+        .list_playlists(uris.as_deref().unwrap_or_default())
         .await
 }
 
@@ -58,12 +39,7 @@ pub(super) async fn resolve_spotify_track_destination(
     uri: String,
     destination: SpotifyDestination,
 ) -> Result<SpotifyNavigation, String> {
-    let id = track_id(&uri).ok_or("This track is not from Spotify.")?;
-    let track = provider_from(&state)?
-        .track(id)
-        .await
-        .map_err(|error| error.to_string())?;
-    spotify_track_destination(&track, destination)
+    state.services.track_destination(&uri, destination).await
 }
 
 #[tauri::command]
@@ -71,26 +47,17 @@ pub(super) async fn reorder_playlists(
     app: tauri::AppHandle,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner()).reorder_sidebar(&ids).await
+    app.state::<AppState>()
+        .services
+        .reorder_playlists(&ids)
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn playlist_unfollow(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .edit(provider_from(&state)?.as_ref(), Edit::Unfollow(&id))
-        .await
-        .map(|_| ())
-}
-
-pub(super) async fn authorized_playlist(
-    state: &AppState,
-    id: &str,
-) -> Result<PlaylistSnapshot, String> {
-    state
-        .playlists
-        .authorized_playlist(&state.spotify_session, id)
+    app.state::<AppState>()
+        .services
+        .unfollow_playlist(&id)
         .await
 }
 
@@ -105,64 +72,25 @@ pub(super) async fn playlist_tracks(
 ) -> Result<tauri::ipc::Response, String> {
     // Bind before any fallible work so early returns also release the JS callback.
     let preview = preview.map(|channel| channel.channel_on(webview));
-    let state = app.state::<AppState>();
-    let snapshot = authorized_playlist(&state, &id)
-        .await
-        .inspect_err(|error| log::warn!("Could not load playlist id={id}: {error}"))?;
-    let generation = snapshot.generation();
-    // Only validate session-local rows after checking authority and ownership.
-    let view = state.library.browse_snapshot(None);
-    let (revision, plan) = app.state::<BrowseRevision>().application.plan_playlist(
-        &id,
-        &snapshot,
-        &view,
-        known.as_deref(),
-        catalog,
-    );
-    let queue = crate::playback_resources::PlaylistQueue {
-        positions: None,
-        id: id.clone(),
-        generation,
-        metadata: view.metadata,
-    };
-    fn encode(reply: PlaylistTracksReply<'_>) -> Result<tauri::ipc::Response, String> {
-        serde_json::to_string(&reply)
-            .map(tauri::ipc::Response::new)
-            .map_err(|error| error.to_string())
-    }
-    match plan {
-        RowPlan::Reuse => encode(PlaylistTracksReply {
-            revision,
-            queue,
-            rows: None,
-        }),
-        RowPlan::Project(source) => tauri::async_runtime::spawn_blocking(move || {
-            let rows = playlist_track_views(snapshot.cache(), &view, &id, source, |rows| {
+    app.state::<AppState>()
+        .services
+        .playlist_tracks(
+            id,
+            known.as_deref(),
+            catalog,
+            move |rows| {
                 if let Some(channel) = preview {
                     if let Ok(json) = serde_json::to_string(rows) {
                         let _ = channel.send(tauri::ipc::Response::new(json));
                     }
                 }
-            })?;
-            encode(PlaylistTracksReply {
-                revision,
-                queue,
-                rows: Some(rows),
-            })
-        })
-        .await
-        .map_err(|error| error.to_string())?,
-    }
-}
-
-pub(super) async fn sync_playlists(
-    app: &tauri::AppHandle,
-    client: &SpotifyProvider,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(app, state.inner())
-        // The connection snapshot already drives the reconnect notice.
-        .sync(client, |hint| log::warn!("{hint}"))
+            },
+            |reply| {
+                serde_json::to_string(&reply)
+                    .map(tauri::ipc::Response::new)
+                    .map_err(|error| error.to_string())
+            },
+        )
         .await
 }
 
@@ -171,11 +99,10 @@ pub(super) async fn playlist_create(
     app: tauri::AppHandle,
     name: String,
 ) -> Result<PlaylistListView, String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .edit(provider_from(&state)?.as_ref(), Edit::Create(&name))
-        .await?
-        .ok_or_else(|| "Playlist was not created.".into())
+    app.state::<AppState>()
+        .services
+        .create_playlist(&name)
+        .await
 }
 
 #[tauri::command]
@@ -184,18 +111,10 @@ pub(super) async fn playlist_add(
     id: String,
     uris: Vec<String>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .edit(
-            provider_from(&state)?.as_ref(),
-            Edit::Add {
-                id: &id,
-                uris,
-                library: &state.library.read_snapshot(),
-            },
-        )
+    app.state::<AppState>()
+        .services
+        .add_to_playlist(&id, uris)
         .await
-        .map(|_| ())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -205,14 +124,9 @@ pub(super) async fn playlist_add_album(
     album_uri: String,
     album_label: Option<String>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .add_album(
-            &id,
-            album_uri,
-            album_label.as_deref(),
-            &state.library.read_snapshot(),
-        )
+    app.state::<AppState>()
+        .services
+        .add_album_to_playlist(&id, album_uri, album_label.as_deref())
         .await
 }
 
@@ -224,19 +138,10 @@ pub(super) async fn playlist_reorder(
     insert_before: u32,
     range_length: u32,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .edit(
-            provider_from(&state)?.as_ref(),
-            Edit::Reorder {
-                id: &id,
-                range_start,
-                insert_before,
-                range_length,
-            },
-        )
+    app.state::<AppState>()
+        .services
+        .move_in_playlist(&id, range_start, insert_before, range_length)
         .await
-        .map(|_| ())
 }
 
 #[tauri::command]
@@ -245,27 +150,17 @@ pub(super) async fn playlist_remove(
     id: String,
     indices: Vec<u32>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .edit(
-            provider_from(&state)?.as_ref(),
-            Edit::Remove {
-                id: &id,
-                indices: &indices,
-            },
-        )
+    app.state::<AppState>()
+        .services
+        .remove_from_playlist(&id, &indices)
         .await
-        .map(|_| ())
 }
 
 #[tauri::command]
 pub(super) async fn discover_shadow_playlists(
     app: tauri::AppHandle,
-) -> Result<Vec<crate::shadow_playlists::Candidate>, String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .discover::<crate::shadow_playlists::Reader>()
-        .await
+) -> Result<Vec<shadow_playlists::Candidate>, String> {
+    app.state::<AppState>().services.shadow_candidates().await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -273,11 +168,11 @@ pub(super) async fn shadow_playlist(
     app: tauri::AppHandle,
     id: String,
     account: Option<String>,
-    progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
+    progress: tauri::ipc::Channel<shadow_playlists::Progress>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .shadow::<crate::shadow_playlists::Reader>(id, account, move |update| {
+    app.state::<AppState>()
+        .services
+        .shadow_playlist(id, account, move |update| {
             let _ = progress.send(update);
         })
         .await
@@ -288,8 +183,7 @@ pub(super) async fn stop_shadowing_playlist(
     app: tauri::AppHandle,
     id: String,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner()).stop_shadowing(id).await
+    app.state::<AppState>().services.stop_shadowing(id).await
 }
 
 #[tauri::command]
@@ -297,11 +191,11 @@ pub(super) async fn refresh_shadow_playlists(
     app: tauri::AppHandle,
     id: Option<String>,
     force: bool,
-    progress: tauri::ipc::Channel<crate::shadow_playlists::Progress>,
+    progress: tauri::ipc::Channel<shadow_playlists::Progress>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    lifecycle(&app, state.inner())
-        .refresh::<crate::shadow_playlists::Reader>(id, force, crate::unix_now, move |update| {
+    app.state::<AppState>()
+        .services
+        .refresh_shadows(id, force, move |update| {
             let _ = progress.send(update);
         })
         .await

@@ -4,7 +4,18 @@ The desktop and application stores share bounded reads, atomic writes and
 durable removal in `retune_app::durable_file`. Desktop tests enable the
 `test-support` feature to inject failures into the same implementation.
 
-The Tauri shell stores Retune state in the platform application-data directory.
+`retune_app::store` owns the app-data file formats and `retune_app::startup`
+opens them. Every host passes its application-data directory to
+`startup::load`, which finishes an interrupted Spotify sync or restore before
+it reads the library, settings, membership and playlists. The desktop uses the
+platform application-data directory.
+
+Only one process may have a directory open, because each keeps its state in
+memory and replaces whole files. `startup::load` takes an exclusive lock on
+`retune.lock` before it reads or repairs anything, `Services` holds it until
+the process ends, and a second process gets an error. A file system without
+locks only logs a warning. Versions from before this lock do not take it.
+
 Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
@@ -65,7 +76,8 @@ desktop invalidates the main window. The caller receives the original error.
 | `lastfm-import-clusters.cache` | Disposable account- and snapshot-scoped clustering index, excluded from backup |
 | `lastfm-import-cache/` | Disposable V2 parsed-page cache and authoritative manifests; excluded from backup |
 | `lastfm-mappings.json` | Account-bound reusable track/album mappings and permanent ignore rules; optional in backup |
-| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, the account/session-bound review-apply queue, and Spotify saves waiting for a limit to end; excluded from backup |
+| `lastfm-sync.json` | Machine-local incremental checkpoint, active range/cache, backlog/journal, and the account/session-bound review-apply queue; excluded from backup |
+| `lastfm-deferred-saves.jsonl` | Append-only journal of Spotify saves waiting for a limit to end; absent when none wait; excluded from backup |
 | `lastfm-review-transaction.json` | Temporary redo journal for session/mapping review changes and cross-file Spotify account-ID migration; excluded from backup |
 | `restore-journal.json` | Mode-0600 recoverable multi-file backup replacement journal; removed after completion |
 
@@ -157,7 +169,8 @@ from backup/export, and its budget does not reduce the audio cache's separate
 limit. That limit is the `audioCacheGb` setting, 1–500 GiB with a default of 2.
 
 The retune-app artwork service checks library membership and owns the disk
-cache. The desktop host supplies its directory and schedules blocking reads.
+cache. `Services::artwork` returns the image of a local file or the link to a
+Spotify cover, and runs file reads on a blocking worker.
 The transport, sidebar and OS controls share one in-memory preview by URI and
 source stamp, including a successful lookup with no picture. Errors are retried.
 Requests above 512 pixels use the original directly.
@@ -198,14 +211,14 @@ A failed journal begin is accepted for recovery only when an existing Applying
 record exactly matches the intended transaction. Even an identical Complete
 record may belong to an earlier restore followed by intervening edits.
 
-`backup.rs` owns the portable envelope, native file dialogs, and multi-owner
-runtime coordination. The portable `retune-app::transaction` module coordinates
+`retune_app::backup` owns the portable envelope and multi-owner runtime
+coordination; the desktop owns the file dialogs and asks before a replacement. The portable `retune-app::transaction` module coordinates
 commit, startup and immediate recovery for restore and Spotify sync. After a
 successful begin, a missing or mismatched journal blocks further mutations.
 Cleanup runs under the transaction gates before refresh callbacks can start
 another restore. Exact recovery
-matches and replays one decoded record. The desktop adapters in `restore.rs`
-and `spotify_sync_commit.rs` own versioned JSON, component checks and file I/O.
+matches and replays one decoded record. `retune-app::restore` and
+`retune-app::spotify_sync_commit` own versioned JSON, component checks and file I/O.
 
 Version 2 library envelopes preserve local track decisions in an optional
 `decisions` object: removed full records, merge before/after records, and retained
@@ -374,9 +387,9 @@ emits the ordinary connector state and starts deferred importer work. This
 deliberately supersedes the older SOLID audit's single-phase-construction wording:
 native credential stores may block, and TAURI-016 requires the main window and
 unrelated startup work to remain responsive while they load. The stable
-`lastfm::Service` facade owns that lifecycle; `lastfm/api.rs` owns signed request
-execution, `lastfm/store.rs` owns credential and ledger persistence, and
-`lastfm/listening.rs` owns generation-scoped eligibility and receipt decoding.
+`lastfm::Service` facade owns that lifecycle; `connection/api.rs` owns signed request
+execution, `connection/store.rs` owns credential and ledger persistence, and
+`connection/listening.rs` owns generation-scoped eligibility and receipt decoding.
 Fake request executors replace only transport, so authentication, scrobble, HTTP
 status, and JSON tests exercise the same parameter/signature/response path as
 release requests.
@@ -445,6 +458,22 @@ mismatches suspend safe application. Sync state is
 repaired the same way and keeps its checkpoint. An invalid active range is
 dropped and fetched again. A file that cannot be repaired is renamed and reset,
 so the next sync starts at its current activation time.
+
+`lastfm-deferred-saves.jsonl` holds the Spotify saves a limit postponed, one
+JSON record per line after a version line. Postponing appends the save and
+sending it appends its ID, each synchronized before Retune acts on it. Neither
+these changes nor ordinary sync checkpoints rewrite the other waiting saves. The
+file is atomically rewritten once dead records outnumber the waiting ones by 64,
+and removed after the last send. An unterminated last line was never
+acknowledged and is dropped. A repeated postponement is ignored, and sending a
+save again after a crash is harmless. Unreadable records are repaired like the
+other Last.fm files. Saves belong to a Spotify account, so they outlive a
+Last.fm account change. Account-ID migration rewrites this file before its
+cross-file transaction, and every full Spotify sync repeats the migration.
+Loading moves `deferredSaves` out of a `lastfm-sync.json` from an older version,
+writing the journal before clearing the old list. Older versions do not read the
+journal, so send waiting saves before downgrading.
+
 For unresolved repeats, the committed backlog in `lastfm-sync.json` is the
 source of current review totals. The session file can lag those totals.
 Startup and parked reload project absolute counts, dates, variants and
@@ -539,8 +568,8 @@ its trimmed username is non-empty and `startedAt` is positive. Settings load,
 save, and export restore all validate this boundary.
 
 The portable `SettingsSession` in `retune-app` owns the mutation gate, immutable
-settings snapshots, patch effects, and recovery after a failed save. The desktop
-provides the file store, shared recovery latch and clock. Spotify sync and
+settings snapshots, patch effects, and recovery after a failed save. It uses the
+shared file store and recovery latch. Spotify sync and
 restore take the same exclusive transaction before installing a journaled
 value. Readers share the current snapshot while a worker saves the next one.
 
@@ -636,7 +665,10 @@ cache changes are serialized together; refresh responses commit only while the
 grant they started from remains current.
 
 Last.fm release session keys use the native credential store with service
-`com.rianjs.retune` and account `lastfm-session`; the username is stored beside
+`com.rianjs.retune` and account `lastfm-session`. Any data folder other
+than the desktop's own has its own account, which adds a hash of its path, so
+connecting there leaves the desktop's session alone. The
+username is stored beside
 that credential value and is never sent to the frontend except as connected
 account display state. Debug builds and local bundles use
 `dev-lastfm-session.json`. Authorization request tokens use the short-lived
@@ -663,7 +695,7 @@ in-memory state.
 
 ## Recovery and portability
 
-The desktop store reads standalone v1/v2 libraries and migrates on the first
+The library store reads standalone v1/v2 libraries and migrates on the first
 write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
 Its low bit selects a state file. Under the library write gate, a full
 checkpoint syncs an empty state in the inactive slot while serializing the catalog.
@@ -695,7 +727,7 @@ checkpoint. Checkpoints with at least 1,024 tracks can carry a final
 checksum over the emitted bytes through the separator before the checksum.
 The desktop uses the existing ring dependency for hardware acceleration.
 The portable model retains its own SHA-256 implementation for replay.
-The desktop streams active rows one logical block at a time into a buffered
+The library store streams active rows one logical block at a time into a buffered
 temporary file. Removed tracks and archived merges stream through a 64 KiB
 buffer. For large catalogs a four-entry queue overlaps encoding with the
 file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before

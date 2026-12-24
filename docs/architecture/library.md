@@ -186,7 +186,7 @@ intervening plays or edits. Spotify lookups happen outside the library lock;
 local mutation and persistence run on blocking work. Removed and merged-away
 IDs are excluded from the existing queue after the durable mutation.
 
-The desktop shell composes the live `Library`, its filesystem store, write
+`Services` composes the live `Library`, its filesystem store, write
 gate, and long-running transaction exclusion as one concrete `LibraryState`.
 Ordinary changes clone the current library, save the candidate, and only then
 swap live memory. An unchanged candidate completes under the same mutation and
@@ -203,13 +203,14 @@ with its reason; the import summary lists the first 100.
 
 ## Last.fm historical import
 
-Last.fm import is an application-shell boundary behind the `Service` facade in
-`apps/desktop/src-tauri/src/lastfm_import.rs`. The facade re-exports the narrow
+Last.fm import is an application boundary behind the `Service` facade in
+`crates/retune-app/src/lastfm/importer.rs`. The facade re-exports the narrow
 runtime surface; private `service`, `model`, and `store` modules own state and
 persistence; `source` and `clustering` own ingestion and review grouping;
 `matching`, `collection`, and `review` own candidate and page projection;
 `apply`, `incremental`, and `reconciliation` own durable execution; and
-`coordinator` plus `commands` own application orchestration and Tauri adaptation.
+`coordinator` and `application` own orchestration. The desktop's
+`lastfm_import/commands.rs` owns Tauri adaptation.
 The service holds the session lock while it clones a sync snapshot, then pure
 review functions build queue and page command DTOs from the borrowed session
 and owned snapshot. Those functions perform no filesystem or provider access.
@@ -363,7 +364,7 @@ well as Last.fm identity and cutoff. Errors apply only in the phase that failed.
 durable review write. An owner mismatch suspends only that same aggregating
 snapshot. Graph installation and raw cache cleanup share the persistence gate
 and require the committed review to still be active. A saved Downloading or Aggregating session
-is claimed and resumed once by the Tauri shell after Last.fm hydration using its
+is claimed and resumed once by `Services` after Last.fm hydration using its
 stored username and cutoff; Downloading remains Last.fm-only, while Aggregating
 also checks the live Last.fm username before claiming the runner and suspends
 with redacted state when a different one is connected. An account that cannot be
@@ -477,11 +478,13 @@ idempotent history/metadata, persists reusable mappings, and finally commits the
 review decision before removing the job. A process exit or failure leaves the
 job at its last stage for safe replay; account changes suspend it without
 applying to another profile. A Spotify limit postpones only the upstream save: the
-worker adds any new tracks from the saved match details, moves the save to
-`deferredSaves` in `lastfm-sync.json`, and carries on with the local stages. The
+worker adds any new tracks from the saved match details, queues the save in
+`lastfm-deferred-saves.jsonl`, and carries on with the local stages. The
 Last.fm poll sends waiting saves once the limit ends, and the importer header
 shows how many are waiting. A batch with a track Retune has no saved details for
-still fails and waits for Spotify. The UI advances from the authoritative queue after
+still fails and waits for Spotify. `retune_app::lastfm::deferred` decides when to
+postpone, what to keep and what to send next. The host supplies the active
+limit, the account check and the Spotify call. The UI advances from the authoritative queue after
 enqueue and completion events never replace a newer selection.
 
 Apply failures preserve a closed code (`spotify-rate-limited`,

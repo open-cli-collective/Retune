@@ -32,6 +32,22 @@ domain contract. These are clues about cost, not budgets or required designs.
   closed startup hydration from 94.77 to 5.88 ms while first access to parked
   rows rose from 90.99 to 93.37 ms (#117). A small, intentional cost on a
   less frequent path can be worth it.
+- Pausing should end the work, not just silence it. A paused local track
+  cost 1,995 context switches in 20 s while the device kept playing silence.
+  Releasing the device left 6 (#205). Look for streams, polls and
+  timers that outlive playback. Work or waiting inside the device callback
+  can be heard, so decoding belongs ahead of it.
+- A result from one platform says little about another. The scorecard's
+  timings come from macOS. Cover thumbnails cut 1.44 MB
+  to 29 KB there through ImageIO, while Windows and Linux still send the
+  original. When a path is behind `cfg` or `[target]`, follow what the other
+  platforms run. docs/hardware-acceleration.md lists the differences.
+- Acceleration matters less here than it sounds. Converting 44.1 to 48 kHz
+  took 0.065% of a core with NEON and 0.082% without any SIMD. Decoding took
+  0.01 to 0.12%. Neither justifies a platform decoder or a GPU path. SSE2 and
+  NEON are on every processor Retune runs on, so don't ask for work on
+  machines without SIMD. AVX and later do vary. Report a build flag or code
+  that assumes them instead of detecting them at run time.
 - Consider the lifetime of retained snapshots, per-source caches and idle
   workers across repeated use. Distinguish peak scratch space from retained
   growth. Faster dispatch alone says little about backlog or completion.

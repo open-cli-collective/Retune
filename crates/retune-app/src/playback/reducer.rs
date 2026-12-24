@@ -295,6 +295,21 @@ impl EventReducer {
                     vec![]
                 }
             }
+            NeutralEvent::Interrupted {
+                request_id,
+                uri,
+                position_ms,
+                ..
+            } => {
+                if !self.accepts(request_id, &uri) {
+                    return vec![];
+                }
+                let mut actions = self.track_event(&uri, position_ms, false);
+                actions.push(ReducerAction::Error(
+                    "Playback paused because no audio device can be used.".into(),
+                ));
+                actions
+            }
             NeutralEvent::PositionChanged {
                 request_id,
                 uri,
@@ -1550,6 +1565,26 @@ mod tests {
         for event in events {
             assert_eq!(emitted(reducer.handle(event)).elapsed, 9);
         }
+    }
+
+    #[test]
+    fn an_interruption_pauses_the_same_track_and_says_why() {
+        let mut reducer = reducer();
+        bind(&mut reducer, "spotify:track:1", true, 2);
+        let interrupted = |request_id| NeutralEvent::Interrupted {
+            generation: 7,
+            request_id,
+            uri: "spotify:track:1".into(),
+            position_ms: 9_876,
+        };
+
+        assert!(reducer.handle(interrupted(1)).is_empty(), "an earlier load");
+        let actions = reducer.handle(interrupted(2));
+        let [ReducerAction::Emit(state), ReducerAction::Error(_)] = actions.as_slice() else {
+            panic!("expected a state and an error, got {actions:?}");
+        };
+        assert_eq!((state.is_playing, state.elapsed), (false, 9));
+        assert_eq!(reducer.snapshot().unwrap().index, 0);
     }
 
     #[test]

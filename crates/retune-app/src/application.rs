@@ -48,6 +48,11 @@ pub struct InitialMusic {
 }
 
 impl InitialMusic {
+    /// The library revision this view was reserved for.
+    pub fn metadata(&self) -> u64 {
+        self.snapshot.metadata
+    }
+
     pub fn project(&self) -> BrowseReply<BrowseView<'_>> {
         BrowseReply {
             view: browse_view(

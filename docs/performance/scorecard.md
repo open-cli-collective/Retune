@@ -1,6 +1,6 @@
 # Retune performance scorecard
 
-Through [#191](https://github.com/open-cli-collective/Retune/pull/191) · 94 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
+Through [#205](https://github.com/open-cli-collective/Retune/pull/205) · 95 merged performance PRs since [#86](https://github.com/open-cli-collective/Retune/pull/86) · starting revision `a0cc4e6`
 
 The original goal was to halve frontend latency. A 2,400 px local JPEG now reaches the macOS transport in **29,484 bytes**, down from **1,442,921**. Three simultaneous Spotify cover sizes share one track request. Decoding ten local audio fixtures through a 48 kHz stereo mixer takes **37.07 ms**, down from **42.21 ms**. After reopening an indexed 50,000-track checkpoint, the first mapped Last.fm sync takes **24.68 ms**, down from **50.20 ms**. Committing three mapped Last.fm plays to a warm 50,000-track library takes **30.97 ms**, down from **76.52 ms**. Applying 500 Last.fm play increments in memory takes **0.76 ms**, down from **56.80 ms**. Saving a Spotify track locally between checkpoints takes **4.09 ms**, down from **14.47 ms**. A warm two-track merge preview with 5,000 saved albums takes **1.42 µs**, down from **175.46 µs**. Reopening Get Info with unchanged metadata returns **4 bytes** of suggestion JSON, down from **418,898**. A single-track Get Info save takes **4.24 ms**, down from **25.99 ms**. Durable local merges, undos, removals and restores now take **4.55–4.97 ms** between checkpoints. The biggest player win was sorting 50,000 titles, which saved **1.50 seconds** per sort. Excluding 500 IDs from a 50,000-entry playback order takes **0.79 ms**, down from **50.83 ms**. Projecting a previously unseen 12-track Spotify album against a warm library takes **1.38 ms**, down from **70.38 ms**. Reordering 5,000 sidebar playlists takes **0.87 ms** locally, down from **19.30 ms**. Predictive playlist hints reuse the warm library index, and stepping no longer loads full track metadata to choose a preload target. A durable track toggle during an unchanged 10,000-track Spotify sync takes **15.36 ms**, down from **105.61 ms**. Streaming full Last.fm checkpoints cut peak footprint from **691 to 289 MiB** in an isolated five-save run. A suspended review stayed parked through all **25** background refreshes. The Last.fm importer now handles a repeat in **4.34 ms** and a new title in **93 ms** on a large resident review. Both previously took about six seconds. Restoring a large review takes **108 ms** in the full-load benchmark. With the importer closed, a valid summary brings startup status back in **5.88 ms**. Opening a 20,445-batch review now transfers **97% less JSON** on the windowed path. Warm single-batch refreshes now send **439–475 bytes** and take **0.012–0.025 ms** through backend JSON encoding. A cached single-source detail takes **0.056 ms**. Accepting a matched track takes **12.34 ms** through durable enqueue. Publishing a rating change or rename now takes about **1.25 ms**. Writing those edits against a stable checkpoint takes about **9 ms**. Reading and validating 100 cached Last.fm history pages takes **12.96 ms**, down from **25.83 ms**. A parked review with 20,000 plays across 1,000 titles reopens in **2.18–2.26 ms**, down from **8.22 ms**. Refreshing its count while parked takes **0.46 ms**, down from **2.16 ms**. Matching 5,000 local scrobble receipts takes **1.14 ms**, down from **9.05 ms**. On a review with 50,000 cached candidates, a repeated match takes under **0.1 ms** and a changed match takes **9.98 ms** through durable publication, down from **35.94 ms**. After 4,000 distinct match changes a subsequent single save now takes **9.98 ms**, down from **21.96 ms**. A full backend cycle of matching, accepting, opening the next item and refreshing the queue takes **22.45 ms**, down from **28.17 ms** with simulated Spotify replies. In WebKit the first frame with the next prepared review item now arrives in **30.5 ms** after Accept, down from **33 ms**. Choosing a manual track correction takes **0.252 ms** through backend response encoding, down from **11.845 ms**. In simulated slow release searches, Rust offers a read-only preview in **62–63 ms** after receiving summaries. Sharing ten release candidates across 30 rows cuts the page from **545 KB to 28 KB**. Loading ten such releases with their saved edits takes **2.94 ms**, down from **29.93 ms**.
 
@@ -110,6 +110,38 @@ Release `audit_artwork_writes` uses distinct cache misses, synthetic 4 KiB cover
 
 Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic covers and forces one eviction per write. Each row covers 129 consecutive misses after the initial scan, including two scheduled recounts, atomic replacement and sync. At 5,000 entries the first write took 100.99 → 98.11 ms and the maximum subsequent write took 100.66 → 131.13 ms. Full scans still cost time. This workload excludes image decoding and presentation and stays separate from the under-budget measurements in #142.
 
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Postponed Spotify saves
+
+| Waiting saves | Any sync write, before | Any sync write, after | Postpone one save | Remove one sent save |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 9.99 ms | 10.00 ms | 4.16 ms | 4.04 ms |
+| 100 | 10.68 ms, 88 KB | 10.05 ms, 194 B | 4.75 ms | 4.04 ms |
+| 1,000 | 11.58 ms, 878 KB | 9.97 ms, 194 B | 4.87 ms | 4.07 ms |
+| 5,000 | 15.12 ms, 4.4 MB | 9.97 ms, 194 B | 4.16 ms | 4.89 ms |
+| 20,000 | 32.00 ms, 17.7 MB | 9.95 ms, 194 B | 4.85 ms | 4.25 ms |
+
+Medians of three alternating release runs against `c98258d` on macOS with concurrent workstation activity. 15 samples per case before and 25 after, using synthetic three-track plans in temporary directories. Before, postponing or removing a save was itself a full sync write. Now each appends one record to a separate journal. With few waiting saves, disk synchronization dominates and sync writes barely change. `audit_waiting_saves` excludes Spotify requests and UI and stays outside the fixed totals.
+
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Returning to a Spotify artist
+
+| Step | Requests, before | Requests, after | Header ready, before | Header ready, after |
+| --- | ---: | ---: | ---: | ---: |
+| Open an unfamiliar artist | 3 | 3 | 400–600 ms | 200–400 ms |
+| Back to the artist from an album | 2 | 0 | 200–400 ms | 0 ms |
+| Reload one extra release page after going back | 1 | 0 | – | – |
+| Open a known artist while Spotify refuses requests | 2, page fails | 1, page opens | – | 0 ms |
+
+The headless `spotify_navigation` tests assert these request counts on every run. Times are simulated at 200 ms per request and count only requests, so they show waiting saved rather than real latency. Ranges depend on which of two simultaneous requests goes first. The last row assumes releases loaded within the hour and an expired follow state. A click during a sync waits for at most the one request already in flight, so requests have no priorities. IPC and rendering are excluded, and all of this stays outside the fixed totals.
+
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Closed windows released
+
+| macOS native process | Tauri 2.11.5 | Tauri 2.13.1 |
+| --- | ---: | ---: |
+| Native windows alive after closing every importer window | 23 after 22 closes | 1 after 4 closes |
+| Footprint change while reopening the importer | +0.6 MiB per open | None (82.3 to 81.6 MiB) |
+
+`tao` 0.35.3 retained each new window twice and released it once, so every closed importer or Preferences window stayed in memory with its AppKit objects. A 46-minute run of an isolated release app covered local playback, library search, playlists, Spotify artists and albums, and the importer, using fake Spotify and Last.fm servers. On repeated content the native process grew steadily while WebKit's processes leveled off. A two-minute run without the importer kept no extra objects. The after column comes from about four minutes of reopening, and Preferences was not opened in either run. The per-open figure divides total growth by importer opens. This stays outside the fixed totals.
+
 ### [#191](https://github.com/open-cli-collective/Retune/pull/191) · Artwork delivery and reuse
 
 | Component | Before | After |
@@ -128,6 +160,24 @@ Release `audit_artwork_eviction` fills a scaled byte budget with 4 KiB synthetic
 Medians of three runs on macOS with concurrent workstation activity. Release Rust measured 101 samples per case with the original on disk. The first ImageIO call took 15.9–22.0 ms. Clearing the current preview isolates reuse by album content. A separate hidden WKWebView decoded the original data URL or thumbnail blob and drew to canvas (31 samples per case, input already in JS). Full-size blob decode and draw took 35 ms. These measurements exclude IPC transit and window paint. Spotify uses a yielding fake transport and 101 batches of 1,000 catalog hits. These overlapping components stay outside the cumulative totals.
 
 The local fixture was a 2,400 × 2,400 JPEG. The thumbnail path uses macOS ImageIO. Windows and Linux keep the binary original. The full-resolution lightbox uses the original on every platform.
+
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Audio output
+
+| `retune` with a 320 kbps 44.1 kHz MP3 on a 48 kHz device | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| CPU time, playing 40 s | 0.47 s | 0.26 s | −45% |
+| Context switches, playing 40 s | 5,747 | 3,010 | −48% |
+| CPU time, paused 20 s | 0.18 s | under 0.01 s | |
+| Context switches, paused 20 s | 1,995 | 6 | −99.7% |
+
+| 44.1 to 48 kHz, signal over distortion | Before (linear) | After (FFT) |
+| --- | ---: | ---: |
+| 1 kHz tone | 62 dB | 136 dB |
+| 10 kHz tone | 20 dB | 136 dB |
+| 19 kHz tone | 5 dB, and 5.7 dB too quiet | 136 dB |
+| CPU, share of one core | 0.057% | 0.062% |
+
+macOS ARM64 release builds at volume 0. Playing is the median of three runs, with both builds running at the same time. Paused is one run of each and excludes the first second. Tones were converted without a device. Spotify output also changes from 16-bit samples after volume, which left 36 dB for a quiet passage at 10% volume, to the device's own format, usually 32-bit float. Its CPU use was not measured. Without RustFFT's NEON code the same conversion takes 0.082% of a core instead of 0.065%, the median of 15 conversions of three minutes of stereo in a separate harness. Symphonia's SIMD option decodes a three-minute AAC or Vorbis file 13–14% faster and leaves the other formats unchanged. `audit_local_pcm` now measures conversion to a different sample rate where the rows below measured a mixer. No interactive scorecard totals change.
 
 ### [#189](https://github.com/open-cli-collective/Retune/pull/189) · Local audio conversion and playback
 

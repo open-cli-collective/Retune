@@ -25,8 +25,10 @@ use crate::durable_file::{durable_remove, sync_parent};
 
 use crate::lastfm::layout::{ReviewDrafts, ReviewLayout};
 
+mod deferred;
 mod match_journal;
 use crate::lastfm::match_records::{Decoded, Records};
+pub use deferred::{DeferredQueue, DeferredSaves};
 use match_journal::{MatchFile, MatchJournal};
 
 // Larger overlays fold into a full checkpoint, which has no size limit.
@@ -429,6 +431,10 @@ impl IncrementalStore {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
+    pub(super) fn directory(&self) -> &Path {
+        self.path.parent().expect("sync state is a file")
+    }
+
     pub fn load(&self) -> Result<LastFmSyncState, String> {
         self.load_reporting(&mut Vec::new())
     }
@@ -636,11 +642,11 @@ pub fn incremental_cache_session(
 }
 
 impl ImportSessionStore {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cache_root(&self) -> &Path {
         &self.cache_root
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn path(&self) -> &Path {
         &self.path
     }

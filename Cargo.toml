@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/retune-app",
     "crates/retune-audio",
+    "crates/retune-cli",
     "crates/retune-core",
     "crates/retune-spotify",
     "apps/desktop/src-tauri",

@@ -1,0 +1,281 @@
+//! Searching Spotify and saving what is found there.
+use super::{AppEvent, Services};
+use crate::{
+    artwork::{self, authorized_local_artwork_path, Cover},
+    library::BrowseSnapshot,
+    spotify_actions as actions,
+    spotify_browse::{self as browse, AlbumPageView, ArtistPageView},
+    spotify_membership::SpotifyActionFailure,
+    spotify_provider::{format_resume_time, spotify_id, ArtistAlbumsPage, SearchResults},
+    spotify_sync::PublishedMembership,
+    unix_now,
+};
+use retune_spotify::client::Track;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Where a track row can lead.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpotifyDestination {
+    Album,
+    Artist,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SpotifyNavigation {
+    Album { uri: String, highlight: String },
+    Artist { id: String },
+}
+
+fn track_destination(
+    track: &Track,
+    destination: SpotifyDestination,
+) -> Result<SpotifyNavigation, String> {
+    match destination {
+        SpotifyDestination::Album => track
+            .album
+            .as_ref()
+            .map(|album| SpotifyNavigation::Album {
+                uri: album.uri.clone(),
+                highlight: track.uri.clone(),
+            })
+            .ok_or_else(|| "Spotify album is unavailable.".into()),
+        SpotifyDestination::Artist => track
+            .artists
+            .first()
+            .map(|artist| SpotifyNavigation::Artist {
+                id: artist.id.clone(),
+            })
+            .ok_or_else(|| "Spotify artist is unavailable.".into()),
+    }
+}
+
+impl Services {
+    fn saved_state(&self) -> (BrowseSnapshot, Arc<PublishedMembership>) {
+        (
+            self.library.browse_snapshot(None),
+            self.spotify_membership.published(),
+        )
+    }
+
+    pub async fn search_spotify(&self, query: &str, offset: u32) -> Result<SearchResults, String> {
+        browse::search_page(
+            &self.spotify_session,
+            query,
+            offset,
+            |source| {
+                let store = self.cooldown_store.clone();
+                async move {
+                    crate::tasks::spawn_blocking(move || {
+                        store
+                            .clear_quota_after_search(source, unix_now())
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .map_err(|error| error.to_string())??;
+                    let _ = self.emit(AppEvent::SyncStatusChanged);
+                    Ok(())
+                }
+            },
+            || self.saved_state(),
+        )
+        .await
+    }
+
+    pub async fn spotify_album(&self, uri: &str) -> Result<AlbumPageView, String> {
+        browse::album_page(&self.spotify_session, uri, || self.saved_state()).await
+    }
+
+    pub async fn spotify_artist(&self, artist_id: &str) -> Result<ArtistPageView, String> {
+        browse::artist_page(&self.spotify_session, artist_id).await
+    }
+
+    pub async fn spotify_artist_albums(
+        &self,
+        artist_id: &str,
+        offset: u32,
+    ) -> Result<ArtistAlbumsPage, String> {
+        let display_now = chrono::Local::now();
+        let page = browse::artist_albums(
+            &self.spotify_session,
+            &self.cooldown_store,
+            artist_id,
+            offset,
+            unix_now(),
+            |deadline| format_resume_time(deadline, display_now),
+            || self.saved_state(),
+        )
+        .await;
+        let _ = self.emit(AppEvent::SyncStatusChanged);
+        page
+    }
+
+    pub async fn follows_artist(&self, artist_id: &str) -> Result<bool, String> {
+        browse::artist_following(&self.spotify_session, artist_id, unix_now()).await
+    }
+
+    pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), String> {
+        let (provider, _grant) = actions::mutation_client(&self.spotify_session).await?;
+        browse::follow_artist(
+            &self.spotify_session,
+            provider.as_ref(),
+            artist_id,
+            follow,
+            unix_now(),
+        )
+        .await
+    }
+
+    pub async fn save_spotify_album(
+        &self,
+        uri: &str,
+        name: &str,
+        artist: &str,
+    ) -> Result<(), String> {
+        let (provider, mut membership, _grant) =
+            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
+        actions::save_album_locked(
+            provider.as_ref(),
+            &mut membership,
+            &self.library.owner(),
+            &self.cooldown_store,
+            uri,
+            name,
+            artist,
+            unix_now(),
+        )
+        .await
+        .map_err(SpotifyActionFailure::into_message)?;
+        self.emit(AppEvent::LibraryChanged)
+    }
+
+    pub async fn unsave_spotify_album(&self, uri: String) -> Result<(), String> {
+        let (provider, mut membership, grant) =
+            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
+        actions::remove_album(
+            provider.as_ref(),
+            &mut membership,
+            &self.library.owner(),
+            &self.cooldown_store,
+            uri,
+            unix_now,
+        )
+        .await
+        .map_err(SpotifyActionFailure::into_message)?;
+        drop(membership);
+        drop(grant);
+        self.emit(AppEvent::LibraryChanged)
+    }
+
+    /// Returns the library ID of each track, in order.
+    pub async fn save_spotify_tracks(&self, uris: Vec<String>) -> Result<Vec<u64>, String> {
+        actions::validate_spotify_track_uris(&uris)?;
+        let cached = self.playlists.cached_library_tracks(&uris);
+        let ids = actions::save_tracks(
+            &self.spotify_session,
+            &self.spotify_membership,
+            &self.library.owner(),
+            &self.cooldown_store,
+            uris,
+            cached,
+            unix_now(),
+        )
+        .await
+        .map_err(SpotifyActionFailure::into_message)?;
+        self.emit(AppEvent::LibraryChanged)?;
+        Ok(ids)
+    }
+
+    pub async fn unsave_spotify_track(&self, uri: String) -> Result<(), String> {
+        let (provider, mut membership, grant) =
+            actions::membership_edit(&self.spotify_session, &self.spotify_membership).await?;
+        let excluded = actions::remove_track(
+            provider.as_ref(),
+            &mut membership,
+            &self.library.owner(),
+            &self.cooldown_store,
+            uri,
+            unix_now,
+        )
+        .await
+        .map_err(SpotifyActionFailure::into_message)?;
+        drop(membership);
+        drop(grant);
+        if let Some(id) = excluded {
+            self.playback.exclude_track(id).await;
+        }
+        self.emit(AppEvent::LibraryChanged)
+    }
+
+    /// The album or first artist of a Spotify track.
+    pub async fn track_destination(
+        &self,
+        uri: &str,
+        destination: SpotifyDestination,
+    ) -> Result<SpotifyNavigation, String> {
+        let id = spotify_id(uri, "track").map_err(|_| "This track is not from Spotify.")?;
+        let track = self
+            .provider()?
+            .track(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        track_destination(&track, destination)
+    }
+
+    /// The cover for a library or Spotify track. A smaller width may return a
+    /// reduced copy.
+    pub async fn artwork(&self, uri: &str, min_width: u32) -> Result<Option<Cover>, String> {
+        let local = authorized_local_artwork_path(&self.library.read_snapshot(), uri)?;
+        let client = self.provider().ok();
+        artwork::cover(
+            client.as_deref(),
+            &self.local_artwork_cache,
+            local,
+            uri,
+            min_width,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_destinations_are_canonical() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "uri": "spotify:track:track1", "name": "Song", "artists": [{"id": "artist1", "name": "Artist"}],
+            "album": {"id": "album1", "uri": "spotify:album:album1", "name": "Album"}
+        })).unwrap();
+        assert_eq!(
+            track_destination(&track, SpotifyDestination::Album).unwrap(),
+            SpotifyNavigation::Album {
+                uri: "spotify:album:album1".into(),
+                highlight: "spotify:track:track1".into()
+            }
+        );
+        assert_eq!(
+            track_destination(&track, SpotifyDestination::Artist).unwrap(),
+            SpotifyNavigation::Artist {
+                id: "artist1".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn artwork_for_files_outside_the_library_is_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::for_test(
+            dir.path(),
+            retune_core::model::Library::new(),
+            Default::default(),
+            crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
+            crate::lastfm::importer::Service::new(dir.path()),
+        );
+        assert!(services.artwork("file:///etc/passwd", 64).await.is_err());
+        assert!(!dir.path().join("artwork-cache").exists());
+    }
+}

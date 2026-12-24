@@ -3,7 +3,7 @@
 import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AlbumPageView, ArtistPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -785,18 +785,18 @@ describe('mounted native interaction boundaries', () => {
     expect(view.textContent).toContain('New Artist')
   })
 
-  it('keeps unavailable artist follow state retryable and rejects a late stale retry', async () => {
-    const lateArtistA = deferred<ArtistPageView>()
+  it('shows an artist without its follow state, retries that alone and rejects a late stale retry', async () => {
+    const lateArtistA = deferred<boolean>()
     let artistACalls = 0
+    const names: Record<string, string> = { 'artist-a': 'Artist A', 'artist-b': 'Artist B' }
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'spotify_artist_albums') return { albums: [], nextOffset: null, total: 0 }
-      if (command !== 'spotify_artist_page') return null
-      if (args?.artistId === 'artist-a') {
-        artistACalls += 1
-        if (artistACalls === 1) throw new Error('follow state unavailable')
-        return lateArtistA.promise
-      }
-      return { id: 'artist-b', name: 'Artist B', descriptor: 'Rock', imageUrl: null, following: true }
+      if (command === 'spotify_artist_page') return { id: args!.artistId, name: names[String(args!.artistId)], descriptor: 'Rock', imageUrl: null }
+      if (command !== 'spotify_artist_following') return null
+      if (args?.artistId === 'artist-b') return true
+      artistACalls += 1
+      if (artistACalls === 1) throw new Error('follow state unavailable')
+      return lateArtistA.promise
     })
     const navigationA: SpotifyNavEntry = { kind: 'artist', id: 'artist-a' }
     const navigationB: SpotifyNavEntry = { kind: 'artist', id: 'artist-b' }
@@ -806,17 +806,47 @@ describe('mounted native interaction boundaries', () => {
       onPlay: vi.fn(), onPlaylist: vi.fn(), onClose: vi.fn(), onError: vi.fn(),
     }
     const view = await render(<SpotifySearch {...props} navigation={navigationA} />)
-    await waitFor(() => expect(view.textContent).toContain('Artist details are unavailable.'))
-    expect([...view.querySelectorAll('button')].some((button) => button.textContent?.includes('Follow'))).toBe(false)
+    const button = (text: string) => [...view.querySelectorAll('button')].find((candidate) => candidate.textContent === text)
+    await waitFor(() => expect(button('Retry follow status')).toBeDefined())
+    expect(view.textContent).toContain('Artist A')
+    expect(button('+ Follow')).toBeUndefined()
 
-    await act(async () => [...view.querySelectorAll('button')].find((button) => button.textContent === 'Retry')!.click())
+    await act(async () => button('Retry follow status')!.click())
+    expect(view.textContent).toContain('Artist A')
+    expect(button('Checking follow status…')!.disabled).toBe(true)
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'spotify_artist_page')).toHaveLength(1)
+
     await act(async () => root?.render(<SpotifySearch {...props} navigation={navigationB} />))
-    await waitFor(() => expect(view.textContent).toContain('Artist B'))
-    expect(view.textContent).toContain('✓ Following')
-
-    await act(async () => lateArtistA.resolve({ id: 'artist-a', name: 'Artist A', descriptor: 'Pop', imageUrl: null, following: false }))
+    await waitFor(() => expect(button('✓ Following')).toBeDefined())
     expect(view.textContent).toContain('Artist B')
-    expect(view.textContent).not.toContain('+ Follow')
+
+    await act(async () => lateArtistA.resolve(false))
+    expect(view.textContent).toContain('Artist B')
+    expect(button('✓ Following')).toBeDefined()
+  })
+
+  it('returns to every loaded release and restores a follow change that failed', async () => {
+    const albums = Array.from({ length: 12 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Release ${index}`, artist: 'Artist A', year: null, imageUrl: null, albumType: 'Album', trackCount: 1, inLibrary: false }))
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_artist_page') return { id: 'artist-a', name: 'Artist A', descriptor: 'Rock', imageUrl: null }
+      if (command === 'spotify_artist_following') return true
+      if (command === 'spotify_artist_albums') return { albums, nextOffset: null, total: 12 }
+      if (command === 'spotify_follow_artist') throw new Error('refused')
+      return null
+    })
+    const onError = vi.fn()
+    const view = await render(<SpotifySearch query="" searching={false} results={null} playingUri={null} navigation={{ kind: 'artist', id: 'artist-a' }}
+      onAdd={vi.fn(async () => {})} onAddTrack={vi.fn(async () => {})} onRemoveTrack={vi.fn(async () => {})} onPlay={vi.fn()} onPlaylist={vi.fn()} onClose={vi.fn()} onError={onError} />)
+    const button = (text: string) => [...view.querySelectorAll('button')].find((candidate) => candidate.textContent === text)
+    await waitFor(() => expect(button('✓ Following')).toBeDefined())
+    // The first page request can answer with everything loaded earlier.
+    expect(view.textContent).toContain('Release 11')
+    expect(view.textContent).toContain('12 of 12')
+    expect(button('Load more')).toBeUndefined()
+
+    await act(async () => button('✓ Following')!.click())
+    await waitFor(() => expect(onError).toHaveBeenCalled())
+    expect(button('✓ Following')).toBeDefined()
   })
 
   it('leaves unmodified button, link, and contenteditable keys to their native targets', async () => {
@@ -1023,7 +1053,8 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'playlists_list') return []
       if (command === 'resolve_spotify_track_destination') return facet === 'alb' ? { kind: 'album', uri: 'spotify:album:target' } : { kind: 'artist', id: 'target' }
       if (command === 'spotify_album_page') return { uri: 'spotify:album:target', name: 'Target Album', artist: 'Target Artist', artistId: 'target', albumType: 'Album', year: null, imageUrl: null, tracks: [], totalDurationSecs: 0, savedAlbum: false, contentComplete: false, addedAt: null, albumRating: null }
-      if (command === 'spotify_artist_page') return { id: 'target', name: 'Target Artist', descriptor: '', imageUrl: null, following: false }
+      if (command === 'spotify_artist_page') return { id: 'target', name: 'Target Artist', descriptor: '', imageUrl: null }
+      if (command === 'spotify_artist_following') return false
       if (command === 'spotify_artist_albums') return { albums: [], total: 0, nextOffset: null }
       return null
     })

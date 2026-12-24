@@ -85,7 +85,7 @@ pub trait MediaProvider: Send + Sync {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct SyncProgressCount {
     pub tracks: u64,
     pub fraction: f64,

@@ -90,6 +90,92 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Everything startup reads. Credentials stay behind.
+const APP_DATA: [&str; 9] = [
+    "library.json",
+    "library-state-0.json",
+    "library-state-1.json",
+    "settings.json",
+    "playlists.json",
+    "spotify-library.json",
+    "cooldowns.json",
+    "spotify-sync-journal.json",
+    "restore-journal.json",
+];
+
+/// Opens a real library the way the desktop does and browses it. Startup can
+/// finish interrupted writes, so it only ever sees a private copy.
+fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
+    use retune_app::{
+        library_view::{BrowseTracks, Projection},
+        startup,
+        store::{FsOverlayStore, LibraryState},
+        Application, BrowseRequest, NavigationTarget,
+    };
+    if !source.join("library.json").is_file() {
+        return Err("Expected a Retune app-data directory".into());
+    }
+    let (dir, _) = sandbox().map_err(|e| e.to_string())?;
+    // Recovery compares accepted import mappings when a restore was interrupted.
+    for name in APP_DATA.into_iter().chain(["lastfm-mappings.json"]) {
+        match fs::copy(source.join(name), dir.path().join(name)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not copy {name}: {error}")),
+        }
+    }
+    let start = Instant::now();
+    let files = startup::load(dir.path(), Default::default).map_err(|e| e.to_string())?;
+    println!("startup {:?}", start.elapsed());
+    if files.recovery_notice.is_some() {
+        return Err("The library copy was unreadable".into());
+    }
+    println!(
+        "tracks {}, saved albums {}, playlists {}",
+        files.library.tracks().len(),
+        files.spotify_library.saved_albums.len(),
+        files.playlists.playlists.len()
+    );
+    let library = LibraryState::from_checkpoint(
+        files.library,
+        FsOverlayStore::new(dir.path()),
+        Default::default(),
+        files.fingerprints,
+    );
+    let start = Instant::now();
+    let (app, initial) = Application::with_initial_music(library.browse_snapshot(None));
+    let music = initial.project();
+    let BrowseTracks::Tracks(rows) = &music.view.tracks else {
+        return Err("Expected full catalog".into());
+    };
+    println!("browse {:?}, rows {}", start.elapsed(), rows.len());
+    if let Some(query) = query {
+        let start = Instant::now();
+        let snapshot = library.browse_snapshot(Some(music.stats_revision));
+        let reply = app
+            .navigate(
+                &snapshot,
+                BrowseRequest {
+                    source: retune_core::model::SourceId::Music,
+                    query: Some(query),
+                    known_revision: music.view.queue_revision,
+                    known_stats: Some(music.stats_revision),
+                },
+                NavigationTarget::Explicit(Default::default()),
+                None,
+                None,
+            )
+            .map_err(|_| "Navigation failed")?;
+        let Projection::Matches(matches) = reply.view else {
+            return Err("Expected cached search".into());
+        };
+        let source = music.view.source_order().ok_or("No source order")?;
+        let hits = source.matching_rows(&matches).ok_or("Stale query")?;
+        println!("search {:?}, hits {}", start.elapsed(), hits.len());
+    }
+    Ok(())
+}
+
 fn player() -> Result<(), String> {
     use retune_app::{
         library::LibrarySession,
@@ -205,7 +291,12 @@ fn main() -> Result<(), String> {
                 .next()
                 .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 search text"))
                 .transpose()?;
-            checkpoint(Path::new(&path), query)
+            let path = Path::new(&path);
+            if path.is_dir() {
+                app_data(path, query)
+            } else {
+                checkpoint(path, query)
+            }
         }
         None => player(),
     }

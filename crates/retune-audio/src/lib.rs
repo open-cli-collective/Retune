@@ -1,8 +1,10 @@
 //! Audio file probing, decoding, seeking, and metadata without an audio device.
 
+mod convert;
 mod import;
 mod pcm;
 
+pub use convert::Converter;
 pub use import::{
     ImportedFile, MAX_SCAN_FAILURE_DETAILS, ScanFailure, ScanResult, import_file, scan_path,
     scan_paths,
@@ -20,7 +22,6 @@ use lofty::{
     file::{AudioFile, TaggedFileExt},
     tag::Accessor,
 };
-use rodio::{ChannelCount, SampleRate, Source, source::SeekError};
 use symphonia::core::{
     audio::Channels,
     codecs::{
@@ -113,7 +114,7 @@ pub struct FileTags {
     pub artwork: Option<Artwork>,
 }
 
-/// A synchronous decoded PCM stream suitable for a rodio sink.
+/// A synchronous decoded PCM stream, read a packet at a time.
 pub struct FileSource {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -125,7 +126,7 @@ pub struct FileSource {
     status: FileSourceStatus,
 }
 
-/// Shared terminal failure state for a [`FileSource`] consumed by a rodio sink.
+/// Shared terminal failure state for a [`FileSource`].
 #[derive(Clone, Debug, Default)]
 pub struct FileSourceStatus(Arc<Mutex<Option<String>>>);
 
@@ -186,12 +187,13 @@ impl FileSource {
             status: FileSourceStatus::default(),
         };
         if !position.is_zero() {
-            source.seek_to(position)?;
+            source.seek(position)?;
         }
         Ok(source)
     }
 
-    fn seek_to(&mut self, position: Duration) -> Result<(), AudioError> {
+    /// Continues from the packet at or before `position`.
+    pub fn seek(&mut self, position: Duration) -> Result<(), AudioError> {
         self.format
             .seek(
                 SeekMode::Coarse,
@@ -227,6 +229,16 @@ impl FileSource {
     /// Returns the container duration, when declared.
     pub fn duration(&self) -> Option<Duration> {
         self.info.duration
+    }
+
+    /// Returns the rest of the current packet, or the next one. `None` is the
+    /// end of the audio, or a failure held by [`Self::status`].
+    pub fn read(&mut self) -> Option<&[f32]> {
+        if self.sample_offset >= self.samples.len() && (self.finished || !self.decode_packet()) {
+            return None;
+        }
+        let start = std::mem::replace(&mut self.sample_offset, self.samples.len());
+        Some(&self.samples[start..])
     }
 
     fn decode_packet(&mut self) -> bool {
@@ -280,30 +292,6 @@ impl Iterator for FileSource {
         }
         self.sample_offset = 1;
         Some(self.samples[0])
-    }
-}
-
-impl Source for FileSource {
-    fn current_span_len(&self) -> Option<usize> {
-        let remaining = self.samples.len().saturating_sub(self.sample_offset);
-        (remaining > 0).then_some(remaining)
-    }
-
-    fn channels(&self) -> ChannelCount {
-        FileSource::channels(self)
-    }
-
-    fn sample_rate(&self) -> SampleRate {
-        FileSource::sample_rate(self)
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        self.duration()
-    }
-
-    fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
-        self.seek_to(position)
-            .map_err(|e| SeekError::Other(Box::new(e)))
     }
 }
 

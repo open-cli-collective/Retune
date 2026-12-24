@@ -115,14 +115,14 @@ publish, count, or advance after a newer intent. A built-in runtime prepared
 asynchronously is discarded if Connect or another backend intent wins before
 installation.
 
-`Playback` owns the controller, reducer, and backend implementations. Application
-composition injects a current-provider resolver and consumes a closed
+`Playback` owns the controller, reducer, and backend implementations. `Services`
+injects a current-provider resolver and consumes a closed
 `PlaybackEffect` callback for player state, errors/recovery, authorization,
 connection refresh, play completion, and listening facts. `crates/retune-app` has no
 Tauri or `AppState` dependency. The listener takes its receiver synchronously
-and returns a future for the shell to spawn on its runtime. The shell maps
-those effects to main-window events, media/artwork updates, connection refresh,
-and durable play/Last.fm work. The callback runs on the serialized playback event path and must not
+and returns a future to spawn. `Services` handles connection refresh and durable
+play/Last.fm work, and passes the rest on as `AppEvent`s; the desktop maps those
+to main-window events and media/artwork updates. The callback runs on the serialized playback event path and must not
 synchronously re-enter `Playback`; artwork publication remains spawned by the
 shell.
 
@@ -174,6 +174,10 @@ that distinguishes this from a persistence failure. Reapplying a saved value
 checks the recovery policy and writer gate, skips the settings copy and
 write, then retries the live operation after releasing the gate.
 
+A new controller starts at the saved volume. A local file always starts at the
+controller's volume, so a change made while Spotify played, or while nothing
+played and Spotify is not set up, applies to the next file.
+
 Ordinary queues omit overlay tracks disabled by the user. Explicitly starting a
 disabled track includes that track for the run while later advancement still skips
 the other disabled tracks.
@@ -223,7 +227,7 @@ usable while signed out of Last.fm or Spotify.
 ## Backends
 
 - Built-in Spotify uses librespot with the stored reusable playback credential,
-  a login5 preflight, a soft mixer, normalization, gapless playback,
+  a login5 preflight, normalization, gapless playback,
   compressed-audio read-ahead, and an app-data audio cache. Its quality tiers
   are Normal (96 kbps), High (160 kbps), and Very High (320 kbps). librespot
   fixes the cache limit when a session starts, so a new limit recreates the
@@ -248,12 +252,12 @@ usable while signed out of Last.fm or Spotify.
   audio download, buffering, quality, and output in this mode; the Spotify
   desktop app is needed only for this mode.
 - The local-file engine uses `retune-audio` and routes `file://` tracks there
-  regardless of the selected Spotify backend. It decodes the source file through
-  rodio and works while signed out; Spotify quality and cache settings do not
-  apply. The file worker waits for commands when idle or paused and checks
-  playback progress and completion every 100 ms while playing. An empty
-  output stream stays warm for three seconds between tracks. Paused tracks
-  retain the stream and decoder for resume and seek. Each local source reuses
+  regardless of the selected Spotify backend. It works while signed out;
+  Spotify quality and cache settings do not apply. The file worker waits for
+  commands when idle or paused. While playing it wakes every 500 ms to keep two
+  seconds of audio queued, and at the end of the queue to finish the track. An
+  output with nothing to play stays warm for three seconds between tracks.
+  Paused tracks retain the queue and decoder for resume and seek. Each local source reuses
   one interleaved PCM buffer across packets and clears its valid length on
   seek without discarding capacity. Portable Rust converts mono and stereo
   frames with contiguous writes and preserves decoder channel order for
@@ -261,9 +265,29 @@ usable while signed out of Last.fm or Spotify.
   Metadata probes still validate the first decodable packet but skip PCM
   interleaving. Only Opus headers needing channel repair require copying
   the container codec parameters. The application passes its resume position
-  to FileSource::open_at. A nonzero start reserves output space and seeks
+  to `FileSource::open_at`. A nonzero start reserves output space and seeks
   without converting the pre-seek packet. Clean decoder exhaustion
   emits natural completion. A late demux or decode failure emits `Unavailable` and never completion.
+
+### Output
+
+Both engines play through `playback/output.rs`. The playing thread decodes,
+converts to the device's channels and sample rate, and queues. The device's
+thread only copies queued samples and applies volume, so slow storage or
+decoding cannot interrupt it. Volume, pause and discard act there, ahead of the
+queue. Pausing stops the device and keeps the queue. A lost device is reopened
+and continues with the same queue, or from the same position if the new device
+runs in another format. A Spotify track cannot be repositioned from its sink
+and skips what was queued, up to half a second. If no device can be opened,
+even for the first track, the engine reports `Interrupted`. The controller
+pauses that track with a message, and Play tries again. The queue does not
+advance, because the track is not at fault. [Audio output and hardware
+acceleration](../hardware-acceleration.md) has the platform details and says
+which steps belong to librespot and which to Retune.
+
+Files with more channels than the device play their first channels only. At the
+boundary from a Spotify track to a local file, librespot reports the end of the
+track when it is decoded, so the file can start up to half a second early.
 
 Mixed queues switch at URI boundaries. Only one execution path is allowed to be
 audible; transitions pause or stop the counterpart before starting the next.
@@ -313,7 +337,7 @@ Spotify AP (metadata + audio key)       Spotify CDN (encrypted audio ranges)
                                   decrypt → decode → ~0.5 s PCM queue
                                                        │
                                                        ▼
-                                                rodio → CoreAudio
+                                      Retune's output → system audio
 ```
 
 An incomplete download remains a sparse temporary file and is never promoted to
@@ -333,13 +357,13 @@ Episodes and the Web API catalog use separate paths.
 
 During playback Retune requests about 30 seconds of compressed audio ahead of the
 decoder, calculated from the nominal bitrate. This is an asynchronous request
-window, not a guaranteed startup buffer. The decoded rodio queue remains about
+window, not a guaranteed startup buffer. The decoded queue remains about
 half a second so pause, seek, and track changes stay responsive.
 
 The AP session and player have separate lifetimes. If the session becomes
 invalid, Retune leaves current playback alone. Before the next Spotify load or
 preload, it reconnects the session and installs it on the existing player,
-preserving the current decoder, CDN download, cache handle, mixer, output queue,
+preserving the current decoder, CDN download, cache handle, volume, output queue,
 and playback position. Unexpected player-thread failure rebuilds the local
 runtime and resumes from the millisecond position reported by the player. Explicit
 backend and audio-setting changes may also replace the runtime.
@@ -355,16 +379,19 @@ file. Failure of that fallback preserves the cached bytes. Only a decoder
 failure with a key can evict a cache hit and retry the download.
 
 A direct track selection or manual Next/Previous uses a replacement load on
-the built-in Spotify player. The player discards queued rodio samples from the
+the built-in Spotify player. The player discards queued samples from the
 old track as it processes that command, reusing the output stream. Automatic
 advance, repeat, session retry and backend restoration use ordinary loads so
 the previous track can finish playing through a gapless boundary.
 
-The pinned librespot fork checks Rodio capacity before decoding. At 27 queued
-packets the player can still receive commands while a reusable timer waits
-for space. After an explicit discard, the next append lets Rodio finish
-clearing the stopped queue without waiting for a capacity check. Ordinary
-gapless transitions keep the same queue limit.
+The pinned librespot fork asks the sink whether it is full before decoding.
+While half a second is queued the player can still receive commands as a
+reusable timer waits for space. Retune's sink is never full while its device is
+stopped or lost, because the player starts a sink, and writes to it, only when
+it has room. Ordinary gapless transitions keep the same queue limit. librespot
+stops its sink both to pause and at the end of the last track. Retune holds the
+output before it asks for a pause, which tells the sink to keep its queue and
+not to play it out. A seek discards the queue as well.
 
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
@@ -399,7 +426,7 @@ newer track.
 
 The same generation-scoped reducer emits neutral listening facts when playback
 starts, advances, seeks, or completes; it does not know about Last.fm or its
-thresholds. The Tauri shell and Last.fm service track cumulative forward time,
+thresholds. `Services` and the Last.fm service track cumulative forward time,
 use the original start timestamp, and decide eligibility for tracks longer than
 30 seconds at `min(duration / 2, 240 seconds)`. Explicit seeks, discontinuous
 position jumps, and stale backend events do not advance that listening total,

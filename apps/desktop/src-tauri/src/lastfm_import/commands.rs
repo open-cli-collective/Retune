@@ -1,13 +1,14 @@
 use serde::Serialize;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use super::application::{Owners, UseCases};
-use super::model::{ApplyFailure, ImportApplyFinished};
-use super::{
-    apply::execute_apply_job, check_progress_owner, lastfm_username, recover_before_apply_job,
-    AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
-    ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob, ReviewBatchKey,
-    ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
+use retune_app::lastfm::{
+    importer::{
+        model::{ImportApplyFinished, SyncStatus},
+        AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults,
+        ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView, ReviewAction,
+        ReviewBatchKey,
+    },
+    review::{QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -26,170 +27,17 @@ fn emit_to_import_windows<T: Clone + Serialize>(
     Ok(())
 }
 
-fn emit_import_invalidated(app: &tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn emit_import_invalidated(app: &tauri::AppHandle) -> Result<(), String> {
     app.emit_to("preferences", "lastfm-import-changed", ())
         .map_err(|error| error.to_string())?;
     emit_to_import_windows(app, "lastfm-import-changed", ())
 }
 
-fn emit_apply_finished(app: &tauri::AppHandle, payload: ImportApplyFinished) -> Result<(), String> {
-    emit_to_import_windows(app, "lastfm-import-apply-finished", payload)
-}
-
-async fn emit_import_changed(
+pub(crate) fn emit_apply_finished(
     app: &tauri::AppHandle,
-    service: &Service,
-    lastfm: &crate::lastfm::Service,
+    payload: ImportApplyFinished,
 ) -> Result<(), String> {
-    check_progress_owner(service, lastfm).await?;
-    emit_import_invalidated(app)
-}
-
-pub(super) fn use_cases(
-    state: &crate::AppState,
-) -> UseCases<
-    '_,
-    impl Fn() -> Result<std::sync::Arc<crate::SpotifyProvider>, String> + '_,
-    impl Fn() -> Result<bool, String> + '_,
-> {
-    UseCases::new(
-        Owners {
-            service: &state.lastfm_import,
-            lastfm: &state.lastfm,
-            membership: &state.spotify_membership,
-            library: &state.library,
-            settings: &state.settings,
-            cooldown_store: &state.cooldown_store,
-        },
-        || crate::provider_from(state),
-        || crate::stored_connection_state(&state.token_store).map(|state| state.connected),
-    )
-}
-
-pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
-    let state = app.state::<crate::AppState>();
-    let service = std::sync::Arc::clone(&state.lastfm_import);
-    use retune_app::lastfm::history_worker::{resume_history, HistoryResume};
-    if let Some(owner) = service.owner_phase().await {
-        if owner.phase == super::ImportPhase::Suspended
-            && !super::different_account_connected(&owner, &state.lastfm, &state.spotify_membership)
-                .await
-        {
-            match service
-                .start_or_resume(&owner.lastfm_username, 0, None)
-                .await
-            {
-                Ok(_) => {
-                    let _ = emit_import_invalidated(&app);
-                }
-                Err(error) => log::warn!("Could not resume the Last.fm import: {error}"),
-            }
-        }
-    }
-    match resume_history(service.owner_phase().await, lastfm_username(&state.lastfm)).await {
-        HistoryResume::Idle => {}
-        HistoryResume::Suspend => {
-            if service.suspend_for_account_mismatch().await.is_ok() {
-                let _ = emit_import_invalidated(&app);
-            }
-        }
-        HistoryResume::Run(username) => {
-            if let Some(run) = service.claim_runner() {
-                let lastfm = state.lastfm.clone();
-                run_history(&app, run, lastfm, service, username).await;
-            }
-        }
-    }
-}
-
-async fn run_history(
-    app: &tauri::AppHandle,
-    _run: super::RunnerGuard,
-    lastfm: std::sync::Arc<crate::lastfm::Service>,
-    service: std::sync::Arc<Service>,
-    username: String,
-) {
-    super::run_import(lastfm.clone(), service.clone(), username, || async {
-        let _ = emit_import_changed(app, &service, &lastfm).await;
-    })
-    .await;
-}
-
-async fn run_apply_job(
-    app: &tauri::AppHandle,
-    service: &Service,
-    job: &ReviewApplyJob,
-) -> Result<(), ApplyFailure> {
-    let state = app.state::<crate::AppState>();
-    recover_before_apply_job(
-        &state.library,
-        &state.lastfm,
-        &state.spotify_membership,
-        service,
-    )
-    .await?;
-    execute_apply_job(service, job, |stage, plan| async move {
-        let state = app.state::<crate::AppState>();
-        let result = use_cases(&state)
-            .run_apply_effect(stage, plan, || {
-                app.emit_to("main", "library-changed", ())
-                    .map_err(|error| error.to_string())
-            })
-            .await;
-        result
-    })
-    .await?;
-    log::info!(target: "lastfm_import", "apply complete job={}", job.id);
-    Ok(())
-}
-
-fn start_apply_worker(app: tauri::AppHandle, service: std::sync::Arc<Service>) {
-    let Some(run) = service.claim_apply_runner() else {
-        return;
-    };
-    tauri::async_runtime::spawn(async move {
-        use retune_app::lastfm::worker::{drain_apply, Handoff};
-        let outcome = drain_apply(
-            service.as_ref(),
-            run,
-            |job| {
-                let app = &app;
-                let service = &service;
-                async move {
-                    let result = run_apply_job(app, service, &job).await;
-                    (job, result)
-                }
-            },
-            |event| {
-                if let Err(error) = emit_apply_finished(&app, event) {
-                    log::warn!(target:"lastfm_import","apply notification failed: {error}");
-                }
-            },
-        )
-        .await;
-        if let Err(error) = &outcome {
-            log::error!(target:"lastfm_import","apply worker stopped: {error}");
-        }
-        if outcome == Ok(Handoff::Restart) {
-            start_apply_worker(app.clone(), std::sync::Arc::clone(&service));
-        } else {
-            let lastfm = std::sync::Arc::clone(&app.state::<crate::AppState>().lastfm);
-            let _ = emit_import_changed(&app, &service, &lastfm).await;
-        }
-    });
-}
-
-pub(crate) async fn resume_persisted_apply(app: tauri::AppHandle) {
-    let service = std::sync::Arc::clone(&app.state::<crate::AppState>().lastfm_import);
-    if let Some(work) = service.apply_work().await {
-        log::info!(
-            target: "lastfm_import",
-            "apply resume queued_job={} accept_all={}",
-            work.job_id.as_deref().unwrap_or("none"),
-            work.bulk
-        );
-        start_apply_worker(app, service);
-    }
+    emit_to_import_windows(app, "lastfm-import-apply-finished", payload)
 }
 
 fn queue_page_request(
@@ -207,7 +55,7 @@ fn queue_page_request(
 }
 
 #[tauri::command]
-pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> super::model::SyncStatus {
+pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> SyncStatus {
     app.state::<crate::AppState>()
         .lastfm_import
         .sync_status()
@@ -216,92 +64,7 @@ pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> super::model::S
 
 #[tauri::command]
 pub(crate) async fn sync_lastfm_plays(app: tauri::AppHandle) -> Result<ImportStateView, String> {
-    sync_plays(app, false).await
-}
-
-pub(crate) async fn poll_plays(app: tauri::AppHandle) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(
-            retune_app::lastfm::reconciliation::POLL_SECONDS,
-        ))
-        .await;
-        let state = app.state::<crate::AppState>();
-        match use_cases(&state).send_deferred_saves().await {
-            Ok(0) => {}
-            Ok(_) => {
-                let _ = app.emit_to("main", "library-changed", ());
-                let _ = emit_import_changed(&app, &state.lastfm_import, &state.lastfm).await;
-            }
-            Err(error) => {
-                log::warn!(target:"lastfm_import","could not send waiting Spotify saves: {error}")
-            }
-        }
-        match state
-            .lastfm_import
-            .resume_failed_applies(crate::unix_now())
-            .await
-        {
-            Ok(0) => {}
-            Ok(_) => {
-                start_apply_worker(app.clone(), std::sync::Arc::clone(&state.lastfm_import));
-                let _ = emit_import_changed(&app, &state.lastfm_import, &state.lastfm).await;
-            }
-            Err(error) => {
-                log::warn!(target:"lastfm_import","could not retry failed batches: {error}")
-            }
-        }
-        if !state.lastfm.state().await.connected {
-            continue;
-        }
-        let status = state.lastfm_import.sync_status().await;
-        let blocked = status.sync_problem.as_deref() == Some(crate::lastfm::PRO_REQUIRED);
-        if !retune_app::lastfm::service::should_poll(status.syncing, blocked) {
-            continue;
-        }
-        let _ = sync_plays(app.clone(), true).await;
-    }
-}
-
-async fn sync_plays(app: tauri::AppHandle, background: bool) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let worker_app = app.clone();
-    let changed_app = app.clone();
-    let mut publications = state.library.subscribe();
-    let before = publications.current();
-    let mut starting = true;
-    let result = use_cases(&state)
-        .sync(
-            || {
-                start_apply_worker(
-                    worker_app.clone(),
-                    std::sync::Arc::clone(&state.lastfm_import),
-                )
-            },
-            || {
-                if !background || !starting {
-                    let _ = emit_import_invalidated(&changed_app);
-                }
-                starting = false;
-            },
-        )
-        .await;
-    // A recovered journal or a backlog sweep can publish before a later
-    // request fails. The library still needs to see those committed counts.
-    if publications.current() != before {
-        if let Err(error) = app.emit_to("main", "library-changed", ()) {
-            log::warn!("Could not refresh Last.fm play counts: {error}");
-        }
-    }
-    match &result {
-        Ok(view) if !view.syncing => {
-            log::info!(target: crate::diagnostics::LOG_TARGET, "Last.fm sync completed; {} plays pending review.", view.pending_review)
-        }
-        Ok(_) => {}
-        Err(error) => {
-            log::warn!(target: crate::diagnostics::LOG_TARGET, "Last.fm sync failed: {error}");
-        }
-    }
-    result
+    app.state::<crate::AppState>().services.sync_plays().await
 }
 
 #[tauri::command]
@@ -330,21 +93,19 @@ pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), St
 
 #[tauri::command]
 pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let result = use_cases(&state).state(crate::unix_now()).await;
-    result
+    app.state::<crate::AppState>().services.import_state().await
 }
 
-fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
+fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
     match view {
-        super::QueueRequest::Open { query, .. }
-        | super::QueueRequest::Focus { query, .. }
-        | super::QueueRequest::Filter { query, .. }
+        QueueRequest::Open { query, .. }
+        | QueueRequest::Focus { query, .. }
+        | QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
         {
             Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
         }
-        super::QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
+        QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
             Err("Invalid Last.fm queue window.".into())
         }
         _ => Ok(()),
@@ -354,7 +115,7 @@ fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum QueueResponse {
-    Window(super::QueueWindow),
+    Window(QueueWindow),
     Page(ImportQueuePage),
 }
 
@@ -363,22 +124,25 @@ pub(crate) async fn lastfm_import_queue(
     app: tauri::AppHandle,
     cursor: Option<usize>,
     limit: Option<usize>,
-    view: Option<super::QueueRequest>,
+    view: Option<QueueRequest>,
 ) -> Result<QueueResponse, String> {
     let (cursor, limit) = queue_page_request(cursor, limit)?;
     let state = app.state::<crate::AppState>();
-    let cases = use_cases(&state);
     if let Some(request) = view {
         validate_queue_view(&request)?;
-        let opening = matches!(request, super::QueueRequest::Open { .. });
-        if let Some(window) = cases.queue_view(request).await? {
+        let opening = matches!(request, QueueRequest::Open { .. });
+        if let Some(window) = state.services.import_queue_window(request).await? {
             return Ok(QueueResponse::Window(window));
         }
         if !opening {
             return Err("Last.fm queue snapshot expired.".into());
         }
     }
-    cases.queue(cursor, limit).await.map(QueueResponse::Page)
+    state
+        .services
+        .import_queue(cursor, limit)
+        .await
+        .map(QueueResponse::Page)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -389,25 +153,17 @@ pub(crate) async fn lastfm_import_page(
     album: String,
     prepare_only: Option<bool>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let cases = use_cases(&state);
-    let key = ReviewBatchKey {
-        batch_id,
-        artist,
-        album,
-    };
-    let (page, changed, network_search) = if prepare_only.unwrap_or(false) {
-        cases.detail(key, super::DetailIntent::Prepare).await?
-    } else {
-        cases.page(key).await?
-    };
-    if changed || network_search {
-        let _ = emit_import_invalidated(&app);
-    }
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .import_page(
+            ReviewBatchKey {
+                batch_id,
+                artist,
+                album,
+            },
+            prepare_only.unwrap_or(false),
+        )
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -415,10 +171,10 @@ pub(crate) async fn lastfm_import_combine_batches(
     app: tauri::AppHandle,
     batch_ids: Vec<u32>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state).combine_batches(&batch_ids).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .combine_import_batches(&batch_ids)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -429,9 +185,9 @@ pub(crate) async fn lastfm_import_rename_batch(
     album: String,
     name: String,
 ) -> Result<(), String> {
-    let state = app.state::<crate::AppState>();
-    use_cases(&state)
-        .rename_batch(
+    app.state::<crate::AppState>()
+        .services
+        .rename_import_batch(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -439,9 +195,7 @@ pub(crate) async fn lastfm_import_rename_batch(
             },
             &name,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(())
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -452,9 +206,9 @@ pub(crate) async fn lastfm_import_review(
     artist: String,
     album: String,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = use_cases(&state)
-        .review(
+    app.state::<crate::AppState>()
+        .services
+        .review_import_batch(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -462,9 +216,7 @@ pub(crate) async fn lastfm_import_review(
             },
             action,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -475,9 +227,9 @@ pub(crate) async fn lastfm_import_options(
     album: String,
     options: ReviewControls,
 ) -> Result<(), String> {
-    let state = app.state::<crate::AppState>();
-    use_cases(&state)
-        .options(
+    app.state::<crate::AppState>()
+        .services
+        .set_import_options(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -485,9 +237,7 @@ pub(crate) async fn lastfm_import_options(
             },
             options,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(())
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -496,10 +246,10 @@ pub(crate) async fn lastfm_import_count_mode(
     target_uri: String,
     mode: CountMode,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = use_cases(&state).count_mode(&target_uri, mode).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    app.state::<crate::AppState>()
+        .services
+        .set_import_count_mode(&target_uri, mode)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -507,10 +257,10 @@ pub(crate) async fn lastfm_import_search_terms(
     app: tauri::AppHandle,
     show: bool,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = use_cases(&state).search_terms(show).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    app.state::<crate::AppState>()
+        .services
+        .show_import_search_terms(show)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -520,12 +270,10 @@ pub(crate) async fn lastfm_import_select_match(
     id: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .select_matches(batch_id, vec![ImportMatchSelection { id, uri }])
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .select_import_matches(batch_id, vec![ImportMatchSelection { id, uri }])
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -534,12 +282,10 @@ pub(crate) async fn lastfm_import_select_matches(
     batch_id: u32,
     selections: Vec<ImportMatchSelection>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .select_matches(batch_id, selections)
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .select_import_matches(batch_id, selections)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -549,15 +295,10 @@ pub(crate) async fn lastfm_import_collection_search_albums(
     artist: String,
     query: String,
 ) -> Result<Vec<CollectionAlbumCandidate>, String> {
-    let state = app.state::<crate::AppState>();
-    let (result, network_search) = use_cases(&state)
-        .search_collection_albums(batch_id, &artist, &query)
-        .await?;
-    if network_search {
-        emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(result)
+    app.state::<crate::AppState>()
+        .services
+        .search_import_albums(batch_id, &artist, &query)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -567,12 +308,10 @@ pub(crate) async fn lastfm_import_collection_preview_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .preview_or_add_collection_album(batch_id, &artist, &uri, false)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .try_import_album(batch_id, &artist, &uri, false)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -582,12 +321,10 @@ pub(crate) async fn lastfm_import_collection_add_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .preview_or_add_collection_album(batch_id, &artist, &uri, true)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .try_import_album(batch_id, &artist, &uri, true)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -597,12 +334,10 @@ pub(crate) async fn lastfm_import_collection_remove_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .remove_collection_album(batch_id, &artist, &uri)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .remove_import_album(batch_id, &artist, &uri)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -613,12 +348,10 @@ pub(crate) async fn lastfm_import_collection_set_album_import(
     uri: String,
     enabled: bool,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .set_collection_album_import(batch_id, &artist, &uri, enabled)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .set_import_album_included(batch_id, &artist, &uri, enabled)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -628,15 +361,10 @@ pub(crate) async fn lastfm_import_change_track(
     id: String,
     query: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let (page, network_search) = use_cases(&state)
-        .change_track(batch_id, &id, &query)
-        .await?;
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .change_import_track(batch_id, &id, &query)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -648,20 +376,15 @@ pub(crate) async fn lastfm_import_change_album(
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
     let preview = preview.map(|id| id.channel_on(webview));
-    let (page, network_search) = use_cases(&state)
-        .change_album(batch_id, &id, &query, |items| {
+    app.state::<crate::AppState>()
+        .services
+        .change_import_album(batch_id, &id, &query, |items| {
             if let Some(channel) = preview {
                 let _ = channel.send(items.to_vec());
             }
         })
-        .await?;
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -671,16 +394,14 @@ pub(crate) async fn lastfm_import_activate_collection(
     artist: String,
     album: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = use_cases(&state)
-        .activate_collection(ReviewBatchKey {
+    app.state::<crate::AppState>()
+        .services
+        .activate_import_collection(ReviewBatchKey {
             batch_id,
             artist,
             album,
         })
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -697,11 +418,9 @@ pub(crate) async fn lastfm_import_apply(
     next: Option<ReviewBatchKey>,
 ) -> Result<retune_app::lastfm::review::ReviewReceipt, String> {
     let state = app.state::<crate::AppState>();
-    let worker_app = app.clone();
-    let changed_app = app.clone();
-    let cases = use_cases(&state);
-    cases
-        .apply(
+    state
+        .services
+        .apply_import(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -712,20 +431,8 @@ pub(crate) async fn lastfm_import_apply(
             archive_remainder,
             options,
             next,
-            || {
-                start_apply_worker(
-                    worker_app.clone(),
-                    std::sync::Arc::clone(&state.lastfm_import),
-                )
-            },
-            || {
-                let _ = emit_import_invalidated(&changed_app);
-            },
         )
         .await
-        .inspect_err(
-            |error| log::warn!(target: "lastfm_import", "accept refused batch={batch_id}: {error}"),
-        )
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -734,41 +441,17 @@ pub(crate) async fn lastfm_import_retry_apply(
     batch_id: u32,
 ) -> Result<ImportStateView, String> {
     let state = app.state::<crate::AppState>();
-    let worker_app = app.clone();
-    let changed_app = app.clone();
-    let result = use_cases(&state)
-        .retry_apply(
-            batch_id,
-            || {
-                start_apply_worker(
-                    worker_app.clone(),
-                    std::sync::Arc::clone(&state.lastfm_import),
-                )
-            },
-            || {
-                let _ = emit_import_invalidated(&changed_app);
-            },
-        )
-        .await
-        .inspect_err(
-            |error| log::warn!(target: "lastfm_import", "retry refused batch={batch_id}: {error}"),
-        );
-    result
+    state.services.retry_import(batch_id).await
 }
 
 #[tauri::command]
 pub(crate) async fn lastfm_import_prepare_accept_all(
     app: tauri::AppHandle,
 ) -> Result<AcceptAllSummary, String> {
-    let state = app.state::<crate::AppState>();
-    let (summary, changed, network_search) = use_cases(&state).prepare_accept_all().await?;
-    if changed || network_search {
-        let _ = emit_import_invalidated(&app);
-    }
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(summary)
+    app.state::<crate::AppState>()
+        .services
+        .prepare_accept_all()
+        .await
 }
 
 #[tauri::command]
@@ -776,22 +459,7 @@ pub(crate) async fn lastfm_import_accept_all(
     app: tauri::AppHandle,
 ) -> Result<ImportStateView, String> {
     let state = app.state::<crate::AppState>();
-    let worker_app = app.clone();
-    let changed_app = app.clone();
-    let result = use_cases(&state)
-        .accept_all(
-            || {
-                start_apply_worker(
-                    worker_app.clone(),
-                    std::sync::Arc::clone(&state.lastfm_import),
-                )
-            },
-            || {
-                let _ = emit_import_invalidated(&changed_app);
-            },
-        )
-        .await;
-    result
+    state.services.accept_all_imports().await
 }
 
 #[tauri::command]
@@ -800,22 +468,7 @@ pub(crate) async fn start_lastfm_import(
     defaults: Option<ImportDefaults>,
 ) -> Result<ImportStateView, String> {
     let state = app.state::<crate::AppState>();
-    let runner_app = app.clone();
-    let changed_app = app.clone();
-    let result = use_cases(&state)
-        .start_import(
-            defaults,
-            move |run, lastfm, service, username| {
-                tauri::async_runtime::spawn(async move {
-                    run_history(&runner_app, run, lastfm, service, username).await;
-                });
-            },
-            || {
-                let _ = emit_import_invalidated(&changed_app);
-            },
-        )
-        .await;
-    result
+    state.services.start_import(defaults).await
 }
 
 #[cfg(test)]
@@ -824,7 +477,7 @@ mod tests {
 
     #[test]
     fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
-        use super::super::{QueueRequest, QueueSort};
+        use retune_app::lastfm::review::QueueSort;
         for (query, valid) in [
             ("é".repeat(512), true),
             ("é".repeat(513), false),
@@ -861,5 +514,43 @@ mod tests {
         );
         assert!(queue_page_request(None, Some(0)).is_err());
         assert!(queue_page_request(None, Some(LASTFM_QUEUE_PAGE_LIMIT + 1)).is_err());
+    }
+
+    #[test]
+    fn apply_failure_wire_contract_is_closed_and_stable() {
+        use retune_app::lastfm::{review::model::ApplyFailureCode, worker::apply_failure_event};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../test/fixtures/ipc-contracts.json"))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(ImportApplyFinished::Succeeded { batch_id: 4 }).unwrap(),
+            fixture["importApplyFinished"]["succeeded"]
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::SpotifyRateLimited).unwrap(),
+            serde_json::json!("spotify-rate-limited")
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::SpotifyQuotaExhausted).unwrap(),
+            serde_json::json!("spotify-quota-exhausted")
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::ApplyFailed).unwrap(),
+            serde_json::json!("apply-failed")
+        );
+        assert_eq!(
+            serde_json::to_value(apply_failure_event(
+                4,
+                &retune_app::lastfm::importer::model::ApplyFailure {
+                    code: ApplyFailureCode::SpotifyRateLimited,
+                    message: "try later".into(),
+                    endpoint_family: Some("/me/library".into()),
+                    retry_at: Some(8_000),
+                    ambiguous_outcome: false,
+                },
+            ))
+            .unwrap(),
+            fixture["importApplyFinished"]["failed"]
+        );
     }
 }

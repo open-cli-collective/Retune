@@ -26,7 +26,7 @@ pub(super) struct Lost {
 }
 
 impl Lost {
-    fn note(&mut self, what: &'static str, entry: &str, reason: impl std::fmt::Display) {
+    pub(super) fn note(&mut self, what: &'static str, entry: &str, reason: impl std::fmt::Display) {
         log::warn!("Left out unreadable Last.fm {what} {entry} and kept the rest: {reason}");
         match self.counts.iter_mut().find(|(name, _)| *name == what) {
             Some((_, count)) => *count += 1,

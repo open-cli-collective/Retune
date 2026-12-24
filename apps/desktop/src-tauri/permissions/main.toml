@@ -32,6 +32,7 @@ permissions = [
   "allow-spotify-search",
   "allow-spotify-album-page",
   "allow-spotify-artist-page",
+  "allow-spotify-artist-following",
   "allow-spotify-follow-artist",
   "allow-spotify-artist-albums",
   "allow-spotify-sync-status",

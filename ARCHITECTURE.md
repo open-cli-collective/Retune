@@ -1,20 +1,23 @@
 # Retune architecture
 
-Retune is a single-process Tauri desktop application. React renders views and
-invokes Tauri commands. The Rust application shell composes a pure library
-domain, Spotify integration, local-audio support, persistence, and playback.
+Retune is a single-process application with two hosts. The desktop is a Tauri
+shell whose React views invoke commands. The `retune` command does the same
+work without a window. Both open `retune_app::services::Services`, which
+composes a pure library domain, Spotify integration, local-audio support,
+persistence, and playback.
 
 ```text
 React UI
    │ Tauri commands/events
    ▼
-desktop application shell
+desktop application shell      retune command (retune-cli)
+   │                              │
+   └──────────────┬───────────────┘
+                  ▼
+retune-app        app-data files and startup, settings, Last.fm connection and importer, library and playlist sessions, playback controller, reducer and backends
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
-   ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        settings, Last.fm review, library and playlist sessions, playback controller, reducer and backends
-   ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
-   └── store             app-data persistence
+   └── retune-audio      local-file scan, tags, decoding
 ```
 
 The desktop uses the Tauri-independent `retune_app::Application` facade for
@@ -33,6 +36,10 @@ worker. It uses empty in-memory credentials and never opens an audio device.
 Run `cargo test -p retune-app
 --example headless` to check the same path including stale hit rejection.
 
+Append `-- /path/to/app-data [query]` to open a private copy of a real library
+through the same startup and recovery as the desktop, then browse and search
+it. Credentials are never copied.
+
 Append `-- /path/to/checkpoint.json` to the run command for five isolated
 saves or `-- /path/to/checkpoint.json query` for review and search. Use a
 standalone V2 checkpoint with completed history for search. The example
@@ -40,17 +47,32 @@ copies the file to temporary storage, simulates the original owner offline
 for review and prints aggregate results. It ignores sidecars, credentials
 and live account state. It is a benchmark, not a recovery or backup tool.
 
-Settings and library mutation sessions in `retune-app` coordinate writes,
-publication and recovery through host-provided stores. The same crate owns
-cross-file commit and recovery decisions for Spotify library sync and backup
-restore. The desktop acquires the component gates, handles journal formats
-and durable I/O, and publishes the committed snapshots while holding the gates.
+`retune-app` is meant to run every player and importer action without a
+window, so a CLI or another GUI can be a complete frontend. It owns the
+app-data formats, startup recovery, and the settings, membership and library
+sessions that coordinate writes. It also owns cross-file commit and recovery
+for Spotify library sync and backup restore. The desktop acquires the component
+gates and publishes the committed snapshots while holding them.
 
-The composition root is `run()` in
-`apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
-shell owns the runtime, IPC and filesystem adapters. Playback orchestration lives in
-`retune-app`, which depends on the domain and backend crates. None of these
-crates depends on Tauri.
+Services start background work through `retune_app::tasks`, so a host needs no
+async runtime of its own. The desktop supplies Tauri's; other hosts get one on
+first use.
+
+`retune_app::services::Services` is the composition root for every frontend. It
+opens the stores, connects playback, library, playlists, Spotify and Last.fm,
+runs their background work, and exposes each user action as a method. A frontend
+supplies a `Host`: app version, credentials, a way to open a web page, and a
+callback that receives every `AppEvent`. It then calls `start`, and `shutdown`
+before it exits. None of the crates under `crates/` depends on Tauri.
+
+`Services` never holds window, menu or media-key state. A new user action
+belongs there unless it only concerns one frontend, so that no other frontend
+has to repeat it.
+
+The desktop starts in `run()` in `apps/desktop/src-tauri/src/lib.rs`; `main.rs`
+only calls it. Its `AppState` adds windows, menus and media keys to `Services`,
+`show_event` turns each `AppEvent` into window events, and its commands
+translate IPC arguments into `Services` calls.
 
 ## Package map
 
@@ -58,19 +80,20 @@ crates depends on Tauri.
 | --- | --- |
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
-| `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Settings, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
-| `apps/desktop/src-tauri` | Commands, menus, sync provider, stores, librespot shadow reader, playback effects, media keys, app lifecycle |
+| `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, seeking, and conversion to an output format, without an audio device |
+| `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `crates/retune-cli` | Every player and importer action as a command or a line of input, results as JSON, events on the error output |
+| `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
 ## State ownership
 
 - The core `Library` owns durable overlay records and pure projections.
 - `retune-app` owns published library and playlist generations and browse indexes.
-- The Tauri shell hosts the sessions, serializes writes and saves changes through stores.
+- `retune-app` owns the file stores, hosts the sessions and serializes their writes.
 - Spotify owns remote library membership, follows, and owned-playlist content.
 - `retune-spotify` owns the install-local versioned Spotify music catalog;
-  the desktop shell loads and atomically persists it, while account changes
+  `retune-app` loads and atomically persists it, while account changes
   clear it before a new grant is exposed.
 - The playback controller owns the canonical queue, active order, generation,
   and user-facing playback state.
@@ -78,14 +101,15 @@ crates depends on Tauri.
 - `retune-app::lastfm` owns review sessions, queue projection, decision
   planning, retry checkpoints, journal recovery and file storage including
   the raw-page cache. It also owns review residency transitions and durable
-  session publication. The desktop
-  `lastfm_import` service supplies locks, scheduling and provider calls.
+  session publication. Its `importer` service supplies locks, scheduling and
+  provider calls; `Services` runs its workers, and the desktop maps commands and
+  events to windows.
 
 ## Principal flows
 
 ### Library sync
 
-The shell asks the shared Spotify provider for one complete library snapshot.
+`Services` asks the shared Spotify provider for one complete library snapshot.
 Progressive batches update a sync-owned working copy. `retune-app` owns
 schedule updates and decides whether a repeat sync needs data publication.
 When neither library nor membership changes and their files exist, the
@@ -108,8 +132,8 @@ updates state, advances the queue, and records threshold-based play counts.
 
 ### Last.fm import
 
-The shell exposes historical import and incremental reconciliation behind one
-`lastfm_import` facade. The `retune-app` history worker and incremental downloader share the
+`retune_app::lastfm::importer` exposes historical import and incremental
+reconciliation behind one facade. The `retune-app` history worker and incremental downloader share the
 recent-tracks parser, account-bound page source and ordered request window.
 The history publisher consumes the worker’s leased snapshot, checks ownership
 at commit, installs the cluster cache and retires completed pages.
@@ -118,8 +142,8 @@ page checkpoints, retries and resumption. Its transaction module coordinates com
 windows, mapping sweeps, library writes, recovery and receipt retirement.
 `retune-core` remains deterministic and Last.fm-free.
 The connector owns authentication, API requests, scrobble receipts, and its
-queue, while the importer depends inward on those connector models. The Tauri
-composition root coordinates account changes and incremental scheduling.
+queue, while the importer depends inward on those connector models. `Services`
+coordinates account changes and incremental scheduling.
 Inside the connector facade, focused `api`, `store`, and `listening` modules own
 signed request execution, credential/ledger persistence, and playback-fact
 policy respectively. The facade remains available in a loading state while an
@@ -165,5 +189,6 @@ policy live in [Last.fm import matching](docs/architecture/lastfm-import-matchin
 - [Last.fm import matching](docs/architecture/lastfm-import-matching.md)
 - [Spotify](docs/architecture/spotify.md)
 - [Playback](docs/architecture/playback.md)
+- [Audio output and hardware acceleration](docs/hardware-acceleration.md)
 - [Persistence](docs/architecture/persistence.md)
 - [Development](docs/DEVELOPMENT.md)

@@ -9,6 +9,7 @@ const required = [
   "README.md",
   "docs/DEVELOPMENT.md",
   "docs/INSTALL.md",
+  "docs/hardware-acceleration.md",
   "docs/architecture/library.md",
   "docs/architecture/lastfm-import-matching.md",
   "docs/architecture/spotify.md",
