@@ -6,6 +6,7 @@ use retune_app::{
     settings_session::{SettingsSession, SettingsStore},
     spotify_session::SpotifySession,
 };
+use retune_spotify::tokens::{CachedTokenStore, InMemoryTokenStore, TokenStore};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -196,11 +197,21 @@ async fn audit_transport_preferences() {
     }
 }
 
+/// Set up but not signed in, so every device command fails before the network.
+fn signed_out() -> SpotifySession {
+    let tokens: Box<dyn TokenStore> = Box::new(InMemoryTokenStore::default());
+    SpotifySession::configured(
+        "client",
+        Arc::new(CachedTokenStore::new(tokens)),
+        Default::default(),
+    )
+}
+
 #[tokio::test]
 async fn transport_saves_before_application_and_reports_live_failure() {
     let prefs = session(Outcome::Success);
     let player = Playback::default();
-    let spotify = SpotifySession::default();
+    let spotify = signed_out();
     let error = player
         .set_preference(
             &prefs,
@@ -266,7 +277,7 @@ async fn transport_save_failure_never_publishes_or_applies() {
 #[tokio::test]
 async fn unchanged_transport_retries_device_without_saving_and_obeys_recovery() {
     let player = Playback::default();
-    let spotify = SpotifySession::default();
+    let spotify = signed_out();
     let prefs = session(Outcome::Before);
     let before = prefs.shared();
     let retry = player
