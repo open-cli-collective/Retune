@@ -1,7 +1,10 @@
 //! Source revisions, lazy indexes and bounded search history.
-use crate::library::BrowseSnapshot;
+use crate::{
+    library::BrowseSnapshot,
+    track_order::{TextRanks, TrackSort},
+};
 use retune_core::{
-    browse::BrowseIndex,
+    browse::{BrowseIndex, Selection},
     model::{Library, SourceId, TrackRecord},
     search::SearchIndex,
 };
@@ -14,7 +17,9 @@ pub struct BrowseSession {
     source: Option<SourceId>,
     version: u64,
     searches: Vec<SearchCandidates>,
-    display: Option<DisplayOrder>,
+    /// The order last sent, after the one it replaced. A click can arrive
+    /// before the host has seen the newer order.
+    displays: Vec<DisplayOrder>,
     display_version: u64,
     indexes: BrowseIndexes,
 }
@@ -23,20 +28,69 @@ pub struct BrowseSession {
 pub struct BrowseIndexes {
     pub navigation: Arc<OnceLock<Option<BrowseIndex>>>,
     pub search: Arc<OnceLock<Option<SearchIndex>>>,
+    pub ranks: Arc<TextRanks>,
 }
 
-/// Source row numbers in host collation order. A native host may supply
-/// its own locale ordering without coupling the session to a window toolkit.
+/// The complete source in one sorted order.
 #[derive(Clone)]
 pub struct DisplayOrder {
     pub revision: u64,
-    positions: Arc<[u32]>,
+    sort: TrackSort,
+    /// The activity this order reflects, if activity can change it.
     stats: Option<u64>,
+    positions: Arc<[u32]>,
+    /// The place of each library track, for sorting a few of them.
+    places: Arc<[u32]>,
 }
 
 impl DisplayOrder {
+    /// Source rows from first to last.
     pub fn positions(&self) -> &[u32] {
         &self.positions
+    }
+}
+
+/// How a host's copy of the order becomes the current one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayUpdate {
+    pub revision: u64,
+    /// One row left the first place for the second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<(usize, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Arc<[u32]>>,
+}
+
+impl DisplayUpdate {
+    fn between(known: Option<&DisplayOrder>, next: &DisplayOrder) -> Self {
+        let mut update = Self {
+            revision: next.revision,
+            ..Default::default()
+        };
+        match known {
+            Some(known) if known.revision == next.revision => {}
+            Some(known) if single_move(&known.positions, &next.positions).is_some() => {
+                update.moved = single_move(&known.positions, &next.positions);
+            }
+            _ => update.positions = Some(Arc::clone(&next.positions)),
+        }
+        update
+    }
+}
+
+fn single_move(before: &[u32], after: &[u32]) -> Option<(usize, usize)> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let first = before.iter().zip(after).position(|(a, b)| a != b)?;
+    let last = before.iter().zip(after).rposition(|(a, b)| a != b)?;
+    if before[first] == after[last] && before[first + 1..=last] == after[first..last] {
+        Some((first, last))
+    } else if before[last] == after[first] && before[first..last] == after[first + 1..=last] {
+        Some((last, first))
+    } else {
+        None
     }
 }
 
@@ -56,10 +110,11 @@ impl BrowseSession {
             if changed {
                 self.catalog = Some(snapshot.identity());
                 self.indexes.search = Arc::default();
+                self.indexes.ranks = Arc::default();
             }
             self.indexes.navigation = Arc::default();
             self.searches.clear();
-            self.display = None;
+            self.displays.clear();
             self.version += 1;
             self.metadata = metadata;
             self.source = Some(source);
@@ -67,45 +122,43 @@ impl BrowseSession {
         self.version
     }
 
-    /// Accept only a complete permutation of this indexed source. A changed
-    /// playback or rating cursor invalidates only orders using those fields.
-    pub fn set_display_order(
-        &mut self,
-        revision: u64,
-        stats: Option<u64>,
-        positions: Vec<u32>,
-    ) -> Option<u64> {
-        let index = self.indexes.navigation.get()?.as_ref()?;
-        if self.version != revision || positions.len() != index.source_len() {
-            return None;
-        }
-        let mut seen = vec![false; positions.len()];
-        for &row in &positions {
-            if std::mem::replace(seen.get_mut(row as usize)?, true) {
-                return None;
-            }
-        }
-        self.display_version += 1;
-        self.display = Some(DisplayOrder {
-            revision: self.display_version,
-            positions: positions.into(),
-            stats,
-        });
-        Some(self.display_version)
-    }
-
-    pub fn display_order(&self, revision: u64, token: u64, stats: u64) -> Option<DisplayOrder> {
-        self.pinned_order(revision, token)
-            .filter(|order| order.stats.is_none_or(|expected| expected == stats))
+    /// The library order that is current for this sort and activity.
+    fn display_order(&self, revision: u64, sort: TrackSort, stats: u64) -> Option<&DisplayOrder> {
+        self.displays.last().filter(|order| {
+            self.version == revision
+                && order.sort == sort
+                && order.stats.is_none_or(|expected| expected == stats)
+        })
     }
 
     /// Playback follows the order the user clicked, even if a play count
     /// changed between rendering and dispatch. Enabled state is checked live.
     pub fn pinned_order(&self, revision: u64, token: u64) -> Option<DisplayOrder> {
-        self.display
-            .as_ref()
-            .filter(|order| self.version == revision && order.revision == token)
+        self.displays
+            .iter()
+            .find(|order| self.version == revision && order.revision == token)
             .cloned()
+    }
+
+    fn publish_order(&mut self, revision: u64, mut order: DisplayOrder) -> DisplayOrder {
+        if self.version == revision {
+            if let Some(last) = self.displays.last_mut() {
+                if last.sort == order.sort && last.positions == order.positions {
+                    last.stats = order.stats;
+                    return last.clone();
+                }
+            }
+        }
+        self.display_version += 1;
+        order.revision = self.display_version;
+        // A late order cannot name rows of a newer library.
+        if self.version == revision {
+            if self.displays.len() == 2 {
+                self.displays.remove(0);
+            }
+            self.displays.push(order.clone());
+        }
+        order
     }
 
     pub fn catalog_source(&self, revision: u64, snapshot: &BrowseSnapshot) -> Option<SourceId> {
@@ -161,6 +214,52 @@ impl BrowseSession {
         });
     }
 }
+
+/// Sort the complete source, or reuse the last result. Sorting happens
+/// outside the lock because playback pins its order under it.
+pub(crate) fn display_order(
+    snapshot: &BrowseSnapshot,
+    revisions: &Mutex<BrowseSession>,
+    revision: u64,
+    indexes: &BrowseIndexes,
+    index: &BrowseIndex,
+    sort: TrackSort,
+    known: Option<u64>,
+) -> (DisplayOrder, DisplayUpdate) {
+    let lock = || revisions.lock().expect("browse revision mutex poisoned");
+    let (current, known) = {
+        let state = lock();
+        (
+            state.display_order(revision, sort, snapshot.stats).cloned(),
+            known.and_then(|token| state.pinned_order(revision, token)),
+        )
+    };
+    let order = current.unwrap_or_else(|| {
+        let library = snapshot.library();
+        let position = |row| index.storage_position(row).expect("row of this source");
+        let positions = indexes.ranks.order_library(
+            library,
+            (0..index.source_len()).map(position),
+            sort,
+            &Selection::default(),
+        );
+        let mut places = vec![0; library.tracks().len()];
+        for (place, &row) in positions.iter().enumerate() {
+            places[position(row as usize)] = place as u32;
+        }
+        let order = DisplayOrder {
+            revision: 0,
+            sort,
+            stats: sort.follows_activity().then_some(snapshot.stats),
+            positions: positions.into(),
+            places: places.into(),
+        };
+        lock().publish_order(revision, order)
+    });
+    let update = DisplayUpdate::between(known.as_ref(), &order);
+    (order, update)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryMatches {
@@ -272,7 +371,7 @@ pub(crate) fn ordered_matches(
         total_secs += tracks[i].duration.as_secs();
         ids.push(tracks[i].id.0);
     };
-    let display_ordered = order.is_some() && display.is_some();
+    let display_ordered = display.is_some();
     if let Some(index) = order {
         let mut selected = vec![false; tracks.len()];
         for &i in &positions {
@@ -291,6 +390,10 @@ pub(crate) fn ordered_matches(
         } else {
             (0..index.source_len()).for_each(visit);
         }
+    } else if let Some(display) = display {
+        let mut sorted = positions.clone();
+        sorted.sort_unstable_by_key(|&i| display.places[i]);
+        sorted.into_iter().for_each(emit);
     } else {
         positions.iter().copied().for_each(emit);
     }
@@ -310,6 +413,7 @@ pub(crate) fn ordered_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::track_order::SortColumn;
     use retune_core::model::{NewTrack, Rating};
     fn fixture_snapshot() -> BrowseSnapshot {
         crate::library::LibrarySession::new(fixture_library()).browse_snapshot(None)
@@ -468,40 +572,67 @@ mod tests {
     }
 
     #[test]
-    fn display_order_is_complete_revision_bound_and_independent_of_storage_order() {
-        let snapshot = fixture_snapshot();
+    fn a_sorted_library_sends_only_what_changed() {
+        let session = crate::library::LibrarySession::new(fixture_library());
+        let snapshot = session.browse_snapshot(None);
+        let state = Mutex::new(BrowseSession::default());
         let source = SourceId::Music;
-        let mut state = BrowseSession::default();
-        let revision = state.version_for(&snapshot, source);
+        let revision = state.lock().unwrap().version_for(&snapshot, source);
+        let indexes = state.lock().unwrap().indexes().clone();
+        let index = BrowseIndex::build(snapshot.library(), source, 1 << 20).unwrap();
+        let sort = |column, desc| TrackSort {
+            column: Some(column),
+            desc,
+            ignore_leading_the: false,
+        };
+        let show = |snapshot: &BrowseSnapshot, sort, known| {
+            display_order(snapshot, &state, revision, &indexes, &index, sort, known)
+        };
+        // Stored as The Eagles, Eagles, Queen, Other.
+        let by_name = sort(SortColumn::Name, false);
+        let (order, first) = show(&snapshot, by_name, None);
+        assert_eq!(first.positions.as_deref(), Some(&[1, 3, 2, 0][..]));
+        let known = Some(first.revision);
+        let unchanged = DisplayUpdate {
+            revision: first.revision,
+            ..Default::default()
+        };
+        assert_eq!(show(&snapshot, by_name, known).1, unchanged);
+
         let library = snapshot.library();
-        let install =
-            |state: &mut BrowseSession, rows| state.set_display_order(revision, Some(3), rows);
-        assert!(install(&mut state, vec![3, 2, 1, 0]).is_none());
-        state
-            .indexes
-            .navigation
-            .get_or_init(|| BrowseIndex::build(library, source, 1 << 20));
-        for invalid in [vec![0, 1], vec![0, 1, 1, 3], vec![0, 1, 2, 4]] {
-            assert!(install(&mut state, invalid).is_none());
-        }
-        let token = install(&mut state, vec![3, 2, 1, 0]).unwrap();
-        assert!(state.display_order(revision, token, 4).is_none());
-        let next = state
-            .set_display_order(revision, None, vec![2, 1, 3, 0])
-            .unwrap();
-        assert!(state.display_order(revision, token, 3).is_none());
-        let display = state.display_order(revision, next, 4).unwrap();
-        let session = Mutex::new(state);
-        let result = ordered_matches(library, source, "eag", revision, &session, Some(&display));
-        assert!(result.display_ordered && !result.source_ordered);
-        assert_eq!(
-            result.matching_ids.unwrap(),
-            [library.tracks()[1].id.0, library.tracks()[0].id.0]
-        );
-        let mut state = session.lock().unwrap();
-        state.version_for(&snapshot, SourceId::Podcasts);
-        assert!(state.display_order(revision, next, 4).is_none());
-        assert!(install(&mut state, vec![3, 2, 1, 0]).is_none());
+        let hits = |query| {
+            let found = ordered_matches(library, source, query, revision, &state, Some(&order));
+            assert!(found.display_ordered && !found.source_ordered);
+            found.matching_ids.unwrap()
+        };
+        let id = |row: usize| library.tracks()[row].id.0;
+        assert_eq!(hits("eag"), [id(1), id(0)]);
+
+        let by_plays = sort(SortColumn::Plays, true);
+        let played = show(&snapshot, by_plays, known).1;
+        assert_eq!(played.positions.as_deref(), Some(&[0, 1, 2, 3][..]));
+        let mut library = fixture_library();
+        let third = library.tracks()[2].uri.clone();
+        assert!(library.record_play(&third, 5));
+        let mut later = crate::library::LibrarySession::new(library).browse_snapshot(None);
+        later.stats = snapshot.stats + 1;
+        let moved = show(&later, by_plays, Some(played.revision)).1;
+        assert_eq!((moved.moved, moved.positions), (Some((2, 0)), None));
+        // A click may still name the order it was made on, but no older one.
+        let state = state.lock().unwrap();
+        assert!(state.pinned_order(revision, played.revision).is_some());
+        assert!(state.pinned_order(revision, first.revision).is_none());
+        assert!(state.pinned_order(revision + 1, moved.revision).is_none());
+    }
+
+    #[test]
+    fn only_a_single_move_is_sent_as_one() {
+        assert_eq!(single_move(&[0, 1, 2, 3], &[1, 2, 0, 3]), Some((0, 2)));
+        assert_eq!(single_move(&[0, 1, 2, 3], &[0, 3, 1, 2]), Some((3, 1)));
+        assert_eq!(single_move(&[0, 1, 2, 3], &[0, 2, 1, 3]), Some((1, 2)));
+        assert_eq!(single_move(&[0, 1, 2, 3], &[3, 2, 1, 0]), None);
+        assert_eq!(single_move(&[0, 1], &[0, 1]), None);
+        assert_eq!(single_move(&[0, 1], &[0, 1, 2]), None);
     }
 
     #[test]

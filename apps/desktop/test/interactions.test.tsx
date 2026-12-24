@@ -3,7 +3,7 @@
 import { act, createRef, Profiler, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview } from '../src/types.ts'
+import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview, TrackSort } from '../src/types.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -53,7 +53,6 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: vi.fn(async () => () => {}), setTitle: vi.fn(async () => {}), close: closeWindowMock }) }))
 
 import App, { StatusBar, TransportBar } from '../src/App.tsx'
-import { libraryGateway } from '../src/libraryGateway.ts'
 import { defaultSettings } from '../src/appState.ts'
 import { LastFmSync } from '../src/LastFmSync.tsx'
 import LastFmImporter, { ImportQueueFilter } from '../src/LastFmImporter.tsx'
@@ -1636,12 +1635,22 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector<HTMLElement>('[data-track-id="1"]')?.tabIndex).toBe(0)
   })
 
-  it('renders header changes immediately and publishes only the latest order after a frame', async () => {
+  it('asks for each new sort once and keeps the old rows until its order arrives', async () => {
     const tracks = [track(1, 'Beta'), track(2, 'Alpha')]
-    invokeMock.mockImplementation(async command => {
-      if (command === 'browse') return {
-        facets: { cats: [], arts: [], albs: [] }, tracks,
-        counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
+    const sorts: unknown[] = []
+    let reply: Promise<unknown> | undefined
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'browse') {
+        const view = args?.view as { sort?: TrackSort } | undefined
+        sorts.push(view?.sort)
+        await reply
+        const { column, desc } = view?.sort ?? { column: null, desc: false }
+        const ordered = column !== null && !desc ? [tracks[1], tracks[0]] : tracks
+        return {
+          facets: { cats: [], arts: [], albs: [] }, tracks: ordered,
+          albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
+          counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
+        }
       }
       if (command === 'get_settings') return defaultSettings
       if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
@@ -1652,24 +1661,22 @@ describe('mounted native interaction boundaries', () => {
       return null
     })
     const view = await render(<App />)
+    // The first request goes out before the settings are known.
+    expect(sorts).toEqual([undefined])
     const header = view.querySelector<HTMLButtonElement>('.track-header [data-column="name"]')!
     const first = () => view.querySelector<HTMLElement>('.track-list [data-track-id]')?.dataset.trackId
-    const publish = vi.spyOn(libraryGateway, 'publishDisplay').mockResolvedValue(undefined)
-    vi.useFakeTimers()
-    try {
-      await act(async () => header.click())
-      expect(first()).toBe('2')
-      vi.advanceTimersToNextFrame()
-      expect(publish).not.toHaveBeenCalled()
-      await act(async () => header.click())
-      expect(first()).toBe('1')
-      expect(publish).not.toHaveBeenCalled()
-      await act(async () => { vi.advanceTimersByTime(32) })
-      expect(publish).toHaveBeenCalledTimes(1)
-      expect(publish.mock.calls[0][1].map(row => row.id)).toEqual([1, 2])
-    } finally {
-      publish.mockRestore()
-    }
+    const pending = deferred<void>()
+    reply = pending.promise
+    await act(async () => header.click())
+    expect(header.textContent).toContain('▲')
+    expect(first()).toBe('1')
+    expect(view.querySelector('.content')?.getAttribute('aria-busy')).toBe('false')
+    await act(async () => header.click())
+    await act(async () => header.click())
+    expect(sorts).toHaveLength(2)
+    await act(async () => pending.resolve())
+    expect(first()).toBe('2')
+    expect(sorts.slice(1)).toEqual([false, false].map(desc => ({ column: 'name', desc, ignoreLeadingThe: false })))
   })
 
   it.each(['playlist', 'shadow', 'library', 'cat', 'art', 'alb'].flatMap(scope => [0.8, 1].map(zoom => ({ scope, zoom }))))('jumps to an offscreen title in $scope at zoom $zoom', async ({ scope, zoom }) => {
@@ -1874,7 +1881,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return { ...defaultSettings, sortColumn: 'rating', sortDesc: false }
       if (command === 'browse') return {
-        facets: { cats: [], arts: [], albs: [] }, tracks: [first, second],
+        facets: { cats: [], arts: [], albs: [] }, tracks: second.rating?.stars === 1 ? [second, first] : [first, second],
         albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
         counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
       }
@@ -2426,6 +2433,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
       if (command === 'playlist_tracks') return { revision: 'r', rows, queue }
+      if (command === 'playlist_order') return [1, 0, 2]
       if (command === 'play_tracks') return 'started'
       return null
     })
@@ -2439,6 +2447,7 @@ describe('mounted native interaction boundaries', () => {
     expect(await play(view.querySelector('[data-upstream-index="2"]')!)).toEqual({ playlistQueue: queue, startIndex: 2 })
     expect(await play(sidebar)).toEqual({ playlistQueue: queue, startIndex: null })
     await act(async () => view.querySelector<HTMLButtonElement>('.playlist-track-header [data-column="name"]')!.click())
+    expect(invokeMock).toHaveBeenCalledWith('playlist_order', { queue, sort: { column: 'name', desc: false, ignoreLeadingThe: false } })
     expect(await play(view.querySelector('[data-upstream-index="1"]')!)).toEqual({
       playlistQueue: { ...queue, positions: [1, 0, 2] }, startIndex: 0,
     })
@@ -2467,6 +2476,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 3 }]
       if (command === 'playlist_tracks') { ++reads; return { revision: 'r', rows, queue } }
+      if (command === 'playlist_order') return [1, 0, 2]
       if (command === 'pending_playback') return args?.cancel || (!reads && scenario !== 'remount') ? null : delayed ? lookup.promise : prompt
       if (command === 'play_tracks') return authorized || advanced ? 'started' : { playbackAuthorizationRequired: prompt }
       return null
@@ -4289,7 +4299,9 @@ describe('native Preferences window', () => {
     }
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return settings
-      if (command === 'browse') return browse
+      // Rust lists artists, albums and rows in the preferred order.
+      if (command === 'browse') return settings.ignoreLeadingThe
+        ? { ...browse, facets: { ...browse.facets, arts: ['The Beatles', 'Queen'] }, tracks: [tracks[1], tracks[0]] } : browse
       if (command === 'playlists_list') return []
       if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
@@ -4306,7 +4318,9 @@ describe('native Preferences window', () => {
     expect(view.querySelector('.track-window [data-track-id]')?.getAttribute('data-track-id')).toBe('2')
     const artist = view.querySelector<HTMLButtonElement>('[data-facet="art"] [data-row-index="1"]')!
     await act(async () => artist.click())
-    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({ sel: { cat: [], art: ['The Beatles'], alb: [] } }))
+    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({
+      sel: { cat: [], art: ['The Beatles'], alb: [] }, view: { sort: { column: null, desc: false, ignoreLeadingThe: true } },
+    }))
     await act(async () => { key(document.body, ',', { metaKey: true }) })
     expect(invokeMock).toHaveBeenCalledWith('open_preferences', undefined)
     expect(view.querySelector('.preferences')).toBeNull()

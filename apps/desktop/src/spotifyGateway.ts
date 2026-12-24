@@ -1,6 +1,6 @@
 import { libraryGateway } from './libraryGateway.ts'
 import { createProgressChannel, tauriInvoker, type Invoker } from './ipc.ts'
-import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, PlaylistListView, PlaylistTrack, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus } from './types.ts'
+import type { AlbumPageView, ArtistAlbumsPage, ArtistPageView, ConnectionState, PlaylistListView, PlaylistTrack, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, TrackSort } from './types.ts'
 
 export type ShadowProgress = { completed: number; total: number }
 const progressArgs = (handler?: (progress: ShadowProgress) => void) => ({ progress: createProgressChannel(handler ?? (() => {})) })
@@ -101,6 +101,11 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     stopShadowing: (id: string) => invoke<void>('stop_shadowing_playlist', { id }),
     refreshShadows: (id?: string, force = false, progress?: (update: ShadowProgress) => void) => invoke<void>('refresh_shadow_playlists', { id: id ?? null, force, ...progressArgs(progress) }),
     playlistTracks,
+    playlistOrder(rows: readonly PlaylistTrack[], sort: TrackSort) {
+      const queue = queues.get(rows)
+      if (!queue) throw new Error('Unknown playlist rows')
+      return invoke<number[]>('playlist_order', { queue, sort })
+    },
     playlistQueue: (rows: readonly PlaylistTrack[]) => queues.get(rows),
     addToPlaylist: (id: string, uris: string[]) => invoke<void>('playlist_add', { id, uris }),
     addAlbumToPlaylist: (id: string, albumUri: string, albumLabel: string) => invoke<void>('playlist_add_album', { id, albumUri, albumLabel }),

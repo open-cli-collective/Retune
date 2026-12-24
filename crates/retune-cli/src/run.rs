@@ -1,7 +1,8 @@
 //! Runs one command against the services.
 use crate::{
     args::{
-        Backup, Command, Edit, Filter, Import, Lastfm, Merge, Play, Playlist, Settings, Spotify,
+        Backup, Command, Edit, Filter, Import, Lastfm, Merge, Play, Playlist, Settings, Sort,
+        Spotify,
     },
     events::Player,
 };
@@ -10,13 +11,14 @@ use retune_app::{
     lastfm::importer::ImportMatchSelection,
     library_view::{BrowseTracks, Projection, TrackView},
     playback::{PlayOutcome, PlayRequest, QueueRequest, TransportPreference},
-    playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource},
+    playback_resources::{PlaybackResource, PlaylistQueue},
     playlist_view::{PlaylistRow, PlaylistTracksReply},
     services::Services,
     settings::SettingsView,
     shadow_playlists::Progress,
     track_edits::{GetInfoEdit, GetInfoTargets, RatingChange},
-    BrowseRequest, NavigationTarget,
+    track_order::TrackSort,
+    BrowseRequest,
 };
 use retune_core::model::TrackId;
 use serde::{de::DeserializeOwned, Serialize};
@@ -177,14 +179,27 @@ impl Session {
         }
     }
 
-    fn tracks(&self, filter: &Filter) -> Answer {
-        let snapshot = self.services.library.browse_snapshot(None);
-        let request = BrowseRequest {
+    fn sort(&self, sort: Sort) -> TrackSort {
+        TrackSort {
+            column: sort.sort,
+            desc: sort.desc,
+            ignore_leading_the: self.services.settings.shared().ignore_leading_the,
+        }
+    }
+
+    fn lookup(&self, filter: &Filter) -> BrowseRequest {
+        BrowseRequest {
             source: filter.source,
             query: filter.query.clone(),
             known_revision: None,
             known_stats: None,
-        };
+            sort: self.sort(filter.sort),
+        }
+    }
+
+    fn tracks(&self, filter: &Filter) -> Answer {
+        let snapshot = self.services.library.browse_snapshot(None);
+        let request = self.lookup(filter);
         let reply = self
             .services
             .application
@@ -271,28 +286,16 @@ impl Session {
         let (queue, start) = match play {
             Play::Library { filter, start } => {
                 let snapshot = services.library.browse_snapshot(None);
-                let request = BrowseRequest {
-                    source: filter.source,
-                    query: filter.query.clone(),
-                    known_revision: None,
-                    known_stats: None,
-                };
-                let target = NavigationTarget::Explicit(filter.selection());
-                let reply = services
-                    .application
-                    .navigate(&snapshot, request, target, None, None)
-                    .map_err(|_| "The library view expired.")?;
-                let Projection::Browse(view) = reply.view else {
-                    return Err("The library view is incomplete.".into());
-                };
-                let queue = LibraryQueue {
-                    revision: view.revision,
-                    order: LibraryOrder::Source,
-                };
+                let request = self.lookup(filter);
+                let queue =
+                    services
+                        .application
+                        .library_queue(&snapshot, request, filter.selection())?;
                 (QueueRequest::Library(queue), *start)
             }
-            Play::Playlist { id, start } => {
-                let queue = self.read_playlist(id, |reply| Ok(reply.queue)).await?;
+            Play::Playlist { id, sort, start } => {
+                let mut queue = self.read_playlist(id, |reply| Ok(reply.queue)).await?;
+                queue.positions = self.playlist_order(&queue, *sort).await?;
                 (QueueRequest::Playlist(queue), *start)
             }
             Play::Tracks { tracks, start } => {
@@ -358,6 +361,22 @@ impl Session {
             .await
     }
 
+    /// The sorted positions, or none in the playlist's own order.
+    async fn playlist_order(
+        &self,
+        queue: &PlaylistQueue,
+        sort: Sort,
+    ) -> Result<Option<Vec<usize>>, String> {
+        if sort.sort.is_none() {
+            return Ok(None);
+        }
+        let order = self
+            .services
+            .playlist_order(queue.clone(), self.sort(sort))
+            .await?;
+        Ok(Some(order.into_iter().map(|at| at as usize).collect()))
+    }
+
     async fn spotify(&self, command: &Spotify) -> Answer {
         let services = &self.services;
         match command {
@@ -406,12 +425,21 @@ impl Session {
         let services = &self.services;
         match command {
             Playlist::List { uris } => answer(services.list_playlists(uris).await?),
-            Playlist::Tracks { id } => {
-                let rows = |reply: PlaylistTracksReply<'_>| {
+            Playlist::Tracks { id, sort } => {
+                let read = |reply: PlaylistTracksReply<'_>| {
                     let rows = reply.rows.unwrap_or_default();
-                    rows.iter().map(playlist_row).collect::<Result<Vec<_>, _>>()
+                    let rows = rows.iter().enumerate().map(|(position, row)| {
+                        let mut row = playlist_row(row)?;
+                        row["position"] = position.into();
+                        Ok(row)
+                    });
+                    Ok((reply.queue, rows.collect::<Result<Vec<_>, String>>()?))
                 };
-                answer(self.read_playlist(id, rows).await?)
+                let (queue, mut rows) = self.read_playlist(id, read).await?;
+                if let Some(order) = self.playlist_order(&queue, *sort).await? {
+                    rows = order.iter().map(|&at| rows[at].take()).collect();
+                }
+                answer(rows)
             }
             Playlist::Create { name } => answer(services.create_playlist(name).await?),
             Playlist::Delete { id } => services.unfollow_playlist(id).await.map(done),

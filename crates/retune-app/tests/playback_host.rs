@@ -50,7 +50,8 @@ async fn a_host_receives_reduced_file_errors_for_catalog_queues() {
         playlists: PlaylistSession::new(PlaylistCache::default()),
         allowed: false,
     };
-    let (application, initial) = Application::with_initial_music(sources.library());
+    let (application, initial) =
+        Application::with_initial_music(sources.library(), Default::default());
     let revision = initial.project().view.queue_revision.unwrap();
     let request = PlayRequest {
         queue: QueueRequest::Library(LibraryQueue {

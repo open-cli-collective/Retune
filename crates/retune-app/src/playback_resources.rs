@@ -37,7 +37,7 @@ pub struct LibraryQueue {
     pub order: LibraryOrder,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaylistQueue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,21 +498,32 @@ mod tests {
         add(&mut library, "file:///a", "A");
         add(&mut library, "file:///b", "B");
         let snapshot = crate::library::LibrarySession::new(library).browse_snapshot(None);
-        let mut session = crate::browse::BrowseSession::default();
-        let revision = session.version_for(&snapshot, SourceId::Music);
-        let slot = session.indexes().navigation.clone();
-        let index = slot
-            .get_or_init(|| BrowseIndex::build(snapshot.library(), SourceId::Music, 1 << 20))
-            .as_ref()
+        let sessions = Mutex::new(crate::browse::BrowseSession::default());
+        let revision = sessions
+            .lock()
+            .unwrap()
+            .version_for(&snapshot, SourceId::Music);
+        let indexes = sessions.lock().unwrap().indexes().clone();
+        let index = &BrowseIndex::build(snapshot.library(), SourceId::Music, 1 << 20).unwrap();
+        let show = |desc| {
+            let sort = crate::track_order::TrackSort {
+                column: Some(crate::track_order::SortColumn::Name),
+                desc,
+                ignore_leading_the: false,
+            };
+            crate::browse::display_order(
+                &snapshot, &sessions, revision, &indexes, index, sort, None,
+            )
+            .0
+            .revision
+        };
+        let token = show(true);
+        let pinned = sessions
+            .lock()
+            .unwrap()
+            .pinned_order(revision, token)
             .unwrap();
-        let token = session
-            .set_display_order(revision, Some(1), vec![1, 0])
-            .unwrap();
-        let pinned = session.pinned_order(revision, token).unwrap();
-        let next = session
-            .set_display_order(revision, None, vec![0, 1])
-            .unwrap();
-        assert!(session.pinned_order(revision, token).is_none());
+        let next = show(false);
         let resolve = |id| {
             resolve_library_display(
                 LibraryOrder::Display(id),

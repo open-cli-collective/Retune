@@ -1,8 +1,10 @@
 use retune_app::playlist_view::PlaylistListView;
 use retune_app::{
+    playback_resources::PlaylistQueue,
     playlist_remote as playlists,
     services::{SpotifyDestination, SpotifyNavigation},
     shadow_playlists,
+    track_order::TrackSort,
 };
 
 use tauri::Manager;
@@ -91,6 +93,18 @@ pub(super) async fn playlist_tracks(
                     .map_err(|error| error.to_string())
             },
         )
+        .await
+}
+
+#[tauri::command]
+pub(super) async fn playlist_order(
+    app: tauri::AppHandle,
+    queue: PlaylistQueue,
+    sort: TrackSort,
+) -> Result<Vec<u32>, String> {
+    app.state::<AppState>()
+        .services
+        .playlist_order(queue, sort)
         .await
 }
 

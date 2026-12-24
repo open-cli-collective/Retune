@@ -54,20 +54,17 @@ function sameLayout(previous: Track[], next: Track[]) {
 }
 
 const empty: Track[] = []
-export function projectTracks(data: LibraryData | null, order?: (rows: Track[]) => Track[]) {
-  let previous: Track[] | undefined
+export function projectTracks(data: LibraryData | null) {
   let result: Track[] = empty
   let layout: Track[] = empty
 
   function getSnapshot() {
-    const rows = data?.getSnapshot().tracks ?? empty
-    if (previous !== rows) {
-      const next = order ? order(rows) : rows
+    const next = data?.getSnapshot().tracks ?? empty
+    if (result !== next) {
       // The list owns position, accessible labels, drag identity and menu
       // eligibility. Visible cells consume their own current row separately.
       if (!sameLayout(result, next)) layout = next
       result = next
-      previous = rows
     }
     return result
   }

@@ -119,21 +119,26 @@ pub fn tracks<'a>(
     source: SourceId,
     selection: &Selection,
 ) -> Vec<&'a TrackRecord> {
-    matching_tracks(library, source, selection, |_| true)
+    matching_positions(library, source, selection, |_| true)
+        .into_iter()
+        .map(|position| &library.tracks()[position])
+        .collect()
 }
 
 /// Apply a query before allocating sort keys. Stable sorting preserves the
 /// relative order that matching records have in the complete projection.
-pub fn matching_tracks<'a>(
-    library: &'a Library,
+/// Returns storage positions.
+pub fn matching_positions(
+    library: &Library,
     source: SourceId,
     selection: &Selection,
     matches: impl Fn(&TrackRecord) -> bool,
-) -> Vec<&'a TrackRecord> {
+) -> Vec<usize> {
     let mut tracks: Vec<_> = library
         .tracks()
         .iter()
-        .filter(|track| {
+        .enumerate()
+        .filter(|(_, track)| {
             track.source == source
                 && selected(&selection.cat, &track.cat)
                 && selected(&selection.art, &track.art)
@@ -141,7 +146,7 @@ pub fn matching_tracks<'a>(
                 && matches(track)
         })
         .collect();
-    tracks.sort_by_cached_key(|track| {
+    tracks.sort_by_cached_key(|(_, track)| {
         #[cfg(test)]
         SORT_KEY_CALLS.set(SORT_KEY_CALLS.get().map(|calls| calls + 1));
         (
@@ -153,7 +158,7 @@ pub fn matching_tracks<'a>(
             track.track_no,
         )
     });
-    tracks
+    tracks.into_iter().map(|(position, _)| position).collect()
 }
 
 fn selection_rank(selection: &Selection, track: &TrackRecord) -> usize {
@@ -339,11 +344,11 @@ mod tests {
                                     columns.albs
                                 }
                             );
-                            let actual: Vec<_> =
-                                positions.iter().map(|&i| &library.tracks()[i]).collect();
                             assert_eq!(
-                                actual,
-                                matching_tracks(&library, source, &sel, |t| t.name.contains(query)),
+                                positions,
+                                matching_positions(&library, source, &sel, |t| t
+                                    .name
+                                    .contains(query)),
                                 "{sel:?}"
                             );
                         }
@@ -512,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn matching_tracks_only_sorts_hits_in_selection_order() {
+    fn matching_positions_only_sorts_hits_in_selection_order() {
         let mut library = Library::new();
         for (uri, artist) in [
             ("first", "A"),
@@ -526,12 +531,14 @@ mod tests {
         let mut selection = Selection::default();
         selection.select_art(vec!["B".into(), "A".into()]);
         SORT_KEY_CALLS.set(Some(0));
-        let hits = matching_tracks(&library, SourceId::Music, &selection, |track| {
+        let hits = matching_positions(&library, SourceId::Music, &selection, |track| {
             track.uri != "miss"
         });
         assert_eq!(SORT_KEY_CALLS.replace(None), Some(3));
         assert_eq!(
-            hits.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(),
+            hits.iter()
+                .map(|&i| library.tracks()[i].uri.as_str())
+                .collect::<Vec<_>>(),
             ["third", "first", "second"]
         );
     }

@@ -7,6 +7,7 @@ use crate::{
     playlist_view::{playlist_track_views, PlaylistListView, PlaylistRow, PlaylistTracksReply},
     playlists::RowPlan,
     shadow_playlists::{Candidate, Progress, Reader},
+    track_order::{playlist_order, TrackSort},
 };
 
 impl Services {
@@ -59,6 +60,25 @@ impl Services {
             .await
             .map_err(|error| error.to_string())?,
         }
+    }
+
+    /// Where each row of a playlist reply goes when it is sorted.
+    pub async fn playlist_order(
+        &self,
+        queue: PlaylistQueue,
+        sort: TrackSort,
+    ) -> Result<Vec<u32>, String> {
+        let snapshot = self.authorized_playlist(&queue.id).await?;
+        let view = self.library.browse_snapshot(None);
+        if snapshot.generation() != queue.generation {
+            return Err("The playlist changed.".into());
+        }
+        crate::tasks::spawn_blocking(move || {
+            let rows = playlist_track_views(snapshot.cache(), &view, &queue.id, None, |_| {})?;
+            Ok(playlist_order(&rows, sort))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub async fn reorder_playlists(&self, ids: &[String]) -> Result<(), String> {

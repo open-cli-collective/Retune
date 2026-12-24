@@ -32,6 +32,9 @@ cpal = "0.18.2"
 rtrb = "0.4"
 rand = "0.9"
 dirs = "7"
+icu_collator = "2"
+icu_locale_core = "2"
+sys-locale = "0.3"
 ring = "0.17"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -4,22 +4,26 @@ use crate::{
     browse::{BrowseIndexes, BrowseSession},
     library::BrowseSnapshot,
     library_view::{
-        browse_view, project_browse, BrowseReply, BrowseView, LibraryNavigation, NavigationHistory,
-        Projection, SelectionDto,
+        navigation_index, project_browse, BrowseReply, BrowseTracks, BrowseView, LibraryNavigation,
+        NavigationHistory, Projection, SelectionDto,
     },
     playback::QueueTracks,
     playback_resources::{resolve_library_display, LibraryOrder, LibraryQueue},
     playlists::{plan_rows, PlaylistSnapshot, RowPlan},
+    track_order::TrackSort,
     track_selection::TrackSelection,
 };
 use retune_core::model::SourceId;
-use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 /// Share one instance across navigation, playlist reads and playback so all
 /// three interpret revision handles in the same namespace.
 #[derive(Default)]
 pub struct Application {
-    session: Mutex<BrowseSession>,
+    session: Arc<Mutex<BrowseSession>>,
     history: Mutex<NavigationHistory>,
 }
 
@@ -28,6 +32,7 @@ pub struct BrowseRequest {
     pub query: Option<String>,
     pub known_revision: Option<u64>,
     pub known_stats: Option<u64>,
+    pub sort: TrackSort,
 }
 
 pub enum NavigationTarget {
@@ -43,8 +48,9 @@ pub struct HistoryMiss;
 /// change the active source or overwrite a newer revision.
 pub struct InitialMusic {
     snapshot: BrowseSnapshot,
-    revision: u64,
     indexes: BrowseIndexes,
+    session: Arc<Mutex<BrowseSession>>,
+    sort: TrackSort,
 }
 
 impl InitialMusic {
@@ -53,18 +59,23 @@ impl InitialMusic {
         self.snapshot.metadata
     }
 
+    /// The sorting this view was prepared with.
+    pub fn sort(&self) -> TrackSort {
+        self.sort
+    }
+
     pub fn project(&self) -> BrowseReply<BrowseView<'_>> {
+        let mut navigation = LibraryNavigation::new(SourceId::Music, SelectionDto::default(), None);
+        navigation.sort = self.sort;
+        let reply = navigation.project(&self.snapshot, &self.session, None, None);
+        let Projection::Browse(view) = reply.view else {
+            unreachable!("a first view always has its rows");
+        };
         BrowseReply {
-            view: browse_view(
-                self.snapshot.library(),
-                SourceId::Music,
-                SelectionDto::default(),
-                None,
-                self.revision,
-                None,
-                Some(&self.indexes),
-            ),
-            stats_revision: self.snapshot.stats,
+            view,
+            display: reply.display,
+            ignore_leading_the: reply.ignore_leading_the,
+            stats_revision: reply.stats_revision,
             selection_reset: None,
             history_revision: None,
             track_selection: None,
@@ -72,22 +83,31 @@ impl InitialMusic {
             overlay: None,
         }
     }
+
+    /// Prepare the text columns, so that the first click on one is quick.
+    pub fn prepare_sorting(&self) {
+        self.indexes
+            .ranks
+            .prepare(self.snapshot.library(), self.sort.ignore_leading_the);
+    }
 }
 
 impl Application {
-    pub fn with_initial_music(snapshot: BrowseSnapshot) -> (Self, InitialMusic) {
+    pub fn with_initial_music(snapshot: BrowseSnapshot, sort: TrackSort) -> (Self, InitialMusic) {
         let mut session = BrowseSession::default();
-        let revision = session.version_for(&snapshot, SourceId::Music);
+        session.version_for(&snapshot, SourceId::Music);
         let indexes = session.indexes().clone();
+        let session = Arc::new(Mutex::new(session));
         (
             Self {
-                session: Mutex::new(session),
+                session: Arc::clone(&session),
                 history: Mutex::default(),
             },
             InitialMusic {
                 snapshot,
-                revision,
                 indexes,
+                session,
+                sort: sort.canonical(),
             },
         )
     }
@@ -99,15 +119,7 @@ impl Application {
         request: BrowseRequest,
         filters: SelectionDto,
     ) -> BrowseReply<Projection<'a>> {
-        project_browse(
-            snapshot,
-            &self.session,
-            request.source,
-            filters,
-            request.query,
-            request.known_revision,
-            request.known_stats,
-        )
+        project_browse(snapshot, &self.session, filters, request)
     }
 
     pub fn navigate<'a>(
@@ -116,7 +128,7 @@ impl Application {
         request: BrowseRequest,
         target: NavigationTarget,
         selection: Option<TrackSelection>,
-        display_revision: Option<u64>,
+        known_order: Option<u64>,
     ) -> Result<BrowseReply<Projection<'a>>, HistoryMiss> {
         let history = || {
             self.history
@@ -131,7 +143,8 @@ impl Application {
                 .restore(request.source, token, request.query)
                 .ok_or(HistoryMiss)?,
         };
-        navigation.display_revision = display_revision;
+        navigation.sort = request.sort;
+        navigation.known_order = known_order;
         let mut reply = navigation.project(
             snapshot,
             &self.session,
@@ -145,16 +158,41 @@ impl Application {
         Ok(reply)
     }
 
-    pub fn set_display_order(
+    /// Queue the rows of a lookup, for hosts that play without showing them.
+    pub fn library_queue(
         &self,
-        revision: u64,
-        stats: Option<u64>,
-        positions: Vec<u32>,
-    ) -> Option<u64> {
-        self.session
-            .lock()
-            .expect("browse revision mutex poisoned")
-            .set_display_order(revision, stats, positions)
+        snapshot: &BrowseSnapshot,
+        request: BrowseRequest,
+        filters: SelectionDto,
+    ) -> Result<LibraryQueue, String> {
+        let source = request.source;
+        let (revision, indexes) = {
+            let mut session = self.session.lock().expect("browse revision mutex poisoned");
+            let revision = session.version_for(snapshot, source);
+            (revision, session.indexes().clone())
+        };
+        let library = snapshot.library();
+        let index =
+            navigation_index(&indexes, library, source).ok_or("Library view unavailable.")?;
+        let rows: HashMap<u64, usize> = (0..index.source_len())
+            .filter_map(|row| {
+                let position = index.storage_position(row)?;
+                Some((library.tracks()[position].id.0, row))
+            })
+            .collect();
+        let reply = self.inspect(snapshot, request, filters);
+        let Projection::Browse(BrowseView {
+            tracks: BrowseTracks::Tracks(tracks),
+            ..
+        }) = &reply.view
+        else {
+            return Err("Library view unavailable.".into());
+        };
+        let order = tracks.ids().filter_map(|id| rows.get(&id).copied());
+        Ok(LibraryQueue {
+            revision,
+            order: LibraryOrder::Positions(order.collect()),
+        })
     }
 
     pub fn plan_playlist(

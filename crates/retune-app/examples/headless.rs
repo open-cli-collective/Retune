@@ -143,7 +143,8 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
         files.fingerprints,
     );
     let start = Instant::now();
-    let (app, initial) = Application::with_initial_music(library.browse_snapshot(None));
+    let (app, initial) =
+        Application::with_initial_music(library.browse_snapshot(None), Default::default());
     let music = initial.project();
     let BrowseTracks::Tracks(rows) = &music.view.tracks else {
         return Err("Expected full catalog".into());
@@ -160,6 +161,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
                     query: Some(query),
                     known_revision: music.view.queue_revision,
                     known_stats: Some(music.stats_revision),
+                    sort: Default::default(),
                 },
                 NavigationTarget::Explicit(Default::default()),
                 None,
@@ -197,7 +199,8 @@ fn player() -> Result<(), String> {
     let session = LibrarySession::new(library);
     let snapshot = session.browse_snapshot(Some(0));
     let start = Instant::now();
-    let (app, initial) = Application::with_initial_music(session.browse_snapshot(None));
+    let (app, initial) =
+        Application::with_initial_music(session.browse_snapshot(None), Default::default());
     let catalog = initial.project();
     let revision = catalog.view.queue_revision.ok_or("No queue revision")?;
     let BrowseTracks::Tracks(rows) = &catalog.view.tracks else {
@@ -214,6 +217,7 @@ fn player() -> Result<(), String> {
                 query: Some("Artist 00234".into()),
                 known_revision: Some(revision),
                 known_stats: Some(catalog.stats_revision),
+                sort: Default::default(),
             },
             NavigationTarget::Explicit(Default::default()),
             None,

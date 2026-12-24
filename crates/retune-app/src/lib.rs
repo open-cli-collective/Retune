@@ -40,6 +40,7 @@ pub mod store;
 pub mod suggestions;
 pub mod tasks;
 pub mod track_edits;
+pub mod track_order;
 pub mod track_selection;
 pub mod transaction;
 

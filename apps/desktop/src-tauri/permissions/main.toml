@@ -3,7 +3,6 @@ identifier = "main-commands"
 description = "Application commands available to the main Retune window."
 permissions = [
   "allow-browse",
-  "allow-set-library-display-order",
   "allow-metadata-values",
   "allow-genre-values",
   "allow-click-track-star",
@@ -52,6 +51,7 @@ permissions = [
   "allow-playlist-unfollow",
   "allow-playlist-create",
   "allow-playlist-tracks",
+  "allow-playlist-order",
   "allow-playlist-add",
   "allow-playlist-add-album",
   "allow-playlist-reorder",

@@ -1,6 +1,5 @@
 const APP_COMMANDS: &[&str] = &[
     "browse",
-    "set_library_display_order",
     "metadata_values",
     "genre_values",
     "click_track_star",
@@ -51,6 +50,7 @@ const APP_COMMANDS: &[&str] = &[
     "playlist_unfollow",
     "playlist_create",
     "playlist_tracks",
+    "playlist_order",
     "playlist_add",
     "playlist_add_album",
     "playlist_reorder",

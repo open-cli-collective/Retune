@@ -98,9 +98,7 @@ insertion operate on the complete order, independently of mounted row indices.
 Genre, artist and album columns use the same windowing hook. They retain the
 selection anchor, first and last buttons, and last focused button with its
 neighbors for prefix jumps and keyboard traversal. Range selection and
-playback still use the complete ordered values. Text sorting shares a
-locale-aware collator, including the original-label tie-break when ignoring
-a leading "The".
+playback still use the complete ordered values.
 
 Library search keeps a local draft and submits settled edits on the next task,
 including single letters, replacements and clears. When edits arrive less
@@ -650,57 +648,40 @@ direction applies to every key. Text comparison is locale-aware and
 case-insensitive. With no explicit sort, the browse projection's
 album/disc/track order is preserved.
 
-For large, unsorted library and playlist title lists the host groups similar prefixes with a
-bounded radix pass. Its temporary buckets are ordering hints only. The final
-sort always uses the locale collator and source positions break exact ties.
-Short and already ordered inputs skip the prefix pass. Single edits still use
-the same comparator for binary insertion.
+`retune_app::track_order` owns these rules for the library, for playlists and
+for every host. A host names a column, a direction and whether to ignore a
+leading "The", and never compares tracks itself. Text is compared with ICU
+collation in the system's language. It gave the same order as WebKit for
+6,118 difficult titles in seven languages.
 
-For large numeric library sorts with repeated artists, temporary numeric keys
-include disc and track precedence. Distinct artist labels share a rank when
-the locale collator considers them equivalent. Remaining ties use the normal
-comparator. The temporary keys are discarded after the rebuild.
+Comparing text is slow, so each text column is reduced once per catalog and
+"The" setting to a rank for every row. Labels the collator considers equal
+share a rank. A sort then only compares whole numbers. The desktop prepares
+the ranks after sending its first view. Until then, the first click pays for
+its own column.
 
-The host resolves locale-aware ties on the first sort. For a whole indexed
-source it schedules publication in a task after the next animation frame.
-Changing the view or rule cancels the pending task. Playback can use explicit
-positions immediately, before the Rust handle is available. The portable
-`BrowseSession` validates and pins one immutable order of 32-bit source rows.
-Changing the catalog or source drops it. Ratings, plays and last-played orders
-also require the same update cursor. A text search can project this order
-directly without repeating comparisons. The gateway keys display rows by
-the exact canonical array and sort rule, preserving source ties when the user
-switches columns. Small results, facet-specific orders and unavailable handles
-continue to use the local comparator.
+A sorted view of the complete source keeps its rows in library order, so that
+they keep their numbers, and adds a named order. `BrowseSession` holds that
+order as 32-bit source rows. The window says which order it already has and
+receives nothing when that is still right, one move when a single row changed
+place, or all positions otherwise. The last two orders stay available, so a
+click made just before a change still plays what was on screen. Changing the
+catalog or source drops them. Orders that depend on ratings, plays or the last
+play are computed again after such a change. Search results and filtered views
+arrive already sorted.
+
+The window shows the new column header at once and keeps the old rows until
+the new order arrives. It applies an order only to the rows it was made for.
+When one row changed, its array records that position against the exact
+previous array using weak keys, so that only that row repaints.
+
+A playlist is sorted with `playlist_order`, using the handle of the rows on
+screen. The reply gives upstream positions, so repeated tracks stay separate.
+The pane shows the header, rows and positions of an order together. Rows that
+load while a sort is active appear only with their own order.
 
 A settings confirmation matching the optimistic header click preserves the
 active projection. Hydration still reconciles any selections in hidden panes.
-
-When revisiting an explicit library sort, the desktop can reuse up to eight
-recent permutations for the exact same immutable row array. The key includes
-column, direction and leading-article handling. The cache weakly keys one
-input, skips results below 1,024 rows and caps offset storage at 1 MiB using
-16-bit or 32-bit positions. A miss uses the usual local sort.
-
-For a visible full source of 4,096 through 65,536 tracks, the desktop waits
-for 500 ms without keyboard, pointer-down or wheel input before preparing
-ascending Name, Artist and Album positions for visible columns. Stable runs
-and merges yield in short batches targeting 2 ms per task. Already sorted
-runs skip sorting and ordered neighbors need only a boundary comparison.
-Two 16-bit offset buffers alternate as input and output. Only complete
-permutations enter the same cache. A click can sort immediately and supersede
-unfinished work. Changing views or replacing the rows abandons stale work.
-Idle preparation never registers a display order with Rust.
-
-Each active desktop ordered view tracks positions for one comparison rule.
-Immutable row replacements reuse that order when each changed position
-compares equal to its previous row. A single changed key moves by binary
-search, breaking ties by original position. Multiple changed keys or a new
-result size require a fresh sort. Every projection returns the latest rows.
-For one replaced row, the gateway records its position against the exact
-old and new arrays using weak keys. Ordering and layout can check that
-position alone. A missed update, different filter or unrelated snapshot
-falls back to comparing the arrays.
 
 ## Library data subscriptions
 
@@ -759,7 +740,7 @@ state.
 
 
 The Library preference “Ignore leading ‘The’ when sorting” defaults to off.
-When enabled, the frontend sorts artist/album browser values, the default
+When enabled, the backend sorts artist/album browser values, the default
 library artist/album groups, and explicit song/artist/album column sorts using
 the name after a case-insensitive leading `The` plus whitespace. Display names,
 selection identities, the narrowest selected facet's group order, disc/track

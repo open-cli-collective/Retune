@@ -49,6 +49,18 @@ fn separate_runs_share_one_library() {
     assert_eq!(tracks["tracks"][0]["name"], "Renamed");
     assert_eq!(tracks["tracks"][0]["rating"]["stars"], 4);
     assert_eq!(tracks["artists"], json!(["Fixture Artist"]));
+    let second = fixture("cc0-audio-tagged.flac");
+    result(run(&["add-files", second.to_str().unwrap()]));
+    result(run(&["edit", "1", "--name", "Another"]));
+    let names = |args: &[&str]| -> Vec<Value> {
+        let found = result(run(args));
+        let rows = found["tracks"].as_array().unwrap().iter();
+        rows.map(|row| row["name"].clone()).collect()
+    };
+    assert_eq!(names(&["tracks"]), ["Renamed", "Another"]);
+    assert_eq!(names(&["tracks", "--sort", "name"]), ["Another", "Renamed"]);
+    let rated = ["tracks", "--sort", "rating", "--desc"];
+    assert_eq!(names(&rated), ["Renamed", "Another"]);
     let settings = result(run(&["settings", "show"]));
     assert_eq!(settings["zebra"], false);
     assert_eq!(settings["volume"], 17);

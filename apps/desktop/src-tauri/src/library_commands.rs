@@ -1,7 +1,7 @@
 use retune_app::library_view::TrackInfoView;
 use retune_app::{
-    library_view::SelectionDto, track_selection::TrackSelection, BrowseRequest, InitialMusic,
-    NavigationTarget,
+    library_view::SelectionDto, track_order::TrackSort, track_selection::TrackSelection,
+    BrowseRequest, InitialMusic, NavigationTarget,
 };
 use std::sync::Mutex;
 #[cfg(test)]
@@ -12,6 +12,7 @@ use {
             album_rating_view, browse_view, counts, library_totals, project_browse, BrowseTracks,
             TrackView,
         },
+        track_order::SortColumn,
     },
     retune_core::browse::{self, Selection},
 };
@@ -46,6 +47,7 @@ pub(super) fn project_library<T>(
 /// The first screen, prepared while the window is still loading.
 pub(super) struct BrowseRevision {
     metadata: u64,
+    sort: TrackSort,
     initial: Mutex<Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>>>,
 }
 impl BrowseRevision {
@@ -53,8 +55,11 @@ impl BrowseRevision {
     pub(super) fn startup(music: InitialMusic) -> Self {
         Self {
             metadata: music.metadata(),
+            sort: music.sort(),
             initial: Mutex::new(Some(tauri::async_runtime::spawn_blocking(move || {
-                serde_json::to_string(&music.project())
+                let json = serde_json::to_string(&music.project());
+                tauri::async_runtime::spawn_blocking(move || music.prepare_sorting());
+                json
             }))),
         }
     }
@@ -65,6 +70,7 @@ impl BrowseRevision {
         source: SourceId,
         sel: &SelectionDto,
         query: Option<&str>,
+        sort: TrackSort,
     ) -> Option<tauri::async_runtime::JoinHandle<serde_json::Result<String>>> {
         let initial = self
             .initial
@@ -74,6 +80,7 @@ impl BrowseRevision {
         (source == SourceId::Music
             && snapshot.metadata == self.metadata
             && snapshot.stats == 0
+            && sort.canonical() == self.sort
             && sel.cat.is_empty()
             && sel.art.is_empty()
             && sel.alb.is_empty()
@@ -111,11 +118,14 @@ fn browse_json(
     serde_json::to_string(&project_browse(
         &snapshot,
         revisions,
-        source,
         sel,
-        query,
-        known_revision,
-        known_stats,
+        BrowseRequest {
+            source,
+            query,
+            sort: TrackSort::default(),
+            known_revision,
+            known_stats,
+        },
     ))
 }
 
@@ -131,23 +141,17 @@ pub(super) enum BrowseSelection {
 pub(super) enum NavigationRequest {
     Enabled(bool),
     Refresh(TrackSelection),
-    #[serde(rename_all = "camelCase")]
-    Ordered {
-        display_revision: u64,
-        selection: Option<TrackSelection>,
-    },
 }
 
-#[tauri::command]
-pub(super) async fn set_library_display_order(
-    app: tauri::AppHandle,
-    revision: u64,
-    stats: Option<u64>,
-    positions: Vec<u32>,
-) -> Option<u64> {
-    app.state::<AppState>()
-        .application
-        .set_display_order(revision, stats, positions)
+/// The client's copy of the library, and how it wants rows sorted.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BrowseView {
+    /// Unknown until the window has read the settings.
+    sort: Option<TrackSort>,
+    known_revision: Option<u64>,
+    known_stats: Option<u64>,
+    known_order: Option<u64>,
 }
 
 #[tauri::command]
@@ -156,19 +160,28 @@ pub(super) async fn browse(
     source: SourceId,
     sel: BrowseSelection,
     query: Option<String>,
-    known_revision: Option<u64>,
-    known_stats: Option<u64>,
+    view: Option<BrowseView>,
     navigate: Option<NavigationRequest>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (navigate, tracks, display_revision) = match navigate {
-        Some(NavigationRequest::Ordered {
-            display_revision,
-            selection,
-        }) => (true, selection, Some(display_revision)),
-        Some(NavigationRequest::Refresh(selection)) => (true, Some(selection), None),
-        Some(NavigationRequest::Enabled(value)) => (value, None, None),
-        None => (false, None, None),
+    let BrowseView {
+        sort,
+        known_revision,
+        known_stats,
+        known_order,
+    } = view.unwrap_or_default();
+    let (navigate, tracks) = match navigate {
+        Some(NavigationRequest::Refresh(selection)) => (true, Some(selection)),
+        Some(NavigationRequest::Enabled(value)) => (value, None),
+        None => (false, None),
     };
+    // A lookup without a sort wants plain library order.
+    let sort = sort.unwrap_or_else(|| {
+        if navigate {
+            TrackSort::saved(&app.state::<AppState>().settings.shared())
+        } else {
+            TrackSort::default()
+        }
+    });
     if tracks
         .as_ref()
         .is_some_and(|selection| selection.ids.len() > 256)
@@ -187,7 +200,7 @@ pub(super) async fn browse(
     let snapshot = app.state::<AppState>().library.browse_snapshot(known_stats);
     let initial = explicit.and_then(|value| {
         app.state::<BrowseRevision>()
-            .take_initial(&snapshot, source, value, query.as_deref())
+            .take_initial(&snapshot, source, value, query.as_deref(), sort)
     });
     if let Some(worker) = initial {
         if let (None, Ok(Ok(json))) = (&tracks, worker.await) {
@@ -202,6 +215,7 @@ pub(super) async fn browse(
             query,
             known_revision,
             known_stats,
+            sort,
         };
         let reply = match (navigate, sel) {
             (false, BrowseSelection::Explicit(filters)) => {
@@ -214,7 +228,7 @@ pub(super) async fn browse(
                     BrowseSelection::Saved(token) => NavigationTarget::Saved(token),
                 };
                 let Ok(reply) =
-                    application.navigate(&snapshot, request, target, tracks, display_revision)
+                    application.navigate(&snapshot, request, target, tracks, known_order)
                 else {
                     return Ok(tauri::ipc::Response::new(
                         r#"{"historyMiss":true}"#.to_owned(),
@@ -324,6 +338,19 @@ pub(super) async fn set_track_infos(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_says_which_view_it_has() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/ipc-contracts.json")).unwrap();
+        let view: super::BrowseView =
+            serde_json::from_value(fixture["browseView"].clone()).unwrap();
+        let sort = view.sort.unwrap();
+        assert_eq!(sort.column, Some(super::SortColumn::LastPlayed));
+        assert!(sort.desc && sort.ignore_leading_the);
+        let known = [view.known_revision, view.known_stats, view.known_order];
+        assert_eq!(known, [Some(7), Some(3), Some(21)]);
+    }
+
     use retune_app::library_view::RatingView;
     use retune_core::model::{AlbumKey, Rating, TrackId};
     use std::{
@@ -477,17 +504,19 @@ mod tests {
         let source = SourceId::Music;
         let empty = SelectionDto::default();
         let start = || {
-            let (application, music) =
-                retune_app::Application::with_initial_music(state.browse_snapshot(None));
+            let (application, music) = retune_app::Application::with_initial_music(
+                state.browse_snapshot(None),
+                Default::default(),
+            );
             (application, BrowseRevision::startup(music))
         };
         let (application, revisions) = start();
         let snapshot = state.browse_snapshot(None);
         let task = revisions
-            .take_initial(&snapshot, source, &empty, None)
+            .take_initial(&snapshot, source, &empty, None, Default::default())
             .unwrap();
         assert!(revisions
-            .take_initial(&snapshot, source, &empty, None)
+            .take_initial(&snapshot, source, &empty, None, Default::default())
             .is_none());
         let live = serde_json::to_string(&application.inspect(
             &snapshot,
@@ -496,6 +525,7 @@ mod tests {
                 query: None,
                 known_revision: None,
                 known_stats: None,
+                sort: Default::default(),
             },
             SelectionDto::default(),
         ))
@@ -504,7 +534,13 @@ mod tests {
 
         let (_, filtered) = start();
         assert!(filtered
-            .take_initial(&state.browse_snapshot(None), source, &empty, Some("q"))
+            .take_initial(
+                &state.browse_snapshot(None),
+                source,
+                &empty,
+                Some("q"),
+                Default::default()
+            )
             .is_none());
         assert!(filtered.initial.lock().unwrap().is_none());
         let (_, played) = start();
@@ -513,7 +549,13 @@ mod tests {
         let track = &library.tracks()[0];
         state.record_play(&track.uri, 123).unwrap();
         assert!(played
-            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .take_initial(
+                &state.browse_snapshot(None),
+                source,
+                &empty,
+                None,
+                Default::default()
+            )
             .is_none());
         state
             .mutate(|lib| {
@@ -522,7 +564,13 @@ mod tests {
             })
             .unwrap();
         assert!(edited
-            .take_initial(&state.browse_snapshot(None), source, &empty, None)
+            .take_initial(
+                &state.browse_snapshot(None),
+                source,
+                &empty,
+                None,
+                Default::default()
+            )
             .is_none());
     }
 
