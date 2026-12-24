@@ -12,7 +12,7 @@ mod media_keys;
 pub(crate) use retune_app::durable_file as persistence;
 use retune_app::playback;
 pub(crate) use retune_app::{
-    fixture, restore, restore_latch, spotify_sync_commit,
+    fixture, restore, restore_latch, spotify_provider as provider, spotify_sync_commit,
     startup::{self, StartupFiles},
     store, unix_now,
 };
@@ -21,13 +21,10 @@ use retune_app::playback_resources;
 mod playlist_commands;
 mod playlist_state;
 mod playlists;
-mod provider;
 mod settings_commands;
 mod shadow_playlists;
 mod spotify_commands;
 mod spotify_membership;
-#[cfg(test)]
-mod sync;
 
 use std::{
     fs,

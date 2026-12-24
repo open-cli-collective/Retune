@@ -67,3 +67,6 @@ mod tests {
         assert!(schedule_only(&settings, false, || true));
     }
 }
+
+#[cfg(test)]
+mod reconcile_tests;

@@ -27,6 +27,7 @@ pub mod settings_session;
 pub mod spotify_actions;
 pub mod spotify_browse;
 pub mod spotify_membership;
+pub mod spotify_provider;
 pub mod spotify_session;
 pub mod spotify_sync;
 pub mod spotify_sync_commit;

@@ -124,7 +124,6 @@ mod tests {
     use crate::{
         library_state::LibraryState,
         store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
-        sync,
     };
 
     use crate::store::SpotifyLibraryState;
@@ -364,7 +363,9 @@ mod tests {
             name: "Provider title".into(),
             ..NewTrack::default()
         }];
-        library = sync::candidate_from_snapshot(&library, false, incoming.clone()).unwrap();
+        library =
+            retune_app::spotify_sync::candidate_from_snapshot(&library, false, incoming.clone())
+                .unwrap();
         assert_eq!(library.tracks().len(), 1);
         assert_eq!(library.tracks()[0].play_count, 114);
         assert_eq!(library.tracks()[0].name, "Chosen title");
@@ -393,7 +394,8 @@ mod tests {
         .unwrap();
         assert!(library.tracks().is_empty());
         assert_eq!(library.removed_tracks()[0].play_count, 114);
-        library = sync::candidate_from_snapshot(&library, false, incoming).unwrap();
+        library =
+            retune_app::spotify_sync::candidate_from_snapshot(&library, false, incoming).unwrap();
         assert!(library.tracks().is_empty());
         assert_eq!(
             crate::spotify_membership::apply_track_removal(
@@ -420,7 +422,8 @@ mod tests {
             complete: true,
             ..Default::default()
         };
-        library = sync::candidate_from_snapshot(&library, false, vec![]).unwrap();
+        library =
+            retune_app::spotify_sync::candidate_from_snapshot(&library, false, vec![]).unwrap();
         assert_eq!(library.get(TrackId(ids[0])).unwrap().play_count, 114);
         crate::spotify_membership::apply_track_removal(
             &mut library,

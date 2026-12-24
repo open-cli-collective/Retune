@@ -4092,6 +4092,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cc",
+ "chrono",
  "flate2",
  "librespot-audio",
  "librespot-core",
@@ -4111,6 +4112,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]

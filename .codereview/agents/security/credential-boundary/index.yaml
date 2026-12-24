@@ -9,7 +9,6 @@ file_globs:
   - "crates/retune-spotify/src/lib.rs"
   - "crates/retune-spotify/Cargo.toml"
   - "apps/desktop/src-tauri/src/lib.rs"
-  - "apps/desktop/src-tauri/src/provider.rs"
   - "apps/desktop/src-tauri/src/spotify_commands.rs"
   - "apps/desktop/src-tauri/src/playback/**"
   - "apps/desktop/src/**/*auth*"

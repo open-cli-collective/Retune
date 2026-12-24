@@ -1,3 +1,5 @@
+//! Reads a complete Spotify library through the shared client, with cooldowns
+//! and genre lookups kept between runs.
 use retune_core::model::NewTrack;
 use retune_spotify::{
     client::{endpoint_family, Album, Artist, SpotifyClient, Transport},
@@ -11,17 +13,17 @@ use std::{
     },
 };
 
-use crate::store::{Cooldown, CooldownKind, FsArtistGenresStore, FsCooldownStore};
+use crate::store::{FsArtistGenresStore, FsCooldownStore};
 use crate::unix_now;
 
 const PAGE_SIZE: u32 = 50;
 const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
-pub use retune_app::spotify_browse::*;
-pub use retune_app::spotify_sync::LibraryKind;
-pub use retune_app::spotify_sync::{MediaProvider, SectionProgress, Snapshot, SyncBatch};
+pub use crate::spotify_browse::*;
+pub use crate::spotify_sync::LibraryKind;
+pub use crate::spotify_sync::{MediaProvider, SectionProgress, Snapshot, SyncBatch};
 pub struct SpotifySyncProvider<'a, T> {
     client: &'a SpotifyClient<T>,
     run: SyncRun<'a>,
@@ -29,7 +31,7 @@ pub struct SpotifySyncProvider<'a, T> {
 }
 
 impl<'a, T: Transport> SpotifySyncProvider<'a, T> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         client: &'a SpotifyClient<T>,
         cooldown_store: &'a FsCooldownStore,
@@ -193,7 +195,7 @@ impl SyncRun<'_> {
     }
 }
 
-pub(crate) use retune_spotify::spotify_id;
+pub use retune_spotify::spotify_id;
 
 pub fn format_resume_time(deadline: u64, now: chrono::DateTime<chrono::Local>) -> String {
     i64::try_from(deadline)
@@ -398,14 +400,14 @@ impl<'c, T: Transport> GenreSource<'c, T> {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 async fn pace_artist_lookup(lookup: usize) {
     if lookup > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(ARTIST_LOOKUP_PACE_MS)).await;
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn pace_artist_lookup(_lookup: usize) {}
 
 #[derive(Clone)]
@@ -839,7 +841,7 @@ impl<T: Transport> MediaProvider for SpotifySyncProvider<'_, T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct FakeProvider {
     pub snapshots: std::collections::HashMap<LibraryKind, Vec<Vec<NewTrack>>>,
@@ -848,7 +850,7 @@ pub struct FakeProvider {
     pub quota_exhausted: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl MediaProvider for FakeProvider {
     async fn complete_snapshot(
         &self,
@@ -888,7 +890,7 @@ impl MediaProvider for FakeProvider {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn search<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
@@ -899,7 +901,7 @@ pub async fn search<T: Transport>(
         .map(|response| response.results)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn search_albums<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
@@ -1585,7 +1587,7 @@ mod tests {
         )
         .unwrap();
 
-        let outcome = crate::sync::snapshot(&provider, |_| {}, &|_| {})
+        let outcome = crate::spotify_sync::snapshot(&provider, |_| {}, &|_| {})
             .await
             .unwrap();
 

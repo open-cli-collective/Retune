@@ -1,13 +1,9 @@
-#[cfg(test)]
+use crate::spotify_sync::*;
 use crate::store::OverlayStore;
-pub use retune_app::spotify_sync::*;
-#[cfg(test)]
 use retune_core::model::Library;
-#[cfg(test)]
 use std::collections::HashMap;
 
-#[cfg(test)]
-pub async fn reconcile<P: MediaProvider, S: OverlayStore>(
+async fn reconcile<P: MediaProvider, S: OverlayStore>(
     provider: &P,
     library: &mut Library,
     store: &S,
@@ -19,8 +15,7 @@ pub async fn reconcile<P: MediaProvider, S: OverlayStore>(
     commit_candidate(library, store, candidate)
 }
 
-#[cfg(test)]
-pub async fn working_snapshot<P: MediaProvider>(
+async fn working_snapshot<P: MediaProvider>(
     provider: &P,
     current: &Library,
     first_sync: bool,
@@ -33,8 +28,7 @@ pub async fn working_snapshot<P: MediaProvider>(
     Ok((candidate, outcome))
 }
 
-#[cfg(test)]
-pub fn apply<S: OverlayStore>(
+fn apply<S: OverlayStore>(
     library: &mut Library,
     store: &S,
     first_sync: bool,
@@ -44,7 +38,6 @@ pub fn apply<S: OverlayStore>(
     commit_candidate(library, store, candidate)
 }
 
-#[cfg(test)]
 fn commit_candidate<S: OverlayStore>(
     library: &mut Library,
     store: &S,
@@ -55,8 +48,7 @@ fn commit_candidate<S: OverlayStore>(
     Ok(())
 }
 
-#[cfg(test)]
-pub fn prune_unreferenced_spotify_tracks(
+fn prune_unreferenced_spotify_tracks(
     library: &mut Library,
     spotify_library: &SpotifyLibraryState,
     candidates: &[String],
@@ -69,12 +61,10 @@ pub fn prune_unreferenced_spotify_tracks(
     )
 }
 
-#[cfg(test)]
-pub fn apply_in_memory(library: &mut Library, incoming: Vec<retune_core::model::NewTrack>) {
+fn apply_in_memory(library: &mut Library, incoming: Vec<retune_core::model::NewTrack>) {
     let _ = apply_in_memory_with_aliases(library, incoming);
 }
 
-#[cfg(test)]
 mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
@@ -90,7 +80,7 @@ mod tests {
     use super::*;
     use crate::{
         fixture,
-        provider::{FakeProvider, LibraryKind},
+        spotify_provider::{FakeProvider, LibraryKind},
         store::{SavedAlbumRecord, SpotifyLibraryState, StoreError, StoreResult},
     };
 
@@ -171,7 +161,7 @@ mod tests {
             &self,
             on_section: &mut (dyn FnMut(LibraryKind) + Send),
             on_batch: &(dyn Fn(SyncBatch) + Send + Sync),
-        ) -> Result<Vec<crate::provider::Snapshot>, String> {
+        ) -> Result<Vec<crate::spotify_provider::Snapshot>, String> {
             on_section(LibraryKind::Tracks);
             on_batch(SyncBatch {
                 track_count: 1,
