@@ -282,7 +282,7 @@ impl Services {
         }
     }
 
-    pub fn flush_spotify_catalog(&self) -> Result<(), String> {
+    fn flush_spotify_catalog(&self) -> Result<(), String> {
         let _flush = self
             .spotify_catalog_flush_gate
             .lock()

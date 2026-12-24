@@ -200,7 +200,7 @@ impl Services {
         self.emit(AppEvent::SyncStatusChanged)
     }
 
-    pub fn playlist_lifecycle(
+    pub(super) fn playlist_lifecycle(
         &self,
     ) -> PlaylistLifecycle<
         '_,
@@ -216,7 +216,7 @@ impl Services {
         }
     }
 
-    pub async fn sync_playlists(&self, client: &Provider) -> Result<(), String> {
+    pub(super) async fn sync_playlists(&self, client: &Provider) -> Result<(), String> {
         self.playlist_lifecycle()
             // The connection snapshot already drives the reconnect notice.
             .sync(client, |hint| log::warn!("{hint}"))

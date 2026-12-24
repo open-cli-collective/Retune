@@ -1,0 +1,214 @@
+//! Deciding what the Last.fm importer does with each batch. Every change is
+//! announced, so other views of the importer refresh.
+use super::{AppEvent, Services};
+use crate::lastfm::{
+    importer::{
+        AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportMatchSelection,
+        ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey,
+    },
+    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls},
+};
+
+use crate::spotify_provider::SearchAlbum;
+
+type Page = Result<Option<ImportPageView>, String>;
+
+impl Services {
+    /// A Spotify search can start or end a pause, which the sync status shows.
+    fn searched(&self, network_search: bool) {
+        if network_search {
+            let _ = self.emit(AppEvent::SyncStatusChanged);
+        }
+    }
+
+    pub async fn import_state(&self) -> Result<ImportStateView, String> {
+        self.importer().state(crate::unix_now()).await
+    }
+
+    pub async fn import_queue(
+        &self,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<ImportQueuePage, String> {
+        self.importer().queue(cursor, limit).await
+    }
+
+    /// `None` when the window's snapshot has expired.
+    pub async fn import_queue_window(
+        &self,
+        request: QueueRequest,
+    ) -> Result<Option<QueueWindow>, String> {
+        self.importer().queue_view(request).await
+    }
+
+    /// `prepare_only` finds matches ahead of time and returns no page.
+    pub async fn import_page(&self, key: ReviewBatchKey, prepare_only: bool) -> Page {
+        let cases = self.importer();
+        let (page, changed, network_search) = if prepare_only {
+            cases.detail(key, DetailIntent::Prepare).await?
+        } else {
+            cases.page(key).await?
+        };
+        if changed || network_search {
+            self.import_changed();
+        }
+        self.searched(network_search);
+        Ok(page)
+    }
+
+    pub async fn combine_import_batches(&self, batch_ids: &[u32]) -> Page {
+        let page = self.importer().combine_batches(batch_ids).await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    pub async fn rename_import_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), String> {
+        self.importer().rename_batch(key, name).await?;
+        self.import_changed();
+        Ok(())
+    }
+
+    pub async fn review_import_batch(
+        &self,
+        key: ReviewBatchKey,
+        action: ReviewAction,
+    ) -> Result<ImportStateView, String> {
+        let view = self.importer().review(key, action).await?;
+        self.import_changed();
+        Ok(view)
+    }
+
+    pub async fn set_import_options(
+        &self,
+        key: ReviewBatchKey,
+        options: ReviewControls,
+    ) -> Result<(), String> {
+        self.importer().options(key, options).await?;
+        self.import_changed();
+        Ok(())
+    }
+
+    pub async fn set_import_count_mode(
+        &self,
+        target_uri: &str,
+        mode: CountMode,
+    ) -> Result<ImportStateView, String> {
+        let view = self.importer().count_mode(target_uri, mode).await?;
+        self.import_changed();
+        Ok(view)
+    }
+
+    pub async fn show_import_search_terms(&self, show: bool) -> Result<ImportStateView, String> {
+        let view = self.importer().search_terms(show).await?;
+        self.import_changed();
+        Ok(view)
+    }
+
+    pub async fn select_import_matches(
+        &self,
+        batch_id: u32,
+        selections: Vec<ImportMatchSelection>,
+    ) -> Page {
+        let page = self.importer().select_matches(batch_id, selections).await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    pub async fn search_import_albums(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        query: &str,
+    ) -> Result<Vec<CollectionAlbumCandidate>, String> {
+        let (albums, network_search) = self
+            .importer()
+            .search_collection_albums(batch_id, artist, query)
+            .await?;
+        if network_search {
+            self.import_changed();
+        }
+        self.searched(network_search);
+        Ok(albums)
+    }
+
+    /// Shows how an album would match, or with `add` keeps it as a match.
+    pub async fn try_import_album(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        add: bool,
+    ) -> Page {
+        let page = self
+            .importer()
+            .preview_or_add_collection_album(batch_id, artist, uri, add)
+            .await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    pub async fn remove_import_album(&self, batch_id: u32, artist: &str, uri: &str) -> Page {
+        let page = self
+            .importer()
+            .remove_collection_album(batch_id, artist, uri)
+            .await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    pub async fn set_import_album_included(
+        &self,
+        batch_id: u32,
+        artist: &str,
+        uri: &str,
+        included: bool,
+    ) -> Page {
+        let page = self
+            .importer()
+            .set_collection_album_import(batch_id, artist, uri, included)
+            .await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    pub async fn change_import_track(&self, batch_id: u32, id: &str, query: &str) -> Page {
+        let (page, network_search) = self.importer().change_track(batch_id, id, query).await?;
+        self.searched(network_search);
+        self.import_changed();
+        Ok(page)
+    }
+
+    /// `preview` gets the albums found before they are matched.
+    pub async fn change_import_album(
+        &self,
+        batch_id: u32,
+        id: &str,
+        query: &str,
+        preview: impl FnOnce(&[SearchAlbum]) + Send,
+    ) -> Page {
+        let (page, network_search) = self
+            .importer()
+            .change_album(batch_id, id, query, preview)
+            .await?;
+        self.searched(network_search);
+        self.import_changed();
+        Ok(page)
+    }
+
+    /// Matches one artist's batch against several albums at once.
+    pub async fn activate_import_collection(&self, key: ReviewBatchKey) -> Page {
+        let page = self.importer().activate_collection(key).await?;
+        self.import_changed();
+        Ok(page)
+    }
+
+    /// Counts what `accept_all_imports` would queue.
+    pub async fn prepare_accept_all(&self) -> Result<AcceptAllSummary, String> {
+        let (summary, changed, network_search) = self.importer().prepare_accept_all().await?;
+        if changed || network_search {
+            self.import_changed();
+        }
+        self.searched(network_search);
+        Ok(summary)
+    }
+}

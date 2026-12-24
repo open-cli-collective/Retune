@@ -3,9 +3,13 @@
 //! methods here run the actions a user can take. A host supplies an event
 //! callback and a way to open URLs; it adds windows, prompts or output.
 mod backup;
+mod browse;
 mod importer;
+mod library;
 mod local_import;
 mod playback;
+mod playlists;
+mod review;
 mod settings;
 mod spotify;
 mod startup;

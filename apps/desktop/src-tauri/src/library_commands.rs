@@ -1,4 +1,4 @@
-pub(crate) use retune_app::library_view::{rating_view, RatingView};
+use retune_app::library_view::TrackInfoView;
 use retune_app::{
     library_view::SelectionDto, track_selection::TrackSelection, BrowseRequest, InitialMusic,
     NavigationTarget,
@@ -19,10 +19,10 @@ use {
 use {retune_core::search::SearchIndex, std::sync::OnceLock};
 
 use retune_app::suggestions::{genre_values as collect_genre_values, MetadataValues};
-use retune_core::model::{AlbumKey, Library, Rating, SourceId, TrackId, TrackRecord};
+use retune_core::model::{Library, SourceId};
 #[cfg(test)]
 use retune_spotify::normalize::UNCATEGORIZED;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::Manager;
 
 use crate::AppState;
@@ -79,70 +79,6 @@ impl BrowseRevision {
             && sel.alb.is_empty()
             && query.unwrap_or_default().is_empty())
         .then_some(initial)
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TrackInfoView {
-    id: u64,
-    uri: String,
-    local_path: Option<String>,
-    source: SourceId,
-    name: String,
-    art: String,
-    alb: String,
-    cat: String,
-    orig_cat: Option<String>,
-    rating: Option<RatingView>,
-    inherited_rating: Option<u8>,
-    enabled: bool,
-    play_count: u32,
-    added_at: Option<u64>,
-    last_played_at: Option<u64>,
-    sources: retune_app::track_edits::LibrarySources,
-    merged_sources: Vec<retune_app::track_edits::DecisionTrack>,
-    latest_merge_at: Option<u64>,
-}
-
-impl TrackInfoView {
-    fn from_track(
-        library: &Library,
-        track: &TrackRecord,
-        membership: &retune_app::spotify_sync::PublishedMembership,
-    ) -> Self {
-        Self {
-            enabled: track.enabled,
-            play_count: track.play_count,
-            added_at: track.added_at,
-            last_played_at: track.last_played_at,
-            sources: retune_app::track_edits::library_sources(library, membership, &track.uri),
-            merged_sources: library
-                .merge_sources(track.id)
-                .into_iter()
-                .map(|original| {
-                    retune_app::track_edits::DecisionTrack::from_track(
-                        library, membership, original,
-                    )
-                })
-                .collect(),
-            latest_merge_at: library.latest_merge_at(track.id),
-            id: track.id.0,
-            uri: track.uri.clone(),
-            local_path: retune_app::local_files::path_from_file_uri(&track.uri)
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned()),
-            source: track.source,
-            name: track.name.clone(),
-            art: track.art.clone(),
-            alb: track.alb.clone(),
-            cat: track.cat.clone(),
-            orig_cat: track.orig_cat.clone(),
-            rating: library.effective_rating(track).map(rating_view),
-            inherited_rating: library
-                .album_rating(&AlbumKey::of(track))
-                .map(Rating::stars),
-        }
     }
 }
 
@@ -325,14 +261,10 @@ pub(super) async fn click_track_star(
     id: u64,
     stars: u8,
 ) -> Result<(), String> {
-    let rating = Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .library
-            .click_track_star(TrackId(id), rating)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>()
+        .services
+        .click_track_star(id, stars)
+        .await
 }
 
 #[tauri::command]
@@ -341,20 +273,10 @@ pub(super) async fn set_track_enabled(
     id: u64,
     enabled: bool,
 ) -> Result<(), String> {
-    let mutation_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        mutation_app
-            .state::<AppState>()
-            .library
-            .set_track_enabled(TrackId(id), enabled)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let state = app.state::<AppState>();
-    if !enabled {
-        state.playback.exclude_track(id).await;
-    }
-    Ok(())
+    app.state::<AppState>()
+        .services
+        .set_track_enabled(id, enabled)
+        .await
 }
 
 #[tauri::command]
@@ -365,33 +287,15 @@ pub(super) async fn set_album_rating(
     alb: String,
     stars: Option<u8>,
 ) -> Result<(), String> {
-    validate_metadata("Artist", &art)?;
-    validate_metadata("Album", &alb)?;
-    let rating = stars
-        .map(|stars| Rating::new(stars).ok_or_else(|| "rating must be 1 through 5".to_string()))
-        .transpose()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .library
-            .set_album_rating(AlbumKey { source, art, alb }, rating)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>()
+        .services
+        .rate_album(source, art, alb, stars)
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn get_track(app: tauri::AppHandle, id: u64) -> Result<TrackInfoView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let membership = state.spotify_membership.published();
-        let library = state.library.read_snapshot();
-        let track = library
-            .get(TrackId(id))
-            .ok_or_else(|| format!("unknown track id {id}"))?;
-        Ok(TrackInfoView::from_track(&library, track, &membership))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    app.state::<AppState>().services.track_info(id).await
 }
 
 #[tauri::command]
@@ -400,31 +304,10 @@ pub(super) async fn edit_track(
     id: u64,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    save_info(&app, GetInfoTargets::One(id), edit).await
-}
-
-async fn save_info(
-    app: &tauri::AppHandle,
-    targets: GetInfoTargets,
-    edit: TrackEditDto,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let writer = app.clone();
-    retune_app::track_edits::notify_edit(
-        &state.library,
-        async move {
-            tauri::async_runtime::spawn_blocking(move || {
-                writer
-                    .state::<AppState>()
-                    .library
-                    .save_get_info(targets, edit)
-            })
-            .await
-            .map_err(|error| error.to_string())?
-        },
-        || crate::emit_main(app, "library-changed", ()).map_err(|error| error.to_string()),
-    )
-    .await
+    app.state::<AppState>()
+        .services
+        .edit_tracks(GetInfoTargets::One(id), edit)
+        .await
 }
 
 #[tauri::command]
@@ -433,11 +316,16 @@ pub(super) async fn set_track_infos(
     ids: Vec<u64>,
     edit: TrackEditDto,
 ) -> Result<(), String> {
-    save_info(&app, GetInfoTargets::Batch(ids), edit).await
+    app.state::<AppState>()
+        .services
+        .edit_tracks(GetInfoTargets::Batch(ids), edit)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
+    use retune_app::library_view::RatingView;
+    use retune_core::model::{AlbumKey, Rating, TrackId};
     use std::{
         sync::{mpsc, Arc},
         time::Duration,

@@ -1,13 +1,12 @@
 use crate::{
-    emit_main,
-    provider::{self, ArtistAlbumsPage, SearchResults},
-    provider_from, resolve_track_artwork,
-    spotify_membership::SpotifyActionFailure,
-    unix_now, AppState,
+    provider::{ArtistAlbumsPage, SearchResults},
+    provider_from, resolve_track_artwork, AppState,
 };
+use retune_app::services::{ConnectionState, SpotifySyncStatus};
 #[cfg(test)]
-pub(super) use browse::mark_album_membership;
-use retune_app::services::{AppEvent, ConnectionState, SpotifySyncStatus};
+use retune_app::spotify_browse as browse;
+#[cfg(test)]
+pub(super) use retune_app::spotify_browse::mark_album_membership;
 #[cfg(test)]
 use {
     crate::store::SpotifyLibraryState,
@@ -26,8 +25,7 @@ pub(super) fn mark_track_membership(
         tracks,
     )
 }
-use retune_app::spotify_actions as actions;
-use retune_app::spotify_browse::{self as browse, AlbumPageView, ArtistPageView};
+use retune_app::spotify_browse::{AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
 use retune_spotify::client::Track as SpotifyTrack;
@@ -38,10 +36,6 @@ use tauri::Manager;
 
 #[cfg(test)]
 use retune_app::spotify_session::SpotifySession;
-
-pub(super) fn emit_spotify_sync_status(app: &tauri::AppHandle) -> Result<(), String> {
-    app.state::<AppState>().emit(AppEvent::SyncStatusChanged)
-}
 
 #[tauri::command]
 pub(super) async fn spotify_sync_status(
@@ -62,7 +56,13 @@ fn prepare_sync_library(
     tracks: Vec<retune_core::model::NewTrack>,
     membership: Option<SpotifyLibraryState>,
 ) -> Result<(Library, Option<SpotifyLibraryState>), String> {
-    retune_app::spotify_sync::prepare_sync_library(library, first, tracks, membership, unix_now)
+    retune_app::spotify_sync::prepare_sync_library(
+        library,
+        first,
+        tracks,
+        membership,
+        crate::unix_now,
+    )
 }
 
 #[cfg(test)]
@@ -70,7 +70,7 @@ use retune_app::spotify_sync::SyncCommitReceipt;
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn commit_sync_state(
-    membership: crate::spotify_membership::SpotifyMembershipGuard,
+    membership: retune_app::spotify_membership::SpotifyMembershipGuard,
     library: crate::store::LibraryState,
     settings: crate::store::SettingsState,
     restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
@@ -136,7 +136,7 @@ pub(super) async fn artist_albums_outcome<T: Transport>(
         artist_id,
         offset,
         now,
-        |deadline| provider::format_resume_time(deadline, display_now),
+        |deadline| crate::provider::format_resume_time(deadline, display_now),
     )
     .await
 }
@@ -313,34 +313,10 @@ pub(super) async fn spotify_search(
     query: String,
     offset: u32,
 ) -> Result<SearchResults, String> {
-    let state = app.state::<AppState>();
-    browse::search_page(
-        &state.spotify_session,
-        &query,
-        offset,
-        |source| {
-            let store = state.cooldown_store.clone();
-            let app = app.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    store
-                        .clear_quota_after_search(source, unix_now())
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let _ = emit_spotify_sync_status(&app);
-                Ok(())
-            }
-        },
-        || {
-            (
-                state.library.browse_snapshot(None),
-                state.spotify_membership.published(),
-            )
-        },
-    )
-    .await
+    app.state::<AppState>()
+        .services
+        .search_spotify(&query, offset)
+        .await
 }
 
 #[tauri::command]
@@ -348,13 +324,7 @@ pub(super) async fn spotify_album_page(
     state: tauri::State<'_, AppState>,
     uri: String,
 ) -> Result<AlbumPageView, String> {
-    browse::album_page(&state.spotify_session, &uri, || {
-        (
-            state.library.browse_snapshot(None),
-            state.spotify_membership.published(),
-        )
-    })
-    .await
+    state.services.spotify_album(&uri).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -362,7 +332,7 @@ pub(super) async fn spotify_artist_page(
     state: tauri::State<'_, AppState>,
     artist_id: String,
 ) -> Result<ArtistPageView, String> {
-    browse::artist_page(&state.spotify_session, &artist_id).await
+    state.services.spotify_artist(&artist_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -370,7 +340,7 @@ pub(super) async fn spotify_artist_following(
     state: tauri::State<'_, AppState>,
     artist_id: String,
 ) -> Result<bool, String> {
-    browse::artist_following(&state.spotify_session, &artist_id, unix_now()).await
+    state.services.follows_artist(&artist_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -379,15 +349,7 @@ pub(super) async fn spotify_follow_artist(
     artist_id: String,
     follow: bool,
 ) -> Result<(), String> {
-    let (provider, _grant) = actions::mutation_client(&state.spotify_session).await?;
-    browse::follow_artist(
-        &state.spotify_session,
-        provider.as_ref(),
-        &artist_id,
-        follow,
-        unix_now(),
-    )
-    .await
+    state.services.follow_artist(&artist_id, follow).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -396,25 +358,10 @@ pub(super) async fn spotify_artist_albums(
     artist_id: String,
     offset: u32,
 ) -> Result<ArtistAlbumsPage, String> {
-    let state = app.state::<AppState>();
-    let display_now = chrono::Local::now();
-    let page = browse::artist_albums(
-        &state.spotify_session,
-        &state.cooldown_store,
-        &artist_id,
-        offset,
-        unix_now(),
-        |deadline| provider::format_resume_time(deadline, display_now),
-        || {
-            (
-                state.library.browse_snapshot(None),
-                state.spotify_membership.published(),
-            )
-        },
-    )
-    .await;
-    let _ = emit_spotify_sync_status(&app);
-    page
+    app.state::<AppState>()
+        .services
+        .spotify_artist_albums(&artist_id, offset)
+        .await
 }
 
 #[tauri::command]
@@ -424,43 +371,18 @@ pub(super) async fn add_spotify_album(
     name: String,
     artist: String,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    let library_owner = state.library.owner();
-    actions::save_album_locked(
-        provider.as_ref(),
-        &mut membership,
-        &library_owner,
-        &state.cooldown_store,
-        &uri,
-        &name,
-        &artist,
-        unix_now(),
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .save_spotify_album(&uri, &name, &artist)
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn remove_spotify_album(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    actions::remove_album(
-        provider.as_ref(),
-        &mut membership,
-        &state.library.owner(),
-        &state.cooldown_store,
-        uri,
-        unix_now,
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    drop(membership);
-    drop(_grant);
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .unsave_spotify_album(uri)
+        .await
 }
 
 #[tauri::command]
@@ -473,52 +395,24 @@ pub(super) async fn add_spotify_tracks(
     app: tauri::AppHandle,
     uris: Vec<String>,
 ) -> Result<Vec<u64>, String> {
-    validate_spotify_track_uris(&uris)?;
-    let state = app.state::<AppState>();
-    let library_owner = state.library.owner();
-    let cached_tracks = state.playlists.cached_library_tracks(&uris);
-    let ids = actions::save_tracks(
-        &state.spotify_session,
-        &state.spotify_membership,
-        &library_owner,
-        &state.cooldown_store,
-        uris,
-        cached_tracks,
-        unix_now(),
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())?;
-    Ok(ids)
+    app.state::<AppState>()
+        .services
+        .save_spotify_tracks(uris)
+        .await
 }
-
-use retune_app::spotify_actions::validate_spotify_track_uris;
 
 #[tauri::command]
 pub(super) async fn remove_spotify_track(app: tauri::AppHandle, uri: String) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let (provider, mut membership, _grant) =
-        actions::membership_edit(&state.spotify_session, &state.spotify_membership).await?;
-    let excluded = actions::remove_track(
-        provider.as_ref(),
-        &mut membership,
-        &state.library.owner(),
-        &state.cooldown_store,
-        uri,
-        unix_now,
-    )
-    .await
-    .map_err(SpotifyActionFailure::into_message)?;
-    drop(membership);
-    drop(_grant);
-    if let Some(id) = excluded {
-        state.playback.exclude_track(id).await;
-    }
-    emit_main(&app, "library-changed", ()).map_err(|error| error.to_string())
+    app.state::<AppState>()
+        .services
+        .unsave_spotify_track(uri)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
+    use retune_app::spotify_actions::validate_spotify_track_uris;
+    use retune_app::spotify_membership::SpotifyMembership;
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
     use retune_core::model::{AlbumKey, EffectiveRating, Library, NewTrack, Rating, SourceId};
@@ -530,11 +424,10 @@ mod tests {
     use super::{
         album_page_view, commit_sync_state, prepare_sync_library, rating_view,
         rebase_sync_membership, remember_playback_profile_id, required_artist_follow_state,
-        validate_spotify_track_uris, SpotifySession,
+        SpotifySession,
     };
     use crate::{
         restore_latch::RestoreMutationState,
-        spotify_membership::SpotifyMembership,
         store::LibraryState,
         store::{
             FsOverlayStore, FsSettingsStore, FsSpotifyLibraryStore, OverlayStore, SaveHook,
@@ -715,16 +608,17 @@ mod tests {
             (0..50000)
                 .map(|i| metadata_track(&format!("spotify:track:{i}"), "Rock", "Artist", "Album")),
         );
-        let membership = crate::spotify_membership::PublishedMembership::new(SpotifyLibraryState {
-            account_id: "account".into(),
-            complete: true,
-            saved_tracks: library
-                .tracks()
-                .iter()
-                .map(|t| (t.uri.clone(), None))
-                .collect(),
-            ..Default::default()
-        });
+        let membership =
+            retune_app::spotify_membership::PublishedMembership::new(SpotifyLibraryState {
+                account_id: "account".into(),
+                complete: true,
+                saved_tracks: library
+                    .tracks()
+                    .iter()
+                    .map(|t| (t.uri.clone(), None))
+                    .collect(),
+                ..Default::default()
+            });
         let mut album = spotify_album();
         let page = album.tracks.as_mut().unwrap();
         page.items = (0..12)

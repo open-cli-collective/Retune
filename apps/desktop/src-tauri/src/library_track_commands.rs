@@ -1,53 +1,6 @@
-use crate::{restore_latch::RestoreMutationState, store::FsOverlayStore, AppState};
-use retune_app::{
-    spotify_actions::ActionErrors,
-    track_edits::{DecisionTrack, MergeEdit, TrackEdits, TrackMergePreview},
-};
-use retune_core::model::NewTrack;
+use crate::AppState;
+use retune_app::track_edits::{DecisionTrack, MergeEdit, TrackMergePreview};
 use tauri::Manager;
-
-fn edits(
-    state: &AppState,
-) -> TrackEdits<
-    '_,
-    FsOverlayStore,
-    RestoreMutationState,
-    impl Fn() -> std::sync::Arc<retune_app::spotify_sync::PublishedMembership> + '_,
-> {
-    TrackEdits {
-        library: &state.library,
-        membership: || state.spotify_membership.published(),
-        playback: &state.playback,
-    }
-}
-
-async fn publish_edit<T>(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    edit: impl std::future::Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    retune_app::track_edits::notify_edit(&state.library, edit, || {
-        crate::emit_main(app, "library-changed", ()).map_err(|e| e.to_string())
-    })
-    .await
-}
-
-async fn lookup(state: &AppState, id: String) -> Result<NewTrack, String> {
-    let provider = crate::provider_from(state)?;
-    let revision = state.spotify_session.revision_for(&provider)?;
-    let track = match provider.track(&id).await {
-        Ok(track) => track,
-        Err(error) => {
-            return Err(state
-                .cooldown_store
-                .failure(error, None)
-                .await
-                .into_message())
-        }
-    };
-    let _grant = state.spotify_session.commit_revision(revision).await?;
-    Ok(retune_spotify::normalize::track(&track, None, None))
-}
 
 #[tauri::command]
 pub(super) async fn get_track_merge(
@@ -55,10 +8,9 @@ pub(super) async fn get_track_merge(
     ids: Vec<u64>,
     target_uri: Option<String>,
 ) -> Result<TrackMergePreview, String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    service
-        .preview(ids, target_uri, |id| lookup(&state, id))
+    app.state::<AppState>()
+        .services
+        .preview_merge(ids, target_uri)
         .await
 }
 
@@ -70,16 +22,10 @@ pub(super) async fn merge_library_tracks(
     edit: MergeEdit,
     expected_revision: String,
 ) -> Result<u64, String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    publish_edit(
-        &app,
-        &state,
-        service.merge(ids, target_uri, edit, expected_revision, |id| {
-            lookup(&state, id)
-        }),
-    )
-    .await
+    app.state::<AppState>()
+        .services
+        .merge_tracks(ids, target_uri, edit, expected_revision)
+        .await
 }
 
 #[tauri::command]
@@ -87,25 +33,19 @@ pub(super) async fn remove_retune_tracks(
     app: tauri::AppHandle,
     ids: Vec<u64>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    publish_edit(&app, &state, service.remove(ids)).await
+    app.state::<AppState>().services.remove_tracks(ids).await
 }
 
 #[tauri::command]
 pub(super) async fn undo_track_merge(app: tauri::AppHandle, id: u64) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    publish_edit(&app, &state, service.undo(id)).await
+    app.state::<AppState>().services.undo_merge(id).await
 }
 
 #[tauri::command]
 pub(super) async fn removed_retune_tracks(
     app: tauri::AppHandle,
 ) -> Result<Vec<DecisionTrack>, String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    service.removed().await
+    app.state::<AppState>().services.removed_tracks().await
 }
 
 #[tauri::command]
@@ -113,9 +53,7 @@ pub(super) async fn restore_retune_track(
     app: tauri::AppHandle,
     uri: String,
 ) -> Result<u64, String> {
-    let state = app.state::<AppState>();
-    let service = edits(&state);
-    publish_edit(&app, &state, service.restore(uri)).await
+    app.state::<AppState>().services.restore_track(uri).await
 }
 
 #[cfg(test)]
@@ -125,6 +63,8 @@ mod tests {
         store::LibraryState,
         store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
     };
+    use retune_app::track_edits::TrackEdits;
+    use retune_core::model::NewTrack;
 
     use crate::store::SpotifyLibraryState;
     use retune_app::track_edits::{apply_merge, library_sources, preview};
@@ -369,26 +309,26 @@ mod tests {
         assert_eq!(library.tracks().len(), 1);
         assert_eq!(library.tracks()[0].play_count, 114);
         assert_eq!(library.tracks()[0].name, "Chosen title");
-        crate::spotify_membership::apply_track_removal(
+        retune_app::spotify_membership::apply_track_removal(
             &mut library,
-            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+            &retune_app::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();
         assert!(!library.tracks()[0].enabled);
         membership.saved_albums.clear();
         membership.add_saved_track("spotify:track:two".into(), Some(3));
-        crate::spotify_membership::apply_track_removal(
+        retune_app::spotify_membership::apply_track_removal(
             &mut library,
-            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+            &retune_app::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();
         assert!(!library.tracks()[0].enabled);
         membership.saved_tracks.clear();
-        crate::spotify_membership::apply_track_removal(
+        retune_app::spotify_membership::apply_track_removal(
             &mut library,
-            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+            &retune_app::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();
@@ -398,9 +338,9 @@ mod tests {
             retune_app::spotify_sync::candidate_from_snapshot(&library, false, incoming).unwrap();
         assert!(library.tracks().is_empty());
         assert_eq!(
-            crate::spotify_membership::apply_track_removal(
+            retune_app::spotify_membership::apply_track_removal(
                 &mut library,
-                &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+                &retune_app::spotify_membership::PublishedMembership::new(membership.clone()),
                 "spotify:track:one"
             )
             .unwrap(),
@@ -415,7 +355,10 @@ mod tests {
     #[test]
     fn sync_keeps_every_track_when_an_unsave_did_not_finish_locally() {
         let (mut library, ids) = fixture();
-        crate::spotify_membership::preserve_track_before_removal(&mut library, "spotify:track:one");
+        retune_app::spotify_membership::preserve_track_before_removal(
+            &mut library,
+            "spotify:track:one",
+        );
         let mut library = retune_core::io::import(&retune_core::io::export_json(&library)).unwrap();
         let membership = SpotifyLibraryState {
             account_id: "account".into(),
@@ -425,9 +368,9 @@ mod tests {
         library =
             retune_app::spotify_sync::candidate_from_snapshot(&library, false, vec![]).unwrap();
         assert_eq!(library.get(TrackId(ids[0])).unwrap().play_count, 114);
-        crate::spotify_membership::apply_track_removal(
+        retune_app::spotify_membership::apply_track_removal(
             &mut library,
-            &crate::spotify_membership::PublishedMembership::new(membership.clone()),
+            &retune_app::spotify_membership::PublishedMembership::new(membership.clone()),
             "spotify:track:one",
         )
         .unwrap();

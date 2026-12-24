@@ -8,7 +8,7 @@ use retune_app::lastfm::{
         ImportMatchSelection, ImportPageView, ImportQueuePage, ImportStateView, ReviewAction,
         ReviewBatchKey,
     },
-    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
+    review::{QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -93,9 +93,7 @@ pub(crate) async fn open_lastfm_importer(app: tauri::AppHandle) -> Result<(), St
 
 #[tauri::command]
 pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let result = state.importer().state(crate::unix_now()).await;
-    result
+    app.state::<crate::AppState>().services.import_state().await
 }
 
 fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
@@ -130,18 +128,21 @@ pub(crate) async fn lastfm_import_queue(
 ) -> Result<QueueResponse, String> {
     let (cursor, limit) = queue_page_request(cursor, limit)?;
     let state = app.state::<crate::AppState>();
-    let cases = state.importer();
     if let Some(request) = view {
         validate_queue_view(&request)?;
         let opening = matches!(request, QueueRequest::Open { .. });
-        if let Some(window) = cases.queue_view(request).await? {
+        if let Some(window) = state.services.import_queue_window(request).await? {
             return Ok(QueueResponse::Window(window));
         }
         if !opening {
             return Err("Last.fm queue snapshot expired.".into());
         }
     }
-    cases.queue(cursor, limit).await.map(QueueResponse::Page)
+    state
+        .services
+        .import_queue(cursor, limit)
+        .await
+        .map(QueueResponse::Page)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -152,25 +153,17 @@ pub(crate) async fn lastfm_import_page(
     album: String,
     prepare_only: Option<bool>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let cases = state.importer();
-    let key = ReviewBatchKey {
-        batch_id,
-        artist,
-        album,
-    };
-    let (page, changed, network_search) = if prepare_only.unwrap_or(false) {
-        cases.detail(key, DetailIntent::Prepare).await?
-    } else {
-        cases.page(key).await?
-    };
-    if changed || network_search {
-        let _ = emit_import_invalidated(&app);
-    }
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .import_page(
+            ReviewBatchKey {
+                batch_id,
+                artist,
+                album,
+            },
+            prepare_only.unwrap_or(false),
+        )
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -178,10 +171,10 @@ pub(crate) async fn lastfm_import_combine_batches(
     app: tauri::AppHandle,
     batch_ids: Vec<u32>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state.importer().combine_batches(&batch_ids).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .combine_import_batches(&batch_ids)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -192,10 +185,9 @@ pub(crate) async fn lastfm_import_rename_batch(
     album: String,
     name: String,
 ) -> Result<(), String> {
-    let state = app.state::<crate::AppState>();
-    state
-        .importer()
-        .rename_batch(
+    app.state::<crate::AppState>()
+        .services
+        .rename_import_batch(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -203,9 +195,7 @@ pub(crate) async fn lastfm_import_rename_batch(
             },
             &name,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(())
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -216,10 +206,9 @@ pub(crate) async fn lastfm_import_review(
     artist: String,
     album: String,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = state
-        .importer()
-        .review(
+    app.state::<crate::AppState>()
+        .services
+        .review_import_batch(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -227,9 +216,7 @@ pub(crate) async fn lastfm_import_review(
             },
             action,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -240,10 +227,9 @@ pub(crate) async fn lastfm_import_options(
     album: String,
     options: ReviewControls,
 ) -> Result<(), String> {
-    let state = app.state::<crate::AppState>();
-    state
-        .importer()
-        .options(
+    app.state::<crate::AppState>()
+        .services
+        .set_import_options(
             ReviewBatchKey {
                 batch_id,
                 artist,
@@ -251,9 +237,7 @@ pub(crate) async fn lastfm_import_options(
             },
             options,
         )
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(())
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -262,10 +246,10 @@ pub(crate) async fn lastfm_import_count_mode(
     target_uri: String,
     mode: CountMode,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = state.importer().count_mode(&target_uri, mode).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    app.state::<crate::AppState>()
+        .services
+        .set_import_count_mode(&target_uri, mode)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -273,10 +257,10 @@ pub(crate) async fn lastfm_import_search_terms(
     app: tauri::AppHandle,
     show: bool,
 ) -> Result<ImportStateView, String> {
-    let state = app.state::<crate::AppState>();
-    let view = state.importer().search_terms(show).await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(view)
+    app.state::<crate::AppState>()
+        .services
+        .show_import_search_terms(show)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -286,13 +270,10 @@ pub(crate) async fn lastfm_import_select_match(
     id: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .select_matches(batch_id, vec![ImportMatchSelection { id, uri }])
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .select_import_matches(batch_id, vec![ImportMatchSelection { id, uri }])
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -301,13 +282,10 @@ pub(crate) async fn lastfm_import_select_matches(
     batch_id: u32,
     selections: Vec<ImportMatchSelection>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .select_matches(batch_id, selections)
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .select_import_matches(batch_id, selections)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -317,16 +295,10 @@ pub(crate) async fn lastfm_import_collection_search_albums(
     artist: String,
     query: String,
 ) -> Result<Vec<CollectionAlbumCandidate>, String> {
-    let state = app.state::<crate::AppState>();
-    let (result, network_search) = state
-        .importer()
-        .search_collection_albums(batch_id, &artist, &query)
-        .await?;
-    if network_search {
-        emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(result)
+    app.state::<crate::AppState>()
+        .services
+        .search_import_albums(batch_id, &artist, &query)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -336,13 +308,10 @@ pub(crate) async fn lastfm_import_collection_preview_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .preview_or_add_collection_album(batch_id, &artist, &uri, false)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .try_import_album(batch_id, &artist, &uri, false)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -352,13 +321,10 @@ pub(crate) async fn lastfm_import_collection_add_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .preview_or_add_collection_album(batch_id, &artist, &uri, true)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .try_import_album(batch_id, &artist, &uri, true)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -368,13 +334,10 @@ pub(crate) async fn lastfm_import_collection_remove_album(
     artist: String,
     uri: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .remove_collection_album(batch_id, &artist, &uri)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .remove_import_album(batch_id, &artist, &uri)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -385,13 +348,10 @@ pub(crate) async fn lastfm_import_collection_set_album_import(
     uri: String,
     enabled: bool,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .set_collection_album_import(batch_id, &artist, &uri, enabled)
-        .await?;
-    let _ = emit_import_invalidated(&app);
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .set_import_album_included(batch_id, &artist, &uri, enabled)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -401,13 +361,10 @@ pub(crate) async fn lastfm_import_change_track(
     id: String,
     query: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let (page, network_search) = state.importer().change_track(batch_id, &id, &query).await?;
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+    app.state::<crate::AppState>()
+        .services
+        .change_import_track(batch_id, &id, &query)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -419,21 +376,15 @@ pub(crate) async fn lastfm_import_change_album(
     webview: tauri::Webview,
     preview: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
     let preview = preview.map(|id| id.channel_on(webview));
-    let (page, network_search) = state
-        .importer()
-        .change_album(batch_id, &id, &query, |items| {
+    app.state::<crate::AppState>()
+        .services
+        .change_import_album(batch_id, &id, &query, |items| {
             if let Some(channel) = preview {
                 let _ = channel.send(items.to_vec());
             }
         })
-        .await?;
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -443,17 +394,14 @@ pub(crate) async fn lastfm_import_activate_collection(
     artist: String,
     album: String,
 ) -> Result<Option<ImportPageView>, String> {
-    let state = app.state::<crate::AppState>();
-    let page = state
-        .importer()
-        .activate_collection(ReviewBatchKey {
+    app.state::<crate::AppState>()
+        .services
+        .activate_import_collection(ReviewBatchKey {
             batch_id,
             artist,
             album,
         })
-        .await?;
-    emit_import_invalidated(&app).map_err(|error| error.to_string())?;
-    Ok(page)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -500,15 +448,10 @@ pub(crate) async fn lastfm_import_retry_apply(
 pub(crate) async fn lastfm_import_prepare_accept_all(
     app: tauri::AppHandle,
 ) -> Result<AcceptAllSummary, String> {
-    let state = app.state::<crate::AppState>();
-    let (summary, changed, network_search) = state.importer().prepare_accept_all().await?;
-    if changed || network_search {
-        let _ = emit_import_invalidated(&app);
-    }
-    if network_search {
-        crate::spotify_commands::emit_spotify_sync_status(&app)?;
-    }
-    Ok(summary)
+    app.state::<crate::AppState>()
+        .services
+        .prepare_accept_all()
+        .await
 }
 
 #[tauri::command]

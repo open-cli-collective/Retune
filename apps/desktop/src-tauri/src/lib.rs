@@ -1,3 +1,5 @@
+#[cfg(test)]
+pub(crate) use retune_app::{restore_latch, unix_now};
 mod diagnostics;
 mod external_links;
 mod lastfm;
@@ -8,16 +10,14 @@ mod main_events;
 mod media_keys;
 use retune_app::playback;
 pub(crate) use retune_app::{
-    fixture, restore_latch, spotify_provider as provider,
+    fixture, spotify_provider as provider,
     startup::{self, StartupFiles},
-    store, unix_now,
+    store,
 };
 mod playback_commands;
-use retune_app::playback_resources;
 mod playlist_commands;
 mod settings_commands;
 mod spotify_commands;
-mod spotify_membership;
 
 use std::{
     path::PathBuf,
@@ -103,13 +103,6 @@ impl std::ops::Deref for AppState {
     }
 }
 
-#[cfg(test)]
-impl std::ops::DerefMut for AppState {
-    fn deref_mut(&mut self) -> &mut Services {
-        Arc::get_mut(&mut self.services).expect("test services are not shared yet")
-    }
-}
-
 /// Maps shared events to windows, menus and system media controls.
 fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
     // A service may report while the state is still being built.
@@ -164,29 +157,6 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
         AppEvent::Notice(notice) => send(main_events::MainEvent::StartupNotice(notice)),
         AppEvent::OperationError(error) => send(main_events::MainEvent::OperationError(error)),
         AppEvent::OperationRecovered => send(main_events::MainEvent::OperationRecovered),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn test_app_state(
-    app_data_dir: impl AsRef<std::path::Path>,
-    library: Library,
-    spotify_library: SpotifyLibraryState,
-    lastfm: Arc<lastfm::Service>,
-    lastfm_import: Arc<retune_app::lastfm::importer::Service>,
-) -> AppState {
-    AppState {
-        services: Arc::new(Services::for_test(
-            app_data_dir,
-            library,
-            spotify_library,
-            lastfm,
-            lastfm_import,
-        )),
-        menu_checks: None,
-        main_events: main_events::MainEventSink::default(),
-        media_keys: media_keys::MediaKeys::disabled(),
-        shutdown_state: AtomicU8::new(0),
     }
 }
 

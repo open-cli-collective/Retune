@@ -21,9 +21,7 @@ use crate::{
 use std::{sync::Arc, time::Duration};
 
 impl Services {
-    /// Every read and review decision in the importer. Actions that start
-    /// background work are methods on `Services` instead.
-    pub fn importer(
+    pub(super) fn importer(
         &self,
     ) -> UseCases<
         '_,
@@ -44,7 +42,7 @@ impl Services {
         )
     }
 
-    fn import_changed(&self) {
+    pub(super) fn import_changed(&self) {
         let _ = self.emit(AppEvent::ImportChanged);
     }
 

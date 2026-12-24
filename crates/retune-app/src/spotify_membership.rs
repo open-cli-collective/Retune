@@ -251,6 +251,9 @@ pub async fn save_tracks<T: Transport>(
 }
 
 #[cfg(test)]
+mod action_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
