@@ -70,7 +70,7 @@ impl Services {
     ) -> Result<Vec<u32>, String> {
         let snapshot = self.authorized_playlist(&queue.id).await?;
         let view = self.library.browse_snapshot(None);
-        if snapshot.generation() != queue.generation {
+        if !queue.is_current(&snapshot, &view) {
             return Err("The playlist changed.".into());
         }
         crate::tasks::spawn_blocking(move || {

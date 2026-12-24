@@ -1677,6 +1677,47 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => pending.resolve())
     expect(first()).toBe('2')
     expect(sorts.slice(1)).toEqual([false, false].map(desc => ({ column: 'name', desc, ignoreLeadingThe: false })))
+    // After a failure the header matches the rows, and the same click asks again.
+    let fail = () => {}
+    reply = new Promise((_, reject) => { fail = () => reject(new Error('offline')) })
+    await act(async () => header.click())
+    expect(header.textContent).toContain('▼')
+    await act(async () => fail())
+    expect(header.textContent).toContain('▲')
+    expect(first()).toBe('2')
+    expect(sorts).toHaveLength(4)
+    reply = undefined
+    await act(async () => header.click())
+    expect(header.textContent).toContain('▼')
+    expect(first()).toBe('1')
+    expect(sorts).toHaveLength(5)
+  })
+
+  it('asks for each playlist sort once when a newer click overtakes it', async () => {
+    const sorts: string[] = []
+    const replies = [deferred<number[]>(), deferred<number[]>()]
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return [{ id: 'list', name: 'List', owned: true, itemsAvailable: true, trackCount: 2 }]
+      if (command === 'playlist_tracks') return { revision: 'r', rows: [track(1, 'Zulu'), track(2, 'Alpha')], queue: { id: 'list', generation: 3, metadata: 5 } }
+      if (command === 'playlist_order') return replies[sorts.push((args as { sort: TrackSort }).sort.column!) - 1].promise
+      return null
+    })
+    const view = await render(<App />)
+    await act(async () => view.querySelector<HTMLButtonElement>('.playlist-row')!.click())
+    const header = (column: string) => view.querySelector<HTMLButtonElement>(`.playlist-track-header [data-column="${column}"]`)!
+    await act(async () => header('name').click())
+    await act(async () => header('artist').click())
+    await act(async () => replies[0].resolve([0, 1]))
+    expect(header('name').textContent).not.toContain('▲')
+    await act(async () => replies[1].resolve([1, 0]))
+    expect(header('artist').textContent).toContain('▲')
+    expect(view.querySelector<HTMLElement>('[data-upstream-index]')?.dataset.upstreamIndex).toBe('1')
+    expect(sorts).toEqual(['name', 'artist'])
   })
 
   it.each(['playlist', 'shadow', 'library', 'cat', 'art', 'alb'].flatMap(scope => [0.8, 1].map(zoom => ({ scope, zoom }))))('jumps to an offscreen title in $scope at zoom $zoom', async ({ scope, zoom }) => {

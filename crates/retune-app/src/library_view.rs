@@ -618,7 +618,8 @@ impl LibraryNavigation {
                     &indexes,
                     index,
                     sort,
-                    self.known_order,
+                    // Complete rows need their complete order.
+                    self.known_order.filter(|_| reuse),
                 ))
             });
         let view = if reuse && *self.selection == Selection::default() {

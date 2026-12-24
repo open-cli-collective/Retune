@@ -1077,6 +1077,23 @@ test('Rust orders apply to the complete source and only their changes are sent',
   assert.deepEqual(calls[6], { knownRevision: 7, knownStats: 1, knownOrder: 24 })
 })
 
+test('a sorted navigation keeps its order when another lookup overtakes it', async () => {
+  const rows = [42, 43, 44].map(id => [id, ...browseRow.slice(1)])
+  const sorted = { ...browseReply(1, rows), queueRevision: 1, display: { revision: 5, positions: [2, 0, 1] } }
+  let finish = (_: unknown) => {}
+  const replies = [new Promise(resolve => { finish = resolve }), browseReply(1, [rows[1]], 3), sorted]
+  const library = createLibraryGateway(async <T>() => await replies.shift() as T)
+  const browse = () => library.browse('music', {}, undefined, 'navigate', undefined, sort('name'))
+  const navigation = browse()
+  await library.browse('music', { alb: ['Debut'] })
+  finish(sorted)
+  const { tracks } = await navigation
+  assert.deepEqual(tracks.map(track => track.id), [44, 42, 43])
+  // Only the latest reply becomes the shared copy.
+  assert.equal(library.playbackOrder(tracks), undefined)
+  assert.deepEqual(library.playbackOrder((await browse()).tracks)?.order, { display: 5 })
+})
+
 test('a sorted list catches up with changes that arrived in other views', async () => {
   const rows = [42, 43, 44].map(id => [id, ...browseRow.slice(1)])
   const display = { revision: 5 }

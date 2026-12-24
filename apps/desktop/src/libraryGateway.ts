@@ -90,7 +90,7 @@ function movedPositions(positions: number[], [from, to]: [number, number]) {
 // Keep row and array identities wherever nothing changed, so that one edit
 // repaints one row even in a sorted list. Other views may have updated the
 // source since, so compare with the rows this order was made from.
-function showSource(cache: SourceCache, update: DisplayUpdate): Shown {
+function showSource(cache: Pick<SourceCache, 'shown' | 'view'>, update: DisplayUpdate): Shown {
   const { shown: previous, view: { tracks: source } } = cache
   const positions = update.positions
     ?? (previous && (update.moved ? movedPositions(previous.positions, update.moved) : previous.positions))
@@ -111,7 +111,7 @@ function showSource(cache: SourceCache, update: DisplayUpdate): Shown {
   return { order: update.revision, positions, source, tracks }
 }
 
-const sortedView = (cache: SourceCache): BrowseView => ({ ...cache.view, tracks: cache.shown!.tracks })
+const sortedView = (cache: Pick<SourceCache, 'shown' | 'view'>): BrowseView => ({ ...cache.view, tracks: cache.shown!.tracks })
 
 function orderedMatches(cache: SourceCache, ids: number[]): Track[] {
   const source = cache.view.tracks
@@ -267,7 +267,9 @@ export function createLibraryGateway(invoke: Invoker) {
       const { tracks: rows, ...rest } = view
       const tracks: Track[] = new Array(rows.length)
       for (let i = 0; i < rows.length; i++) tracks[i] = unpackTrack(rows[i], tracks[i - 1])
-      let result: BrowseView = { ...rest, tracks }
+      const result: BrowseView = { ...rest, tracks }
+      // Another lookup may have started since, but these rows still need their order.
+      const shown = display && showSource({ view: result }, display)
       if (request === latest) {
         cache = undefined
         // A repaired request may have returned the complete source. Never
@@ -277,15 +279,12 @@ export function createLibraryGateway(invoke: Invoker) {
           && tracks.length === view.counts.perSource[source]) {
           const index = indexTracks(tracks)
           if (index) {
-            cache = { ...index, ignoreLeadingThe, indexed: queueRevision === revision, view: result, source, revision, statsRevision }
-            if (display) {
-              cache.shown = showSource(cache, display)
-              result = sortedView(cache)
-            }
+            cache = { ...index, ignoreLeadingThe, indexed: queueRevision === revision, view: result, source, revision, statsRevision, shown }
           }
         }
       }
-      return selectionReset || trackSelection ? { ...result, selectionReset, trackSelection } : result
+      const ordered = shown ? sortedView({ view: result, shown }) : result
+      return selectionReset || trackSelection ? { ...ordered, selectionReset, trackSelection } : ordered
     },
     async metadataValues(): Promise<MetadataValues> {
       const request = ++suggestionRequest

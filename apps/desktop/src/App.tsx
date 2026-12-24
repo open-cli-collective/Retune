@@ -216,6 +216,8 @@ function App() {
   const typeahead = useRef<{ buffer: string; timer: number; context: string; candidates: { value: string; id?: number }[] }>({ buffer: '', timer: 0, context: '', candidates: [] })
   const browseDesiredToken = useRef(0)
   const lastBrowse = useRef<{ key: string; revision: number; sort?: string }>(undefined)
+  // The sort of the rows on screen, to go back to when a new one fails.
+  const shownSort = useRef<TrackSort>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
   const browsePendingRequest = useRef<{ token: number; sort?: TrackSort; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
@@ -325,6 +327,7 @@ function App() {
     const refresh = request.selection?.refresh()
     libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request, request.sort).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
+      if (request.sort) shownSort.current = request.sort
       const reset = next.selectionReset
       if (!reset) refresh?.apply(next.tracks, next.trackSelection)
       if (reset) {
@@ -346,11 +349,18 @@ function App() {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       dispatch({ type: 'browsePending', pending: false })
       dispatch({ type: 'error', error: 'Couldn’t load your library. Existing rows are unchanged. Try again.' })
+      const shown = shownSort.current
+      if (!shown || !request.sort || !lastBrowse.current) return
+      // The header names the order of the rows, and the next click asks again.
+      lastBrowse.current = { ...lastBrowse.current, sort: JSON.stringify(shown) }
+      if (shown.column !== request.sort.column || shown.desc !== request.sort.desc) {
+        updateSettings({ sortColumn: shown.column, sortDesc: shown.desc })
+      }
     }).finally(() => {
       browseInFlight.current = false
       drain()
     })
-  }, [commitFacet])
+  }, [commitFacet, updateSettings])
   const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
     browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, sort, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
@@ -365,7 +375,8 @@ function App() {
       if (last.sort === order) return
       lastBrowse.current = { ...last, sort: order }
       // The first reply was already in the saved order.
-      if (last.sort !== undefined || !state.settingsHydrated) enqueueBrowse(key, sel, { target: rowTarget })
+      if (last.sort === undefined && state.settingsHydrated) shownSort.current = sort
+      else enqueueBrowse(key, sel, { target: rowTarget })
       return
     }
     lastBrowse.current = { key, revision: state.revision, sort: order }
@@ -1386,7 +1397,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     dragInsertBefore.current = undefined
     setInsertBefore(undefined)
   }, [revision])
-  // Reads the wanted order of these rows, however often that changes meanwhile.
+  // New rows arrive in the wanted order, however often that changes meanwhile.
   const orderRows = useCallback(async (rows: readonly PlaylistTrack[]): Promise<PlaylistOrder> => {
     for (;;) {
       const sort = wantedSort.current
@@ -1406,8 +1417,8 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     // Rows still loading pick the order up when they arrive.
     if (!playlistRowsReady(trackState, playlist.id)) return
     const rows = latestTracks.current
-    orderRows(rows).then(order => {
-      if (wantedSort.current === wanted && latestTracks.current === rows) setOrder(order)
+    spotifyGateway.playlistOrder(rows, wanted).then(positions => {
+      if (wantedSort.current === wanted && latestTracks.current === rows) setOrder({ sort: wanted, rows, positions })
     }).catch(() => {
       // A newer version of the playlist is on its way and brings its own order.
       if (wantedSort.current !== wanted || latestTracks.current !== rows) return

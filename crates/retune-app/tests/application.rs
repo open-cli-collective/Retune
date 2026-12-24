@@ -1,6 +1,6 @@
 //! A native host exercises navigation and playback without IPC or an async runtime.
 use retune_app::{
-    library::LibrarySession,
+    library::{LibrarySession, RowChange},
     library_view::{Projection, SelectionDto},
     playback_resources::{LibraryOrder, LibraryQueue},
     playlists::{PlaylistSession, RowPlan},
@@ -148,19 +148,67 @@ fn a_filtered_and_sorted_lookup_queues_exactly_its_rows() {
             ..Default::default()
         };
         let queue = app.library_queue(&view, request, filters).unwrap();
+        let everything = matches!(queue.order, LibraryOrder::Source);
         let (tracks, _) = app.pin_library_queue(view, queue, None).unwrap()().unwrap();
-        tracks.library_positions().unwrap().to_vec()
+        (tracks.library_positions().unwrap().to_vec(), everything)
     };
     let by_name = |desc| TrackSort {
         column: Some(SortColumn::Name),
         desc,
         ignore_leading_the: false,
     };
-    assert_eq!(queued(TrackSort::default(), &[], None), [0, 2, 3, 1]);
-    assert_eq!(queued(TrackSort::default(), &["Alice"], None), [0, 2, 3]);
-    assert_eq!(queued(by_name(false), &["Alice"], None), [3, 0, 2]);
-    assert_eq!(queued(by_name(true), &["Alice"], None), [2, 0, 3]);
-    assert_eq!(queued(by_name(true), &[], Some("bob")), [1]);
+    let plain = TrackSort::default();
+    // The whole library in its own order needs no list of rows.
+    assert_eq!(queued(plain, &[], Some(" ")), (vec![0, 2, 3, 1], true));
+    assert_eq!(queued(plain, &["Alice"], None), (vec![0, 2, 3], false));
+    assert_eq!(queued(plain, &[], Some("bob")), (vec![1], false));
+    let sorted = |desc, art: &[&str], query| queued(by_name(desc), art, query).0;
+    assert_eq!(sorted(false, &["Alice"], None), [3, 0, 2]);
+    assert_eq!(sorted(true, &["Alice"], None), [2, 0, 3]);
+    assert_eq!(sorted(true, &[], Some("bob")), [1]);
+}
+
+#[test]
+fn complete_rows_bring_their_complete_order() {
+    let mut session = catalog();
+    let app = Application::default();
+    let sort = TrackSort {
+        column: Some(SortColumn::Artist),
+        desc: true,
+        ignore_leading_the: false,
+    };
+    let shown = |session: &LibrarySession, known: Option<(u64, u64, u64)>| {
+        let request = BrowseRequest {
+            sort,
+            known_revision: known.map(|known| known.0),
+            known_stats: known.map(|known| known.1),
+            ..request()
+        };
+        let view = session.browse_snapshot(request.known_stats);
+        let target = NavigationTarget::Explicit(SelectionDto::default());
+        let known_order = known.map(|known| known.2);
+        let reply = app
+            .navigate(&view, request, target, None, known_order)
+            .unwrap();
+        let revision = match &reply.view {
+            Projection::Browse(view) => Some(view.revision),
+            _ => None,
+        };
+        (revision, reply.display.unwrap())
+    };
+    let (revision, first) = shown(&session, None);
+    assert_eq!(first.positions.as_deref(), Some(&[1, 0][..]));
+    let known = Some((revision.unwrap(), 0, first.revision));
+    let (rows, same) = shown(&session, known);
+    assert!(rows.is_none() && same.positions.is_none());
+    // Enough plays to forget what changed since that reply.
+    for _ in 0..200 {
+        let library = session.browse_snapshot(None).library().clone();
+        session.publish_change(library, RowChange::Play(Some(0)));
+    }
+    let (rows, again) = shown(&session, known);
+    assert_eq!(rows, revision);
+    assert_eq!(again.positions, first.positions);
 }
 
 #[test]

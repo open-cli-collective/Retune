@@ -174,6 +174,21 @@ impl Application {
         let library = snapshot.library();
         let index =
             navigation_index(&indexes, library, source).ok_or("Library view unavailable.")?;
+        let everything = filters.cat.is_empty()
+            && filters.art.is_empty()
+            && filters.alb.is_empty()
+            && request
+                .query
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty();
+        if everything && request.sort.needed().is_none() {
+            return Ok(LibraryQueue {
+                revision,
+                order: LibraryOrder::Source,
+            });
+        }
         let rows: HashMap<u64, usize> = (0..index.source_len())
             .filter_map(|row| {
                 let position = index.storage_position(row)?;

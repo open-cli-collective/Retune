@@ -101,7 +101,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
     stopShadowing: (id: string) => invoke<void>('stop_shadowing_playlist', { id }),
     refreshShadows: (id?: string, force = false, progress?: (update: ShadowProgress) => void) => invoke<void>('refresh_shadow_playlists', { id: id ?? null, force, ...progressArgs(progress) }),
     playlistTracks,
-    playlistOrder(rows: readonly PlaylistTrack[], sort: TrackSort) {
+    async playlistOrder(rows: readonly PlaylistTrack[], sort: TrackSort) {
       const queue = queues.get(rows)
       if (!queue) throw new Error('Unknown playlist rows')
       return invoke<number[]>('playlist_order', { queue, sort })

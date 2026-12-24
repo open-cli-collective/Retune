@@ -47,6 +47,18 @@ pub struct PlaylistQueue {
     pub generation: u64,
 }
 
+impl PlaylistQueue {
+    /// Whether the rows this came with are still what these snapshots show.
+    /// Editing a library track changes its row without changing the playlist.
+    pub fn is_current(
+        &self,
+        playlists: &PlaylistSnapshot,
+        library: &crate::library::BrowseSnapshot,
+    ) -> bool {
+        self.generation == playlists.generation() && self.metadata == library.metadata
+    }
+}
+
 #[derive(Debug)]
 pub struct PreparedRows {
     pub tracks: Vec<Option<SnapshotTrack>>,
@@ -69,7 +81,7 @@ pub fn resolve_playlist(
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PlaylistResolution, String> {
     let playlists = snapshot.cache();
-    if request.generation != snapshot.generation() || request.metadata != view.metadata {
+    if !request.is_current(snapshot, view) {
         return Err("Playlist changed before playback. Select the track again.".into());
     }
     let (list_index, playlist) = playlists
@@ -767,7 +779,9 @@ mod tests {
         assert_eq!(rows.missing[0].1.id, 1 << 40);
         assert_eq!(rows.missing[1].1.id, (1 << 40) + 2);
         assert!(resolve(&request, 4).is_err());
+        assert!(request.is_current(&snapshot, &view));
         request.generation += 1;
+        assert!(!request.is_current(&snapshot, &view));
         assert!(resolve(&request, 3).is_err());
         request.generation -= 1;
         request.positions = Some(vec![2, 0, 3, 1]);
@@ -778,6 +792,7 @@ mod tests {
         assert_eq!(sorted.missing[1].1.id, 1 << 40);
         assert_eq!(sorted.tracks[2].as_ref().unwrap().id, id.0);
         request.metadata += 1;
+        assert!(!request.is_current(&snapshot, &view));
         assert!(resolve(&request, 3).is_err());
     }
 

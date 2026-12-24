@@ -85,20 +85,25 @@ impl TrackSort {
     }
 }
 
-/// Case and accents are ignored, as they are in the system's own lists.
-fn collator() -> &'static CollatorBorrowed<'static> {
+/// The first language that has rules. Case and accents are ignored, as they
+/// are in the system's own lists.
+fn collator_for(mut locales: impl Iterator<Item = String>) -> CollatorBorrowed<'static> {
+    let mut options = CollatorOptions::default();
+    options.strength = Some(Strength::Primary);
+    locales
+        .find_map(|name| {
+            let locale = name.parse::<icu_locale_core::Locale>().ok()?;
+            Collator::try_new(CollatorPreferences::from(&locale), options).ok()
+        })
+        .unwrap_or_else(|| {
+            Collator::try_new(CollatorPreferences::default(), options)
+                .expect("the default collation is built in")
+        })
+}
+
+fn system_collator() -> &'static CollatorBorrowed<'static> {
     static COLLATOR: OnceLock<CollatorBorrowed<'static>> = OnceLock::new();
-    COLLATOR.get_or_init(|| {
-        let mut options = CollatorOptions::default();
-        options.strength = Some(Strength::Primary);
-        sys_locale::get_locales()
-            .filter_map(|name| name.parse::<icu_locale_core::Locale>().ok())
-            .find_map(|locale| Collator::try_new(CollatorPreferences::from(&locale), options).ok())
-            .unwrap_or_else(|| {
-                Collator::try_new(CollatorPreferences::default(), options)
-                    .expect("the default collation is built in")
-            })
-    })
+    COLLATOR.get_or_init(|| collator_for(sys_locale::get_locales()))
 }
 
 fn without_article(text: &str) -> &str {
@@ -121,7 +126,12 @@ struct Ranks {
 }
 
 impl Ranks {
-    fn new<'a>(texts: impl Iterator<Item = &'a str>, ignore_article: bool, labels: bool) -> Self {
+    fn new<'a>(
+        collator: &CollatorBorrowed<'_>,
+        texts: impl Iterator<Item = &'a str>,
+        ignore_article: bool,
+        labels: bool,
+    ) -> Self {
         let mut ids = HashMap::new();
         let mut names = Vec::new();
         let mut rows: Vec<u32> = texts
@@ -134,7 +144,6 @@ impl Ranks {
             .collect();
         // Keys share one buffer. A second key breaks ties between names that
         // differ only by their article.
-        let collator = collator();
         let mut bytes = Vec::with_capacity(names.iter().map(|name| 2 * name.len() + 4).sum());
         let mut write = |text: &str| {
             let start = bytes.len();
@@ -305,6 +314,7 @@ impl TextRanks {
         let ignore = ignore_article && matches!(column, Text::Name | Text::Artist | Text::Album);
         self.0[column as usize][usize::from(ignore)].get_or_init(|| {
             Ranks::new(
+                system_collator(),
                 (0..rows.len()).map(|row| rows.text(row, column).unwrap_or_default()),
                 ignore,
                 matches!(column, Text::Artist | Text::Album),
@@ -561,16 +571,18 @@ mod tests {
     }
 
     #[test]
-    fn case_and_accents_do_not_separate_names() {
-        let names = [
-            "Zoe", "björk", "Bjork", "Beyoncé", "BEYONCE", "東京", "Кино",
-        ];
-        let library = library(names.map(|name| NewTrack {
-            name: name.into(),
-            ..Default::default()
-        }));
-        let order = sorted(&library, SortColumn::Name, false);
-        assert_eq!(order[..5], [3, 4, 1, 2, 0]);
+    fn names_follow_the_rules_of_the_language() {
+        let names = ["Zoe", "björk", "Bjork", "Beyoncé", "BEYONCE", "Кино"];
+        let ranks = |languages: &[&str]| {
+            let collator = collator_for(languages.iter().map(|name| name.to_string()));
+            Ranks::new(&collator, names.into_iter(), false, false).rows
+        };
+        assert_eq!(ranks(&["en-US"]), [2, 1, 1, 0, 0, 3]);
+        // Swedish has a letter ö, and Russian lists its own letters first.
+        assert_eq!(ranks(&["sv-SE"]), [3, 2, 1, 0, 0, 4]);
+        assert_eq!(ranks(&["ru-RU"]), [3, 2, 2, 1, 1, 0]);
+        // Skip what is not a language.
+        assert_eq!(ranks(&["C.UTF-8", "sv-SE"]), ranks(&["sv-SE"]));
     }
 
     #[test]
