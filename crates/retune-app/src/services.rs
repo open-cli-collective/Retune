@@ -37,6 +37,7 @@ use crate::{
         FsSpotifyCatalogStore, FsSpotifyLibraryStore, FsTokenStore, LibraryState, PlaylistState,
         SettingsState,
     },
+    track_order::TrackSort,
     Application, InitialMusic,
 };
 use retune_spotify::{
@@ -222,8 +223,10 @@ impl Services {
             Arc::clone(&restore_mutations),
             fingerprints,
         );
-        let (application, initial_music) =
-            Application::with_initial_music(library.browse_snapshot(None));
+        let (application, initial_music) = Application::with_initial_music(
+            library.browse_snapshot(None),
+            TrackSort::saved(&settings),
+        );
         Ok(Arc::new(Self {
             library,
             application,
@@ -310,7 +313,11 @@ impl Services {
             Arc::clone(&restore_mutations),
         );
         Self {
-            application: Application::with_initial_music(library.browse_snapshot(None)).0,
+            application: Application::with_initial_music(
+                library.browse_snapshot(None),
+                Default::default(),
+            )
+            .0,
             library,
             sync_membership_store: spotify_library_store.clone(),
             spotify_membership: SpotifyMembership::new_with_restore_state(

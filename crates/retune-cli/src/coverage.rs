@@ -8,10 +8,6 @@ const DESKTOP: &str = include_str!("../../../apps/desktop/src-tauri/src/lib.rs")
 
 /// Why a desktop command has no counterpart.
 const WINDOW_ONLY: &[(&str, &str)] = &[
-    (
-        "set_library_display_order",
-        "remembers how a window sorted rows",
-    ),
     ("subscribe_main_events", "events are printed"),
     ("unsubscribe_main_events", "events are printed"),
     ("open_preferences", "opens a window"),
@@ -96,6 +92,7 @@ const EQUIVALENT: &[(&str, &str)] = &[
     ("playlist_unfollow", "playlist delete p"),
     ("playlist_create", "playlist create N"),
     ("playlist_tracks", "playlist tracks p"),
+    ("playlist_order", "playlist tracks p --sort name"),
     ("playlist_add", "playlist add p u"),
     ("playlist_add_album", "playlist add-album p u"),
     ("playlist_reorder", "playlist move p 3 0"),

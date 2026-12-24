@@ -3,54 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { replaceRow, replacementIndex } from '../src/rowPatch.ts'
 import { infoSelection } from '../src/trackSelection.ts'
-import { createOrderCache, createOrderedView, displayPositions, prepareOrder } from '../src/orderedView.ts'
 import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../src/diagnostics.ts'
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
-import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
-import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, subscribeArtwork, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, playlistSubjectOf, hasLocalTracks, remapPositions, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
-
-test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
-  const cache = createOrderCache()
-  const rows = Array.from({ length: 1024 }, (_, id) => ({ id }))
-  let comparisons = 0
-  const project = (desc: boolean) => createOrderedView<{ id: number }>((a, b) => {
-    comparisons++
-    return desc ? b.id - a.id : a.id - b.id
-  }, undefined, { cache, rule: String(desc) })
-  const first = project(true)(rows)
-  assert.equal(first[0], rows[1023])
-  assert.equal(project(false)(rows)[0], rows[0])
-  comparisons = 0
-  const again = project(true)(rows)
-  assert.equal(comparisons, 0)
-  assert.deepEqual(again, first)
-  assert.deepEqual(displayPositions(rows, again), rows.map((_, i) => 1023 - i))
-  const edited = replaceRow(rows, 0, { id: 2048 })
-  assert.equal(project(true)(edited)[0], edited[0])
-  assert.ok(comparisons > 0)
-})
-
-test('recent orders retain wide offsets and evict the least recently used rule within the byte budget', () => {
-  const cache = createOrderCache()
-  const rows = Array.from({ length: 65537 }, (_, i) => i)
-  let builds = 0
-  const read = (rule: string) => cache(rows, rule, () => {
-    builds++
-    return rows.slice().reverse()
-  })
-  read('a')
-  read('b')
-  read('c')
-  assert.equal(read('a')[0], 65536)
-  assert.equal(builds, 3)
-  read('d')
-  read('a')
-  assert.equal(builds, 4)
-  read('b')
-  assert.equal(builds, 5)
-})
+import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
+import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, subscribeArtwork, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, playlistSubjectOf, hasLocalTracks, remapPositions, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 const searchPage = (overrides: Partial<SpotifyResults> = {}): SpotifyResults => ({
   artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 10 },
@@ -245,31 +203,6 @@ test('Last.fm next batch retains a removed current batch as its sorted position'
     assert.equal(nextRemainingImportQueue([], queue[1], sort), null)
     assert.equal(nextRemainingImportQueue(remaining, null, sort)?.page, 1)
   }
-})
-
-test('Last.fm strong album match advisory accepts exact and supersets but rejects unsafe mappings', () => {
-  const exact = { artist: 'The Artist', relation: 'best-match' as const, trackUris: ['spotify:track:one', 'spotify:track:two'] }
-  assert.deepEqual(strongImportAlbumMatch('the-artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]), { strong: true, extraTrackCount: 0 })
-  const superset = { artist: 'The Artist', relation: 'superset' as const, trackUris: [...exact.trackUris, 'spotify:track:bonus'] }
-  assert.deepEqual(strongImportAlbumMatch('THE ARTIST', superset, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]), { strong: true, extraTrackCount: 1 })
-  assert.equal(strongImportAlbumMatch('The Artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:one' },
-  ]).strong, false)
-  assert.equal(strongImportAlbumMatch('The Artist', exact, [
-    { targetUri: 'spotify:track:standalone', standaloneLowConfidence: true },
-    { targetUri: null },
-  ]).strong, false)
-  assert.equal(strongImportAlbumMatch('The Other Artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]).strong, false)
 })
 
 test('Last.fm visible rows keep required work first with stable source order', () => {
@@ -608,19 +541,6 @@ test('Last.fm track picker starts from the source row and cancel preserves album
   assert.deepEqual(pickerPool(rows, ['b', 'missing', 'a']), [rows[1].matchResult.candidates[0], ...rows[0].matchResult.candidates])
   assert.equal(pickerSelectedUri('track', 'now', albumUri, pageMatches.tracks), pageMatches.tracks.now)
   assert.deepEqual(pageMatches, beforeCancel)
-})
-
-test('Last.fm row confidence uses a standalone track candidate without changing album confidence', () => {
-  const albumUri = 'spotify:album:gladiator'
-  const rematchedUri = 'spotify:track:rematched'
-  const honorUri = 'spotify:track:honor-him'
-  const candidates = [
-    { uri: albumUri, relation: 'best-match' as const },
-    { uri: rematchedUri, relation: null },
-  ]
-
-  assert.equal(selectedImportTrackConfidence('now', albumUri, { now: rematchedUri, honor: honorUri }, 'likely', candidates), 'likely')
-  assert.equal(selectedImportTrackConfidence('honor', albumUri, { honor: honorUri }, 'likely', candidates), 'likely')
 })
 
 test('Spotify search uses 5 rows in All and 10 in filtered tabs', () => {
@@ -1143,101 +1063,6 @@ test('library selection notifies only its session and survives a refresh but res
   assert.equal(next.trackSelection.getSnapshot().ids.size, 0)
 })
 
-test('ordered views replace changed rows and keep stable ties without comparing unchanged rows', () => {
-  const rows = [{ id: 1, rank: 2 }, { id: 2, rank: 1 }, { id: 3, rank: 1 }]
-  let comparisons = 0
-  const order = createOrderedView<typeof rows[number]>((a, b) => {
-    comparisons++
-    return a.rank - b.rank
-  })
-  const original = order(rows)
-  const edited = { ...rows[1], enabled: false }
-  comparisons = 0
-  const next = order([rows[0], edited, rows[2]])
-  assert.equal(comparisons, 1)
-  assert.equal(original[0], rows[1])
-  assert.equal(next[0], edited)
-  assert.deepEqual(next.map(row => row.id), [2, 3, 1])
-  const changed = { ...edited, rank: 3 }
-  assert.deepEqual(order([rows[0], changed, rows[2]]), [rows[2], rows[0], changed])
-  assert.deepEqual(order([rows[2], rows[1], rows[0]]), [rows[2], rows[1], rows[0]])
-  assert.deepEqual(order([]), [])
-  assert.deepEqual(order(rows), original)
-})
-
-test('row patches only skip scans for the exact snapshots, including sorted positions', () => {
-  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
-  const rows = [{ rank: 2, plays: 0 }, { rank: 1, plays: 0 }]
-  const before = order(rows)
-  const edit = replaceRow(rows, 0, { rank: 2, plays: 1 })
-  const after = order(edit)
-  assert.equal(replacementIndex(before, after), 1)
-  assert.equal(after[1], edit[0])
-  const skipped = replaceRow(edit, 1, { rank: 3, plays: 1 })
-  const latest = replaceRow(skipped, 0, { rank: 2, plays: 2 })
-  assert.equal(replacementIndex(edit, latest), undefined)
-  assert.deepEqual(order(latest), latest)
-  const moved = replaceRow(latest, 1, { rank: 1, plays: 2 })
-  assert.deepEqual(order(moved), [moved[1], moved[0]])
-  assert.throws(() => replaceRow(rows, 2, rows[0]), RangeError)
-})
-
-test('stable ordered patches preserve older results and refresh every replacement in a batch', () => {
-  const order = createOrderedView<{ rank: number; plays: number }>((a, b) => a.rank - b.rank)
-  const first = { rank: 2, plays: 0 }
-  const second = { rank: 1, plays: 0 }
-  const before = order([first, second])
-  const played = { ...first, plays: 1 }
-  const single = order([played, second])
-  const batch = order([{ ...played, plays: 2 }, { ...second, plays: 1 }])
-  assert.deepEqual(before, [second, first])
-  assert.deepEqual(single, [second, played])
-  assert.deepEqual(batch.map(row => row.plays), [1, 2])
-})
-
-test('single-key moves match fresh stable sorts across ties, direction changes and batches', () => {
-  for (const direction of [1, -1]) {
-    let rows = Array.from({ length: 35 }, (_, id) => ({ id, key: id % 4 }))
-    const compare = (a: typeof rows[number], b: typeof rows[number]) => direction * (a.key - b.key)
-    const order = createOrderedView(compare)
-    const original = order(rows)
-    for (let i = 0; i < 100; i++) {
-      const index = (i * 17) % rows.length
-      rows = rows.map((row, j) => j === index ? { ...row, key: i % 6 - 1 } : row)
-      assert.deepEqual(order(rows), [...rows].sort(compare))
-    }
-    rows = [...rows].reverse()
-    assert.deepEqual(order(rows), [...rows].sort(compare))
-    assert.deepEqual(order(original), original)
-    assert.deepEqual(order([rows[0]]), [rows[0]])
-    assert.deepEqual(order([rows[1]]), [rows[1]])
-  }
-})
-
-test('equal primary keys break ties by disc, track, artist, album and genre', () => {
-  const base = { name: 'Song', discNo: 1, trackNo: 1, art: 'A', alb: 'A', cat: 'A' }
-  const tracks = [base, { ...base, cat: 'B' }, { ...base, alb: 'B' }, { ...base, art: 'B' },
-    { ...base, trackNo: 2 }, { ...base, discNo: 2 }]
-  const reversed = [...tracks].reverse()
-  assert.deepEqual([...reversed].sort((a, b) => compareTracks(a as never, b as never, 'name', false)), tracks)
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a as never, b as never, 'name', true)), reversed)
-})
-
-test('track and disc sorts keep multi-disc albums in playback order', () => {
-  const track = (discNo: number | null, trackNo: number) => ({ discNo, trackNo } as never)
-  const tracks = [track(2, 1), track(1, 2), track(null, 1), track(1, 3)]
-  const expected = [tracks[2], tracks[1], tracks[3], tracks[0]]
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, 'track', false)), expected)
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, 'disc', false)), expected)
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, 'track', true)), [...expected].reverse())
-})
-
-test('playlist sorting is view-only and clearing it restores Spotify order', () => {
-  const tracks = [{ name: 'Zulu' }, { name: 'Alpha' }, { name: 'Mike' }] as never
-  assert.deepEqual(playlistRows(tracks, 'name', false).map((row) => row.upstreamIndex), [1, 2, 0])
-  assert.deepEqual(playlistRows(tracks, null, false).map((row) => row.upstreamIndex), [0, 1, 2])
-})
-
 test('playlist rows stay bound to their playlist across delayed, failed, and late loads', async () => {
   type Row = { uri: string }
   let state = loadingPlaylistRows<Row>('playlist-a')
@@ -1288,29 +1113,6 @@ test('overlay edits separate Library tracks from unique missing playlist tracks'
   ]), { ids: [7], missingUris: ['spotify:track:out'] })
 })
 
-test('release dates sort chronologically with the standard tie-breakers and missing dates last', () => {
-  const track = (releaseDate: string | null, trackNo: number) => ({ releaseDate, trackNo } as never)
-  const tracks = [track(null, 1), track('2024-01-01', 2), track('2024-01-01', 1), track('2020', 1)]
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, 'releaseDate', false)), [tracks[3], tracks[2], tracks[1], tracks[0]])
-  assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, 'releaseDate', true)), [tracks[1], tracks[2], tracks[3], tracks[0]])
-})
-
-
-test('ignoring leading The sorts music labels without changing names or playlist order', () => {
-  const names = ['The Beatles', 'ABBA', 'Thelonious Monk', 'the Cure', 'Queen']
-  assert.deepEqual([...names].sort((a, b) => compareMusicText(a, b, true)), ['ABBA', 'The Beatles', 'the Cure', 'Queen', 'Thelonious Monk'])
-  assert.deepEqual([...names].sort((a, b) => compareMusicText(a, b, false)), ['ABBA', 'Queen', 'The Beatles', 'the Cure', 'Thelonious Monk'])
-  assert.ok(compareMusicText('The', 'Them', true) < 0)
-  assert.ok(compareMusicText('Breathe the Air', 'Cure', true) < 0)
-  const tracks = names.map((name, index) => ({ name, art: name, alb: name, cat: 'Rock', discNo: 1, trackNo: 1, durationSecs: 180, rating: null, playCount: 0, kind: null, bitrateKbps: null, lastPlayedAt: null, addedAt: null, releaseDate: null, index }))
-  for (const column of ['name', 'artist', 'album'] as const) {
-    assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, column, false, true)).map(track => track.index), [1, 0, 3, 4, 2])
-    assert.deepEqual([...tracks].sort((a, b) => compareTracks(a, b, column, true, true)).map(track => track.index), [2, 4, 3, 0, 1])
-  }
-  assert.deepEqual(playlistRows(tracks, null, false, true).map(row => row.upstreamIndex), [0, 1, 2, 3, 4])
-  assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, {})).map(track => track.index), [1, 0, 3, 4, 2])
-  assert.deepEqual([...tracks].sort((a, b) => compareBrowseTracks(a, b, { art: ['Queen', 'The Beatles'] })).filter(track => ['Queen', 'The Beatles'].includes(track.art)).map(track => track.index), [4, 0])
-})
 
 test('large range snapshots retain display order across reorders and sparse exceptions', () => {
   const selection = reducer(initialState, { type: 'query', query: 'test' }).trackSelection
@@ -1350,94 +1152,6 @@ test('refresh corrections cannot replace a newer gesture or expand large ranges 
   large.apply(rows.slice(1))
   assert.equal(selection.getSnapshot().ids.size, 499)
   assert.equal(selection.getSnapshot().anchor, undefined)
-})
-
-test('descending ties keep missing track numbers last and preserve equivalent source rows', () => {
-  const base = { name: 'Same', discNo: null, trackNo: null, art: 'A', alb: 'A', cat: 'A' }
-  const tracks = [base, { ...base, discNo: 1, trackNo: 1 }, { ...base, trackNo: 1 }, { ...base, trackNo: 2 }]
-  for (const column of ['artist', 'name', 'track', 'disc'] as const) {
-    assert.deepEqual(tracks.slice().sort((a, b) => compareTracks(a as never, b as never, column, true)),
-      [tracks[3], tracks[1], tracks[2], tracks[0]])
-  }
-})
-
-test('preparing canonical source order skips comparisons within already ordered merges', () => {
-  const rows = Array.from({ length: 65536 }, (_, id) => id)
-  let comparisons = 0
-  const work = prepareOrder(rows, (a, b) => { comparisons++; return a - b })
-  let result = work.next()
-  while (!result.done) result = work.next()
-  assert.equal(comparisons, rows.length - 1)
-  assert.ok(result.value instanceof Uint16Array)
-  assert.deepEqual(Array.from(result.value), rows)
-})
-
-test('idle permutations become visible only after a complete stable sort of the same snapshot', () => {
-  const labels = ['Å', 'Å', 'A', 'The B', 'B', 'ß', '東京']
-  const rows = Array.from({ length: 4103 }, (_, id) => ({
-    id, name: labels[id % 7], art: labels[id % 5], alb: labels[id % 3], cat: 'Rock',
-    discNo: null, trackNo: id % 4 || null,
-  })) as BrowseView['tracks']
-  const cache = createOrderCache()
-  const columns = ['name', 'artist', 'album'] as const
-  const work = prepareTrackOrders(rows, [...columns], true, cache)
-  assert.equal(work.next().done, false)
-  assert.equal(cache.has(rows, '["name",false,true]'), false)
-  for (const column of columns) {
-    const rule = JSON.stringify([column, false, true])
-    while (!cache.has(rows, rule)) {
-      if (work.next().done) break
-    }
-    assert.equal(cache.has(rows, rule), true)
-    const sorted = createTrackOrder(column, false, true, cache)(rows)
-    const expected = rows.slice().sort((a, b) => compareTracks(a, b, column, false, true))
-    assert.deepEqual(sorted.map(row => row.id), expected.map(row => row.id))
-    assert.equal(cache.has(rows.slice(), rule), false)
-    assert.equal(cache.has(rows, JSON.stringify([column, false, false])), false)
-  }
-  assert.equal(prepareTrackOrders(rows, [...columns], true, cache).next().done, true)
-})
-
-test('large title sorts match locale order and preserve stable ties through a single edit', () => {
-  const names = ['Å', 'Å', 'A', 'a', 'The B', 'B', 'the  B', 'Æ', 'Z', 'İ', 'ss', 'ß', '東京', '🤘', 'É', 'É', '名', '名a', 'Z'.repeat(40)]
-  const rows = Array.from({ length: 2053 }, (_, id) => ({
-    name: names[(id * 13) % names.length], id, discNo: null, trackNo: id % 3 || null,
-    art: 'Artist', alb: 'Album', cat: 'Cat',
-  })) as BrowseView['tracks']
-  for (const desc of [false, true]) for (const ignore of [true, false]) {
-    const sort = createTrackOrder('name', desc, ignore)
-    const expected = (rows: BrowseView['tracks']) => rows.slice().sort((a, b) => compareTracks(a, b, 'name', desc, ignore)).map(row => row.id)
-    const before = sort(rows)
-    const edited = replaceRow(rows, 409, { ...rows[409], name: 'The C' })
-    assert.deepEqual(sort(edited).map(row => row.id), expected(edited))
-    assert.deepEqual(before.map(row => row.id), expected(rows))
-  }
-})
-
-test('large playlist title sorts preserve the upstream position of every duplicate occurrence', () => {
-  const shared = { name: 'The Same', art: 'Artist', alb: 'Album', cat: 'Genre', discNo: 1, trackNo: null }
-  const tracks = Array.from({ length: 2071 }, (_, i) => i % 4 ? { ...shared, name: 'Track ' + (i * 17 % 89) } : shared) as BrowseView['tracks']
-  const expected = tracks.map((_, i) => i).sort((a, b) => compareTracks(tracks[a], tracks[b], 'name', true, true))
-  const result = playlistRows(tracks, 'name', true, true)
-  assert.deepEqual(result.map(row => row.upstreamIndex), expected)
-  assert.ok(result.every(row => row.track === tracks[row.upstreamIndex]))
-})
-
-test('ranked numeric sorts match the reference for missing values and collator-equivalent artists', () => {
-  const artists = ['The Beatles', 'Björk', 'BJORK', 'Björk', 'А', 'A', 'Å', 'The Cure']
-  const rows = Array.from({ length: 4207 }, (_, id) => ({
-    id, art: artists[(id * 19) % artists.length], alb: 'Album ' + (id % 23), cat: 'Genre ' + (id % 3),
-    rating: id % 3 ? { stars: id % 5 + 1, explicit: true } : null, playCount: id * 37 % 85,
-    discNo: id % 3 || null, trackNo: id % 7 || null, durationSecs: id * 31 % 500,
-    bitrateKbps: id % 3 ? 320 : null,
-  })) as BrowseView['tracks']
-  for (const column of ['rating', 'plays', 'track', 'disc', 'time', 'bitrate'] as const) {
-    for (const desc of [false, true]) {
-      const expected = rows.slice().sort((a, b) => compareTracks(a, b, column, desc, true))
-      const result = createTrackOrder(column, desc, true)(rows)
-      assert.deepEqual(result.map(row => row.id), expected.map(row => row.id))
-    }
-  }
 })
 
 test('sort confirmation preserves the live projection while real pane updates still reconcile', () => {
@@ -1497,4 +1211,22 @@ test('local artwork owns its blob only while subscribed and ignores late respons
     subscribeArtwork(async () => value, () => assert.fail('obsolete cover'))()
     await new Promise(resolve => setImmediate(resolve))
   }
+})
+
+test('row patches only skip scans for the exact snapshots', () => {
+  const rows = [{ plays: 0 }, { plays: 0 }]
+  const edit = replaceRow(rows, 0, { plays: 1 })
+  assert.equal(replacementIndex(rows, edit), 0)
+  assert.equal(edit[1], rows[1])
+  const latest = replaceRow(replaceRow(edit, 1, { plays: 1 }), 0, { plays: 2 })
+  assert.equal(replacementIndex(edit, latest), undefined)
+  assert.throws(() => replaceRow(rows, 2, rows[0]), RangeError)
+})
+
+test('playlist rows keep their place in the Spotify order however Rust sorts them', () => {
+  const tracks = ['Zulu', 'Alpha', 'Zulu']
+  assert.deepEqual(playlistRows(tracks).map(row => row.upstreamIndex), [0, 1, 2])
+  assert.deepEqual(playlistRows(tracks, [1, 0, 2]), [
+    { track: 'Alpha', upstreamIndex: 1 }, { track: 'Zulu', upstreamIndex: 0 }, { track: 'Zulu', upstreamIndex: 2 },
+  ])
 })

@@ -1,6 +1,5 @@
 import { projectTracks, type LibraryData } from './libraryData.ts'
 import { createTrackSelection, infoSelection, positionOf } from './trackSelection.ts'
-import { createOrderCache, createOrderedView } from './orderedView.ts'
 import { ShadowProgress } from './ShadowProgress'
 import type { ShadowProgress as ShadowProgressValue } from './spotifyGateway'
 import { ShadowDiscovery } from './ShadowDiscovery'
@@ -9,13 +8,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import './App.css'
-import { prepareTrackOrders, appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, compareBrowseTracks, createTrackOrder, contiguousRange, currentPlaylistRows, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
+import { appliedZoom, beginPendingEntity, beginRequestGeneration, browseFacetValues, browseRequestKey, browseTypeaheadContextKey, browseViewForRequest, cancelTrackInfoLoad, COLUMN_SPECS, contiguousRange, currentPlaylistRows, entityRequestGeneration, facetLabel, failedPlaylistRows, formatTime, hasLocalTracks, insertionIndexAtY, isCurrentRequestGeneration, isCurrentTrack, labels, subscribeArtwork, loadCurrentGeneration, loadingPlaylistRows, moveBefore, moveToIndex, nativePlaybackUri, normalizeZoom, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_COLUMNS, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, playlistSubjectOf, remapPositions, resolvedPlaylistRows, resizedColumnWidth, routeGlobalShortcut, selectionAfterFacet, SYNTHETIC_BASE, trackColumnHeadings, trackGridColumns, shouldPreparePlay, visibleColumnOrder } from './ui.ts'
 import { initialState, reducer, type Action, type State } from './appState.ts'
 import { GetInfo, MultipleItemInformation, PlaybackAuthorization, SetupLibrary } from './dialogViews.tsx'
 import { AlbumRatingStrip, BrowserPane, TrackCell, TrackContextMenu, LibraryTrackList } from './libraryViews.tsx'
 import { beginPlaylistDrag, usePlaylistDrag, usePlaylistDrop } from './playlistDrag.ts'
 import { SpotifyPageBack, SpotifySearch } from './spotifyViews.tsx'
-import type { ActivePane, BrowseView, BrowserPanes, ColumnKey, LastFmImportState, PlaybackOrigin, PlaybackTrack, Playing, PlaylistListView, PlaylistSubject, PlaylistTrack, RepeatMode, Selection, SettingsPatch, Source, SpotifySyncStatus, Theme, Track } from './types.ts'
+import type { ActivePane, BrowseView, BrowserPanes, ColumnKey, LastFmImportState, PlaybackOrigin, PlaybackTrack, Playing, PlaylistListView, PlaylistSubject, PlaylistTrack, RepeatMode, Selection, SettingsPatch, Source, SpotifySyncStatus, Theme, Track, TrackSort } from './types.ts'
 import { ArtworkLightbox, CheckboxMenu, ContextMenu, ErrorNotice, ModalDialog } from './viewShared.tsx'
 import { importDownloadPercent, importDownloadProgressLabel, importStatusText } from './lastfmImportState.ts'
 import { libraryEvents, libraryGateway } from './libraryGateway.ts'
@@ -53,6 +52,9 @@ function useTauriEvent<T = unknown>(event: string, handler: (payload: T) => void
   }, [event])
 }
 
+
+type PlaylistOrder = { sort: TrackSort; rows?: readonly PlaylistTrack[]; positions?: number[] }
+const UPSTREAM_ORDER: PlaylistOrder = { sort: { column: null, desc: false, ignoreLeadingThe: false } }
 
 type PlaylistStart = { queue: PlaylistQueue; index: number }
 
@@ -213,75 +215,25 @@ function App() {
   const facetAnchors = useRef<Partial<Record<keyof Selection, string>>>({})
   const typeahead = useRef<{ buffer: string; timer: number; context: string; candidates: { value: string; id?: number }[] }>({ buffer: '', timer: 0, context: '', candidates: [] })
   const browseDesiredToken = useRef(0)
-  const lastBrowse = useRef<{ key: string; revision: number }>(undefined)
+  const lastBrowse = useRef<{ key: string; revision: number; sort?: string }>(undefined)
+  // The sort of the rows on screen, to go back to when a new one fails.
+  const shownSort = useRef<TrackSort>(undefined)
   const refreshRows = useRef(() => dispatch({ type: 'refresh' }))
   const browseInFlight = useRef(false)
-  const browsePendingRequest = useRef<{ token: number; rule?: string; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
+  const browsePendingRequest = useRef<{ token: number; sort?: TrackSort; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
   const view = browseViewForRequest(state.view, state.viewKey, browseKey)
   const { sortColumn, sortDesc, ignoreLeadingThe } = state.settings
-  const displayRule = sortColumn || ignoreLeadingThe ? JSON.stringify([sortColumn, sortDesc, ignoreLeadingThe]) : undefined
-  const recentOrders = useMemo(createOrderCache, [])
-  const orderTracks = useMemo(() => {
-    if (!displayRule) return
-    const local = sortColumn
-      ? createTrackOrder(sortColumn, sortDesc, ignoreLeadingThe, recentOrders)
-      : createOrderedView<Track>((a, b) => compareBrowseTracks(a, b, state.sel))
-    return (rows: Track[]) => libraryGateway.displayRows(rows, displayRule) ?? local(rows)
-  }, [sortColumn, sortDesc, ignoreLeadingThe, state.sel, displayRule, recentOrders])
-  const projection = useMemo(() => projectTracks(view, orderTracks), [view, orderTracks])
+  // Rust sorts. Before the settings load, it uses the ones it has saved.
+  const settingsKnown = state.settingsHydrated || state.settings !== initialState.settings
+  const sort = useMemo(() => settingsKnown ? { column: sortColumn, desc: sortDesc, ignoreLeadingThe } : undefined,
+    [settingsKnown, sortColumn, sortDesc, ignoreLeadingThe])
+  const projection = useMemo(() => projectTracks(view), [view])
   const spotifySearchActive = state.scope === 'spotify' && Boolean(state.query.trim() || state.spotifyNavigation)
   const tracklistVisible = !spotifySearchActive && !state.selectedPlaylist
-  useEffect(() => {
-    if (!displayRule || !view || !tracklistVisible) return
-    const mutable = sortColumn === 'rating' || sortColumn === 'plays' || sortColumn === 'lastPlayed'
-    // Give WebKit a rendering opportunity before serializing the entire order.
-    // Immediate playback can already use the projection's explicit positions.
-    let timer: number | undefined
-    const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
-        void libraryGateway.publishDisplay(view.getSnapshot().tracks, projection.getSnapshot(), displayRule, mutable)
-      }, 0)
-    })
-    return () => {
-      cancelAnimationFrame(frame)
-      window.clearTimeout(timer)
-    }
-  }, [displayRule, projection, sortColumn, tracklistVisible, view])
-  const { hiddenColumns } = state.settings
-  useEffect(() => {
-    if (!tracklistVisible || !view || view.counts.tracks !== view.counts.perSource[state.source]) return
-    const rows = view.getSnapshot().tracks
-    if (rows.length < 4096 || rows.length > 65536) return
-    const common = ['name', 'artist', 'album'] as const
-    const work = prepareTrackOrders(rows, common.filter(key => !hiddenColumns.includes(key)), ignoreLeadingThe, recentOrders)
-    // WKWebView lacks requestIdleCallback. Wait for a quiet interval and
-    // yield frequently so a header click never waits for a whole sort.
-    let timer: number
-    const inputs = ['keydown', 'pointerdown', 'wheel', 'visibilitychange']
-    function postpone() {
-      window.clearTimeout(timer)
-      if (documentVisible()) timer = window.setTimeout(step, 500)
-    }
-    function stop() {
-      window.clearTimeout(timer)
-      for (const event of inputs) document.removeEventListener(event, postpone, true)
-    }
-    function step() {
-      if (view?.getSnapshot().tracks !== rows) return stop()
-      const until = performance.now() + 2
-      do {
-        if (work.next().done) return stop()
-      } while (performance.now() < until)
-      timer = window.setTimeout(step, 4)
-    }
-    for (const event of inputs) document.addEventListener(event, postpone, { passive: true, capture: true })
-    postpone()
-    return stop
-  }, [view, tracklistVisible, state.source, hiddenColumns, ignoreLeadingThe, recentOrders])
   const libraryEmpty = view?.counts.perSource[state.source] === 0 && !state.syncPhase && !state.syncProgress
   const player = usePlayer(state.connection.connected, state.playing, dispatch)
 
@@ -373,8 +325,9 @@ function App() {
     browsePendingRequest.current = undefined
     browseInFlight.current = true
     const refresh = request.selection?.refresh()
-    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request, request.rule).then((next) => {
+    libraryGateway.browse(request.source, request.sel, request.query, 'navigate', refresh?.request, request.sort).then((next) => {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
+      if (request.sort) shownSort.current = request.sort
       const reset = next.selectionReset
       if (!reset) refresh?.apply(next.tracks, next.trackSelection)
       if (reset) {
@@ -396,22 +349,40 @@ function App() {
       if (!browseMounted.current || browseDesiredToken.current !== request.token) return
       dispatch({ type: 'browsePending', pending: false })
       dispatch({ type: 'error', error: 'Couldn’t load your library. Existing rows are unchanged. Try again.' })
+      const shown = shownSort.current
+      if (!shown || !request.sort || !lastBrowse.current) return
+      // The settings name the order of the rows, and the next change asks again.
+      const order = JSON.stringify(shown)
+      lastBrowse.current = { ...lastBrowse.current, sort: order }
+      if (order === JSON.stringify(request.sort)) return
+      updateSettings({ sortColumn: shown.column, sortDesc: shown.desc, ignoreLeadingThe: shown.ignoreLeadingThe })
     }).finally(() => {
       browseInFlight.current = false
       drain()
     })
-  }, [commitFacet])
+  }, [commitFacet, updateSettings])
   const enqueueBrowse = useCallback((key: string, sel: Selection, options: { fromFacet?: boolean; target?: LibraryData }) => {
     const query = state.scope === 'library' ? state.query.trim() || undefined : undefined
-    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, rule: displayRule, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
+    browsePendingRequest.current = { token: ++browseDesiredToken.current, ...options, sort, selection: options.fromFacet ? undefined : trackSelection, key, source: state.source, sel, query }
     drainBrowse()
-  }, [state.source, state.scope, state.query, trackSelection, displayRule, drainBrowse])
+  }, [state.source, state.scope, state.query, trackSelection, sort, drainBrowse])
+  // New rows for the view on screen can skip the shell around the list.
+  const rowTarget = tracklistVisible && view && state.viewKey === browseKey && !state.browsePending ? view : undefined
   const requestBrowse = useCallback((key: string, sel: Selection, trigger: 'facet' | 'effect') => {
-    if (lastBrowse.current?.key === key && lastBrowse.current.revision === state.revision) return
-    lastBrowse.current = { key, revision: state.revision }
+    const last = lastBrowse.current
+    const order = sort && JSON.stringify(sort)
+    if (last?.key === key && last.revision === state.revision) {
+      if (last.sort === order) return
+      lastBrowse.current = { ...last, sort: order }
+      // The first reply was already in the saved order.
+      if (last.sort === undefined && state.settingsHydrated) shownSort.current = sort
+      else enqueueBrowse(key, sel, { target: rowTarget })
+      return
+    }
+    lastBrowse.current = { key, revision: state.revision, sort: order }
     dispatch({ type: 'browsePending', pending: true })
     enqueueBrowse(key, sel, { fromFacet: trigger === 'facet' })
-  }, [enqueueBrowse, state.revision])
+  }, [enqueueBrowse, sort, rowTarget, state.revision, state.settingsHydrated])
   const selectFacet = useCallback((facet: keyof Selection, values: string[], anchor?: string) => {
     const sel = selectionAfterFacet(state.sel, facet, values)
     const key = browseRequestKey(state.source, sel, state.query, state.scope)
@@ -430,10 +401,10 @@ function App() {
   // An edit may finish after navigation. Refresh the currently committed view,
   // and keep playlist invalidation and pending navigations on the full path.
   useLayoutEffect(() => {
-    refreshRows.current = tracklistVisible && view && state.viewKey === browseKey && !state.browsePending
-      ? () => enqueueBrowse(browseKey, state.sel, { target: view })
+    refreshRows.current = rowTarget
+      ? () => enqueueBrowse(browseKey, state.sel, { target: rowTarget })
       : () => dispatch({ type: 'refresh' })
-  }, [tracklistVisible, view, state.viewKey, browseKey, state.sel, state.browsePending, enqueueBrowse])
+  }, [rowTarget, browseKey, state.sel, enqueueBrowse])
   useEffect(() => {
     browseMounted.current = true
     drainBrowse()
@@ -616,7 +587,7 @@ function App() {
     if (event.key === ' ' && !typeahead.current.buffer) return false
     if (!typeahead.current.buffer) {
       const facet = pane === 'track' ? undefined : pane
-      const values = facet ? browseFacetValues(state.view, state.viewKey, browseKey, facet, state.settings.ignoreLeadingThe) : []
+      const values = facet ? browseFacetValues(state.view, state.viewKey, browseKey, facet) : []
       typeahead.current = {
         ...typeahead.current,
         buffer: '',
@@ -726,7 +697,7 @@ function App() {
         trackSelection.single(displayedTracks[index].id)
         window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-track-id="${displayedTracks[index].id}"]`)?.scrollIntoView({ block: 'nearest' }))
       } else {
-        const facetValues = browseFacetValues(state.view, state.viewKey, browseKey, activePane, state.settings.ignoreLeadingThe)
+        const facetValues = browseFacetValues(state.view, state.viewKey, browseKey, activePane)
         const values: (string | undefined)[] = [undefined, ...facetValues]
         const current = values.indexOf(facetAnchors.current[activePane] ?? state.sel[activePane]?.[0])
         const index = Math.max(0, Math.min(values.length - 1, current + direction))
@@ -1384,8 +1355,10 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
   const [insertBefore, setInsertBefore] = useState<number>()
   const [mutating, setMutating] = useState(false)
   const [addingToLibrary, setAddingToLibrary] = useState(0)
-  const [sortColumn, setSortColumn] = useState<ColumnKey | null>(null)
-  const [sortDesc, setSortDesc] = useState(false)
+  // The sort on screen, with the positions Rust gave for exactly these rows.
+  const [{ sort, rows: orderedRows, positions }, setOrder] = useState<PlaylistOrder>(UPSTREAM_ORDER)
+  const { column: sortColumn, desc: sortDesc } = sort
+  const wantedSort = useRef(UPSTREAM_ORDER.sort)
   const [liveWidths, setLiveWidths] = useState(columnWidths)
   const [menu, setMenu] = useState<{ x: number; y: number; upstreamIndex?: number }>()
   const onErrorRef = useRef(onError)
@@ -1424,6 +1397,40 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     dragInsertBefore.current = undefined
     setInsertBefore(undefined)
   }, [revision])
+  // New rows arrive in the wanted order, however often that changes meanwhile.
+  const orderRows = useCallback(async (rows: readonly PlaylistTrack[]): Promise<PlaylistOrder> => {
+    for (;;) {
+      const sort = wantedSort.current
+      if (sort.column === null) return UPSTREAM_ORDER
+      const positions = await spotifyGateway.playlistOrder(rows, sort)
+      if (sort === wantedSort.current) return { sort, rows, positions }
+    }
+  }, [])
+  useLayoutEffect(() => {
+    wantedSort.current = UPSTREAM_ORDER.sort
+    setOrder(UPSTREAM_ORDER)
+  }, [playlist.id])
+  const sortRows = (column: ColumnKey | null, desc: boolean) => {
+    const wanted = { column, desc, ignoreLeadingThe }
+    wantedSort.current = wanted
+    if (column === null) return setOrder(UPSTREAM_ORDER)
+    // Rows still loading pick the order up when they arrive.
+    if (!playlistRowsReady(trackState, playlist.id)) return
+    const rows = latestTracks.current
+    spotifyGateway.playlistOrder(rows, wanted).then(positions => {
+      if (wantedSort.current === wanted && latestTracks.current === rows) setOrder({ sort: wanted, rows, positions })
+    }).catch(() => {
+      // A newer version of the playlist is on its way and brings its own order.
+      if (wantedSort.current !== wanted || latestTracks.current !== rows) return
+      wantedSort.current = sort
+      onErrorRef.current('Couldn’t sort this playlist. Its order is unchanged. Try again.')
+    })
+  }
+  const resortRows = useEffectEvent(sortRows)
+  useEffect(() => {
+    const { column, desc } = wantedSort.current
+    if (column !== null) resortRows(column, desc)
+  }, [ignoreLeadingThe])
   useLayoutEffect(() => {
     if (!playlist.itemsAvailable) {
       return
@@ -1434,13 +1441,15 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       flushSync(() => setTrackState(current => current.status === 'loading' && current.playlistId === playlist.id
         ? { ...current, rows } : current))
     })
-      .then((rows) => {
+      .then(async rows => {
+        const order = await orderRows(rows)
         if (!active) return
         // Commit the validated rows before WebKit takes its next rendering opportunity.
         const remap = remapPositions(latestTracks.current, rows)
         flushSync(() => {
           setTrackState((current) => resolvedPlaylistRows(current, playlist.id, rows))
           setRowsRevision(revision)
+          setOrder(order)
           if (!remap) return
           const move = (index: number | undefined) => index === undefined ? undefined : remap(index)
           setSelected((current) => new Set([...current].map(remap).filter((index) => index !== undefined)))
@@ -1462,11 +1471,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         onErrorRef.current('Couldn’t load this playlist. Existing tracks are unchanged. Try again.')
       })
     return () => { active = false }
-  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist])
-  useEffect(() => {
-    setSortColumn(null)
-    setSortDesc(false)
-  }, [playlist.id])
+  }, [playlist.id, playlist.itemsAvailable, revision, libraryRevision, loadPlaylist, orderRows])
   useEffect(() => {
     const selectAll = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'a' || (event.target as Element | null)?.closest('input, textarea, select')) return
@@ -1478,7 +1483,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     window.addEventListener('keydown', selectAll)
     return () => window.removeEventListener('keydown', selectAll)
   }, [tracks, previewing])
-  const rows = useMemo(() => playlistRows(tracks, sortColumn, sortDesc, ignoreLeadingThe), [tracks, sortColumn, sortDesc, ignoreLeadingThe])
+  const rows = useMemo(() => playlistRows(tracks, orderedRows === tracks ? positions : undefined), [tracks, orderedRows, positions])
   const rovingUpstreamIndex = rows.some((row) => row.upstreamIndex === focusedUpstreamIndex)
     ? focusedUpstreamIndex
     : rows.find((row) => selected.has(row.upstreamIndex))?.upstreamIndex ?? rows[0]?.upstreamIndex
@@ -1486,7 +1491,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     if (previewing) return
     const handle = spotifyGateway.playlistQueue(tracks)
     const queue = handle && sortColumn !== null
-      ? { ...handle, positions: rows.map(row => row.upstreamIndex) }
+      ? { ...handle, positions }
       : handle
     const playback = queue
       ? [playlistPlaybackTrack(rows[index].track, rows[index].upstreamIndex)]
@@ -1508,8 +1513,10 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     const origin = revealRequest.origin
     if (origin.kind !== 'playlist') return
     if (sortColumn !== (origin.sortColumn ?? null) || sortDesc !== (origin.sortDesc ?? false)) {
-      setSortColumn(origin.sortColumn ?? null)
-      setSortDesc(origin.sortDesc ?? false)
+      const wanted = wantedSort.current
+      if (wanted.column !== (origin.sortColumn ?? null) || wanted.desc !== (origin.sortDesc ?? false)) {
+        resortRows(origin.sortColumn ?? null, origin.sortDesc ?? false)
+      }
       return
     }
     handledReveal.current = revealRequest
@@ -1671,7 +1678,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
       setSelectionAnchor(undefined)
     }}>
       <div className="playlist-track-table"><div className="playlist-track-header track-header" style={{ gridTemplateColumns: columns }} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}>
-        <button type="button" aria-label="Restore Spotify playlist order" title="Spotify order · click to restore" className={sortColumn === null ? 'active' : ''} onClick={() => { setSortColumn(null); setSortDesc(false) }}>#</button>
+        <button type="button" aria-label="Restore Spotify playlist order" title="Spotify order · click to restore" className={sortColumn === null ? 'active' : ''} onClick={() => sortRows(null, false)}>#</button>
         {visibleColumns.map((column) => <button type="button" key={column} data-column={column} className={COLUMN_SPECS[column].numeric ? 'track-number' : ''} onPointerDown={(event) => {
           if (event.button !== 0) return
           headerDragged.current = false
@@ -1682,8 +1689,8 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           columnDrag.current = undefined
         }} onClick={() => {
           if (headerDragged.current) return
-          setSortDesc(sortColumn === column ? !sortDesc : false)
-          setSortColumn(column)
+          const wanted = wantedSort.current
+          sortRows(column, wanted.column === column && !wanted.desc)
         }}><span className="track-header-label">{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()

@@ -7,6 +7,8 @@ pub struct ImportPageItem {
     pub source: SourceRow,
     pub decision: RowDecision,
     pub match_result: Option<MatchResult>,
+    /// How sure this row's own match is, which can differ from its album's.
+    pub confidence: Option<Confidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -283,13 +285,89 @@ pub fn review_items(
         }
     }
     items.extend(ready.into_iter().map(|row| page_item(session, row)));
+    for item in &mut items {
+        let result = item.match_result.as_ref();
+        item.confidence = result.and_then(|result| confidence(result, &item.source.stable_id));
+    }
     items
+}
+
+/// A track chosen on its own is judged by its own relation to the source.
+/// Every other row shares the confidence of its album.
+fn confidence(result: &MatchResult, id: &str) -> Option<Confidence> {
+    let target = matched_track_uri(result, id);
+    let standalone = target.and_then(|uri| result.candidates.iter().find(|c| c.uri == uri));
+    match standalone.map(|candidate| candidate.relation) {
+        Some(Some(AlbumRelation::BestMatch)) => Some(Confidence::Exact),
+        Some(Some(_)) => Some(Confidence::Likely),
+        Some(None) if !selects_album(result) => Some(Confidence::Low),
+        _ => result.confidence,
+    }
+}
+
+fn selects_album(result: &MatchResult) -> bool {
+    let selected = result.selected_uri.as_deref();
+    selected.is_some_and(|uri| uri.starts_with("spotify:album:"))
+}
+
+/// Whether the chosen release can be accepted without looking at its rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumMatch {
+    pub strong: bool,
+    /// Tracks on the release that Last.fm has no plays for.
+    pub extra_track_count: usize,
+}
+
+impl AlbumMatch {
+    /// Strong when the artist is the same and every row has a different track
+    /// of a release that holds the whole source album.
+    pub fn project(artist: &str, rows: &[ImportPageItem], draft: &ReviewDraft) -> Self {
+        Self::strong(artist, rows, draft).unwrap_or_default()
+    }
+
+    fn strong(artist: &str, rows: &[ImportPageItem], draft: &ReviewDraft) -> Option<Self> {
+        let chosen = rows[draft.album_row?].match_result.as_ref()?;
+        let selected = chosen.selected_uri.as_ref()?;
+        let album = chosen.candidates.iter().find(|c| &c.uri == selected)?;
+        let superset = match album.relation? {
+            AlbumRelation::BestMatch => false,
+            AlbumRelation::Superset => true,
+            AlbumRelation::SameSongs => return None,
+        };
+        if normalize_for_match(artist) != normalize_for_match(&album.artist) {
+            return None;
+        }
+        let tracks: BTreeSet<_> = album.track_uris.iter().collect();
+        let mut used = BTreeSet::new();
+        for row in rows {
+            let result = row.match_result.as_ref()?;
+            let uri = matched_track_uri(result, &row.source.stable_id)?;
+            let guessed = row.confidence == Some(Confidence::Low)
+                && result
+                    .candidates
+                    .iter()
+                    .any(|c| c.uri == uri && c.relation.is_none());
+            if guessed || !tracks.contains(&uri) || !used.insert(uri) {
+                return None;
+            }
+        }
+        Some(Self {
+            strong: true,
+            extra_track_count: if superset {
+                tracks.len() - used.len()
+            } else {
+                0
+            },
+        })
+    }
 }
 
 fn page_item(session: &LastFmImportSessionV2, row: &SourceRow) -> ImportPageItem {
     ImportPageItem {
         source: row.clone(),
         decision: default_decision(session, &row.stable_id),
+        confidence: None,
         suggestion: None,
         ambiguous_choices: vec![],
         match_result: session.matches.get(&row.stable_id).cloned(),
@@ -417,5 +495,120 @@ impl ReviewControls {
             rating: self.rating,
             selected_track_ids,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(uri: &str, relation: Option<AlbumRelation>, tracks: &[&str]) -> AlbumCandidate {
+        serde_json::from_value(serde_json::json!({
+            "uri": uri, "name": "", "artist": "The Artist", "trackUris": tracks, "relation": relation,
+        }))
+        .unwrap()
+    }
+
+    fn row(id: &str, target: Option<&str>, candidates: Vec<AlbumCandidate>) -> ImportPageItem {
+        let result = MatchResult {
+            source_id: id.into(),
+            search_term: String::new(),
+            confidence: Some(Confidence::Likely),
+            selected_uri: Some("spotify:album:release".into()),
+            candidates: std::sync::Arc::new(candidates),
+            track_matches: target
+                .map(|uri| (id.into(), uri.into()))
+                .into_iter()
+                .collect(),
+        };
+        ImportPageItem {
+            source: serde_json::from_value(serde_json::json!({
+                "stableId": id, "artist": "", "album": "", "track": "",
+                "playCount": 1, "earliest": 0, "latest": 0, "variants": [],
+            }))
+            .unwrap(),
+            decision: RowDecision::default(),
+            confidence: confidence(&result, id),
+            match_result: Some(result),
+            suggestion: None,
+            ambiguous_choices: vec![],
+        }
+    }
+
+    const ONE: &str = "spotify:track:one";
+    const TWO: &str = "spotify:track:two";
+
+    #[test]
+    fn a_strong_album_has_the_artist_and_a_track_of_its_own_for_every_row() {
+        let advise = |artist, relation, tracks: &[&str], targets: [Option<&str>; 2]| {
+            let album = candidate("spotify:album:release", relation, tracks);
+            let rows = targets.map(|target| {
+                let id = target.unwrap_or("missing");
+                row(id, target, vec![album.clone()])
+            });
+            let draft = ReviewDraft::project(&rows, false);
+            let found = AlbumMatch::project(artist, &rows, &draft);
+            (found.strong, found.extra_track_count)
+        };
+        let both = [Some(ONE), Some(TWO)];
+        let best = Some(AlbumRelation::BestMatch);
+        let superset = Some(AlbumRelation::Superset);
+        let bonus = [ONE, TWO, "spotify:track:bonus"];
+        assert_eq!(advise("the-artist", best, &[ONE, TWO], both), (true, 0));
+        assert_eq!(advise("THE ARTIST", superset, &bonus, both), (true, 1));
+        let refused = (false, 0);
+        for relation in [Some(AlbumRelation::SameSongs), None] {
+            assert_eq!(advise("The Artist", relation, &bonus, both), refused);
+        }
+        assert_eq!(advise("The Other Artist", best, &[ONE, TWO], both), refused);
+        let twice = [Some(ONE), Some(ONE)];
+        assert_eq!(advise("The Artist", best, &[ONE, TWO], twice), refused);
+        assert_eq!(advise("The Artist", best, &[ONE], both), refused);
+        let unmatched = [Some(ONE), None];
+        assert_eq!(advise("The Artist", best, &[ONE, TWO], unmatched), refused);
+        let none = AlbumMatch::project("The Artist", &[], &ReviewDraft::default());
+        assert!(!none.strong);
+    }
+
+    #[test]
+    fn a_track_chosen_on_its_own_has_its_own_confidence() {
+        let album = candidate(
+            "spotify:album:release",
+            Some(AlbumRelation::BestMatch),
+            &[ONE],
+        );
+        let with = |relation| {
+            row(
+                "a",
+                Some(ONE),
+                vec![album.clone(), candidate(ONE, relation, &[ONE])],
+            )
+        };
+        assert_eq!(
+            row("a", Some(ONE), vec![album.clone()]).confidence,
+            Some(Confidence::Likely)
+        );
+        // An unrelated track inside a chosen album keeps the album's confidence.
+        assert_eq!(with(None).confidence, Some(Confidence::Likely));
+        assert_eq!(
+            with(Some(AlbumRelation::BestMatch)).confidence,
+            Some(Confidence::Exact)
+        );
+        assert_eq!(
+            with(Some(AlbumRelation::Superset)).confidence,
+            Some(Confidence::Likely)
+        );
+
+        let mut guessed = with(None);
+        let result = guessed.match_result.as_mut().unwrap();
+        result.confidence = Some(Confidence::Low);
+        guessed.confidence = confidence(result, "a");
+        let rows = [guessed];
+        let draft = ReviewDraft::project(&rows, false);
+        assert!(!AlbumMatch::project("The Artist", &rows, &draft).strong);
+
+        let mut alone = with(None).match_result.unwrap();
+        alone.selected_uri = Some(ONE.into());
+        assert_eq!(confidence(&alone, "a"), Some(Confidence::Low));
     }
 }

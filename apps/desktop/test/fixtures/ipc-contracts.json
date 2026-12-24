@@ -18,6 +18,12 @@
     "playThresholdPercent": 90,
     "lastfmScrobbling": false
   },
+  "browseView": {
+    "sort": { "column": "lastPlayed", "desc": true, "ignoreLeadingThe": true },
+    "knownRevision": 7,
+    "knownStats": 3,
+    "knownOrder": 21
+  },
   "importApplyFinished": {
     "succeeded": {
       "status": "succeeded",

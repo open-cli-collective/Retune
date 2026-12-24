@@ -41,7 +41,7 @@ builds the `retune` command:
 
 ```sh
 cargo run -p retune-cli -- --data-dir /tmp/retune add-files ~/Music
-cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk
+cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk --sort album
 ```
 
 Without a command it reads one command per line and answers each with one line

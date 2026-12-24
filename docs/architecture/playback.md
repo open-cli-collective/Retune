@@ -67,9 +67,8 @@ positions for filtered, reordered or partially disabled views. Only identical
 cached row objects qualify. The gateway counts excluded rows while building
 the ID index and updates that count with enabled edits. An exact, fully
 playable source can reuse both the array and the clicked row position.
-For a complete sorted source the gateway can send the confirmed display
-handle and the display-relative start index. Before confirmation it reuses
-the local permutation. Rust pins the clicked order before starting the
+For a complete sorted source the gateway sends the name of the order on
+screen and the display-relative start index. Rust pins the clicked order before starting the
 worker, so later statistics changes cannot shift the target.
 Rust checks the revision against both the current
 source and catalog metadata before interpreting any positions. Stale handles
@@ -82,7 +81,7 @@ generation and library metadata revision. The gateway associates it only with
 the complete row array. Sidebar starts and unsorted row starts send this
 handle and a null or upstream start index. Sorted starts add the original
 position of each displayed occurrence and use a display-relative start
-index. The view owns locale-specific ordering. The pure `retune-core`
+index. Rust computes those positions too. The pure `retune-core`
 playlist module checks for a complete permutation before resolving any
 occurrences. The shell checks playlist authority and shadow ownership
 again. A stale generation or catalog fails before queue replacement.

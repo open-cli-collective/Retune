@@ -6,6 +6,7 @@ use retune_app::{
     library_view::SelectionDto,
     playback::RepeatMode,
     services::SpotifyDestination,
+    track_order::SortColumn,
 };
 use retune_core::model::SourceId;
 use serde::de::DeserializeOwned;
@@ -184,6 +185,20 @@ pub struct Filter {
     pub artist: Vec<String>,
     #[arg(long)]
     pub album: Vec<String>,
+    #[command(flatten)]
+    pub sort: Sort,
+}
+
+/// How to order tracks. Leading "The" counts unless the settings ignore it.
+#[derive(Args, Clone, Copy, Default)]
+pub struct Sort {
+    /// A column, such as `name`, `artist`, `plays`, `lastPlayed` or
+    /// `releaseDate`.
+    #[arg(long, value_parser = word::<SortColumn>)]
+    pub sort: Option<SortColumn>,
+    /// Highest or last first.
+    #[arg(long, requires = "sort")]
+    pub desc: bool,
 }
 
 impl Filter {
@@ -242,7 +257,7 @@ pub enum Merge {
 
 #[derive(Subcommand)]
 pub enum Play {
-    /// Library tracks, in library order.
+    /// The library tracks that `tracks` lists for the same arguments.
     Library {
         #[command(flatten)]
         filter: Filter,
@@ -252,6 +267,9 @@ pub enum Play {
     },
     Playlist {
         id: String,
+        #[command(flatten)]
+        sort: Sort,
+        /// Position in the sorted list to start at, from 0.
         #[arg(long)]
         start: Option<usize>,
     },
@@ -332,8 +350,12 @@ pub enum Playlist {
     List {
         uris: Vec<String>,
     },
+    /// List a playlist's tracks. `position` is the place to use in `move` and
+    /// `remove`, however the list is sorted.
     Tracks {
         id: String,
+        #[command(flatten)]
+        sort: Sort,
     },
     Create {
         name: String,

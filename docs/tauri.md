@@ -151,16 +151,19 @@ matches and no facets are selected, Rust sends matching IDs and the visible
 duration. Broad indexed results use source order. The gateway restores source
 order for storage-order fallback replies.
 
-The main window may call `set_library_display_order` with a complete permutation
-of source row numbers, the source revision and an optional statistics cursor.
-A validated order returns a handle for interactive searches and playback.
-The gateway sends `navigate.displayRevision` only for the confirmed sort rule.
-A complete sorted playback queue can use the handle with a display-relative
-start index. Rust pins the order and checks enabled state at playback. The matching
-reply marks IDs in that order with `displayOrdered`. The gateway reconstructs
-canonical membership with a temporary byte per source row, preserving stable
-ties across subsequent column changes. Exact lookups remain independent. A null ID
-list means every track matches. An empty list means none match.
+`browse` takes the sort and what the window already has in `view`: `sort`,
+`knownRevision`, `knownStats` and `knownOrder`. A request without a sort comes
+from a window that has not read the settings yet, and uses the saved one. For
+a sorted source the reply adds `display`. It names the order and holds nothing
+else when `knownOrder` is still right, `moved` when one row changed place, or
+all `positions`. The rows themselves stay in source order. Matching and
+selected IDs arrive in the visible order, marked with `displayOrdered`. A null
+ID list means every track matches. An empty list means none match.
+
+A playback queue names an order with its display-relative start index. Rust
+pins the order and checks enabled state at playback. `playlist_order` takes a
+playlist queue handle and a sort, and returns upstream positions. It refuses a
+handle from an older playlist generation.
 
 Rust keeps up to eight recent partial searches for the current revision,
 with at most one library's worth of track positions across those searches.

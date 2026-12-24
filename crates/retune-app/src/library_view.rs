@@ -1,6 +1,11 @@
 //! Library browse projections shared by native and serialized hosts.
-use crate::browse::{matches_query, ordered_matches, BrowseIndexes, BrowseSession, QueryMatches};
+use crate::browse::{
+    display_order, matches_query, ordered_matches, BrowseIndexes, BrowseSession, DisplayUpdate,
+    QueryMatches,
+};
+use crate::track_order::{TextRanks, TrackSort};
 use crate::track_selection::TrackSelection;
+use crate::BrowseRequest;
 use retune_core::{
     browse::{self, BrowseIndex, Selection},
     model::{AlbumKey, EffectiveRating, Library, Rating, SourceId, TrackRecord},
@@ -33,6 +38,9 @@ impl<'a> BrowseRows<'a> {
     }
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+    pub(crate) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.tracks.iter().map(|track| track.id.0)
     }
     pub fn get(&self, index: usize) -> Option<TrackView<'a>> {
         self.tracks
@@ -116,8 +124,8 @@ impl BrowseView<'_> {
 }
 
 impl SourceOrder {
-    /// Return source rows for rendering and LibraryOrder::Positions. Even
-    /// narrow storage-ordered hits and custom display hits use source order.
+    /// Return source rows for rendering and LibraryOrder::Positions, in the
+    /// order they are shown. Narrow hits without a sort arrive in storage order.
     pub fn matching_rows(&self, matches: &QueryMatches) -> Option<Vec<usize>> {
         if matches.revision != self.revision {
             return None;
@@ -129,7 +137,7 @@ impl SourceOrder {
             .iter()
             .map(|id| self.positions.get(id).copied())
             .collect::<Option<Vec<_>>>()?;
-        if !matches.source_ordered {
+        if !matches.source_ordered && !matches.display_ordered {
             rows.sort_unstable();
         }
         Some(rows)
@@ -339,6 +347,13 @@ pub struct BrowseReply<T> {
     pub history_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_selection: Option<TrackSelection>,
+    /// The sorted order of the complete source. Its rows stay in library
+    /// order, so that they keep their numbers. All other rows arrive sorted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplayUpdate>,
+    /// Artists and albums are listed as if a leading "The" were not there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_leading_the: bool,
     pub stats_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_updates: Option<Vec<(u64, u32, Option<u64>)>>,
@@ -370,17 +385,16 @@ fn changed_tracks(
 pub fn project_browse<'a>(
     snapshot: &'a crate::library::BrowseSnapshot,
     revisions: &Mutex<BrowseSession>,
-    source: SourceId,
     sel: SelectionDto,
-    query: Option<String>,
-    known_revision: Option<u64>,
-    known_stats: Option<u64>,
+    request: BrowseRequest,
 ) -> BrowseReply<Projection<'a>> {
-    LibraryNavigation::new(source, sel, query).project_inner(
+    let mut lookup = LibraryNavigation::new(request.source, sel, request.query);
+    lookup.sort = request.sort;
+    lookup.project_inner(
         snapshot,
         revisions,
-        known_revision,
-        known_stats,
+        request.known_revision,
+        request.known_stats,
         false,
     )
 }
@@ -391,7 +405,9 @@ pub fn project_browse<'a>(
 pub struct LibraryNavigation {
     pub source: SourceId,
     pub selection: Arc<Selection>,
-    pub display_revision: Option<u64>,
+    pub sort: TrackSort,
+    /// The order this view shows now.
+    pub known_order: Option<u64>,
     pub query: Option<String>,
 }
 
@@ -412,7 +428,7 @@ impl From<SelectionDto> for Selection {
     }
 }
 
-fn navigation_index<'a>(
+pub(crate) fn navigation_index<'a>(
     slots: &'a BrowseIndexes,
     library: &Library,
     source: SourceId,
@@ -459,7 +475,8 @@ impl NavigationHistory {
         (*saved == revision).then(|| LibraryNavigation {
             source,
             selection: selection.clone(),
-            display_revision: None,
+            sort: TrackSort::default(),
+            known_order: None,
             query,
         })
     }
@@ -470,7 +487,8 @@ impl LibraryNavigation {
         Self {
             source,
             selection: Arc::new(sel.into()),
-            display_revision: None,
+            sort: TrackSort::default(),
+            known_order: None,
             query,
         }
     }
@@ -533,13 +551,10 @@ impl LibraryNavigation {
         let source = self.source;
         // Capture the slot under the same lock as its revision. A late build
         // cannot install positions in another source or metadata generation.
-        let (revision, indexes, display) = {
+        let (revision, indexes) = {
             let mut state = revisions.lock().expect("browse revision mutex poisoned");
             let revision = state.version_for(snapshot, source);
-            let display = self
-                .display_revision
-                .and_then(|token| state.display_order(revision, token, snapshot.stats));
-            (revision, state.indexes().clone(), display)
+            (revision, state.indexes().clone())
         };
         let library = snapshot.library();
         let (selection_reset, scanned) = if repair {
@@ -587,6 +602,26 @@ impl LibraryNavigation {
         } else {
             None
         };
+        // A one-off lookup never replaces the order a window shows.
+        let complete = *self.selection == Selection::default()
+            && (reuse || self.query.as_deref().unwrap_or_default().trim().is_empty());
+        let display = self
+            .sort
+            .needed()
+            .filter(|_| complete && (repair || reuse))
+            .and_then(|sort| {
+                let index = navigation_index(&indexes, library, source)?;
+                Some(display_order(
+                    snapshot,
+                    revisions,
+                    revision,
+                    &indexes,
+                    index,
+                    sort,
+                    // Complete rows need their complete order.
+                    self.known_order.filter(|_| reuse),
+                ))
+            });
         let view = if reuse && *self.selection == Selection::default() {
             let view = ordered_matches(
                 library,
@@ -594,7 +629,7 @@ impl LibraryNavigation {
                 self.query.as_deref().unwrap_or_default(),
                 revision,
                 revisions,
-                display.as_ref(),
+                display.as_ref().map(|(order, _)| order),
             );
             Projection::Matches(view)
         } else {
@@ -605,6 +640,7 @@ impl LibraryNavigation {
                 revision,
                 reuse.then_some(revision),
                 Some(&indexes),
+                display.is_none(),
             );
             Projection::Browse(view)
         };
@@ -612,6 +648,8 @@ impl LibraryNavigation {
             selection_reset,
             history_revision: None,
             track_selection: None,
+            display: display.map(|(_, update)| update),
+            ignore_leading_the: self.sort.ignore_leading_the,
             view,
             stats_revision,
             play_updates,
@@ -667,6 +705,7 @@ pub fn browse_view<'a>(
         revision,
         known_revision,
         indexes,
+        true,
     )
 }
 
@@ -677,6 +716,7 @@ fn project_selection<'a>(
     revision: u64,
     known_revision: Option<u64>,
     indexes: Option<&BrowseIndexes>,
+    sort_rows: bool,
 ) -> BrowseView<'a> {
     let source = navigation.source;
     let selection = navigation.selection.as_ref();
@@ -688,7 +728,7 @@ fn project_selection<'a>(
         .to_lowercase();
     let index = indexes.and_then(|slots| navigation_index(slots, library, source));
     let reuse = known_revision == Some(revision);
-    let (facet_view, selected_tracks) = if let Some(index) = index {
+    let (mut facet_view, mut selected) = if let Some(index) = index {
         // Never build or wait for a library-wide text index just to search
         // a small selection. A warm index uses the same storage positions.
         let search = indexes
@@ -705,21 +745,29 @@ fn project_selection<'a>(
         } else {
             index.project(selection, matches)
         };
-        (
-            facets,
-            positions
-                .into_iter()
-                .map(|i| &library.tracks()[i])
-                .collect::<Vec<_>>(),
-        )
+        (facets, positions)
     } else {
         (
             scanned.unwrap_or_else(|| browse::facets(library, source, selection)),
-            browse::matching_tracks(library, source, selection, |track| {
+            browse::matching_positions(library, source, selection, |track| {
                 matches_query(track, &query)
             }),
         )
     };
+    let ranks = match indexes {
+        Some(slots) => Arc::clone(&slots.ranks),
+        None => Arc::<TextRanks>::default(),
+    };
+    if navigation.sort.ignore_leading_the {
+        ranks.order_labels(library, true, &mut facet_view.arts);
+        ranks.order_labels(library, false, &mut facet_view.albs);
+    }
+    let sort = navigation.sort.needed().filter(|_| sort_rows);
+    if let Some(sort) = sort {
+        let order = ranks.order_library(library, selected.iter().copied(), sort, selection);
+        selected = order.iter().map(|&at| selected[at as usize]).collect();
+    }
+    let selected_tracks: Vec<_> = selected.iter().map(|&i| &library.tracks()[i]).collect();
     let (album_rating, album_rating_artist, album_rating_ambiguous) =
         album_rating_view(library, selection, &selected_tracks);
     // The complete source already holds global counts and unchanged columns.
@@ -739,6 +787,7 @@ fn project_selection<'a>(
         queue_revision: (index.is_some()
             && !reuse
             && query.is_empty()
+            && sort.is_none()
             && *selection == Selection::default())
         .then_some(revision),
         facets: FacetsView {
@@ -877,8 +926,18 @@ mod tests {
                 art: vec!["A".into()],
                 alb: vec!["Studio".into()],
             };
-            let exact =
-                project_browse(&snapshot, &revisions, source, selection(), None, None, None);
+            let exact = project_browse(
+                &snapshot,
+                &revisions,
+                selection(),
+                BrowseRequest {
+                    source,
+                    query: None,
+                    sort: Default::default(),
+                    known_revision: None,
+                    known_stats: None,
+                },
+            );
             assert_eq!(exact.selection_reset, None);
             let Projection::Browse(view) = exact.view else {
                 panic!()
@@ -985,11 +1044,14 @@ mod tests {
         let first = project_browse(
             &old,
             &revisions,
-            source,
             SelectionDto::default(),
-            None,
-            None,
-            None,
+            BrowseRequest {
+                source,
+                query: None,
+                sort: Default::default(),
+                known_revision: None,
+                known_stats: None,
+            },
         );
         let Projection::Browse(first) = first.view else {
             panic!()
@@ -998,11 +1060,14 @@ mod tests {
             let reply = project_browse(
                 snapshot,
                 &revisions,
-                source,
                 SelectionDto::default(),
-                Some("needle".into()),
-                Some(revision),
-                Some(0),
+                BrowseRequest {
+                    source,
+                    query: Some("needle".into()),
+                    sort: Default::default(),
+                    known_revision: Some(revision),
+                    known_stats: Some(0),
+                },
             );
             let Projection::Matches(matches) = reply.view else {
                 panic!()
@@ -1013,11 +1078,14 @@ mod tests {
         let second = project_browse(
             &new,
             &revisions,
-            source,
             SelectionDto::default(),
-            None,
-            Some(first.revision),
-            Some(0),
+            BrowseRequest {
+                source,
+                query: None,
+                sort: Default::default(),
+                known_revision: Some(first.revision),
+                known_stats: Some(0),
+            },
         );
         let Projection::Browse(second) = second.view else {
             panic!()
@@ -1045,11 +1113,14 @@ mod tests {
         let first = project_browse(
             &before,
             &revisions,
-            SourceId::Music,
             SelectionDto::default(),
-            None,
-            None,
-            None,
+            BrowseRequest {
+                source: SourceId::Music,
+                query: None,
+                sort: Default::default(),
+                known_revision: None,
+                known_stats: None,
+            },
         );
         let Projection::Browse(initial) = first.view else {
             panic!("expected source")
@@ -1060,11 +1131,14 @@ mod tests {
         let delta = project_browse(
             &after,
             &revisions,
-            SourceId::Music,
             SelectionDto::default(),
-            None,
-            Some(initial.revision),
-            Some(0),
+            BrowseRequest {
+                source: SourceId::Music,
+                query: None,
+                sort: Default::default(),
+                known_revision: Some(initial.revision),
+                known_stats: Some(0),
+            },
         );
         assert!(matches!(delta.view, Projection::Matches(_)));
         assert_eq!(delta.overlay.unwrap().tracks, [(id.0, false, None)]);

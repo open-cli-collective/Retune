@@ -37,7 +37,7 @@ pub struct LibraryQueue {
     pub order: LibraryOrder,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaylistQueue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +45,18 @@ pub struct PlaylistQueue {
     pub metadata: u64,
     pub id: String,
     pub generation: u64,
+}
+
+impl PlaylistQueue {
+    /// Whether the rows this came with are still what these snapshots show.
+    /// Editing a library track changes its row without changing the playlist.
+    pub fn is_current(
+        &self,
+        playlists: &PlaylistSnapshot,
+        library: &crate::library::BrowseSnapshot,
+    ) -> bool {
+        self.generation == playlists.generation() && self.metadata == library.metadata
+    }
 }
 
 #[derive(Debug)]
@@ -69,7 +81,7 @@ pub fn resolve_playlist(
     catalog: &Mutex<SpotifyCatalog>,
 ) -> Result<PlaylistResolution, String> {
     let playlists = snapshot.cache();
-    if request.generation != snapshot.generation() || request.metadata != view.metadata {
+    if !request.is_current(snapshot, view) {
         return Err("Playlist changed before playback. Select the track again.".into());
     }
     let (list_index, playlist) = playlists
@@ -498,21 +510,32 @@ mod tests {
         add(&mut library, "file:///a", "A");
         add(&mut library, "file:///b", "B");
         let snapshot = crate::library::LibrarySession::new(library).browse_snapshot(None);
-        let mut session = crate::browse::BrowseSession::default();
-        let revision = session.version_for(&snapshot, SourceId::Music);
-        let slot = session.indexes().navigation.clone();
-        let index = slot
-            .get_or_init(|| BrowseIndex::build(snapshot.library(), SourceId::Music, 1 << 20))
-            .as_ref()
+        let sessions = Mutex::new(crate::browse::BrowseSession::default());
+        let revision = sessions
+            .lock()
+            .unwrap()
+            .version_for(&snapshot, SourceId::Music);
+        let indexes = sessions.lock().unwrap().indexes().clone();
+        let index = &BrowseIndex::build(snapshot.library(), SourceId::Music, 1 << 20).unwrap();
+        let show = |desc| {
+            let sort = crate::track_order::TrackSort {
+                column: Some(crate::track_order::SortColumn::Name),
+                desc,
+                ignore_leading_the: false,
+            };
+            crate::browse::display_order(
+                &snapshot, &sessions, revision, &indexes, index, sort, None,
+            )
+            .0
+            .revision
+        };
+        let token = show(true);
+        let pinned = sessions
+            .lock()
+            .unwrap()
+            .pinned_order(revision, token)
             .unwrap();
-        let token = session
-            .set_display_order(revision, Some(1), vec![1, 0])
-            .unwrap();
-        let pinned = session.pinned_order(revision, token).unwrap();
-        let next = session
-            .set_display_order(revision, None, vec![0, 1])
-            .unwrap();
-        assert!(session.pinned_order(revision, token).is_none());
+        let next = show(false);
         let resolve = |id| {
             resolve_library_display(
                 LibraryOrder::Display(id),
@@ -756,7 +779,9 @@ mod tests {
         assert_eq!(rows.missing[0].1.id, 1 << 40);
         assert_eq!(rows.missing[1].1.id, (1 << 40) + 2);
         assert!(resolve(&request, 4).is_err());
+        assert!(request.is_current(&snapshot, &view));
         request.generation += 1;
+        assert!(!request.is_current(&snapshot, &view));
         assert!(resolve(&request, 3).is_err());
         request.generation -= 1;
         request.positions = Some(vec![2, 0, 3, 1]);
@@ -767,6 +792,7 @@ mod tests {
         assert_eq!(sorted.missing[1].1.id, 1 << 40);
         assert_eq!(sorted.tracks[2].as_ref().unwrap().id, id.0);
         request.metadata += 1;
+        assert!(!request.is_current(&snapshot, &view));
         assert!(resolve(&request, 3).is_err());
     }
 

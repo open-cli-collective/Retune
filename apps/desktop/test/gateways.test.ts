@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createAppGateway } from '../src/appGateway.ts'
 import { createLibraryData, projectTracks } from '../src/libraryData.ts'
-import { createOrderedView } from '../src/orderedView.ts'
 import { createLibraryGateway } from '../src/libraryGateway.ts'
 import { createDraftWrites, createLastFmGateway } from '../src/lastfmGateway.ts'
 import { createPlaybackGateway } from '../src/playbackGateway.ts'
 import { createSpotifyGateway } from '../src/spotifyGateway.ts'
 import { createMainEventSubscription, dispatchMainEvent, subscribeInvalidationThenSnapshot, subscribeThenSnapshot, subscriptionsThenSnapshot, type Invoker, type MainEvent } from '../src/ipc.ts'
-import type { SettingsPatch } from '../src/types.ts'
+import { replacementIndex } from '../src/rowPatch.ts'
+import type { ColumnKey, SettingsPatch } from '../src/types.ts'
 
 test('subscribe-then-snapshot keeps an event that arrives during hydration', async () => {
   let emit!: (value: string) => void
@@ -396,6 +396,8 @@ test('app gateway preserves shell command names and argument shapes', async () =
 
 const browseRow = JSON.parse(readFileSync(new URL('./fixtures/browse-row.json', import.meta.url), 'utf8'))
 
+const known = (args?: Record<string, unknown>) => args?.view as Record<string, unknown> | undefined
+
 function browseReply(revision: number, tracks = [browseRow], total = tracks.length) {
   return { revision, tracks, facets: { cats: ['Rock'], arts: ['Björk'], albs: ['Debut'] },
     counts: { tracks: tracks.length, totalSecs: 231 * tracks.length, perSource: { music: total, podcasts: 0, audiobooks: 0 } },
@@ -418,8 +420,8 @@ test('navigation resets are one-shot across full and cached replies', async () =
   assert.equal((await library.browse('music', {})).selectionReset, undefined)
   assert.deepEqual(calls, [
     { source: 'music', sel: { cat: ['gone'], art: [], alb: [] }, navigate: true },
-    { source: 'music', sel: { cat: [], art: [], alb: ['gone'] }, navigate: true, knownRevision: 1, knownStats: 0 },
-    { source: 'music', sel: { cat: [], art: [], alb: [] }, knownRevision: 1, knownStats: 0 },
+    { source: 'music', sel: { cat: [], art: [], alb: ['gone'] }, navigate: true, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
+    { source: 'music', sel: { cat: [], art: [], alb: [] }, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
   ])
 })
 
@@ -527,7 +529,7 @@ test('only a complete source can supply cached tracks and edits retire its revis
     browseReply(3, []),
   ]
   const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
-    requests.push(args?.knownRevision)
+    requests.push(known(args)?.knownRevision)
     return replies.shift() as T
   })
   await library.browse('music', {}, 'one')
@@ -570,7 +572,7 @@ test('playback patches update even hidden tracks without mutating older browse s
     { revision: 1, statsRevision: 9, matchingIds: null },
   ]
   const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
-    requests.push(args?.knownStats)
+    requests.push(known(args)?.knownStats)
     return await replies.shift() as T
   })
   const initial = await library.browse('music', {})
@@ -696,7 +698,7 @@ test('query matches preserve canonical order and counts without replacing the co
 
 test('a filtered view covering every track cannot seed the source order', async () => {
   const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
-    assert.equal(args?.knownRevision, undefined)
+    assert.equal(known(args)?.knownRevision, undefined)
     return browseReply(1) as T
   })
   await library.browse('music', { art: ['Björk'] })
@@ -1024,76 +1026,134 @@ test('source-ordered matches share rows and reject invalid order', async () => {
   await assert.rejects(library.browse('music', {}, 'song'), /Invalid library source order/)
 })
 
-test('a confirmed display order projects search rows without changing canonical ties', async () => {
+const sort = (column: ColumnKey, desc = false, ignoreLeadingThe = false) => ({ column, desc, ignoreLeadingThe })
+
+test('Rust orders apply to the complete source and only their changes are sent', async () => {
+  const rows = [42, 43, 44].map(id => [id, ...browseRow.slice(1, 9), true, ...browseRow.slice(10)])
   const calls: unknown[] = []
-  const full = { ...browseReply(1, [browseRow, [43, ...browseRow.slice(1)], [44, ...browseRow.slice(1)]]), queueRevision: 1 }
-  const hit = { revision: 1, matchingIds: [44, 42], totalSecs: 462, displayOrdered: true }
-  const replies = [full, 7, hit, hit, { ...hit, statsRevision: 1, playUpdates: [[42, 30, 701]] }]
-  const gateway = createLibraryGateway(async <T>(command: string, args?: Record<string, unknown>) => {
-    calls.push([command, args])
+  const replies: unknown[] = [
+    { ...browseReply(7, rows), queueRevision: 7, display: { revision: 21, positions: [2, 1, 0] } },
+    { revision: 7, matchingIds: null, display: { revision: 21 } },
+    { revision: 7, statsRevision: 1, matchingIds: null, playUpdates: [[43, 30, 701]], display: { revision: 22 } },
+    { revision: 7, statsRevision: 1, matchingIds: null, display: { revision: 23, moved: [2, 0] } },
+    { revision: 7, statsRevision: 1, matchingIds: [44, 42], totalSecs: 462, displayOrdered: true, display: { revision: 23 } },
+    { revision: 7, statsRevision: 1, matchingIds: null, display: { revision: 24, positions: [0, 1, 2] } },
+    { revision: 7, statsRevision: 1, matchingIds: null },
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(args?.view)
     return replies.shift() as T
   })
-  const { tracks } = await gateway.browse('music', {})
-  const sorted = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
-  await gateway.publishDisplay(tracks.slice(), sorted, 'plays', true)
-  await gateway.publishDisplay(tracks, sorted, 'plays', true)
-  await gateway.publishDisplay(tracks, sorted, 'plays', true)
-  assert.deepEqual(calls[1], ['set_library_display_order', { revision: 1, stats: 0, positions: [2, 1, 0] }])
-  const search = (rule: string) => gateway.browse('music', {}, 'song', 'navigate', undefined, rule)
-  const result = await search('plays')
-  assert.deepEqual(calls[2], ['browse', { source: 'music', sel: { cat: [], art: [], alb: [] }, query: 'song',
-    navigate: { displayRevision: 7, selection: undefined }, knownRevision: 1, knownStats: 0 }])
-  assert.deepEqual(result.tracks, [tracks[0], tracks[2]])
-  assert.deepEqual(gateway.displayRows(result.tracks, 'plays'), [tracks[2], tracks[0]])
-  assert.equal(gateway.displayRows(result.tracks, 'name'), undefined)
-  assert.equal(gateway.displayRows((await search('name')).tracks, 'name'), undefined)
-  assert.deepEqual(calls[3], ['browse', { source: 'music', sel: { cat: [], art: [], alb: [] }, query: 'song',
-    navigate: true, knownRevision: 1, knownStats: 0 }])
-  assert.equal(gateway.displayRows((await search('plays')).tracks, 'plays'), undefined)
+  const browse = (column: ColumnKey, query?: string) => library.browse('music', {}, query, 'navigate', undefined, sort(column))
+  const ids = (view: { tracks: { id: number }[] }) => view.tracks.map(track => track.id)
+  const first = await browse('plays')
+  assert.deepEqual(ids(first), [44, 43, 42])
+  assert.equal(library.sourcePlaybackIndex(first.tracks, 42), 2)
+  assert.deepEqual(library.playbackOrder(first.tracks), { revision: 7, order: { display: 21 } })
+  assert.equal(library.playlistCatalog()?.track(42).id, 42)
+  // Nothing changed, so nothing needs to repaint.
+  assert.equal((await browse('plays')).tracks, first.tracks)
+  // One play repaints one row, at its visible position.
+  const played = await browse('plays')
+  assert.equal(replacementIndex(first.tracks, played.tracks), 1)
+  assert.equal(played.tracks[1].playCount, 30)
+  assert.equal(first.tracks[1].playCount, browseRow[10])
+  const moved = await browse('plays')
+  assert.deepEqual(ids(moved), [42, 44, 43])
+  assert.equal(moved.tracks[2], played.tracks[1])
+  const hits = await browse('plays', 'song')
+  assert.deepEqual(ids(hits), [44, 42])
+  assert.equal(hits.tracks[0], moved.tracks[1])
+  assert.deepEqual(library.playbackOrder(moved.tracks)?.order, { display: 23 })
+  // Rows from an older order still name exactly what was on screen.
+  assert.deepEqual(ids(await browse('name')), [42, 43, 44])
+  assert.deepEqual(library.playbackOrder(moved.tracks)?.order, { positions: [0, 2, 1] })
+  const plain = await library.browse('music', {})
+  assert.deepEqual(library.playbackOrder(plain.tracks)?.order, 'source')
+  assert.deepEqual(calls.slice(0, 2), [
+    { sort: sort('plays') },
+    { knownRevision: 7, knownStats: 0, knownOrder: 21, sort: sort('plays') },
+  ])
+  assert.deepEqual(calls[6], { knownRevision: 7, knownStats: 1, knownOrder: 24 })
 })
 
-test('clicking a fully playable sort reuses the exact permutation before and after confirmation', async () => {
-  const rows = [42, 43, 44].map(id => {
-    const row = [...browseRow]
-    row[0] = id
-    row[9] = true
-    return row
-  })
-  const replies = [{ ...browseReply(7, rows), queueRevision: 7 }, 21, { ...browseReply(8, rows), queueRevision: 8 }]
-  const library = createLibraryGateway(async <T>() => replies.shift() as T)
-  const { tracks } = await library.browse('music', {})
-  const sorted = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
-  assert.equal(library.sourcePlaybackIndex(sorted, 42), 2)
-  assert.deepEqual(library.playbackOrder(sorted), { revision: 7, order: { positions: [2, 1, 0] } })
-  await library.publishDisplay(tracks, sorted, 'name', false)
-  assert.deepEqual(library.playbackOrder(sorted), { revision: 7, order: { display: 21 } })
-  await library.browse('music', {})
-  assert.equal(library.sourcePlaybackIndex(sorted, 42), undefined)
-  assert.equal(library.playbackOrder(sorted), undefined)
+test('a sorted navigation keeps its order when another lookup overtakes it', async () => {
+  const rows = [42, 43, 44].map(id => [id, ...browseRow.slice(1)])
+  const sorted = { ...browseReply(1, rows), queueRevision: 1, display: { revision: 5, positions: [2, 0, 1] } }
+  let finish = (_: unknown) => {}
+  const replies = [new Promise(resolve => { finish = resolve }), browseReply(1, [rows[1]], 3), sorted]
+  const library = createLibraryGateway(async <T>() => await replies.shift() as T)
+  const browse = () => library.browse('music', {}, undefined, 'navigate', undefined, sort('name'))
+  const navigation = browse()
+  await library.browse('music', { alb: ['Debut'] })
+  finish(sorted)
+  const { tracks } = await navigation
+  assert.deepEqual(tracks.map(track => track.id), [44, 42, 43])
+  // Only the latest reply becomes the shared copy.
+  assert.equal(library.playbackOrder(tracks), undefined)
+  assert.deepEqual(library.playbackOrder((await browse()).tracks)?.order, { display: 5 })
 })
 
-test('new display orders supersede queued publications without racing playback handles', async () => {
-  let finish!: (token: number) => void
-  const pending = new Promise<number>(resolve => { finish = resolve })
-  const published: unknown[] = []
-  const library = createLibraryGateway(async <T>(command: string, args?: Record<string, unknown>) => {
-    if (command === 'browse') return { ...browseReply(7, [browseRow, [43, ...browseRow.slice(1)]]), queueRevision: 7 } as T
-    published.push(args?.positions)
-    return (published.length === 1 ? await pending : 2) as T
+test('a sorted list catches up with changes that arrived in other views', async () => {
+  const rows = [42, 43, 44].map(id => [id, ...browseRow.slice(1)])
+  const display = { revision: 5 }
+  const knownOrders: unknown[] = []
+  const replies: unknown[] = [
+    { ...browseReply(1, rows), queueRevision: 1, display: { ...display, positions: [2, 0, 1] } },
+    { revision: 1, statsRevision: 1, trackIds: [43], playUpdates: [[43, 31, 700]] },
+    { revision: 1, statsRevision: 2, trackIds: [42], playUpdates: [[42, 32, 701]] },
+    { revision: 1, statsRevision: 2, matchingIds: null, display },
+    { revision: 1, statsRevision: 3, trackIds: [44], playUpdates: [[44, 33, 702]] },
+    { revision: 1, statsRevision: 3, matchingIds: null, display },
+  ]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    knownOrders.push(known(args)?.knownOrder)
+    return replies.shift() as T
   })
-  const { tracks } = await library.browse('music', {})
-  const first = createOrderedView<typeof tracks[number]>((a, b) => a.id - b.id)(tracks)
-  const last = createOrderedView<typeof tracks[number]>((a, b) => b.id - a.id)(tracks)
-  const a = library.publishDisplay(tracks, first, 'first', false)
-  await Promise.resolve()
-  const b = library.publishDisplay(tracks, first, 'middle', false)
-  const c = library.publishDisplay(tracks, last, 'last', false)
-  assert.deepEqual(library.playbackOrder(last)?.order, { positions: [1, 0] })
-  finish(1)
-  await Promise.all([a, b, c])
-  assert.deepEqual(published, [[0, 1], [1, 0]])
-  assert.deepEqual(library.playbackOrder(last)?.order, { display: 2 })
-  assert.deepEqual(library.playbackOrder(first)?.order, { positions: [0, 1] })
+  const browse = (cat?: string[]) => library.browse('music', { cat }, undefined, 'navigate', undefined, sort('name'))
+  const plays = async (view: ReturnType<typeof browse>) => (await view).tracks.map(track => [track.id, track.playCount])
+  await browse()
+  await browse(['Rock'])
+  await browse(['Rock'])
+  assert.deepEqual(await plays(browse()), [[44, 19], [42, 32], [43, 31]])
+  await library.browse('music', { cat: ['Rock'] })
+  assert.deepEqual(await plays(browse()), [[44, 33], [42, 32], [43, 31]])
+  assert.deepEqual(knownOrders, [undefined, 5, 5, 5, 5, 5])
+})
+
+test('the window names the view it has the way Rust reads it', async () => {
+  const contracts = JSON.parse(readFileSync(new URL('./fixtures/ipc-contracts.json', import.meta.url), 'utf8'))
+  const calls: unknown[] = []
+  const display = { revision: 21, positions: [0] }
+  const reply = { ...browseReply(7), queueRevision: 7, statsRevision: 3, ignoreLeadingThe: true, display }
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(args?.view)
+    return reply as T
+  })
+  const rule = sort('lastPlayed', true, true)
+  await library.browse('music', {}, undefined, 'navigate', undefined, rule)
+  await library.browse('music', {}, undefined, 'navigate', undefined, rule)
+  assert.deepEqual(calls[1], contracts.browseView)
+})
+
+test('listing artists differently reloads them, and a wrong order is refused', async () => {
+  const rows = [42, 43].map(id => [id, ...browseRow.slice(1)])
+  const calls: unknown[] = []
+  const full = { ...browseReply(1, rows), queueRevision: 1 }
+  const replies: unknown[] = [full, { ...full, ignoreLeadingThe: true, display: { revision: 1, positions: [1, 0] } },
+    { revision: 1, matchingIds: null, ignoreLeadingThe: true, display: { revision: 2, positions: [0] } },
+    { revision: 1, matchingIds: null, ignoreLeadingThe: true, display: { revision: 3, positions: [0, 5] } }]
+  const library = createLibraryGateway(async <T>(_command: string, args?: Record<string, unknown>) => {
+    calls.push(known(args)?.knownRevision)
+    return replies.shift() as T
+  })
+  const browse = (ignore: boolean) => library.browse('music', {}, undefined, 'navigate', undefined, sort('name', false, ignore))
+  await browse(false)
+  const shown = await browse(true)
+  await assert.rejects(browse(true), /Invalid library order/)
+  await assert.rejects(browse(true), /Invalid library order/)
+  assert.deepEqual(library.playbackOrder(shown.tracks)?.order, { display: 1 })
+  assert.deepEqual(calls, [undefined, undefined, 1, 1])
 })
 
 test('slow draft writes retain only the address and coalesce by scope across regrouping', async () => {
