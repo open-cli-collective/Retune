@@ -83,6 +83,7 @@ translate IPC arguments into `Services` calls.
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, seeking, and conversion to an output format, without an audio device |
 | `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `crates/retune-cli` | Every player and importer action as a command or a line of input, results as JSON, events on the error output |
+| `prototypes/mini-player` | A small GPUI player on the same services. A separate workspace, not shipped or built by CI |
 | `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

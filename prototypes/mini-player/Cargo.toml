@@ -1,0 +1,43 @@
+[package]
+name = "retune-mini"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Its own workspace, so GPUI never enters the app's lockfile or builds.
+[workspace]
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = [
+    "font-kit",
+    # Building needs no separate Metal toolchain this way.
+    "runtime_shaders",
+    "wayland",
+    "x11",
+] }
+retune-app = { path = "../../crates/retune-app" }
+retune-core = { path = "../../crates/retune-core" }
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["test-support"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }
+
+[features]
+# Keep credentials in a private file, as debug builds do.
+dev-token-store = []
+
+# Same as the main workspace. Cargo does not share these between workspaces.
+[patch.crates-io]
+librespot-core = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
+librespot-playback = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
+librespot-audio = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
+librespot-metadata = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
+librespot-protocol = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
+librespot-oauth = { git = "https://github.com/rianjs/librespot", rev = "d64750b65c28004e8ae6c861ed74b4e94529f6f5" }
