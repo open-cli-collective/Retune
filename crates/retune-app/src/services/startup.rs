@@ -48,17 +48,21 @@ impl Services {
         if let Some(notice) = boot.recovery_notice {
             let _ = self.emit(AppEvent::Notice(notice));
         }
-        let task = crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration));
-        *self
-            .catalog_flush_task
-            .lock()
-            .expect("catalog flush-task mutex poisoned") = Some(task);
-        crate::tasks::spawn(Arc::clone(self).start_lastfm(background));
-        self.start_playback(boot.playback_worker);
+        let mut tasks = vec![
+            crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration)),
+            crate::tasks::spawn(Arc::clone(self).start_lastfm(background)),
+            self.start_playback(boot.playback_worker),
+        ];
         if background == Background::Full {
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
-            crate::tasks::spawn(Arc::clone(self).start_spotify(boot.cooldown));
+            tasks.push(crate::tasks::spawn(
+                Arc::clone(self).start_spotify(boot.cooldown),
+            ));
         }
+        self.background
+            .lock()
+            .expect("background tasks mutex poisoned")
+            .extend(tasks.iter().map(|task| task.abort_handle()));
     }
 
     /// Waits until the Spotify catalog and Last.fm state have been read, or
@@ -140,11 +144,12 @@ impl Services {
         if let Err(error) = &import_result {
             self.notify_error(error.clone());
         }
-        self.lastfm.set_enabled(enabled).await;
         self.hydration_done();
         if background == Background::OnDemand {
             return;
         }
+        // Sends what is waiting.
+        self.lastfm.set_enabled(enabled).await;
         let _ = self.set_lastfm_scrobbling(enabled).await;
         if import_result.is_ok() {
             self.resume_import().await;
@@ -257,21 +262,23 @@ impl Services {
         self.playback.switch_to_local(client.as_ref(), volume).await
     }
 
-    /// Saves what is still in memory. Call once before the process exits.
+    /// Saves what is still in memory and stops the background work. Call once
+    /// before the process exits, or before opening the same folder again.
     pub async fn shutdown(self: &Arc<Self>) {
-        let catalog_task = self
-            .catalog_flush_task
-            .lock()
-            .expect("catalog flush-task mutex poisoned")
-            .take();
-        if let Some(task) = catalog_task {
-            task.abort();
-        }
         self.sync_orchestrator.cancel_retry();
         match tokio::time::timeout(Duration::from_secs(3), self.playback_effects.shutdown()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("{error}"),
             Err(_) => log::warn!("Timed out draining playback persistence at exit"),
+        }
+        let tasks = std::mem::take(
+            &mut *self
+                .background
+                .lock()
+                .expect("background tasks mutex poisoned"),
+        );
+        for task in tasks {
+            task.abort();
         }
         self.lastfm.shutdown().await;
         let services = Arc::clone(self);
@@ -612,6 +619,114 @@ mod tests {
             scheduled_sync_deadline(None, Some(1_000)),
             Some(1_000 + 24 * 60 * 60)
         );
+    }
+
+    #[tokio::test]
+    async fn nothing_keeps_the_services_or_their_folder_after_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let files = crate::startup::load(directory.path(), Library::new).unwrap();
+            let host = crate::services::Host {
+                version: "test".into(),
+                development_credentials: true,
+                lastfm: None,
+                events: Arc::new(|_| Ok(())),
+                open_url: Arc::new(|_| Ok(())),
+            };
+            let services = Services::open(directory.path(), files, host).unwrap();
+            services.start(Background::Full);
+            services.ready().await;
+            services.shutdown().await;
+
+            let left = Arc::downgrade(&services);
+            drop(services);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while left.strong_count() > 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a task still holds the services");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_is_not_finished_while_one_apply_worker_hands_over() {
+        let directory = tempfile::tempdir().unwrap();
+        let services = Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            connection::Service::new_for_test(directory.path(), true, false),
+            importer::Service::new(directory.path()),
+        );
+        let worker = Arc::clone(&services.apply_workers);
+        let finished = services.import_finished();
+        tokio::pin!(finished);
+        tokio::time::timeout(Duration::from_millis(400), &mut finished)
+            .await
+            .expect_err("a worker is left");
+        drop(worker);
+        tokio::time::timeout(Duration::from_secs(5), finished)
+            .await
+            .expect("nothing is left");
+    }
+
+    #[tokio::test]
+    async fn only_a_full_start_sends_waiting_scrobbles() {
+        let directory = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: serde_json::Value| {
+            std::fs::write(directory.path().join(name), value.to_string()).unwrap();
+        };
+        write(
+            "dev-lastfm-session.json",
+            serde_json::json!({ "username": "user", "key": "session" }),
+        );
+        write(
+            "lastfm-scrobbles.json",
+            serde_json::json!({ "version": 2, "owner": "user", "pending": [{
+                "artist": "Artist", "track": "Song", "album": null,
+                "durationSecs": 180, "timestamp": 1, "owner": "user",
+            }] }),
+        );
+        let (lastfm, network) =
+            connection::Service::new_with_fake_executor(directory.path(), true, true);
+        let services = Arc::new(Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            Arc::clone(&lastfm),
+            importer::Service::new(directory.path()),
+        ));
+        services
+            .settings
+            .mutate(
+                |settings| {
+                    settings.lastfm_scrobbling = true;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )
+            .await
+            .unwrap();
+
+        Arc::clone(&services)
+            .start_lastfm(Background::OnDemand)
+            .await;
+        assert!(lastfm.state().await.connected);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(network.requests().is_empty());
+
+        network.queue_network_failure();
+        let full = tokio::spawn(services.start_lastfm(Background::Full));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while network.requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a full start sends them");
+        full.abort();
     }
 
     #[test]

@@ -231,7 +231,7 @@ impl Service {
         let (session_store, storage_problem): (Arc<dyn SessionStore>, bool) = if dev_store {
             (Arc::new(FileSessionStore::new(&app_data_dir)), false)
         } else {
-            match KeyringSessionStore::new() {
+            match KeyringSessionStore::new(app_data_dir.as_ref()) {
                 Ok(store) => (Arc::new(store), false),
                 Err(_) => (Arc::new(FailedSessionStore), true),
             }
@@ -1563,6 +1563,22 @@ mod tests {
             alb: album.into(),
             duration_secs: 180,
         }
+    }
+
+    #[test]
+    fn only_the_desktop_folder_uses_the_original_credential_name() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        };
+        let (desktop, one, two) = (folder(CREDENTIAL_SERVICE), folder("one"), folder("two"));
+        assert_eq!(store::session_account(&desktop), SESSION_ACCOUNT);
+        let account = store::session_account(&one);
+        assert_eq!(account, store::session_account(&one.join("../one")));
+        assert_ne!(account, store::session_account(&two));
+        assert_ne!(account, SESSION_ACCOUNT);
     }
 
     fn queued_scrobble(timestamp: u64) -> Scrobble {

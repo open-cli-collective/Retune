@@ -172,7 +172,7 @@ impl FakeRequestExecutor {
     }
 
     #[cfg(test)]
-    pub(super) fn queue_network_failure(&self) {
+    pub(crate) fn queue_network_failure(&self) {
         self.responses
             .lock()
             .expect("Last.fm fake response mutex poisoned")

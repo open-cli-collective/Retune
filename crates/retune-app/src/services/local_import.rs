@@ -71,7 +71,8 @@ impl LocalImportClaim {
         active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
-            .then_some(Self(active))
+            // Built only on success, because dropping a claim releases it.
+            .then(|| Self(active))
     }
 }
 
@@ -123,7 +124,9 @@ mod tests {
     fn local_import_claim_is_single_flight_and_releases_on_drop() {
         let active = Arc::new(AtomicBool::new(false));
         let claim = LocalImportClaim::acquire(Arc::clone(&active)).unwrap();
-        assert!(LocalImportClaim::acquire(Arc::clone(&active)).is_none());
+        for _ in 0..2 {
+            assert!(LocalImportClaim::acquire(Arc::clone(&active)).is_none());
+        }
         drop(claim);
         assert!(LocalImportClaim::acquire(active).is_some());
     }

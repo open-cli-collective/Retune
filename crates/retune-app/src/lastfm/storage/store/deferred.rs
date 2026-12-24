@@ -66,8 +66,12 @@ impl DeferredQueue {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Could not read {NAME}: {error}")),
         }
+        // Only saves from an interrupted takeover can be here already. Comparing
+        // the older saves with each other is quadratic in a long backlog.
+        let taken_over = queue.saves.len();
         for save in legacy {
-            if !queue.contains(save) {
+            let mut before = queue.saves.iter().take(taken_over);
+            if !before.any(|(_, waiting)| **waiting == *save) {
                 queue.push(Arc::new(save.clone()));
                 rewrite = true;
             }
@@ -306,22 +310,24 @@ impl<P: WritePolicy> DeferredSaves<P> {
         let mut slot = self.queue.clone().lock_owned().await;
         self.policy.ensure_allowed()?;
         let waiting = self.waiting.clone();
+        let policy = self.policy.clone();
         let saved = tokio::task::spawn_blocking(move || {
             let Some(queue) = slot.as_mut() else {
-                return Ok(Err(
-                    "Retune is still loading Last.fm import state.".to_string()
-                ));
+                return Err("Retune is still loading Last.fm import state.".to_string());
             };
-            change(queue)?;
+            // The file may hold a change that memory does not. Only a restart
+            // can tell, so stop writing until then. The queue is still locked
+            // here, so nobody who waits for it can write first, and this
+            // happens even if the caller is gone.
+            change(queue).inspect_err(|_| policy.mark_recovery_required())?;
             waiting.store(queue.saves.len(), Ordering::Release);
-            Ok(Ok(()))
+            Ok(())
         })
-        .await
-        .map_err(|error| format!("Saving {NAME} stopped: {error}"))
-        .and_then(|saved| saved);
-        // The file may hold a change that memory does not. Only a restart
-        // can tell, so stop writing until then.
-        saved.inspect_err(|_| self.policy.mark_recovery_required())?
+        .await;
+        saved.unwrap_or_else(|error| {
+            self.policy.mark_recovery_required();
+            Err(format!("Saving {NAME} stopped: {error}"))
+        })
     }
 }
 
@@ -466,6 +472,40 @@ mod tests {
             reopened.add(save(2)).unwrap();
             assert_eq!(batches(&open(dir.path())), [1, 2]);
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_stops_later_writes_even_if_its_caller_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = DeferredSaves::new(Arc::new(Policy(false.into())));
+        saves.install(open(dir.path())).await;
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let mut failing = Box::pin(saves.change(move |_| {
+            entered.send(()).unwrap();
+            released
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Err("disk full".into())
+        }));
+        tokio::select! {
+            _ = &mut failing => panic!("it waits to be released"),
+            started = started => started.unwrap(),
+        }
+        drop(failing);
+        release.send(()).unwrap();
+        assert_eq!(saves.add(save(1)).await, Err("restart first".into()));
+    }
+
+    #[test]
+    fn older_saves_are_taken_over_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = [save(1), save(2), save(3)];
+        for taken in [2, 3, 3] {
+            let queue = DeferredQueue::load(dir.path(), &older[..taken], &mut vec![]).unwrap();
+            assert_eq!(queue.saves.len(), taken);
+        }
+        assert_eq!(batches(&open(dir.path())), [1, 2, 3]);
     }
 
     #[tokio::test]

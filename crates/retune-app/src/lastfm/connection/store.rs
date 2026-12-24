@@ -46,12 +46,30 @@ impl SessionStore for FileSessionStore {
     }
 }
 
+/// The desktop's own folder keeps the original name. Any other folder has its
+/// own account, because its scrobbles belong to whoever is connected there.
+pub(super) fn session_account(app_data_dir: &Path) -> String {
+    let folder = app_data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| app_data_dir.to_owned());
+    if folder.file_name() == Some(CREDENTIAL_SERVICE.as_ref()) {
+        return SESSION_ACCOUNT.into();
+    }
+    let path = folder.as_os_str().as_encoded_bytes();
+    let digest = ring::digest::digest(&ring::digest::SHA256, path);
+    let id: String = digest.as_ref()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{SESSION_ACCOUNT}-{id}")
+}
+
 pub(super) struct KeyringSessionStore {
     entry: keyring::Entry,
 }
 impl KeyringSessionStore {
-    pub(super) fn new() -> Result<Self, String> {
-        keyring::Entry::new(CREDENTIAL_SERVICE, SESSION_ACCOUNT)
+    pub(super) fn new(app_data_dir: &Path) -> Result<Self, String> {
+        keyring::Entry::new(CREDENTIAL_SERVICE, &session_account(app_data_dir))
             .map(|entry| Self { entry })
             .map_err(|_| "Last.fm credential storage is unavailable.".to_string())
     }

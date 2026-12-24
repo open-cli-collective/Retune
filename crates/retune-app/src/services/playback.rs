@@ -126,7 +126,11 @@ impl Services {
     }
 
     /// Saves play counts and scrobbles in order, apart from the player.
-    pub(super) fn start_playback(self: &Arc<Self>, worker: PlaybackWorker) {
+    /// Returns the listener, which only ends when it is aborted.
+    pub(super) fn start_playback(
+        self: &Arc<Self>,
+        worker: PlaybackWorker,
+    ) -> tokio::task::JoinHandle<()> {
         let services = Arc::clone(self);
         crate::tasks::spawn(worker.run(move |effect| {
             let services = Arc::clone(&services);
@@ -144,7 +148,7 @@ impl Services {
         crate::tasks::spawn(self.playback.listen(
             move || resolver.provider(),
             move |effect| handler.handle_playback(effect),
-        ));
+        ))
     }
 
     async fn record_play(self: &Arc<Self>, uri: String) {

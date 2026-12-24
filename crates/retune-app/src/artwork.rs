@@ -1430,7 +1430,8 @@ mod tests {
                     64,
                     move |_| {
                         started.notify_one();
-                        released.recv().unwrap();
+                        // Bounded, or a regression would hang the test.
+                        released.recv_timeout(Duration::from_secs(5)).unwrap();
                         Ok(None)
                     },
                 )
