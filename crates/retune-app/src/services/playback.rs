@@ -52,14 +52,34 @@ impl Services {
         self.playback.preload(self, request).await;
     }
 
-    pub async fn set_playing(&self, playing: bool) -> Result<(), String> {
-        let client = self.provider().ok();
-        self.playback.set_playing(client.as_deref(), playing).await
+    /// After `stop`, playing starts the current track again.
+    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), String> {
+        self.requests()
+            .set_playing(Some(playing), |effect| self.handle_playback(effect))
+            .await
     }
 
-    pub async fn toggle_playback(&self) -> Result<(), String> {
+    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), String> {
+        self.requests()
+            .set_playing(None, |effect| self.handle_playback(effect))
+            .await
+    }
+
+    /// Stops at the current track and keeps the queue.
+    pub async fn stop(&self) -> Result<(), String> {
         let client = self.provider().ok();
-        self.playback.toggle(client.as_deref()).await
+        self.playback.stop(client.as_deref()).await
+    }
+
+    /// Plays the track at a position of `playback.queue()`.
+    pub async fn play_queued(
+        self: &Arc<Self>,
+        revision: u64,
+        index: usize,
+    ) -> Result<PlayOutcome, String> {
+        self.requests()
+            .play_queued(revision, index, |effect| self.handle_playback(effect))
+            .await
     }
 
     /// 1 plays the next track, -1 the previous one.

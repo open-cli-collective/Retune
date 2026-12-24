@@ -27,12 +27,25 @@ pub struct Application {
     history: Mutex<NavigationHistory>,
 }
 
+/// The default asks for all music, in the library's own order.
 pub struct BrowseRequest {
     pub source: SourceId,
     pub query: Option<String>,
     pub known_revision: Option<u64>,
     pub known_stats: Option<u64>,
     pub sort: TrackSort,
+}
+
+impl Default for BrowseRequest {
+    fn default() -> Self {
+        Self {
+            source: SourceId::Music,
+            query: None,
+            known_revision: None,
+            known_stats: None,
+            sort: TrackSort::default(),
+        }
+    }
 }
 
 pub enum NavigationTarget {

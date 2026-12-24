@@ -13,7 +13,7 @@ use retune_app::{
     playback::{PlayOutcome, PlayRequest, QueueRequest, TransportPreference},
     playback_resources::{PlaybackResource, PlaylistQueue},
     playlist_view::{PlaylistRow, PlaylistTracksReply},
-    services::Services,
+    services::{ListSource, Services},
     settings::SettingsView,
     shadow_playlists::Progress,
     track_edits::{GetInfoEdit, GetInfoTargets, RatingChange},
@@ -157,6 +157,17 @@ impl Session {
             Command::Toggle => services.toggle_playback().await.map(done),
             Command::Pause => services.set_playing(false).await.map(done),
             Command::Resume => services.set_playing(true).await.map(done),
+            Command::Stop => services.stop().await.map(done),
+            Command::Queue => {
+                let index = services.playback.queue().await.index();
+                let list = services.track_list(ListSource::Queue).await?;
+                let tracks = (0..list.len()).filter_map(|row| list.get(row));
+                Ok(json!({ "index": index, "tracks": tracks.collect::<Vec<_>>() }))
+            }
+            Command::Jump { position } => {
+                let revision = services.playback.queue().await.revision();
+                answer(services.play_queued(revision, *position).await?)
+            }
             Command::Next => services.step(1).await.map(done),
             Command::Previous => services.step(-1).await.map(done),
             Command::Seek { seconds } => services.seek(*seconds).await.map(done),

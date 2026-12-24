@@ -29,7 +29,7 @@ impl Player {
         if self.problem.is_some() {
             return !self.state.is_playing;
         }
-        !self.starting && self.state.uri.is_none()
+        !self.starting && (self.state.uri.is_none() || self.state.stopped)
     }
 }
 

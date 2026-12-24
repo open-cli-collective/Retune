@@ -687,7 +687,7 @@ impl Services {
         self.spotify_session.invalidate().await;
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
-        self.playback.stop(client.as_deref()).await?;
+        let stopped = self.playback.clear(client.as_deref()).await?;
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
         let mut membership = self.spotify_membership.lock().await;
@@ -702,10 +702,7 @@ impl Services {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         self.publish_connection().await?;
-        let shuffle = self.settings.shared().shuffle;
-        self.emit(AppEvent::Player(crate::playback::empty_event(
-            false, shuffle,
-        )))
+        self.emit(AppEvent::Player(stopped))
     }
 }
 

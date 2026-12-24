@@ -94,6 +94,15 @@ impl QueueTracks {
         }
     }
 
+    fn duration_secs(&self, i: usize) -> u64 {
+        match &self.0 {
+            Rows::Explicit(rows) => rows[i].duration_secs,
+            Rows::Library {
+                library, positions, ..
+            } => library.tracks()[positions[i]].duration.as_secs(),
+        }
+    }
+
     // Queue scans must not populate the metadata cache.
     pub(super) fn identity(&self, i: usize) -> (u64, &str) {
         match &self.0 {
@@ -105,6 +114,58 @@ impl QueueTracks {
                 (track.id.0, &track.uri)
             }
         }
+    }
+}
+
+/// The queue as it plays, so shuffled if shuffle is on. It shares the tracks,
+/// and stays as it is when the queue changes.
+#[derive(Clone, Debug)]
+pub struct PlayingQueue {
+    revision: u64,
+    snapshot: Option<super::Snapshot>,
+}
+
+impl PlayingQueue {
+    pub(super) fn new(revision: u64, snapshot: Option<super::Snapshot>) -> Self {
+        Self { revision, snapshot }
+    }
+
+    /// The same as `SessionState::queue_revision` until the queue changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Where the current track is.
+    pub fn index(&self) -> Option<usize> {
+        self.snapshot.as_ref().map(|snapshot| snapshot.index)
+    }
+
+    pub fn len(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, super::Snapshot::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, index: usize) -> Option<&SnapshotTrack> {
+        let snapshot = self.snapshot.as_ref()?;
+        (index < snapshot.len()).then(|| snapshot.track_at(index))
+    }
+
+    /// The first place a track has.
+    pub fn position(&self, uri: &str) -> Option<usize> {
+        let snapshot = self.snapshot.as_ref()?;
+        (0..snapshot.len()).find(|&index| snapshot.uri_at(index) == uri)
+    }
+
+    /// How long all tracks play together. Loads none of their metadata.
+    pub fn duration_secs(&self) -> u64 {
+        let Some(snapshot) = &self.snapshot else {
+            return 0;
+        };
+        let duration = |&index: &usize| snapshot.tracks.duration_secs(index);
+        snapshot.order.iter().map(duration).sum()
     }
 }
 

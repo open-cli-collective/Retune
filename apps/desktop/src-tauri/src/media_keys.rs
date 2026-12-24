@@ -121,6 +121,7 @@ fn common_player_config() -> PlayerConfig {
 pub(crate) enum MediaControl {
     SetPlaying(bool),
     Toggle,
+    Stop,
     Next,
     Previous,
     Seek(u64),
@@ -137,6 +138,7 @@ fn media_control(event: Event) -> Option<MediaControl> {
         Event::Play => MediaControl::SetPlaying(true),
         Event::Pause => MediaControl::SetPlaying(false),
         Event::PlayPause => MediaControl::Toggle,
+        Event::Stop => MediaControl::Stop,
         Event::Next => MediaControl::Next,
         Event::Previous => MediaControl::Previous,
         Event::SeekTo(position) => MediaControl::Seek(position.as_secs()),
@@ -189,19 +191,12 @@ mod tests {
 
     fn event(track_id: Option<u64>, name: Option<&str>, is_playing: bool) -> PlayerStateEvent {
         PlayerStateEvent {
-            queue_index: None,
-            queue_length: 0,
             track_id,
             uri: track_id.map(|id| format!("spotify:track:{id}")),
             elapsed: 42,
             is_playing,
-            external: false,
             name: name.map(str::to_owned),
-            art: None,
-            alb: None,
-            duration_secs: None,
-            volume_supported: false,
-            shuffle: false,
+            ..PlayerStateEvent::default()
         }
     }
 

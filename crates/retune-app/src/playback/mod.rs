@@ -17,7 +17,7 @@ mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};
 mod reducer;
 pub use audio_cache::AudioCacheUsage;
-pub use queue::QueueTracks;
+pub use queue::{PlayingQueue, QueueTracks};
 use retune_core::playback::PlaybackOrder;
 pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
 
@@ -387,7 +387,8 @@ pub(super) struct NeutralState {
 
 #[derive(Clone, Debug)]
 pub(super) enum NeutralEvent {
-    QueueChanged {
+    /// Publishes the current state, in order with transport events.
+    StateChanged {
         generation: u64,
     },
     ConnectState {
@@ -477,7 +478,7 @@ pub(super) enum NeutralEvent {
 impl NeutralEvent {
     fn generation(&self) -> u64 {
         match self {
-            Self::QueueChanged { generation }
+            Self::StateChanged { generation }
             | Self::ConnectState { generation, .. }
             | Self::RequestIdChanged { generation, .. }
             | Self::Loading { generation, .. }
@@ -640,11 +641,16 @@ struct ControllerState {
 }
 
 impl ControllerState {
+    /// Whether transport commands have a track to act on.
+    fn is_loaded(&self) -> bool {
+        self.reducer.snapshot().is_some() && !self.reducer.state().stopped
+    }
+
     /// What a recreated Spotify player should continue with. Files play in
     /// their own engine, so the next command loads its track instead.
     fn spotify_resume_point(&self) -> Option<(Snapshot, bool, u32, bool)> {
         let snapshot = self.reducer.snapshot()?;
-        if is_file_uri(&snapshot.current().uri) {
+        if self.reducer.state().stopped || is_file_uri(&snapshot.current().uri) {
             return None;
         }
         Some((
@@ -917,17 +923,12 @@ impl Playback {
         {
             snapshot.exclude_matching(&excluded);
         }
-        if !state
-            .reducer
-            .snapshot_mut()
-            .is_some_and(|snapshot| snapshot.exclude_matching(&excluded))
-        {
+        if !state.reducer.exclude_matching(&excluded) {
             return;
         }
-        state.reducer.refresh_queue_position();
         // Serialize publication with pending transport events. Read the latest
         // session when the event is handled so a queued tick cannot rewind it.
-        let _ = self.events.send(NeutralEvent::QueueChanged {
+        let _ = self.events.send(NeutralEvent::StateChanged {
             generation: state.generation,
         });
         let snapshot = state.reducer.snapshot().cloned();
@@ -1071,7 +1072,7 @@ impl Playback {
         if state.file.is_active() {
             return state.file.toggle();
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
@@ -1090,7 +1091,7 @@ impl Playback {
         if state.file.is_active() {
             return state.file.set_playing(playing);
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
@@ -1144,7 +1145,7 @@ impl Playback {
         if state.file.is_active() {
             return state.file.seek(seconds);
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
@@ -1223,19 +1224,82 @@ impl Playback {
         event
     }
 
+    /// Stops at the current track. The queue stays, and `restart` plays on.
     pub async fn stop(&self, client: Option<&LiveClient>) -> Result<(), String> {
         self.begin_play_intent();
         let mut backend = self.backend.lock().await;
+        self.silence(&mut backend, client).await?;
         let mut state = self.state.lock().await;
-        if state.file.is_active() {
-            state.file.stop();
-        }
-        let generation = state.generation;
-        drop(state);
-        backend.stop(client).await?;
-        self.commit_if_generation(generation, |state| state.reducer.set_snapshot(None))
-            .await;
+        state.reducer.stop();
+        let _ = self.events.send(NeutralEvent::StateChanged {
+            generation: state.generation,
+        });
         Ok(())
+    }
+
+    /// Stops and forgets the queue. Returns the state to publish.
+    pub async fn clear(&self, client: Option<&LiveClient>) -> Result<PlayerStateEvent, String> {
+        self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        self.silence(&mut backend, client).await?;
+        Ok(self.state.lock().await.reducer.clear())
+    }
+
+    async fn silence(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+    ) -> Result<(), String> {
+        self.state.lock().await.file.stop_silently();
+        backend.stop(client).await
+    }
+
+    /// Plays the current track from its beginning if it was stopped.
+    pub async fn restart(
+        &self,
+        client: Option<Arc<LiveClient>>,
+    ) -> Result<Option<PlayOutcome>, String> {
+        if !self.state.lock().await.reducer.state().stopped {
+            return Ok(None);
+        }
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        let index = match self.state.lock().await.reducer.snapshot() {
+            Some(snapshot) => snapshot.index,
+            None => return Ok(None),
+        };
+        self.go_to_locked(&mut backend, client, index, LoadCause::Manual, intent)
+            .await
+            .map(|()| PlayOutcome::Started)
+            .or_else(|error| play_outcome_from_error(error, intent))
+            .map(Some)
+    }
+
+    /// What is playing, in the order it plays.
+    pub async fn queue(&self) -> PlayingQueue {
+        self.state.lock().await.reducer.queue()
+    }
+
+    /// Plays the track at a position of the queue with this revision.
+    pub async fn play_queued(
+        &self,
+        client: Option<Arc<LiveClient>>,
+        revision: u64,
+        index: usize,
+    ) -> Result<PlayOutcome, String> {
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        let queue = self.queue().await;
+        if queue.revision() != revision {
+            return Err("The queue has changed. Try again.".into());
+        }
+        if index >= queue.len() {
+            return Err("Choose a track to play".into());
+        }
+        self.go_to_locked(&mut backend, client, index, LoadCause::Manual, intent)
+            .await
+            .map(|()| PlayOutcome::Started)
+            .or_else(|error| play_outcome_from_error(error, intent))
     }
 
     /// Handle a synchronous command outcome using the same sink as the
@@ -1634,6 +1698,28 @@ impl Playback {
                 .map_err(PlaybackError::from)
                 .map_err(|error| error.with_target(current_track_id, &current_uri));
         };
+        drop(state);
+        self.go_to_locked(backend, client, next, cause, intent)
+            .await
+    }
+
+    /// Moves to a position of the queue and plays it.
+    async fn go_to_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<Arc<LiveClient>>,
+        next: usize,
+        cause: LoadCause,
+        intent: u64,
+    ) -> Result<(), PlaybackError> {
+        let mut state = self.state.lock().await;
+        let Some(snapshot) = state
+            .reducer
+            .snapshot()
+            .filter(|snapshot| next < snapshot.len())
+        else {
+            return Ok(());
+        };
         if reject_chapter(&snapshot.track_at(next).uri) {
             return Err(AUDIOBOOK_ERROR.into());
         }
@@ -1757,11 +1843,9 @@ impl Playback {
         if state.generation != generation || !self.is_current_play_intent(prompt.intent) {
             return Vec::new();
         }
-        let shuffle = state.reducer.state().shuffle;
         self.confirm_retry(&prompt, state.reducer.snapshot());
-        state.reducer.set_snapshot(None);
         vec![
-            PlaybackEffect::PlayerState(empty_event(false, shuffle)),
+            PlaybackEffect::PlayerState(state.reducer.clear()),
             PlaybackEffect::ConnectionRefresh,
             PlaybackEffect::AuthorizationRequired(prompt),
         ]
@@ -2798,10 +2882,80 @@ mod tests {
                 .index,
             0
         );
-        playback.stop(None).await.unwrap();
+        playback.clear(None).await.unwrap();
         let state = playback.state.lock().await;
         assert!(!state.file.is_active());
         assert!(state.reducer.snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_keeps_the_queue_until_playing_starts_the_track_again() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        let playing = playback.queue().await;
+        assert!(playback.restart(None).await.unwrap().is_none());
+
+        playback.stop(None).await.unwrap();
+        // These act on a loaded track, and must not ask for Spotify instead.
+        playback.toggle(None).await.unwrap();
+        playback.set_playing(None, false).await.unwrap();
+        playback.seek(None, 10).await.unwrap();
+        {
+            let state = playback.state.lock().await;
+            assert!(!state.file.is_active());
+            let stopped = state.reducer.state();
+            assert_eq!((stopped.track_id, stopped.elapsed), (Some(2), 0));
+            assert!(stopped.stopped && !stopped.is_playing);
+        }
+        let stopped = playback.queue().await;
+        assert_eq!(stopped.revision(), playing.revision());
+        assert_eq!((stopped.index(), stopped.len()), (Some(1), 3));
+
+        let started = playback.restart(None).await.unwrap();
+        assert_eq!(started, Some(PlayOutcome::Started));
+        let state = playback.state.lock().await;
+        assert!(state.file.is_active() && !state.reducer.state().stopped);
+        assert_eq!(state.reducer.snapshot().unwrap().index, 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_queue_plays_from_any_position_until_it_changes() {
+        let playback = Playback::default();
+        assert_eq!(playback.queue().await.index(), None);
+        playback.play(None, file_tracks(5), 0).await.unwrap();
+        let queue = playback.queue().await;
+        assert_eq!(queue.duration_secs(), 300);
+        let jump = |queue: &PlayingQueue, index| {
+            let revision = queue.revision();
+            playback.play_queued(None, revision, index)
+        };
+        jump(&queue, 3).await.unwrap();
+        assert_eq!(playback.queue().await.index(), Some(3));
+        assert!(jump(&queue, 5).await.is_err());
+
+        // Playing on does not change the queue. Everything here does.
+        playback.next(None).await.unwrap();
+        assert_eq!(playback.queue().await.revision(), queue.revision());
+        jump(&queue, 0).await.unwrap();
+        playback.set_shuffle_with(true, |rest| rest.reverse()).await;
+        let shuffled = playback.queue().await;
+        let ids = |queue: &PlayingQueue| {
+            let track = |index| queue.get(index).unwrap().id;
+            (0..queue.len()).map(track).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&shuffled), [1, 5, 4, 3, 2]);
+        assert_eq!(ids(&queue), [1, 2, 3, 4, 5]);
+        assert!(jump(&queue, 1).await.is_err());
+        jump(&shuffled, 1).await.unwrap();
+        assert_eq!(playback.queue().await.index(), Some(1));
+
+        playback.exclude_track(4).await;
+        let shorter = playback.queue().await;
+        assert_eq!(ids(&shorter), [1, 5, 3, 2]);
+        assert_ne!(shorter.revision(), shuffled.revision());
+        let cleared = playback.clear(None).await.unwrap();
+        assert_ne!(cleared.queue_revision, shorter.revision());
+        assert_eq!(cleared.queue_revision, playback.queue().await.revision());
     }
 
     #[tokio::test]

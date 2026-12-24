@@ -121,8 +121,16 @@ pub enum Command {
     Toggle,
     Pause,
     Resume,
+    /// Stop at the current track. `resume` starts it again.
+    Stop,
     Next,
     Previous,
+    /// List what is playing, in the order it plays.
+    Queue,
+    /// Play the track at a position of the queue, from 0.
+    Jump {
+        position: usize,
+    },
     /// Go to a position in the current track.
     Seek {
         seconds: u64,

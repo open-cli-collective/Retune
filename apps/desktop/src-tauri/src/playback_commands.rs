@@ -18,6 +18,7 @@ pub(crate) async fn handle_media_control(
     match control {
         MediaControl::SetPlaying(playing) => services.set_playing(playing).await,
         MediaControl::Toggle => services.toggle_playback().await,
+        MediaControl::Stop => services.stop().await,
         MediaControl::Next => services.step(1).await,
         MediaControl::Previous => services.step(-1).await,
         MediaControl::Seek(seconds) => services.seek(seconds).await,

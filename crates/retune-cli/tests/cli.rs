@@ -40,7 +40,8 @@ fn separate_runs_share_one_library() {
     let file = fixture("cc0-audio-tagged.mp3");
 
     let added = result(run(&["add-files", file.to_str().unwrap()]));
-    assert_eq!(added["imported"], 1);
+    assert_eq!(added["added"], json!([0]));
+    assert_eq!(added["tracks"], added["added"]);
     result(run(&["edit", "0", "--name", "Renamed", "--rating", "4"]));
     result(run(&["settings", "set", r#"{"zebra":false}"#]));
     result(run(&["volume", "17"]));
@@ -93,6 +94,9 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     assert_eq!(ask("tracks 'two words'")["tracks"], json!([]));
     assert_eq!(ask("shuffle true"), json!({ "ok": true }));
     assert_eq!(ask("status")["shuffle"], true);
+    assert_eq!(ask("queue"), json!({ "index": null, "tracks": [] }));
+    assert_eq!(ask("stop"), json!({ "ok": true }));
+    assert_eq!(ask("jump 0")["error"], "Choose a track to play");
     // Mistakes are answers too, and the next line still works.
     assert!(ask("unknown")["error"].is_string());
     assert_eq!(ask("tracks 'open")["error"], "Unfinished quote.");

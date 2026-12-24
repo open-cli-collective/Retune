@@ -61,6 +61,17 @@ They emit neutral events carrying generation/request identity; one reducer
 rejects stale events, updates the snapshot, and requests queue advancement.
 The host handles play history persistence from completion and listening effects.
 
+`Playback::queue` returns a handle to the queue in the order it plays. It shares
+the pinned tracks, and later changes leave it as it was. `queue_revision` in the
+published state changes with the tracks or their order, not with the current
+position, so a frontend knows when to read the queue again. `play_queued` takes
+the revision along with a position, and fails if that queue is gone.
+
+Stopping releases the audio and publishes the current track as `stopped`, at its
+beginning. The queue stays. Events of the stopped load are ignored, seeking does
+nothing, and playing or toggling loads the track again. A queue that plays to
+its end is cleared, as is everything on `clear`, which disconnecting uses.
+
 A complete indexed library browse offers a queue revision. The main window
 can send that revision and the source order, or an ordered list of source
 positions for filtered, reordered or partially disabled views. Only identical

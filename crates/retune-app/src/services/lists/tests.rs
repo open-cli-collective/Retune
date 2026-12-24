@@ -1,0 +1,144 @@
+use super::*;
+use retune_core::model::NewTrack;
+use std::time::Duration;
+
+fn services(dir: &std::path::Path, library: Library) -> Arc<Services> {
+    Arc::new(Services::for_test(
+        dir,
+        library,
+        Default::default(),
+        crate::lastfm::connection::Service::new_for_test(dir, true, false),
+        crate::lastfm::importer::Service::new(dir),
+    ))
+}
+
+/// Files that are not there still make a queue. Only playing them fails.
+fn library(count: u64) -> Library {
+    let mut library = Library::new();
+    library.add_all((0..count).map(|i| NewTrack {
+        uri: format!("file:///missing/{i}.mp3"),
+        name: format!("Song {i}"),
+        art: format!("Artist {}", i % 3),
+        alb: format!("Album {}", i % 5),
+        track_no: Some(1),
+        duration: Duration::from_secs(60 + i),
+        ..Default::default()
+    }));
+    library
+}
+
+fn uris(list: &TrackList) -> Vec<String> {
+    let uri = |row| list.get(row).unwrap().uri.to_owned();
+    (0..list.len()).map(uri).collect()
+}
+
+#[tokio::test]
+async fn every_list_plays_the_row_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(20));
+    let ids: Vec<_> = services
+        .library
+        .read_snapshot()
+        .tracks()
+        .iter()
+        .map(|track| track.id.0)
+        .collect();
+    let mix = serde_json::json!({
+        "id": "mix", "name": "Mix", "owned": true, "snapshot_id": "one",
+        "tracks": ["file:///missing/7.mp3", "spotify:track:far", "file:///missing/7.mp3"],
+        "spotify_tracks": [
+            { "uri": "spotify:track:far", "name": "Far", "art": "Away", "alb": "Out", "duration": 30_000 },
+        ],
+    });
+    let (operation, _) = services.playlists.begin_mutation().await.unwrap();
+    let cache = serde_json::from_value(serde_json::json!({ "playlists": [mix] })).unwrap();
+    drop(services.playlists.commit(operation, cache).await.unwrap());
+
+    let empty = services.track_list(ListSource::Queue).await.unwrap();
+    assert!(empty.is_empty() && empty.get(0).is_none());
+
+    let music = services.track_list(ListSource::Library).await.unwrap();
+    assert_eq!(music.len(), 20);
+    assert_eq!(music.duration_secs(), 20 * 60 + 190);
+    assert_eq!(music.queue_revision(), None);
+    let current = || async { services.playback.queue().await };
+    for start in [0, 13] {
+        services.play_list(&music, Some(start)).await.unwrap();
+        let queue = current().await;
+        let playing = queue.get(queue.index().unwrap()).unwrap();
+        assert_eq!(playing.uri, music.get(start).unwrap().uri);
+    }
+
+    let queue = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(uris(&queue), uris(&music));
+    assert_eq!(queue.duration_secs(), music.duration_secs());
+    assert_eq!(queue.queue_revision(), Some(current().await.revision()));
+    assert_eq!(queue.get(4), music.get(4));
+    for list in [&queue, &music] {
+        let sixth = music.get(6).unwrap().uri;
+        assert_eq!(list.position(sixth), Some(6));
+        assert_eq!(list.position("file:///missing/20.mp3"), None);
+    }
+    services.play_list(&queue, Some(4)).await.unwrap();
+    assert_eq!(current().await.index(), Some(4));
+
+    let mix = ListSource::Playlist("mix".into());
+    let mix = services.track_list(mix).await.unwrap();
+    assert_eq!(mix.duration_secs(), 2 * 67 + 30);
+    let far = mix.get(1).unwrap();
+    assert_eq!(
+        (far.id, far.name, far.art, far.alb),
+        (None, "Far", "Away", "Out")
+    );
+    assert_eq!(mix.get(2).unwrap().id, Some(ids[7]));
+    services.play_list(&mix, Some(2)).await.unwrap();
+    let playing = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(uris(&playing), uris(&mix));
+    assert_eq!(playing.get(1).unwrap().id, None, "not in the library");
+    assert_eq!(current().await.index(), Some(2), "not the first repeat");
+    let stale = services.play_list(&queue, Some(0)).await;
+    assert!(stale.is_err(), "that queue was replaced");
+
+    services.play_tracks(&[ids[9], ids[3]]).await.unwrap();
+    let chosen = services.track_list(ListSource::Queue).await.unwrap();
+    assert_eq!(
+        uris(&chosen),
+        ["file:///missing/9.mp3", "file:///missing/3.mp3"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "release list timings"]
+async fn list_timings_for_50_000_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    // After a removal, no ID matches its place.
+    let mut library = library(50_001);
+    library.remove_uris(&["file:///missing/0.mp3".into()]);
+    let services = services(dir.path(), library);
+    let timed = |name: &str, start: std::time::Instant| {
+        println!("{name}: {:.2} ms", start.elapsed().as_secs_f64() * 1e3);
+    };
+    for source in [ListSource::Library, ListSource::Queue] {
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let list = services.track_list(source.clone()).await.unwrap();
+            timed(&format!("read {source:?}, {}", list.len()), start);
+            let start = std::time::Instant::now();
+            let last = list.position("file:///missing/49999.mp3");
+            timed(&format!("find the last, {last:?}"), start);
+            if source == ListSource::Library {
+                let start = std::time::Instant::now();
+                services.play_list(&list, Some(40_000)).await.unwrap();
+                timed("play from it", start);
+            }
+        }
+    }
+    let list = services.track_list(ListSource::Queue).await.unwrap();
+    let start = std::time::Instant::now();
+    let known = (0..list.len()).filter(|&row| list.get(row).unwrap().id.is_some());
+    assert_eq!(known.count(), 50_000);
+    timed("get every row", start);
+    let start = std::time::Instant::now();
+    services.play_list(&list, Some(3)).await.unwrap();
+    timed("jump in the queue", start);
+}

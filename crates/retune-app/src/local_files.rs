@@ -18,7 +18,11 @@ pub struct FailedImport {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ImportSummary {
-    pub imported: usize,
+    /// The library tracks of all files that could be read, new or not, in the
+    /// order they were given.
+    pub tracks: Vec<u64>,
+    /// Those that were not in the library before.
+    pub added: Vec<u64>,
     pub duplicates: usize,
     pub failed: Vec<FailedImport>,
     #[serde(rename = "failureCount")]
@@ -60,7 +64,11 @@ pub fn prepare_paths(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Prepa
 }
 
 pub fn commit_prepared(library: &mut Library, prepared: PreparedImport) -> ImportSummary {
-    let supplied = prepared.tracks.len();
+    let uris: Vec<_> = prepared
+        .tracks
+        .iter()
+        .map(|track| track.uri.clone())
+        .collect();
     let mut summary = ImportSummary {
         duplicates: prepared.duplicates,
         failed: prepared.failed,
@@ -68,11 +76,15 @@ pub fn commit_prepared(library: &mut Library, prepared: PreparedImport) -> Impor
         ..ImportSummary::default()
     };
     // Dropping/importing a file is an explicit add, so restore its saved overlay.
-    for track in &prepared.tracks {
-        summary.imported += usize::from(library.restore_track(&track.uri).is_some());
-    }
-    summary.imported += library.add_all(prepared.tracks);
-    summary.duplicates += supplied - summary.imported;
+    let restored = uris.iter().filter_map(|uri| library.restore_track(uri));
+    summary.added = restored.map(|id| id.0).collect();
+    let new = library.add_all(prepared.tracks);
+    let first = library.tracks().len() - new;
+    let new = library.tracks().iter().skip(first);
+    summary.added.extend(new.map(|track| track.id.0));
+    let tracks = library.active_ids_for_uris(&uris).into_iter().flatten();
+    summary.tracks = tracks.map(|id| id.0).collect();
+    summary.duplicates += uris.len() - summary.added.len();
     summary
 }
 
@@ -258,15 +270,16 @@ mod tests {
         let alias = dir.path().join("alias.mp3");
         let first = import_paths(&mut library, [&real, &alias]);
         assert_eq!(
-            (first.imported, first.duplicates, first.failed.len()),
+            (first.added.len(), first.duplicates, first.failed.len()),
             (1, 1, 0)
         );
         assert_eq!(library.tracks().len(), 1);
         let second = import_paths(&mut library, [&real, &alias]);
         assert_eq!(
-            (second.imported, second.duplicates, second.failed.len()),
+            (second.added.len(), second.duplicates, second.failed.len()),
             (0, 2, 0)
         );
+        assert_eq!(second.tracks, first.added);
     }
 
     #[test]
@@ -277,7 +290,7 @@ mod tests {
             [fixture("cc0-audio.mp3"), fixture("missing.mp3")],
         );
 
-        assert_eq!((summary.imported, summary.failed.len()), (1, 1));
+        assert_eq!((summary.added.len(), summary.failed.len()), (1, 1));
         assert!(summary.failed[0].path.ends_with("missing.mp3"));
     }
 
@@ -297,7 +310,7 @@ mod tests {
 
         let summary = import_paths(&mut library, [&root]);
 
-        assert_eq!((summary.imported, summary.failed.len()), (1, 1));
+        assert_eq!((summary.added.len(), summary.failed.len()), (1, 1));
         assert_eq!(summary.failed[0].path, broken.display().to_string());
         assert_eq!(library.tracks().len(), 1);
     }
@@ -314,8 +327,8 @@ mod tests {
         let first = import_paths(&mut library, [&root]);
         let second = import_paths(&mut library, [&root]);
 
-        assert_eq!((first.imported, first.duplicates), (2, 0));
-        assert_eq!((second.imported, second.duplicates), (0, 2));
+        assert_eq!((first.added.len(), first.duplicates), (2, 0));
+        assert_eq!((second.added.len(), second.duplicates), (0, 2));
     }
 
     #[test]
@@ -328,7 +341,7 @@ mod tests {
 
         let summary = commit_prepared(&mut library, prepared);
 
-        assert_eq!((summary.imported, summary.duplicates), (0, 1));
+        assert_eq!((summary.added.len(), summary.duplicates), (0, 1));
         assert_eq!(library.tracks()[0].name, "Concurrent edit wins");
     }
 
@@ -442,7 +455,11 @@ mod tests {
 
         let summary = import_paths(&mut library, [&root]);
         assert_eq!(
-            (summary.imported, summary.duplicates, summary.failed.len()),
+            (
+                summary.added.len(),
+                summary.duplicates,
+                summary.failed.len()
+            ),
             (3, 0, 1)
         );
         assert_eq!(fs::read(&good).unwrap(), bytes);

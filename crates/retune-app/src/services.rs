@@ -6,6 +6,7 @@ mod backup;
 mod browse;
 mod importer;
 mod library;
+mod lists;
 mod local_import;
 mod playback;
 mod playlists;
@@ -16,6 +17,7 @@ mod startup;
 
 pub use backup::BackupImport;
 pub use browse::{SpotifyDestination, SpotifyNavigation};
+pub use lists::{ListRow, ListSource, TrackList};
 pub use spotify::{ConnectionState, SpotifySyncStatus};
 pub use startup::Background;
 

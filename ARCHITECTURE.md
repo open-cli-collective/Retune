@@ -69,6 +69,11 @@ before it exits. None of the crates under `crates/` depends on Tauri.
 belongs there unless it only concerns one frontend, so that no other frontend
 has to repeat it.
 
+`Services::track_list` reads what is playing, all music or a playlist as the
+same `TrackList`, and `play_list` plays it from any row. A native frontend keeps
+the list and asks for the rows in view. The desktop window has its own richer
+views, because its rows cross into a web view.
+
 The desktop starts in `run()` in `apps/desktop/src-tauri/src/lib.rs`; `main.rs`
 only calls it. Its `AppState` adds windows, menus and media keys to `Services`,
 `show_event` turns each `AppEvent` into window events, and its commands

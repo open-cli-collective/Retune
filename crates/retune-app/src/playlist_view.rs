@@ -103,6 +103,9 @@ pub struct PlaylistTracksReply<'a> {
     pub queue: crate::playback_resources::PlaylistQueue,
     pub revision: String,
     pub rows: Option<Vec<PlaylistRow<'a>>>,
+    /// The library that `Catalog` rows refer to.
+    #[serde(skip)]
+    pub library: std::sync::Arc<retune_core::model::Library>,
 }
 
 pub fn playlist_track_views<'a>(

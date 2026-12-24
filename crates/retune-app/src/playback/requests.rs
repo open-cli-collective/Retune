@@ -105,6 +105,42 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         Ok(())
     }
 
+    /// Plays, pauses, or does the other of the two. A stopped track starts
+    /// again from its beginning.
+    pub async fn set_playing(
+        &self,
+        playing: Option<bool>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        if playing != Some(false) {
+            if let Some(outcome) = self.player.restart(client.clone()).await? {
+                self.player
+                    .publish_outcome(&outcome, self.session, emit)
+                    .await;
+                return Ok(());
+            }
+        }
+        match playing {
+            Some(playing) => self.player.set_playing(client.as_deref(), playing).await,
+            None => self.player.toggle(client.as_deref()).await,
+        }
+    }
+
+    pub async fn play_queued(
+        &self,
+        revision: u64,
+        index: usize,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        let client = self.session.provider().ok();
+        let outcome = self.player.play_queued(client, revision, index).await?;
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
+        Ok(outcome)
+    }
+
     async fn execute(
         &self,
         request: PlayRequest,

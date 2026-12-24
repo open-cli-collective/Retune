@@ -234,7 +234,7 @@ export function reducer(state: State, action: Action): State {
     case 'importStarted':
       return { ...state, importStatus: 'Importing local files…' }
     case 'importComplete':
-      return { ...state, importStatus: `Imported ${action.summary.imported} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
+      return { ...state, importStatus: `Imported ${action.summary.added.length} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
     case 'importFailed':
       return { ...state, importStatus: undefined }
     case 'clearImportStatus':

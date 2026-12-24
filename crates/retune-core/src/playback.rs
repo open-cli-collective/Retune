@@ -37,10 +37,15 @@ pub struct SessionState {
     /// Zero-based offset in the active (filtered and possibly shuffled) queue.
     pub queue_index: Option<usize>,
     pub queue_length: usize,
+    /// Changes with the tracks in the queue or their order, so that a frontend
+    /// knows when to read the queue again.
+    pub queue_revision: u64,
     pub track_id: Option<u64>,
     pub uri: Option<String>,
     pub elapsed: u64,
     pub is_playing: bool,
+    /// Stopped at this track. Playing starts it again from its beginning.
+    pub stopped: bool,
     pub external: bool,
     pub name: Option<String>,
     pub art: Option<String>,
@@ -63,10 +68,12 @@ impl SessionState {
         Self {
             queue_index: Some(queue_index),
             queue_length,
+            queue_revision: 0,
             track_id: Some(track.id),
             uri: Some(track.uri.clone()),
             elapsed,
             is_playing,
+            stopped: false,
             external: false,
             name: Some(track.name.clone()),
             art: Some(track.art.clone()),

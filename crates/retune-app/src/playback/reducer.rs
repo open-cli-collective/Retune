@@ -33,6 +33,7 @@ struct LoadIntent {
 pub(super) struct EventReducer {
     generation: u64,
     snapshot: Option<Snapshot>,
+    queue_revision: u64,
     state: PlayerStateEvent,
     next_intent: u64,
     latest_intent: Option<u64>,
@@ -57,6 +58,7 @@ impl Default for EventReducer {
         Self {
             generation: 0,
             snapshot: None,
+            queue_revision: 0,
             state: empty_event(false, false),
             next_intent: 0,
             latest_intent: None,
@@ -81,24 +83,86 @@ impl Default for EventReducer {
 impl EventReducer {
     pub(super) fn activate(&mut self, generation: u64) {
         self.generation = generation;
-        self.pending.clear();
-        self.current = None;
-        self.latest_intent = None;
+        self.forget_loads();
         self.reset_playthrough();
         self.listening_facts.clear();
     }
 
     pub(super) fn recover(&mut self, generation: u64) {
         self.generation = generation;
-        self.pending.clear();
-        self.current = None;
-        self.latest_intent = None;
+        self.forget_loads();
         self.reset_listening();
         self.listening_facts.clear();
     }
 
     pub(super) fn set_snapshot(&mut self, snapshot: Option<Snapshot>) {
+        if self.snapshot.is_some() || snapshot.is_some() {
+            self.queue_changed();
+        }
         self.snapshot = snapshot;
+    }
+
+    /// Every edit of the tracks or their order ends here.
+    fn queue_changed(&mut self) {
+        self.queue_revision = self.queue_revision.wrapping_add(1);
+        self.state.queue_revision = self.queue_revision;
+    }
+
+    pub(super) fn queue(&self) -> super::PlayingQueue {
+        super::PlayingQueue::new(self.queue_revision, self.snapshot.clone())
+    }
+
+    pub(super) fn exclude_matching(&mut self, excluded: &impl Fn(u64) -> bool) -> bool {
+        let changed = self
+            .snapshot
+            .as_mut()
+            .is_some_and(|snapshot| snapshot.exclude_matching(excluded));
+        if changed {
+            self.queue_changed();
+            self.refresh_queue_position();
+        }
+        changed
+    }
+
+    /// Stops at the current track and keeps the queue. Events of the load
+    /// that was playing no longer apply.
+    pub(super) fn stop(&mut self) {
+        self.forget_loads();
+        self.reset_playthrough();
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        self.state = PlayerStateEvent {
+            queue_revision: self.queue_revision,
+            stopped: true,
+            ..PlayerStateEvent::active(
+                snapshot.index,
+                snapshot.len(),
+                snapshot.current(),
+                0,
+                false,
+                self.state.volume_supported,
+                self.shuffle,
+            )
+        };
+    }
+
+    /// Forgets the queue too. Returns the state to publish.
+    pub(super) fn clear(&mut self) -> PlayerStateEvent {
+        self.forget_loads();
+        self.reset_playthrough();
+        self.set_snapshot(None);
+        self.state = PlayerStateEvent {
+            queue_revision: self.queue_revision,
+            ..empty_event(false, self.shuffle)
+        };
+        self.state.clone()
+    }
+
+    fn forget_loads(&mut self) {
+        self.pending.clear();
+        self.current = None;
+        self.latest_intent = None;
     }
 
     pub(super) fn snapshot_mut(&mut self) -> Option<&mut Snapshot> {
@@ -131,6 +195,7 @@ impl EventReducer {
         }
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.set_shuffle_with(shuffle, permute);
+            self.queue_changed();
         }
         self.shuffle = shuffle;
         self.state.shuffle = shuffle;
@@ -171,6 +236,7 @@ impl EventReducer {
 
     pub(super) fn queue_load(&mut self, uri: &str, playing: bool) {
         self.preload_reserved = false;
+        self.state.stopped = false;
         self.reset_playthrough();
         self.next_intent = self.next_intent.wrapping_add(1);
         let intent = LoadIntent {
@@ -231,17 +297,30 @@ impl EventReducer {
     }
 
     pub(super) fn handle(&mut self, event: NeutralEvent) -> Vec<ReducerAction> {
+        let mut actions = self.reduce(event);
+        self.state.queue_revision = self.queue_revision;
+        for action in &mut actions {
+            if let ReducerAction::Emit(state) = action {
+                state.queue_revision = self.queue_revision;
+            }
+        }
+        actions
+    }
+
+    fn reduce(&mut self, event: NeutralEvent) -> Vec<ReducerAction> {
         if event.generation() != self.generation {
             return vec![];
         }
         match event {
-            NeutralEvent::QueueChanged { .. } => {
+            NeutralEvent::StateChanged { .. } => {
                 if self.snapshot.is_some() && self.state.queue_index.is_some() {
                     vec![ReducerAction::Emit(self.state.clone())]
                 } else {
                     vec![]
                 }
             }
+            // The device may still report the track it was playing.
+            NeutralEvent::ConnectState { .. } if self.state.stopped => vec![],
             NeutralEvent::ConnectState { state, .. } => self.connect_state(state),
             NeutralEvent::Error { message, .. } => vec![ReducerAction::Error(message)],
             // Disconnected means the local player/event channel died, not that
@@ -375,7 +454,7 @@ impl EventReducer {
                     return vec![];
                 }
                 self.state = empty_event(false, self.shuffle);
-                self.snapshot = None;
+                self.set_snapshot(None);
                 vec![ReducerAction::Emit(self.state.clone())]
             }
             NeutralEvent::EndOfTrack {
@@ -621,10 +700,12 @@ impl EventReducer {
             self.state = PlayerStateEvent {
                 queue_index: None,
                 queue_length: 0,
+                queue_revision: self.queue_revision,
                 track_id: None,
                 uri: state.uri,
                 elapsed: u64::from(state.position_ms) / 1000,
                 is_playing: state.is_playing,
+                stopped: false,
                 external: true,
                 name: state.name,
                 art: state.art,
@@ -747,6 +828,40 @@ mod tests {
         reducer.queue_load("spotify:track:2", true);
         assert!(!reducer.accepts_hint("spotify:track:2"));
         assert!(reducer.accepts_hint("spotify:track:3"));
+    }
+
+    #[test]
+    fn late_events_do_not_restart_a_stopped_track() {
+        let mut reducer = reducer();
+        bind(&mut reducer, "spotify:track:1", true, 1);
+        let playing = || NeutralEvent::Playing {
+            generation: 7,
+            request_id: 1,
+            uri: "spotify:track:1".into(),
+            position_ms: 1_234,
+        };
+        assert!(emitted(reducer.handle(playing())).is_playing);
+
+        reducer.stop();
+        let device = NeutralEvent::ConnectState {
+            generation: 7,
+            state: NeutralState {
+                uri: Some("spotify:track:1".into()),
+                is_playing: true,
+                ..NeutralState::default()
+            },
+        };
+        for late in [playing(), device] {
+            assert!(reducer.handle(late).is_empty());
+        }
+        let published = reducer.handle(NeutralEvent::StateChanged { generation: 7 });
+        let published = emitted(published);
+        assert!(published.stopped && !published.is_playing);
+        assert_eq!((published.track_id, published.elapsed), (Some(1), 0));
+        assert_eq!(published.queue_revision, reducer.queue().revision());
+
+        bind(&mut reducer, "spotify:track:1", true, 1);
+        assert!(!emitted(reducer.handle(playing())).stopped);
     }
 
     #[test]
