@@ -9,7 +9,7 @@ opens them. Every host passes its application-data directory to
 `startup::load`, which finishes an interrupted Spotify sync or restore before
 it reads the library, settings, membership and playlists. Only one process may
 have a directory open; the desktop enforces that with its single-instance
-plugin. The Tauri shell uses the platform application-data directory.
+plugin. The desktop uses the platform application-data directory.
 Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
@@ -204,8 +204,8 @@ A failed journal begin is accepted for recovery only when an existing Applying
 record exactly matches the intended transaction. Even an identical Complete
 record may belong to an earlier restore followed by intervening edits.
 
-`backup.rs` owns the portable envelope, native file dialogs, and multi-owner
-runtime coordination. The portable `retune-app::transaction` module coordinates
+`retune_app::backup` owns the portable envelope and multi-owner runtime
+coordination; the desktop owns the file dialogs and asks before a replacement. The portable `retune-app::transaction` module coordinates
 commit, startup and immediate recovery for restore and Spotify sync. After a
 successful begin, a missing or mismatched journal blocks further mutations.
 Cleanup runs under the transaction gates before refresh callbacks can start

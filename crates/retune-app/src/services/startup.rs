@@ -1,0 +1,714 @@
+//! Work that begins once a frontend can show results, and the way out.
+use super::{
+    spotify::{effective_sync_deadline, ConnectionState},
+    AppEvent, Services,
+};
+use crate::{
+    local_files,
+    playback::{PlaybackBackend, PlaybackWorker},
+    spotify_sync::scheduled_sync_deadline,
+    store::{Cooldown, StoreError},
+    unix_now,
+};
+use retune_spotify::{catalog::SpotifyCatalog, tokens::TokenStore};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+/// Kept from `open` until `start`.
+pub(super) struct Boot {
+    pub(super) recovery_notice: Option<String>,
+    pub(super) cooldown: Option<Cooldown>,
+    pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
+    pub(super) playback_worker: PlaybackWorker,
+}
+
+/// How much a frontend wants running in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    /// Loads what is on disk. Contacts nobody until an action needs it, so a
+    /// short-lived command never starts a sync the user did not ask for.
+    OnDemand,
+    /// Also connects, resumes unfinished work and keeps syncing.
+    Full,
+}
+
+impl Services {
+    /// Begins background work. Later calls do nothing.
+    pub fn start(self: &Arc<Self>, background: Background) {
+        let Some(boot) = self.boot.lock().expect("boot mutex poisoned").take() else {
+            return;
+        };
+        if let Some(notice) = boot.recovery_notice {
+            let _ = self.emit(AppEvent::Notice(notice));
+        }
+        let task = crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration));
+        *self
+            .catalog_flush_task
+            .lock()
+            .expect("catalog flush-task mutex poisoned") = Some(task);
+        crate::tasks::spawn(Arc::clone(self).start_lastfm(background));
+        self.start_playback(boot.playback_worker);
+        if background == Background::Full {
+            crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
+            crate::tasks::spawn(Arc::clone(self).start_spotify(boot.cooldown));
+        }
+    }
+
+    /// Waits until the Spotify catalog and Last.fm state have been read, or
+    /// reported unreadable. Windows can show their loading state instead.
+    pub async fn ready(&self) {
+        let _ = self.hydrated.subscribe().wait_for(|done| *done == 2).await;
+    }
+
+    fn hydration_done(&self) {
+        self.hydrated.send_modify(|done| *done += 1);
+    }
+
+    async fn keep_catalog(
+        self: Arc<Self>,
+        hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
+    ) {
+        match hydration.await {
+            Ok(Ok(true)) => {
+                let _ = self.emit(AppEvent::LibraryChanged);
+            }
+            Ok(Ok(false)) => {
+                log::debug!("Skipped stale Spotify catalog hydration");
+            }
+            Ok(Err(error)) => {
+                self.notify_error(format!("Could not load the Spotify catalog: {error}"))
+            }
+            Err(error) => self.notify_error(format!("Spotify catalog hydration failed: {error}")),
+        }
+        self.hydration_done();
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let services = Arc::clone(&self);
+            match crate::tasks::spawn_blocking(move || services.flush_spotify_catalog()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::warn!("Could not persist Spotify catalog: {error}");
+                }
+                Err(error) => {
+                    log::warn!("Spotify catalog persistence task failed: {error}");
+                }
+            }
+        }
+    }
+
+    async fn backfill_local_metadata(self: Arc<Self>) {
+        let services = Arc::clone(&self);
+        match crate::tasks::spawn_blocking(move || {
+            // Avoid cloning the entire library just to discover there is no work.
+            if !local_files::needs_backfill(&services.library.read_snapshot()) {
+                return Ok(false);
+            }
+            services
+                .library
+                .mutate(|library| Ok(local_files::backfill_metadata(library)))
+        })
+        .await
+        {
+            Ok(Ok(true)) => {
+                let _ = self.emit(AppEvent::LibraryChanged);
+            }
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => self.notify_error(error),
+            Err(error) => self.notify_error(error.to_string()),
+        }
+    }
+
+    async fn start_lastfm(self: Arc<Self>, background: Background) {
+        let enabled = self.settings.shared().lastfm_scrobbling;
+        let (lastfm_result, import_result) =
+            tokio::join!(self.lastfm.hydrate(), self.lastfm_import.hydrate());
+        if import_result.is_ok() {
+            let _ = self.emit(AppEvent::ImportChanged);
+        }
+        if let Err(error) = &lastfm_result {
+            self.notify_error(error.clone());
+        }
+        if let Err(error) = &import_result {
+            self.notify_error(error.clone());
+        }
+        self.lastfm.set_enabled(enabled).await;
+        self.hydration_done();
+        if background == Background::OnDemand {
+            return;
+        }
+        let _ = self.set_lastfm_scrobbling(enabled).await;
+        if import_result.is_ok() {
+            self.resume_import().await;
+            self.resume_apply().await;
+            let _ = self.lastfm_import.backfill_completed_mappings().await;
+            if lastfm_result.is_ok() && self.lastfm.state().await.connected {
+                let _ = self.sync_plays().await;
+            }
+            if lastfm_result.is_ok() {
+                self.poll_plays().await;
+            }
+        }
+    }
+
+    /// Sets aside a token file that cannot be decrypted, so the user can
+    /// connect again.
+    fn load_credentials(&self) -> Result<(ConnectionState, Option<String>), String> {
+        match self.token_store.load() {
+            Ok(tokens) => Ok((ConnectionState::from_tokens(tokens), None)),
+            Err(retune_spotify::Error::TokenStoreCorrupt(error)) => {
+                let corrupt = quarantine_token_file(
+                    &self.app_data_dir,
+                    self.development_credentials,
+                    unix_now(),
+                )
+                .map_err(|error| error.to_string())?;
+                Ok((
+                    ConnectionState::from_tokens(None),
+                    Some(format!(
+                        "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {}. Reconnect Spotify to continue.",
+                        corrupt.display()
+                    )),
+                ))
+            }
+            Err(error) => {
+                log::warn!("Token store unavailable at startup: {error}");
+                Ok((ConnectionState::from_tokens(None), None))
+            }
+        }
+    }
+
+    async fn start_spotify(self: Arc<Self>, cooldown: Option<Cooldown>) {
+        let settings = self.settings.shared();
+        let services = Arc::clone(&self);
+        let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|loaded| loaded);
+        let (connection, notice) = loaded.unwrap_or_else(|error| {
+            self.notify_error(error);
+            (ConnectionState::from_tokens(None), None)
+        });
+        if let Some(notice) = notice {
+            log::warn!("{notice}");
+            let _ = self.emit(AppEvent::Notice(notice));
+        }
+        if let Err(error) = self.publish_connection().await {
+            self.notify_error(error);
+        }
+        let action = startup_action(
+            &connection,
+            &settings.spotify_client_id,
+            settings.auto_connect,
+            settings.last_full_sync,
+            settings.next_spotify_sync,
+            cooldown,
+            unix_now(),
+        );
+        if action == StartupAction::Nothing && connection.connected {
+            if let Some(deadline) = effective_sync_deadline(
+                scheduled_sync_deadline(settings.next_spotify_sync, settings.last_full_sync),
+                cooldown,
+                unix_now(),
+            ) {
+                self.schedule_auto_resume(deadline);
+            }
+        }
+        if connection.connected
+            && connection.playback_authorized
+            && settings.playback_backend == PlaybackBackend::Local
+        {
+            if let Err(error) = self.switch_to_local(settings.volume).await {
+                self.notify_error(error);
+            }
+        }
+        let result = match action {
+            StartupAction::Sync => self.sync_spotify().await,
+            StartupAction::Connect => self.connect_spotify().await,
+            StartupAction::Nothing => match self.provider() {
+                Ok(client) => self.sync_playlists(client.as_ref()).await,
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = result {
+            log::warn!("Spotify startup work failed (sync action {action:?}): {error}");
+            let _ = self.emit(AppEvent::SyncStatusChanged);
+            if let Some(event) = startup_failure_event(action, error) {
+                let _ = self.emit(event);
+            }
+        }
+    }
+
+    async fn switch_to_local(&self, volume: u8) -> Result<(), String> {
+        let client = self.provider()?;
+        client
+            .load_tokens()
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Connect to Spotify before enabling built-in playback.".to_string())?;
+        self.playback.switch_to_local(client.as_ref(), volume).await
+    }
+
+    /// Saves what is still in memory. Call once before the process exits.
+    pub async fn shutdown(self: &Arc<Self>) {
+        let catalog_task = self
+            .catalog_flush_task
+            .lock()
+            .expect("catalog flush-task mutex poisoned")
+            .take();
+        if let Some(task) = catalog_task {
+            task.abort();
+        }
+        self.sync_orchestrator.cancel_retry();
+        match tokio::time::timeout(Duration::from_secs(3), self.playback_effects.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => log::warn!("{error}"),
+            Err(_) => log::warn!("Timed out draining playback persistence at exit"),
+        }
+        self.lastfm.shutdown().await;
+        let services = Arc::clone(self);
+        match crate::tasks::spawn_blocking(move || services.flush_spotify_catalog()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => log::warn!("Could not persist Spotify catalog at exit: {error}"),
+            Err(error) => log::warn!("Spotify catalog exit task failed: {error}"),
+        }
+    }
+
+    pub fn flush_spotify_catalog(&self) -> Result<(), String> {
+        let _flush = self
+            .spotify_catalog_flush_gate
+            .lock()
+            .expect("Spotify catalog flush gate poisoned");
+        let (catalog, generation) = {
+            let catalog = self
+                .spotify_catalog
+                .lock()
+                .expect("Spotify catalog mutex poisoned");
+            if catalog.generation()
+                == self
+                    .spotify_catalog_saved_generation
+                    .load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
+            (catalog.clone(), catalog.generation())
+        };
+        self.spotify_catalog_store
+            .save(&catalog)
+            .map_err(|error| error.to_string())?;
+        let current_generation = self
+            .spotify_catalog
+            .lock()
+            .expect("Spotify catalog mutex poisoned")
+            .generation();
+        if current_generation == generation {
+            self.spotify_catalog_saved_generation
+                .store(generation, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+fn quarantine_token_file(
+    app_data_dir: &std::path::Path,
+    use_dev_token_store: bool,
+    timestamp: u64,
+) -> std::io::Result<PathBuf> {
+    let name = if use_dev_token_store {
+        "dev-tokens.json"
+    } else {
+        "tokens.enc"
+    };
+    let path = app_data_dir.join(name);
+    let quarantined = app_data_dir.join(format!("{name}.corrupt-{timestamp}"));
+    fs::rename(path, &quarantined)?;
+    Ok(quarantined)
+}
+
+pub(super) fn spawn_catalog_hydration<E: Send + 'static>(
+    catalog: Arc<Mutex<SpotifyCatalog>>,
+    saved_generation: Arc<AtomicU64>,
+    flush_gate: Arc<Mutex<()>>,
+    load: impl FnOnce() -> Result<SpotifyCatalog, E> + Send + 'static,
+) -> tokio::task::JoinHandle<Result<bool, E>> {
+    let baseline = catalog
+        .lock()
+        .expect("Spotify catalog mutex poisoned")
+        .generation();
+    crate::tasks::spawn_blocking(move || {
+        let loaded = load()?;
+        let _flush = flush_gate
+            .lock()
+            .expect("Spotify catalog flush gate poisoned");
+        let mut current = catalog.lock().expect("Spotify catalog mutex poisoned");
+        if current.generation() != baseline {
+            return Ok(false);
+        }
+        let generation = loaded.generation();
+        *current = loaded;
+        saved_generation.store(generation, Ordering::Release);
+        Ok(true)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupAction {
+    Sync,
+    Connect,
+    Nothing,
+}
+
+fn startup_action(
+    connection: &ConnectionState,
+    client_id: &str,
+    auto_connect: bool,
+    last_full_sync: Option<u64>,
+    next_spotify_sync: Option<u64>,
+    cooldown: Option<Cooldown>,
+    now: u64,
+) -> StartupAction {
+    if connection.connected {
+        let next_sync = scheduled_sync_deadline(next_spotify_sync, last_full_sync);
+        match effective_sync_deadline(next_sync, cooldown, now) {
+            Some(deadline) if deadline > now => StartupAction::Nothing,
+            _ => StartupAction::Sync,
+        }
+    } else if auto_connect && !client_id.trim().is_empty() {
+        StartupAction::Connect
+    } else {
+        StartupAction::Nothing
+    }
+}
+
+/// `Nothing` still refreshes playlists in the background. Nobody asked for that
+/// and the cached playlists stay in place, so its failure is only logged.
+fn startup_failure_event(action: StartupAction, error: String) -> Option<AppEvent> {
+    match action {
+        StartupAction::Sync => Some(AppEvent::SyncFailed),
+        StartupAction::Connect => Some(AppEvent::OperationError(error)),
+        StartupAction::Nothing => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        lastfm::{connection, importer},
+        store::{CooldownKind, FsSpotifyCatalogStore, SpotifyLibraryState},
+    };
+    use retune_core::model::Library;
+    use retune_spotify::client::Track as SpotifyTrack;
+
+    #[test]
+    fn catalog_hydration_starts_without_a_current_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let hydration = spawn_catalog_hydration(
+            Arc::new(Mutex::new(SpotifyCatalog::default())),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(())),
+            || Ok::<_, std::io::Error>(SpotifyCatalog::default()),
+        );
+
+        assert!(crate::tasks::block_on(hydration).unwrap().unwrap());
+    }
+
+    #[tokio::test]
+    async fn catalog_hydration_is_non_blocking_stale_safe_and_reports_load_failure() {
+        fn catalog(uri: &str) -> SpotifyCatalog {
+            let mut catalog = SpotifyCatalog::default();
+            catalog.observe_track(&SpotifyTrack {
+                uri: uri.into(),
+                name: uri.into(),
+                duration_ms: Some(1_000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                artists: vec![],
+                album: None,
+            });
+            catalog
+        }
+
+        let current = Arc::new(Mutex::new(SpotifyCatalog::default()));
+        let saved = Arc::new(AtomicU64::new(0));
+        let gate = Arc::new(Mutex::new(()));
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let hydration = spawn_catalog_hydration(
+            Arc::clone(&current),
+            Arc::clone(&saved),
+            Arc::clone(&gate),
+            move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Ok::<_, std::io::Error>(catalog("spotify:track:loaded"))
+            },
+        );
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(current.lock().unwrap().counts().tracks, 0);
+        release.send(()).unwrap();
+        assert!(hydration.await.unwrap().unwrap());
+        assert!(current
+            .lock()
+            .unwrap()
+            .complete_track("spotify:track:loaded")
+            .is_some());
+        assert_eq!(
+            saved.load(Ordering::Acquire),
+            current.lock().unwrap().generation()
+        );
+
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let hydration = spawn_catalog_hydration(
+            Arc::clone(&current),
+            Arc::clone(&saved),
+            Arc::clone(&gate),
+            move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Ok::<_, std::io::Error>(catalog("spotify:track:stale"))
+            },
+        );
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+        current.lock().unwrap().observe_track(&SpotifyTrack {
+            uri: "spotify:track:current".into(),
+            name: "Current".into(),
+            duration_ms: Some(1_000),
+            track_number: Some(1),
+            disc_number: Some(1),
+            artists: vec![],
+            album: None,
+        });
+        release.send(()).unwrap();
+        assert!(!hydration.await.unwrap().unwrap());
+        {
+            let snapshot = current.lock().unwrap();
+            assert!(snapshot.complete_track("spotify:track:current").is_some());
+            assert!(snapshot.complete_track("spotify:track:stale").is_none());
+        }
+
+        let failed =
+            spawn_catalog_hydration(Arc::clone(&current), Arc::clone(&saved), gate, || {
+                Err::<SpotifyCatalog, _>(std::io::Error::other("broken"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(failed.unwrap_err().to_string(), "broken");
+        assert!(current
+            .lock()
+            .unwrap()
+            .complete_track("spotify:track:current")
+            .is_some());
+    }
+
+    #[test]
+    fn corrupt_token_quarantine_preserves_the_damaged_file() {
+        for (use_dev_store, name) in [(true, "dev-tokens.json"), (false, "tokens.enc")] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join(name);
+            fs::write(&path, b"damaged").unwrap();
+
+            let quarantined = quarantine_token_file(directory.path(), use_dev_store, 42).unwrap();
+
+            assert!(!path.exists());
+            assert_eq!(
+                quarantined.file_name().unwrap().to_string_lossy(),
+                format!("{name}.corrupt-42")
+            );
+            assert_eq!(fs::read(quarantined).unwrap(), b"damaged");
+        }
+    }
+
+    #[test]
+    fn startup_playlist_refresh_failure_is_not_shown() {
+        let quota = || "Spotify Development Mode quota exhausted for /me".to_string();
+        assert!(startup_failure_event(StartupAction::Nothing, quota()).is_none());
+        assert!(matches!(
+            startup_failure_event(StartupAction::Sync, quota()),
+            Some(AppEvent::SyncFailed)
+        ));
+        assert!(matches!(
+            startup_failure_event(StartupAction::Connect, quota()),
+            Some(AppEvent::OperationError(error)) if error == quota()
+        ));
+    }
+
+    #[test]
+    fn startup_action_syncs_connects_or_does_nothing() {
+        let connected = ConnectionState {
+            connected: true,
+            needs_reauth: false,
+            playback_authorized: false,
+            missing_scopes: vec![],
+        };
+        let disconnected = ConnectionState::from_tokens(None);
+        let needs_reauth = ConnectionState {
+            connected: true,
+            needs_reauth: true,
+            playback_authorized: false,
+            missing_scopes: vec!["playlist-read-private".into()],
+        };
+        assert_eq!(
+            startup_action(&connected, "", false, None, None, None, 1_000),
+            StartupAction::Sync
+        );
+        assert_eq!(
+            startup_action(&connected, "", false, Some(999), None, None, 1_000),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(&connected, "", false, Some(99), None, None, 1_000),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(&connected, "", false, None, Some(999), None, 1_000),
+            StartupAction::Sync
+        );
+        assert_eq!(
+            startup_action(&connected, "", false, None, Some(1_001), None, 1_000,),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(
+                &connected,
+                "",
+                false,
+                None,
+                Some(999),
+                Some(Cooldown {
+                    kind: CooldownKind::Quota,
+                    deadline: 1_200,
+                }),
+                1_000,
+            ),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(&disconnected, "client-id", true, None, None, None, 1_000),
+            StartupAction::Connect
+        );
+        assert_eq!(
+            startup_action(&disconnected, "", true, None, None, None, 1_000),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(&disconnected, "client-id", false, None, None, None, 1_000),
+            StartupAction::Nothing
+        );
+        assert_eq!(
+            startup_action(&needs_reauth, "client-id", true, None, None, None, 1_000),
+            StartupAction::Sync
+        );
+        assert_eq!(
+            scheduled_sync_deadline(None, Some(1_000)),
+            Some(1_000 + 24 * 60 * 60)
+        );
+    }
+
+    #[test]
+    fn spotify_catalog_flush_persists_dirty_data_and_clear() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            connection::Service::new_for_test(directory.path(), true, false),
+            importer::Service::new(directory.path()),
+        );
+        state
+            .spotify_catalog
+            .lock()
+            .unwrap()
+            .observe_track(&SpotifyTrack {
+                uri: "spotify:track:one".into(),
+                name: "One".into(),
+                duration_ms: Some(1_000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                artists: vec![],
+                album: None,
+            });
+
+        state.flush_spotify_catalog().unwrap();
+        let store = FsSpotifyCatalogStore::new(directory.path());
+        assert_eq!(store.load().unwrap().counts().tracks, 1);
+
+        state.spotify_catalog.lock().unwrap().clear();
+        state.flush_spotify_catalog().unwrap();
+        assert_eq!(store.load().unwrap().counts().tracks, 0);
+    }
+
+    #[test]
+    fn concurrent_catalog_flushes_leave_a_parseable_current_generation() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            connection::Service::new_for_test(directory.path(), true, false),
+            importer::Service::new(directory.path()),
+        ));
+        state
+            .spotify_catalog
+            .lock()
+            .unwrap()
+            .observe_track(&SpotifyTrack {
+                uri: "spotify:track:current".into(),
+                name: "Current".into(),
+                duration_ms: Some(1_000),
+                track_number: Some(1),
+                disc_number: Some(1),
+                artists: vec![],
+                album: None,
+            });
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let state = Arc::clone(&state);
+                scope.spawn(move || state.flush_spotify_catalog().unwrap());
+            }
+        });
+
+        let persisted = FsSpotifyCatalogStore::new(directory.path()).load().unwrap();
+        assert_eq!(persisted.counts().tracks, 1);
+        assert_eq!(
+            state
+                .spotify_catalog_saved_generation
+                .load(Ordering::Acquire),
+            state.spotify_catalog.lock().unwrap().generation()
+        );
+    }
+
+    #[test]
+    fn clean_spotify_catalog_flush_does_not_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Services::for_test(
+            directory.path(),
+            Library::new(),
+            SpotifyLibraryState::default(),
+            connection::Service::new_for_test(directory.path(), true, false),
+            importer::Service::new(directory.path()),
+        );
+
+        state.flush_spotify_catalog().unwrap();
+
+        assert!(!directory.path().join("spotify-catalog.json").exists());
+    }
+
+    #[test]
+    fn listener_starts_without_a_current_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let playback = Arc::new(crate::playback::Playback::default());
+        let listener = crate::tasks::spawn(playback.listen(|| Err("offline".into()), |_| {}));
+
+        listener.abort();
+    }
+}

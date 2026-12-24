@@ -3,8 +3,8 @@ use std::{collections::VecDeque, sync::Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-use crate::{
-    localfiles::ImportSummary,
+use retune_app::{
+    local_files::ImportSummary,
     playback::{PlaybackAuthorizationPrompt, PlayerStateEvent},
 };
 
@@ -129,15 +129,6 @@ impl MainEventSink {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn new(startup_notice: Option<String>) -> Self {
-        let sink = Self::default();
-        if let Some(notice) = startup_notice {
-            sink.send(MainEvent::StartupNotice(notice))
-                .expect("retaining a startup notice cannot fail");
-        }
-        sink
-    }
-
     pub(crate) fn subscribe(&self, channel: Channel<MainEvent>) -> Result<u64, String> {
         let mut subscription = self.0.lock().expect("main event sink mutex poisoned");
         subscription.generation = subscription
@@ -250,7 +241,7 @@ mod tests {
         let sink = MainEventSink::default();
         let count = Arc::new(AtomicUsize::new(0));
         sink.subscribe(counting_channel(count.clone())).unwrap();
-        let mut paused = crate::empty_player_state(false);
+        let mut paused = retune_app::playback::empty_event(false, false);
         paused.name = Some("Paused".into());
         paused.track_id = Some(42);
         paused.queue_index = Some(1);
@@ -263,7 +254,7 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 3);
         assert_eq!(sink.0.lock().unwrap().last_player, Some(paused));
         sink.unsubscribe(generation);
-        let stopped = crate::empty_player_state(false);
+        let stopped = retune_app::playback::empty_event(false, false);
         sink.send(MainEvent::PlayerState(stopped.clone())).unwrap();
         sink.subscribe(counting_channel(count.clone())).unwrap();
         assert_eq!(count.load(Ordering::Relaxed), 4);
@@ -289,7 +280,7 @@ mod tests {
     #[test]
     fn importer_playback_reports_only_controlled_spotify_track_and_transport_changes() {
         let sink = MainEventSink::default();
-        let mut player = crate::empty_player_state(false);
+        let mut player = retune_app::playback::empty_event(false, false);
         assert_eq!(sink.update_importer_playback(&player), None);
         player.uri = Some("spotify:track:first".into());
         player.is_playing = true;
@@ -398,7 +389,9 @@ mod tests {
 
     #[test]
     fn pending_events_keep_only_the_latest_value_per_closed_variant() {
-        let sink = MainEventSink::new(Some("recovery".into()));
+        let sink = MainEventSink::default();
+        sink.send(MainEvent::StartupNotice("recovery".into()))
+            .unwrap();
         for index in 0..100 {
             sink.send(MainEvent::StartupNotice(format!("notice {index}")))
                 .unwrap();

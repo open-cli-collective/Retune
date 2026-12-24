@@ -214,6 +214,56 @@ fn require_known<T: PartialEq>(current: &T, change: &Change<T>, name: &str) -> R
     }
 }
 
+/// The library, membership and settings files one Spotify sync replaces.
+#[derive(Clone)]
+pub struct SyncFiles {
+    membership: crate::store::FsSpotifyLibraryStore,
+    dir: PathBuf,
+    #[cfg(any(test, feature = "test-support"))]
+    pub hook: Option<(usize, std::sync::Arc<crate::store::SaveHook>)>,
+}
+
+impl SyncFiles {
+    pub fn new(dir: &Path, membership: crate::store::FsSpotifyLibraryStore) -> Self {
+        Self {
+            membership,
+            dir: dir.to_owned(),
+            #[cfg(any(test, feature = "test-support"))]
+            hook: None,
+        }
+    }
+}
+
+impl crate::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState> for SyncFiles {
+    fn files_present(&self) -> bool {
+        crate::store::FsOverlayStore::new(&self.dir)
+            .exists()
+            .unwrap_or(false)
+            && self.membership.exists().unwrap_or(false)
+    }
+    fn commit(
+        self,
+        changes: crate::spotify_sync::Changes,
+        policy: &crate::restore_latch::RestoreMutationState,
+    ) -> Result<(SpotifyLibraryState, Library, Settings), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        let store = if let Some((boundary, hook)) = self.hook {
+            Store::pausing_before(&self.dir, boundary, hook)
+        } else {
+            Store::new(&self.dir)
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let store = Store::new(&self.dir);
+        store
+            .with_membership(self.membership)
+            .commit(
+                Journal::applying(changes.membership, changes.library, changes.settings),
+                policy,
+            )
+            .map(|c| (c.membership.after, c.library.after, c.settings.after))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

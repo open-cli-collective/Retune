@@ -250,7 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_appends_reconcile_old_and_new_snapshots_before_retry() {
-        use crate::persistence::{fail_next_atomic_write, FailureStage};
+        use retune_app::durable_file::{fail_next_atomic_write, FailureStage};
         use retune_app::spotify_sync::MembershipEdit::*;
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::FsSpotifyLibraryStore::new(dir.path());
@@ -333,7 +333,7 @@ mod tests {
         path: &std::path::Path,
     ) -> crate::store::FsOverlayStore {
         let store = crate::store::FsOverlayStore::new(path);
-        state.library = crate::library_state::LibraryState::new_with_restore_state(
+        state.library = crate::store::LibraryState::new_with_restore_state(
             state.library.snapshot(),
             store.clone(),
             Arc::clone(&state.restore_mutations),
@@ -372,7 +372,7 @@ mod tests {
             library,
             current,
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
-            crate::lastfm_import::Service::new(directory.path()),
+            retune_app::lastfm::importer::Service::new(directory.path()),
         );
         let _store = attach_library_store(&mut state, directory.path());
         let client = fake_client(
@@ -416,7 +416,7 @@ mod tests {
                 ..SpotifyLibraryState::default()
             },
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
-            crate::lastfm_import::Service::new(directory.path()),
+            retune_app::lastfm::importer::Service::new(directory.path()),
         );
         let store = attach_library_store(&mut state, directory.path());
         let state = Arc::new(state);
@@ -471,7 +471,7 @@ mod tests {
     async fn save_tracks_owns_lock_and_replays_after_overlay_persistence_failure() {
         let directory = tempfile::tempdir().unwrap();
         let lastfm = crate::lastfm::Service::new_for_test(directory.path(), true, false);
-        let importer = crate::lastfm_import::Service::new(directory.path());
+        let importer = retune_app::lastfm::importer::Service::new(directory.path());
         let mut state = crate::test_app_state(
             directory.path(),
             Library::new(),
@@ -603,7 +603,7 @@ mod tests {
                 ..SpotifyLibraryState::default()
             },
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
-            crate::lastfm_import::Service::new(directory.path()),
+            retune_app::lastfm::importer::Service::new(directory.path()),
         ));
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -687,14 +687,14 @@ mod tests {
                 ..Default::default()
             },
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
-            crate::lastfm_import::Service::new(directory.path()),
+            retune_app::lastfm::importer::Service::new(directory.path()),
         );
         let client = fake_client(
             (0..3).map(|_| Response::json(204, serde_json::Value::Null)),
             "user-library-modify",
         );
         let cached_tracks = (0..85)
-            .map(|index| crate::playlists::CachedTrack {
+            .map(|index| retune_app::playlists::CachedTrack {
                 uri: format!("spotify:track:{index}"),
                 name: format!("Song {index}"),
                 art: "Artist".into(),
@@ -709,8 +709,8 @@ mod tests {
             .iter()
             .map(|track| track.uri.clone())
             .collect::<Vec<_>>();
-        let cache = crate::playlists::PlaylistCache {
-            playlists: vec![crate::playlists::CachedPlaylist {
+        let cache = retune_app::playlists::PlaylistCache {
+            playlists: vec![retune_app::playlists::CachedPlaylist {
                 id: "mine".into(),
                 name: "Mine".into(),
                 snapshot_id: "version".into(),
@@ -724,7 +724,7 @@ mod tests {
             }],
         };
         // Simulate loading the existing playlist cache after a restart with an empty catalog.
-        let cache: crate::playlists::PlaylistCache =
+        let cache: retune_app::playlists::PlaylistCache =
             serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
         uris.push(uris[0].clone());
         let seeds = retune_app::playlists::cached_library_tracks(&cache, &uris);
@@ -775,7 +775,7 @@ mod tests {
                 ..Default::default()
             },
             crate::lastfm::Service::new_for_test(directory.path(), true, false),
-            crate::lastfm_import::Service::new(directory.path()),
+            retune_app::lastfm::importer::Service::new(directory.path()),
         );
         let client = fake_client(
             [
@@ -809,7 +809,7 @@ mod tests {
     async fn membership_persistence_failure_does_not_advance_local_state() {
         let directory = tempfile::tempdir().unwrap();
         let lastfm = crate::lastfm::Service::new_for_test(directory.path(), true, false);
-        let importer = crate::lastfm_import::Service::new(directory.path());
+        let importer = retune_app::lastfm::importer::Service::new(directory.path());
         let state = crate::test_app_state(
             directory.path(),
             Library::new(),

@@ -1,7 +1,8 @@
+//! Reads local audio files into library tracks.
 use std::path::Path;
 
 use retune_audio::{audio_kind, import_file, scan_paths, ImportedFile, MAX_SCAN_FAILURE_DETAILS};
-pub(crate) use retune_audio::{file_uri, path_from_file_uri};
+pub use retune_audio::{file_uri, path_from_file_uri};
 use retune_core::model::{Library, NewTrack, SourceId, TrackRecord};
 use retune_spotify::normalize::UNCATEGORIZED;
 use serde::Serialize;
@@ -10,13 +11,13 @@ use crate::unix_now;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FailedImport {
+pub struct FailedImport {
     pub path: String,
     pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub(crate) struct ImportSummary {
+pub struct ImportSummary {
     pub imported: usize,
     pub duplicates: usize,
     pub failed: Vec<FailedImport>,
@@ -24,14 +25,14 @@ pub(crate) struct ImportSummary {
     pub failure_count: usize,
 }
 
-pub(crate) struct PreparedImport {
+pub struct PreparedImport {
     tracks: Vec<NewTrack>,
     duplicates: usize,
     failed: Vec<FailedImport>,
     failure_count: usize,
 }
 
-pub(crate) fn prepare_paths(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> PreparedImport {
+pub fn prepare_paths(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> PreparedImport {
     let scan = scan_paths(paths);
     let mut prepared = PreparedImport {
         tracks: Vec::with_capacity(scan.files.len()),
@@ -58,7 +59,7 @@ pub(crate) fn prepare_paths(paths: impl IntoIterator<Item = impl AsRef<Path>>) -
     prepared
 }
 
-pub(crate) fn commit_prepared(library: &mut Library, prepared: PreparedImport) -> ImportSummary {
+pub fn commit_prepared(library: &mut Library, prepared: PreparedImport) -> ImportSummary {
     let supplied = prepared.tracks.len();
     let mut summary = ImportSummary {
         duplicates: prepared.duplicates,
@@ -131,11 +132,11 @@ fn needs_metadata(track: &TrackRecord) -> bool {
             && (track.kind.is_none() || track.bitrate_kbps.is_none()))
 }
 
-pub(crate) fn needs_backfill(library: &Library) -> bool {
+pub fn needs_backfill(library: &Library) -> bool {
     library.tracks().iter().any(needs_metadata)
 }
 
-pub(crate) fn backfill_metadata(library: &mut Library) -> bool {
+pub fn backfill_metadata(library: &mut Library) -> bool {
     let now = unix_now();
     let updates = library
         .tracks()
@@ -193,7 +194,7 @@ mod tests {
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../crates/retune-audio/tests/fixtures")
+            .join("../retune-audio/tests/fixtures")
             .join(name)
     }
 

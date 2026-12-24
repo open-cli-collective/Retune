@@ -37,7 +37,7 @@ fn clear_search_quota(
 mod application;
 mod apply;
 pub use application::{Owners, UseCases};
-pub use apply::execute_apply_job;
+pub(crate) use apply::execute_apply_job;
 
 mod collection;
 mod coordinator;
@@ -120,7 +120,7 @@ pub use service::Service;
 #[cfg(test)]
 use source::aggregate_scrobbles;
 pub(crate) use source::normalize_for_match;
-pub use source::run_import;
+pub(crate) use source::run_import;
 #[cfg(test)]
 use source::SourceWindowOutcome;
 #[cfg(test)]
@@ -186,7 +186,7 @@ pub async fn lastfm_username(
 /// Only a different connected account stops an import. One that cannot be
 /// checked right now (signed out, offline, rate limited, still loading) is
 /// assumed to be the same account, and reading never contacts Spotify.
-pub async fn different_account_connected(
+pub(crate) async fn different_account_connected(
     owner: &service::ImportOwnerPhase,
     lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
@@ -252,7 +252,7 @@ async fn read_for_import_owner<T: Send, F: Future<Output = T> + Send>(
     Ok(read().await)
 }
 
-pub async fn check_progress_owner(
+pub(crate) async fn check_progress_owner(
     service: &Service,
     lastfm: &crate::lastfm::connection::Service,
 ) -> Result<(), String> {
@@ -266,7 +266,7 @@ fn cached_spotify_account(
     spotify_membership.inspect(|library| library.known_account().map(str::to_owned))
 }
 
-pub async fn recover_before_apply_job(
+pub(crate) async fn recover_before_apply_job(
     library: &crate::store::LibraryState,
     lastfm: &Arc<crate::lastfm::connection::Service>,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,

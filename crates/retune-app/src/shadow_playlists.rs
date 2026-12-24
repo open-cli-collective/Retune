@@ -1,8 +1,14 @@
+//! Reads Spotify-curated playlists through the player connection.
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
 
+#[cfg(test)]
+pub use crate::playlist_shadow::apply_refresh;
+use crate::playlist_shadow::ShadowReader;
+pub use crate::playlist_shadow::{Candidate, Progress};
+pub use crate::playlists::Shadow;
 use librespot_core::{authentication::Credentials, config::SessionConfig, Session, SpotifyUri};
 use librespot_metadata::{Metadata, Playlist, Track};
 use librespot_protocol::{
@@ -14,11 +20,6 @@ use librespot_protocol::{
     playlist4_external::SelectedListContent,
 };
 use protobuf::Message;
-#[cfg(test)]
-pub(crate) use retune_app::playlist_shadow::apply_refresh;
-use retune_app::playlist_shadow::ShadowReader;
-pub(crate) use retune_app::playlist_shadow::{Candidate, Progress};
-pub(crate) use retune_app::playlists::Shadow;
 use retune_spotify::tokens::PlaybackCredentials;
 
 use crate::playlists::{CachedPlaylist, CachedTrack, TRACK_METADATA_VERSION};
@@ -109,7 +110,7 @@ fn decode_batch(
 }
 
 // A metadata-only session never creates a player or takes over Spotify Connect.
-pub(crate) struct Reader(Session);
+pub struct Reader(Session);
 
 impl Drop for Reader {
     fn drop(&mut self) {

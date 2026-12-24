@@ -30,7 +30,11 @@ pub use crate::settings::{
 
 mod catalog;
 mod fingerprints;
+#[cfg(test)]
+mod library_tests;
 mod membership;
+#[cfg(test)]
+mod playlist_tests;
 pub use catalog::UserEdit;
 
 const MAX_CREDENTIAL_BYTES: u64 = 1024 * 1024;

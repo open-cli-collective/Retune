@@ -135,7 +135,7 @@ impl HistoryHost for Service {
     }
 }
 
-pub async fn run_import<F, Fut>(
+pub(crate) async fn run_import<F, Fut>(
     lastfm: Arc<crate::lastfm::connection::Service>,
     service: Arc<Service>,
     username: String,

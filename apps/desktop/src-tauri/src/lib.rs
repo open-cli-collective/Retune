@@ -1,92 +1,67 @@
-mod backup;
 mod diagnostics;
 mod external_links;
 mod lastfm;
 mod lastfm_import;
 mod library_commands;
-mod library_state;
 mod library_track_commands;
-mod localfiles;
 mod main_events;
 mod media_keys;
-pub(crate) use retune_app::durable_file as persistence;
 use retune_app::playback;
 pub(crate) use retune_app::{
-    fixture, restore, restore_latch, spotify_provider as provider, spotify_sync_commit,
+    fixture, restore_latch, spotify_provider as provider,
     startup::{self, StartupFiles},
     store, unix_now,
 };
 mod playback_commands;
 use retune_app::playback_resources;
 mod playlist_commands;
-mod playlist_state;
-mod playlists;
 mod settings_commands;
-mod shadow_playlists;
 mod spotify_commands;
 mod spotify_membership;
 
 use std::{
-    fs,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+        Arc,
     },
     time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
-use library_state::LibraryState;
 use retune_app::artwork::{authorized_local_artwork_path, LocalArtworkCache};
 
-#[cfg(test)]
-use playback::RepeatMode;
-use playback::{AudioSettings, Playback, PlaybackBackend, PlayerStateEvent};
-use playlist_state::PlaylistState;
+use playback::PlayerStateEvent;
 #[cfg(test)]
 use provider::SyncBatch;
-use retune_app::spotify_sync::SyncOrchestrator;
 use retune_core::model::Library;
 #[cfg(test)]
 use retune_core::model::{AlbumKey, Rating, SourceId};
 #[cfg(test)]
 use retune_spotify::client::{Album, Track as SpotifyTrack};
-use retune_spotify::{
-    auth::{self, LoopbackListener, Pkce},
-    catalog::SpotifyCatalog,
-    client::{HttpTransport, SpotifyClient, Transport},
-    tokens::{CachedTokenStore, EncryptedFsTokenStore, TokenStore, Tokens},
-};
-use serde::Serialize;
+use retune_spotify::client::{HttpTransport, SpotifyClient, Transport};
 #[cfg(test)]
 use spotify_commands::{
-    artist_albums_outcome, mark_album_membership, mark_track_membership, partial_import_message,
-    record_full_sync, SyncProgressState,
+    artist_albums_outcome, mark_album_membership, mark_track_membership, record_full_sync,
+    SyncProgressState,
 };
-use spotify_commands::{effective_sync_deadline, scheduled_sync_deadline, sync_spotify};
 #[cfg(test)]
 use spotify_commands::{
     spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
     SpotifyOpenTarget,
 };
-use store::{
-    FsArtistGenresStore, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
-    FsSpotifyCatalogStore, FsSpotifyLibraryStore, Settings, SettingsState, Theme,
-};
 #[cfg(test)]
 use store::{OverlayStore, SpotifyLibraryState};
+use store::{Settings, Theme};
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     Emitter, Manager,
 };
 use tauri_plugin_opener::OpenerExt;
 
-pub(crate) type SharedTokenStore = Arc<CachedTokenStore<Box<dyn TokenStore>>>;
 type SpotifyProvider = SpotifyClient<HttpTransport>;
-use tauri_plugin_dialog::DialogExt;
-
-use playback::{PlaybackDurableEffect, PlaybackEffects};
+use retune_app::services::{AppEvent, Background, BackupImport, ConnectionState, Host, Services};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExitAction {
@@ -112,67 +87,84 @@ fn exit_action(state: &AtomicU8) -> ExitAction {
     }
 }
 
-fn start_effects(app: tauri::AppHandle, lastfm: Arc<lastfm::Service>) -> PlaybackEffects {
-    let (effects, worker) = PlaybackEffects::channel();
-    tauri::async_runtime::spawn(worker.run(move |effect| {
-        let app = app.clone();
-        let lastfm = Arc::clone(&lastfm);
-        async move {
-            match effect {
-                PlaybackDurableEffect::RecordPlay(uri) => {
-                    let handle = app.clone();
-                    match tauri::async_runtime::spawn_blocking(move || {
-                        let state = handle.state::<AppState>();
-                        state.library.record_play(&uri, unix_now())
-                    })
-                    .await
-                    {
-                        Ok(Ok(true)) => {
-                            if let Err(error) = emit_main(&app, "library-changed", ()) {
-                                notify_error(&app, error.to_string());
-                            }
-                        }
-                        Ok(Ok(false)) => {}
-                        Ok(Err(error)) => notify_error(&app, error),
-                        Err(error) => notify_error(&app, error.to_string()),
-                    }
-                }
-                PlaybackDurableEffect::Listening(fact) => {
-                    lastfm.handle_listening_fact(fact).await;
-                }
-            }
-        }
-    }));
-    effects
-}
-
+/// The shared services plus what only a windowed app has.
 struct AppState {
-    library: LibraryState,
-    spotify_membership: spotify_membership::SpotifyMembership,
-    sync_membership_store: FsSpotifyLibraryStore,
-    settings: SettingsState,
-    cooldown_store: FsCooldownStore,
-    artist_genres_store: FsArtistGenresStore,
-    playlists: PlaylistState,
+    services: Arc<Services>,
     menu_checks: Option<MenuChecks>,
     main_events: main_events::MainEventSink,
-    token_store: SharedTokenStore,
-    spotify_catalog: Arc<Mutex<SpotifyCatalog>>,
-    spotify_catalog_store: FsSpotifyCatalogStore,
-    spotify_catalog_saved_generation: Arc<AtomicU64>,
-    spotify_catalog_flush_gate: Arc<Mutex<()>>,
-    local_artwork_cache: LocalArtworkCache,
-    playback: Arc<Playback>,
-    playback_effects: PlaybackEffects,
-    lastfm: Arc<lastfm::Service>,
-    lastfm_import: Arc<lastfm_import::Service>,
     media_keys: media_keys::MediaKeys,
-    spotify_session: retune_app::spotify_session::SpotifySession,
-    sync_orchestrator: SyncOrchestrator,
-    catalog_flush_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    local_import_active: Arc<AtomicBool>,
-    restore_mutations: Arc<restore_latch::RestoreMutationState>,
     shutdown_state: AtomicU8,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = Services;
+    fn deref(&self) -> &Services {
+        &self.services
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for AppState {
+    fn deref_mut(&mut self) -> &mut Services {
+        Arc::get_mut(&mut self.services).expect("test services are not shared yet")
+    }
+}
+
+/// Maps shared events to windows, menus and system media controls.
+fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
+    // A service may report while the state is still being built.
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let text = |error: tauri::Error| error.to_string();
+    let send = |event| emit_main_event(app, event).map_err(text);
+    match event {
+        AppEvent::LibraryChanged => emit_main(app, "library-changed", ()).map_err(text),
+        AppEvent::PlaylistsChanged => emit_main(app, "playlists-changed", ()).map_err(text),
+        AppEvent::SettingsChanged(theme) => settings_commands::emit_settings_changed(app, theme),
+        AppEvent::ConnectionChanged(connection) => {
+            if let Some(menu_checks) = &state.menu_checks {
+                menu_checks.sync_connection(&connection).map_err(text)?;
+            }
+            emit_main(app, "connection-changed", ()).map_err(text)
+        }
+        AppEvent::SyncStatusChanged => {
+            emit_main(app, "spotify-sync-status-changed", ()).map_err(text)
+        }
+        AppEvent::SyncProgress(message) => emit_main(app, "sync-progress", message).map_err(text),
+        AppEvent::SyncProgressCount(count) => {
+            emit_main(app, "sync-progress-count", count).map_err(text)
+        }
+        AppEvent::SyncFailed => send(main_events::MainEvent::SpotifySyncError),
+        AppEvent::LastfmChanged => {
+            for window in ["main", "preferences", "lastfm-importer"] {
+                let _ = app.emit_to(window, "lastfm-changed", ());
+            }
+            Ok(())
+        }
+        AppEvent::ImportChanged => lastfm_import::commands::emit_import_invalidated(app),
+        AppEvent::ImportApplyFinished(result) => {
+            lastfm_import::commands::emit_apply_finished(app, result)
+        }
+        AppEvent::Player(event) => {
+            let sent = send(main_events::MainEvent::PlayerState(event.clone()));
+            if state.media_keys.update(&event) && event.uri.is_some() {
+                tauri::async_runtime::spawn(publish_media_artwork(app.clone(), event));
+            }
+            sent
+        }
+        AppEvent::PlaybackAuthorizationRequired(prompt) => send(
+            main_events::MainEvent::PlaybackAuthorizationRequired(prompt),
+        ),
+        AppEvent::LocalImportStarted => emit_main(app, "local-import-started", ()).map_err(text),
+        AppEvent::LocalImportFailed => emit_main(app, "local-import-failed", ()).map_err(text),
+        AppEvent::LocalImportComplete(summary) => {
+            send(main_events::MainEvent::LocalImportComplete(summary))
+        }
+        AppEvent::Notice(notice) => send(main_events::MainEvent::StartupNotice(notice)),
+        AppEvent::OperationError(error) => send(main_events::MainEvent::OperationError(error)),
+        AppEvent::OperationRecovered => send(main_events::MainEvent::OperationRecovered),
+    }
 }
 
 #[cfg(test)]
@@ -181,57 +173,19 @@ pub(crate) fn test_app_state(
     library: Library,
     spotify_library: SpotifyLibraryState,
     lastfm: Arc<lastfm::Service>,
-    lastfm_import: Arc<lastfm_import::Service>,
+    lastfm_import: Arc<retune_app::lastfm::importer::Service>,
 ) -> AppState {
-    let app_data_dir = app_data_dir.as_ref().to_path_buf();
-    let token_store = Arc::new(CachedTokenStore::new(Box::new(store::FsTokenStore::new(
-        &app_data_dir,
-    )) as Box<dyn TokenStore>));
-    let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
-    let restore_mutations = lastfm_import.restore_mutations();
-    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
     AppState {
-        library: LibraryState::new_with_restore_state(
+        services: Arc::new(Services::for_test(
+            app_data_dir,
             library,
-            FsOverlayStore::new(&app_data_dir),
-            Arc::clone(&restore_mutations),
-        ),
-        sync_membership_store: spotify_library_store.clone(),
-        spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
             spotify_library,
-            spotify_library_store,
-            Arc::clone(&restore_mutations),
-        ),
-        settings: SettingsState::new_with_restore_state(
-            Settings::default(),
-            FsSettingsStore::new(&app_data_dir),
-            Arc::clone(&restore_mutations),
-        ),
-        cooldown_store: FsCooldownStore::new(&app_data_dir),
-        artist_genres_store: FsArtistGenresStore::new(&app_data_dir),
-        playlists: PlaylistState::new_with_restore_state(
-            playlists::PlaylistCache::default(),
-            FsPlaylistStore::new(&app_data_dir),
-            Arc::clone(&restore_mutations),
-        ),
+            lastfm,
+            lastfm_import,
+        )),
         menu_checks: None,
         main_events: main_events::MainEventSink::default(),
-        token_store,
-        spotify_catalog,
-        spotify_catalog_store: FsSpotifyCatalogStore::new(&app_data_dir),
-        spotify_catalog_saved_generation: Arc::new(AtomicU64::new(0)),
-        spotify_catalog_flush_gate: Arc::new(Mutex::new(())),
-        local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
-        playback: Arc::new(Playback::default()),
-        playback_effects: PlaybackEffects::channel().0,
-        lastfm,
-        lastfm_import,
         media_keys: media_keys::MediaKeys::disabled(),
-        spotify_session: retune_app::spotify_session::SpotifySession::default(),
-        sync_orchestrator: SyncOrchestrator::default(),
-        catalog_flush_task: Mutex::new(None),
-        local_import_active: Arc::new(AtomicBool::new(false)),
-        restore_mutations,
         shutdown_state: AtomicU8::new(0),
     }
 }
@@ -270,190 +224,15 @@ impl MenuChecks {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct ConnectionState {
-    connected: bool,
-    needs_reauth: bool,
-    playback_authorized: bool,
-    missing_scopes: Vec<String>,
-}
-
-impl ConnectionState {
-    fn from_tokens(tokens: Option<Tokens>) -> Self {
-        let missing_scopes = tokens
-            .as_ref()
-            .map(Tokens::missing_scopes)
-            .unwrap_or_default()
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>();
-        Self {
-            connected: tokens.is_some(),
-            needs_reauth: !missing_scopes.is_empty(),
-            playback_authorized: tokens
-                .as_ref()
-                .and_then(|tokens| tokens.playback_credentials.as_ref())
-                .is_some_and(|credentials| {
-                    !credentials.username.is_empty() && !credentials.auth_data.is_empty()
-                }),
-            missing_scopes,
-        }
-    }
-}
-
 #[tauri::command]
-async fn finish_lastfm(app: tauri::AppHandle) -> Result<lastfm::LastFmState, String> {
-    let state = app.state::<AppState>();
-    state.lastfm.finish().await?;
-    state.lastfm.activate_connection().await;
-    let sync_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // Same order as startup: a paused import continues before new plays sync.
-        lastfm_import::resume_persisted_import(sync_app.clone()).await;
-        let _ = lastfm_import::commands::sync_lastfm_plays(sync_app).await;
-    });
-    state.lastfm.set_enabled(true).await;
-    settings_commands::set_lastfm_scrobbling(&app, true).await?;
-    let result = state.lastfm.state().await;
-    Ok(result)
+async fn finish_lastfm(state: tauri::State<'_, AppState>) -> Result<lastfm::LastFmState, String> {
+    state.services.finish_lastfm().await
 }
 
 #[tauri::command]
 async fn disconnect_lastfm(app: tauri::AppHandle) -> Result<lastfm::LastFmState, String> {
     let state = app.state::<AppState>();
     state.lastfm.disconnect().await
-}
-
-async fn switch_to_local(state: &AppState, volume: u8) -> Result<(), String> {
-    let client = provider_from(state)?;
-    client
-        .load_tokens()
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Connect to Spotify before enabling built-in playback.".to_string())?;
-    state
-        .playback
-        .switch_to_local(client.as_ref(), volume)
-        .await
-}
-
-fn stored_connection_state(token_store: &SharedTokenStore) -> Result<ConnectionState, String> {
-    token_store
-        .load()
-        .map(ConnectionState::from_tokens)
-        .map_err(|error| error.to_string())
-}
-
-fn quarantine_token_file(
-    app_data_dir: &std::path::Path,
-    use_dev_token_store: bool,
-    timestamp: u64,
-) -> std::io::Result<PathBuf> {
-    let name = if use_dev_token_store {
-        "dev-tokens.json"
-    } else {
-        "tokens.enc"
-    };
-    let path = app_data_dir.join(name);
-    let quarantined = app_data_dir.join(format!("{name}.corrupt-{timestamp}"));
-    fs::rename(path, &quarantined)?;
-    Ok(quarantined)
-}
-
-async fn load_startup_credentials<T: Send + 'static>(
-    load: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(load)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-fn spawn_catalog_hydration<E: Send + 'static>(
-    catalog: Arc<Mutex<SpotifyCatalog>>,
-    saved_generation: Arc<AtomicU64>,
-    flush_gate: Arc<Mutex<()>>,
-    load: impl FnOnce() -> Result<SpotifyCatalog, E> + Send + 'static,
-) -> tauri::async_runtime::JoinHandle<Result<bool, E>> {
-    let baseline = catalog
-        .lock()
-        .expect("Spotify catalog mutex poisoned")
-        .generation();
-    tauri::async_runtime::spawn_blocking(move || {
-        let loaded = load()?;
-        let _flush = flush_gate
-            .lock()
-            .expect("Spotify catalog flush gate poisoned");
-        let mut current = catalog.lock().expect("Spotify catalog mutex poisoned");
-        if current.generation() != baseline {
-            return Ok(false);
-        }
-        let generation = loaded.generation();
-        *current = loaded;
-        saved_generation.store(generation, Ordering::Release);
-        Ok(true)
-    })
-}
-
-fn flush_spotify_catalog(state: &AppState) -> Result<(), String> {
-    let _flush = state
-        .spotify_catalog_flush_gate
-        .lock()
-        .expect("Spotify catalog flush gate poisoned");
-    let (catalog, generation) = {
-        let catalog = state
-            .spotify_catalog
-            .lock()
-            .expect("Spotify catalog mutex poisoned");
-        if catalog.generation()
-            == state
-                .spotify_catalog_saved_generation
-                .load(Ordering::Acquire)
-        {
-            return Ok(());
-        }
-        (catalog.clone(), catalog.generation())
-    };
-    state
-        .spotify_catalog_store
-        .save(&catalog)
-        .map_err(|error| error.to_string())?;
-    let current_generation = state
-        .spotify_catalog
-        .lock()
-        .expect("Spotify catalog mutex poisoned")
-        .generation();
-    if current_generation == generation {
-        state
-            .spotify_catalog_saved_generation
-            .store(generation, Ordering::Release);
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn clear_spotify_catalog(state: &AppState) -> Result<(), String> {
-    state
-        .spotify_catalog
-        .lock()
-        .expect("Spotify catalog mutex poisoned")
-        .clear();
-    flush_spotify_catalog(state)
-}
-
-pub(crate) async fn emit_connection_state_async(app: &tauri::AppHandle) -> Result<(), String> {
-    let token_store = Arc::clone(&app.state::<AppState>().token_store);
-    let connection =
-        tauri::async_runtime::spawn_blocking(move || stored_connection_state(&token_store))
-            .await
-            .map_err(|error| error.to_string())??;
-    let state = app.state::<AppState>();
-    if let Some(menu_checks) = &state.menu_checks {
-        menu_checks
-            .sync_connection(&connection)
-            .map_err(|error| error.to_string())?;
-    }
-    emit_main(app, "connection-changed", ()).map_err(|error| error.to_string())?;
-    spotify_commands::emit_spotify_sync_status(app)
 }
 
 pub(crate) fn emit_main<R: tauri::Runtime, S: serde::Serialize + Clone>(
@@ -464,12 +243,8 @@ pub(crate) fn emit_main<R: tauri::Runtime, S: serde::Serialize + Clone>(
     app.emit_to("main", event, payload)
 }
 
-fn empty_player_state(shuffle: bool) -> PlayerStateEvent {
-    playback::empty_event(false, shuffle)
-}
-
 fn provider_from(state: &AppState) -> Result<Arc<SpotifyProvider>, String> {
-    state.spotify_session.provider()
+    state.provider()
 }
 
 fn track_id(uri: &str) -> Option<&str> {
@@ -572,6 +347,12 @@ fn initial_library(debug: bool) -> Library {
     }
 }
 
+fn import_local_paths(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
+    let services = Arc::clone(&app.state::<AppState>().services);
+    // Results and errors reach the window as events.
+    tauri::async_runtime::spawn(async move { services.import_local_files(paths).await });
+}
+
 fn import_local_files(app: &tauri::AppHandle) {
     let handle = app.clone();
     app.dialog()
@@ -590,7 +371,7 @@ fn import_local_files(app: &tauri::AppHandle) {
                 .map(|path| path.into_path().map_err(|error| error.to_string()))
                 .collect::<Result<Vec<_>, _>>();
             match paths {
-                Ok(paths) => library_commands::launch_local_import(handle.clone(), paths),
+                Ok(paths) => import_local_paths(&handle, paths),
                 Err(error) => {
                     notify_error(&handle, error);
                     let _ = emit_main(&handle, "local-import-failed", ());
@@ -599,12 +380,82 @@ fn import_local_files(app: &tauri::AppHandle) {
         });
 }
 
+fn export_library(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .set_file_name("Retune Library.json")
+        .add_filter("Retune Library", &["json"])
+        .save_file(move |path| {
+            let Some(path) = path else { return };
+            tauri::async_runtime::spawn(async move {
+                let services = Arc::clone(&handle.state::<AppState>().services);
+                let result = match path.into_path() {
+                    Ok(path) => services.export_backup(path).await,
+                    Err(error) => Err(error.to_string()),
+                };
+                if let Err(error) = result {
+                    services.notify_error(error);
+                }
+            });
+        });
+}
+
+fn import_library(app: &tauri::AppHandle, replace: bool) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .add_filter("Retune Library", &["json", "json.gz", "gz"])
+        .pick_file(move |path| {
+            let Some(path) = path else { return };
+            tauri::async_runtime::spawn(async move {
+                let services = Arc::clone(&handle.state::<AppState>().services);
+                let backup = match path.into_path() {
+                    Ok(path) => services.read_backup(path, replace).await,
+                    Err(error) => Err(error.to_string()),
+                };
+                match backup {
+                    Ok(backup) if backup.replaces_library() => {
+                        let confirmed = handle.clone();
+                        handle
+                            .dialog()
+                            .message("Replace your library? This cannot be undone.")
+                            .buttons(MessageDialogButtons::OkCancelCustom(
+                                "Replace".into(),
+                                "Cancel".into(),
+                            ))
+                            .show(move |replace| {
+                                if replace {
+                                    tauri::async_runtime::spawn(apply_backup(confirmed, backup));
+                                }
+                            });
+                    }
+                    Ok(backup) => apply_backup(handle, backup).await,
+                    Err(error) => services.notify_error(error),
+                }
+            });
+        });
+}
+
+async fn apply_backup(app: tauri::AppHandle, backup: BackupImport) {
+    let state = app.state::<AppState>();
+    if let Err(error) = state.services.apply_backup(backup).await {
+        state.notify_error(error);
+        return;
+    }
+    if let Some(menu_checks) = &state.menu_checks {
+        if let Err(error) = menu_checks.sync(&state.settings.shared()) {
+            log::warn!("Could not refresh restored settings: {error}");
+        }
+    }
+}
+
 fn import_local_folder(app: &tauri::AppHandle) {
     let handle = app.clone();
     app.dialog().file().pick_folder(move |path| {
         let Some(path) = path else { return };
         match path.into_path() {
-            Ok(path) => library_commands::launch_local_import(handle.clone(), vec![path]),
+            Ok(path) => import_local_paths(&handle, vec![path]),
             Err(error) => {
                 notify_error(&handle, error.to_string());
                 let _ = emit_main(&handle, "local-import-failed", ());
@@ -628,7 +479,7 @@ fn handle_local_drag_event(app: &tauri::AppHandle, label: &str, event: &tauri::W
         tauri::DragDropEvent::Drop { paths, .. } => {
             let _ = app.emit_to("main", "local-drag-changed", false);
             if !paths.is_empty() {
-                library_commands::launch_local_import(app.clone(), paths.clone());
+                import_local_paths(app, paths.clone());
             }
         }
         tauri::DragDropEvent::Leave => {
@@ -761,14 +612,15 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &Settings) -> tauri::Resu
             }
             "add_local_files" => import_local_files(app),
             "add_local_folder" => import_local_folder(app),
-            "export_library" => backup::export_library(app),
-            "restore_library" => backup::import_library(app, true),
-            "merge_library" => backup::import_library(app, false),
+            "export_library" => export_library(app),
+            "restore_library" => import_library(app, true),
+            "merge_library" => import_library(app, false),
             "sync_spotify" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if sync_spotify(&handle).await.is_err() {
-                        notify_spotify_sync_error(&handle);
+                    let services = Arc::clone(&handle.state::<AppState>().services);
+                    if services.sync_spotify().await.is_err() {
+                        let _ = services.emit(AppEvent::SyncFailed);
                     }
                 });
             }
@@ -827,12 +679,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &Settings) -> tauri::Resu
 }
 
 fn notify_error(app: &tauri::AppHandle, error: String) {
-    log::error!("{error}");
-    let _ = emit_main_event(app, main_events::MainEvent::OperationError(error));
-}
-
-pub(crate) fn notify_spotify_sync_error(app: &tauri::AppHandle) {
-    let _ = emit_main_event(app, main_events::MainEvent::SpotifySyncError);
+    app.state::<AppState>().notify_error(error);
 }
 
 pub(crate) fn emit_main_event<R: tauri::Runtime>(
@@ -878,91 +725,30 @@ fn finish_startup(
     app_data_dir: PathBuf,
     files: StartupFiles,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let StartupFiles {
-        library,
-        fingerprints,
-        recovery_notice,
-        spotify_library,
-        spotify_library_store,
-        playlists,
-        settings,
-        startup_cooldown,
-    } = files;
-    let store = FsOverlayStore::new(&app_data_dir);
-    let settings_store = FsSettingsStore::new(&app_data_dir);
-    let cooldown_store = FsCooldownStore::new(&app_data_dir);
-    let artist_genres_store = FsArtistGenresStore::new(&app_data_dir);
-    let spotify_catalog_store = FsSpotifyCatalogStore::new(&app_data_dir);
-    let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
-    let spotify_catalog_saved_generation = Arc::new(AtomicU64::new(0));
-    let spotify_catalog_flush_gate = Arc::new(Mutex::new(()));
-    let catalog_hydration = spawn_catalog_hydration(
-        Arc::clone(&spotify_catalog),
-        Arc::clone(&spotify_catalog_saved_generation),
-        Arc::clone(&spotify_catalog_flush_gate),
-        {
-            let store = spotify_catalog_store.clone();
-            move || store.load()
-        },
-    );
-    let playlist_store = FsPlaylistStore::new(&app_data_dir);
-    let menu_checks = install_file_menu(app, &settings)?;
-    // Dev builds keep tokens in a 0600 plaintext file. Release keeps
-    // only the encryption key in the native credential store.
-    let use_dev_token_store = cfg!(any(debug_assertions, feature = "dev-token-store"));
-    let backing: Box<dyn TokenStore> = if use_dev_token_store {
-        Box::new(store::FsTokenStore::new(&app_data_dir))
-    } else {
-        Box::new(EncryptedFsTokenStore::new(&app_data_dir).map_err(std::io::Error::other)?)
-    };
-    let token_store = Arc::new(CachedTokenStore::new(backing));
-    let lastfm_app = app.clone();
-    let lastfm = lastfm::Service::new_unhydrated(
+    let menu_checks = install_file_menu(app, &files.settings)?;
+    menu_checks.sync_connection(&ConnectionState::from_tokens(None))?;
+    let event_app = app.clone();
+    let opener = app.clone();
+    let services = Services::open(
         &app_data_dir,
-        use_dev_token_store,
-        settings.lastfm_scrobbling,
-        lastfm::credentials_from(
-            option_env!("RETUNE_LASTFM_API_KEY"),
-            option_env!("RETUNE_LASTFM_SHARED_SECRET"),
-        ),
-        env!("CARGO_PKG_VERSION"),
-        Arc::new(move |_| {
-            let _ = emit_main(&lastfm_app, "lastfm-changed", ());
-            let _ = lastfm_app.emit_to("preferences", "lastfm-changed", ());
-            let _ = lastfm_app.emit_to("lastfm-importer", "lastfm-changed", ());
-        }),
-    );
-    let restore_mutations = Arc::new(restore_latch::RestoreMutationState::default());
-    let lastfm_import = lastfm_import::Service::new_unhydrated_with_restore_state(
-        &app_data_dir,
-        Arc::clone(&restore_mutations),
-    );
-    let connection = ConnectionState::from_tokens(None);
-    menu_checks.sync_connection(&connection)?;
-    let spotify_session = retune_app::spotify_session::SpotifySession::configured(
-        &settings.spotify_client_id,
-        Arc::clone(&token_store),
-        Arc::clone(&spotify_catalog),
-    );
-    let startup_client_id = settings.spotify_client_id.clone();
-    let startup_auto_connect = settings.auto_connect;
-    let startup_last_full_sync = settings.last_full_sync;
-    let startup_next_spotify_sync = settings.next_spotify_sync;
-    let startup_backend = settings.playback_backend;
-    let initial_volume = settings.volume;
-    let playback = Arc::new(Playback::new(
-        settings.repeat,
-        settings.shuffle,
-        settings.play_threshold_percent,
-        AudioSettings {
-            bitrate: settings.streaming_bitrate,
-            normalize: settings.normalize_volume,
-            gapless: settings.gapless,
-            cache_gb: settings.audio_cache_gb,
+        files,
+        Host {
+            version: env!("CARGO_PKG_VERSION").into(),
+            development_credentials: cfg!(any(debug_assertions, feature = "dev-token-store")),
+            lastfm: lastfm::credentials_from(
+                option_env!("RETUNE_LASTFM_API_KEY"),
+                option_env!("RETUNE_LASTFM_SHARED_SECRET"),
+            ),
+            events: Arc::new(move |event| show_event(&event_app, event)),
+            open_url: Arc::new(move |url| {
+                opener
+                    .opener()
+                    .open_url(url, None::<String>)
+                    .map_err(|error| error.to_string())
+            }),
         },
-        Some(app_data_dir.clone()),
-    ));
-    playback.set_requested_backend(settings.playback_backend);
+    )
+    .map_err(|error| error as Box<dyn std::error::Error>)?;
     let media_control_app = app.clone();
     let media_keys = media_keys::MediaKeys::spawn(app, move |control| {
         let app = media_control_app.clone();
@@ -975,246 +761,20 @@ fn finish_startup(
             }
         });
     });
-    let lastfm_enabled = settings.lastfm_scrobbling;
-    let lastfm_import_startup = Arc::clone(&lastfm_import);
-    let playback_effects = start_effects(app.clone(), Arc::clone(&lastfm));
-    let library =
-        LibraryState::from_checkpoint(library, store, Arc::clone(&restore_mutations), fingerprints);
-    app.manage(library_commands::BrowseRevision::startup(&library));
+    app.manage(library_commands::BrowseRevision::startup(
+        services
+            .take_initial_music()
+            .expect("the first view is reserved once"),
+    ));
     app.manage(AppState {
-        library,
-        sync_membership_store: spotify_library_store.clone(),
-        spotify_membership: spotify_membership::SpotifyMembership::new_with_restore_state(
-            spotify_library,
-            spotify_library_store,
-            Arc::clone(&restore_mutations),
-        ),
-        settings: SettingsState::new_with_restore_state(
-            settings,
-            settings_store,
-            Arc::clone(&restore_mutations),
-        ),
-        cooldown_store,
-        artist_genres_store,
-        playlists: PlaylistState::new_with_restore_state(
-            playlists,
-            playlist_store,
-            Arc::clone(&restore_mutations),
-        ),
+        services: Arc::clone(&services),
         menu_checks: Some(menu_checks),
-        main_events: main_events::MainEventSink::new(recovery_notice),
-        token_store,
-        spotify_catalog,
-        spotify_catalog_store,
-        spotify_catalog_saved_generation,
-        spotify_catalog_flush_gate,
-        local_artwork_cache: LocalArtworkCache::new(app_data_dir.join("artwork-cache")),
-        playback: Arc::clone(&playback),
-        playback_effects,
-        lastfm: Arc::clone(&lastfm),
-        lastfm_import,
+        main_events: main_events::MainEventSink::default(),
         media_keys,
-        spotify_session,
-        sync_orchestrator: SyncOrchestrator::default(),
-        catalog_flush_task: Mutex::new(None),
-        local_import_active: Arc::new(AtomicBool::new(false)),
-        restore_mutations,
         shutdown_state: AtomicU8::new(0),
     });
-    let catalog_app = app.clone();
-    let catalog_task = tauri::async_runtime::spawn(async move {
-        match catalog_hydration.await {
-            Ok(Ok(true)) => {
-                let _ = emit_main(&catalog_app, "library-changed", ());
-            }
-            Ok(Ok(false)) => {
-                log::debug!("Skipped stale Spotify catalog hydration");
-            }
-            Ok(Err(error)) => notify_error(
-                &catalog_app,
-                format!("Could not load the Spotify catalog: {error}"),
-            ),
-            Err(error) => notify_error(
-                &catalog_app,
-                format!("Spotify catalog hydration failed: {error}"),
-            ),
-        }
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.tick().await;
-        loop {
-            interval.tick().await;
-            let flush_app = catalog_app.clone();
-            match tauri::async_runtime::spawn_blocking(move || {
-                let state = flush_app.state::<AppState>();
-                flush_spotify_catalog(&state)
-            })
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    log::warn!("Could not persist Spotify catalog: {error}");
-                }
-                Err(error) => {
-                    log::warn!("Spotify catalog persistence task failed: {error}");
-                }
-            }
-        }
-    });
-    *app.state::<AppState>()
-        .catalog_flush_task
-        .lock()
-        .expect("catalog flush-task mutex poisoned") = Some(catalog_task);
-    let backfill_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let event_app = backfill_app.clone();
-        match tauri::async_runtime::spawn_blocking(move || {
-            let state = backfill_app.state::<AppState>();
-            // Avoid cloning the entire library just to discover there is no work.
-            if !localfiles::needs_backfill(&state.library.read_snapshot()) {
-                return Ok(false);
-            }
-            state
-                .library
-                .mutate(|library| Ok(localfiles::backfill_metadata(library)))
-        })
-        .await
-        {
-            Ok(Ok(true)) => {
-                let _ = emit_main(&event_app, "library-changed", ());
-            }
-            Ok(Ok(false)) => {}
-            Ok(Err(error)) => notify_error(&event_app, error),
-            Err(error) => notify_error(&event_app, error.to_string()),
-        }
-    });
-    let lastfm_startup = Arc::clone(&lastfm);
-    let profile_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let (lastfm_result, import_result) =
-            tokio::join!(lastfm_startup.hydrate(), lastfm_import_startup.hydrate());
-        if import_result.is_ok() {
-            let _ = profile_app.emit_to("main", "lastfm-import-changed", ());
-            let _ = profile_app.emit_to("lastfm-importer", "lastfm-import-changed", ());
-            let _ = profile_app.emit_to("preferences", "lastfm-import-changed", ());
-        }
-        if let Err(error) = &lastfm_result {
-            notify_error(&profile_app, error.clone());
-        }
-        if let Err(error) = &import_result {
-            notify_error(&profile_app, error.clone());
-        }
-        lastfm_startup.set_enabled(lastfm_enabled).await;
-        let _ = settings_commands::set_lastfm_scrobbling(&profile_app, lastfm_enabled).await;
-        if import_result.is_ok() {
-            lastfm_import::resume_persisted_import(profile_app.clone()).await;
-            lastfm_import::resume_persisted_apply(profile_app.clone()).await;
-            let _ = lastfm_import_startup.backfill_completed_mappings().await;
-            if lastfm_result.is_ok() && lastfm_startup.state().await.connected {
-                let _ = lastfm_import::commands::sync_lastfm_plays(profile_app.clone()).await;
-            }
-            if lastfm_result.is_ok() {
-                lastfm_import::commands::poll_plays(profile_app).await;
-            }
-        }
-    });
-    let provider_app = app.clone();
-    let playback_effect_app = app.clone();
-    tauri::async_runtime::spawn(playback.listen(
-        move || provider_from(&provider_app.state::<AppState>()),
-        move |effect| playback_commands::execute_effect(&playback_effect_app, effect),
-    ));
-    {
-        let handle = app.clone();
-        let credential_dir = app_data_dir.clone();
-        tauri::async_runtime::spawn(async move {
-            let load_handle = handle.clone();
-            let loaded = load_startup_credentials(move || {
-                match load_handle.state::<AppState>().token_store.load() {
-                    Ok(tokens) => Ok((ConnectionState::from_tokens(tokens), None)),
-                    Err(retune_spotify::Error::TokenStoreCorrupt(error)) => {
-                        let corrupt = quarantine_token_file(
-                            &credential_dir,
-                            use_dev_token_store,
-                            unix_now(),
-                        )
-                        .map_err(|error| error.to_string())?;
-                        Ok((
-                            ConnectionState::from_tokens(None),
-                            Some(format!(
-                                "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {}. Reconnect Spotify to continue.",
-                                corrupt.display()
-                            )),
-                        ))
-                    }
-                    Err(error) => {
-                        log::warn!("Token store unavailable at startup: {error}");
-                        Ok((ConnectionState::from_tokens(None), None))
-                    }
-                }
-            })
-            .await;
-            let (connection, notice) = match loaded {
-                Ok(Ok(loaded)) => loaded,
-                Ok(Err(error)) => {
-                    notify_error(&handle, error);
-                    (ConnectionState::from_tokens(None), None)
-                }
-                Err(error) => {
-                    notify_error(&handle, error.to_string());
-                    (ConnectionState::from_tokens(None), None)
-                }
-            };
-            if let Some(notice) = notice {
-                log::warn!("{notice}");
-                let _ = emit_main_event(&handle, main_events::MainEvent::StartupNotice(notice));
-            }
-            if let Err(error) = emit_connection_state_async(&handle).await {
-                notify_error(&handle, error);
-            }
-            let startup_action = startup_action(
-                &connection,
-                &startup_client_id,
-                startup_auto_connect,
-                startup_last_full_sync,
-                startup_next_spotify_sync,
-                startup_cooldown,
-                unix_now(),
-            );
-            if startup_action == StartupAction::Nothing && connection.connected {
-                if let Some(deadline) = effective_sync_deadline(
-                    scheduled_sync_deadline(startup_next_spotify_sync, startup_last_full_sync),
-                    startup_cooldown,
-                    unix_now(),
-                ) {
-                    spotify_commands::schedule_auto_resume(&handle, deadline);
-                }
-            }
-            let activate_local = connection.connected
-                && connection.playback_authorized
-                && startup_backend == PlaybackBackend::Local;
-            if activate_local {
-                let state = handle.state::<AppState>();
-                if let Err(error) = switch_to_local(&state, initial_volume).await {
-                    notify_error(&handle, error);
-                }
-            }
-            let result = match startup_action {
-                StartupAction::Sync => sync_spotify(&handle).await,
-                StartupAction::Connect => spotify_commands::connect_spotify(handle.clone()).await,
-                StartupAction::Nothing => match provider_from(&handle.state::<AppState>()) {
-                    Ok(client) => playlist_commands::sync_playlists(&handle, client.as_ref()).await,
-                    Err(error) => Err(error),
-                },
-            };
-            if let Err(error) = result {
-                log::warn!("Spotify startup work failed (sync action {startup_action:?}): {error}");
-                let _ = spotify_commands::emit_spotify_sync_status(&handle);
-                if let Some(event) = startup_failure_event(startup_action, error) {
-                    let _ = emit_main_event(&handle, event);
-                }
-            }
-        });
-    }
+    // Events reach the windows from here on.
+    services.start(Background::Full);
     Ok(())
 }
 
@@ -1496,83 +1056,13 @@ pub fn run() {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
-                let catalog_task = state
-                    .catalog_flush_task
-                    .lock()
-                    .expect("catalog flush-task mutex poisoned")
-                    .take();
-                if let Some(task) = catalog_task {
-                    task.abort();
-                }
-                state.sync_orchestrator.cancel_retry();
-                match tokio::time::timeout(
-                    Duration::from_secs(3),
-                    state.playback_effects.shutdown(),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => log::warn!("{error}"),
-                    Err(_) => log::warn!("Timed out draining playback persistence at exit"),
-                }
-                state.lastfm.shutdown().await;
-                let flush_handle = handle.clone();
-                match tauri::async_runtime::spawn_blocking(move || {
-                    flush_spotify_catalog(&flush_handle.state::<AppState>())
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        log::warn!("Could not persist Spotify catalog at exit: {error}")
-                    }
-                    Err(error) => log::warn!("Spotify catalog exit task failed: {error}"),
-                }
+                state.services.shutdown().await;
                 state.shutdown_state.store(2, Ordering::Release);
                 handle.exit(0);
             });
         }
         _ => {}
     });
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StartupAction {
-    Sync,
-    Connect,
-    Nothing,
-}
-
-fn startup_action(
-    connection: &ConnectionState,
-    client_id: &str,
-    auto_connect: bool,
-    last_full_sync: Option<u64>,
-    next_spotify_sync: Option<u64>,
-    cooldown: Option<store::Cooldown>,
-    now: u64,
-) -> StartupAction {
-    if connection.connected {
-        let next_sync = scheduled_sync_deadline(next_spotify_sync, last_full_sync);
-        match effective_sync_deadline(next_sync, cooldown, now) {
-            Some(deadline) if deadline > now => StartupAction::Nothing,
-            _ => StartupAction::Sync,
-        }
-    } else if auto_connect && !client_id.trim().is_empty() {
-        StartupAction::Connect
-    } else {
-        StartupAction::Nothing
-    }
-}
-
-/// `Nothing` still refreshes playlists in the background. Nobody asked for that
-/// and the cached playlists stay in place, so its failure is only logged.
-fn startup_failure_event(action: StartupAction, error: String) -> Option<main_events::MainEvent> {
-    match action {
-        StartupAction::Sync => Some(main_events::MainEvent::SpotifySyncError),
-        StartupAction::Connect => Some(main_events::MainEvent::OperationError(error)),
-        StartupAction::Nothing => None,
-    }
 }
 
 #[cfg(test)]
@@ -1652,145 +1142,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn delayed_credential_store_does_not_block_initializing_ui_work() {
-        let started = Arc::new(tokio::sync::Notify::new());
-        let (release, released) = std::sync::mpsc::channel();
-        let load = {
-            let started = Arc::clone(&started);
-            tokio::spawn(async move {
-                load_startup_credentials(move || {
-                    started.notify_one();
-                    released.recv().unwrap();
-                    ConnectionState::from_tokens(None)
-                })
-                .await
-            })
-        };
-        started.notified().await;
-
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            tokio::time::sleep(Duration::from_millis(1)),
-        )
-        .await
-        .expect("delayed credential storage must not block initializing UI work");
-        release.send(()).unwrap();
-        assert!(!load.await.unwrap().unwrap().connected);
-    }
-
-    #[test]
-    fn listener_starts_without_a_current_tokio_runtime() {
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let playback = Arc::new(Playback::default());
-        let listener =
-            tauri::async_runtime::spawn(playback.listen(|| Err("offline".into()), |_| {}));
-
-        listener.abort();
-    }
-
-    #[test]
-    fn catalog_hydration_starts_without_a_current_tokio_runtime() {
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let hydration = spawn_catalog_hydration(
-            Arc::new(Mutex::new(SpotifyCatalog::default())),
-            Arc::new(AtomicU64::new(0)),
-            Arc::new(Mutex::new(())),
-            || Ok::<_, std::io::Error>(SpotifyCatalog::default()),
-        );
-
-        assert!(tauri::async_runtime::block_on(hydration).unwrap().unwrap());
-    }
-
-    #[tokio::test]
-    async fn catalog_hydration_is_non_blocking_stale_safe_and_reports_load_failure() {
-        fn catalog(uri: &str) -> SpotifyCatalog {
-            let mut catalog = SpotifyCatalog::default();
-            catalog.observe_track(&SpotifyTrack {
-                uri: uri.into(),
-                name: uri.into(),
-                duration_ms: Some(1_000),
-                track_number: Some(1),
-                disc_number: Some(1),
-                artists: vec![],
-                album: None,
-            });
-            catalog
-        }
-
-        let current = Arc::new(Mutex::new(SpotifyCatalog::default()));
-        let saved = Arc::new(AtomicU64::new(0));
-        let gate = Arc::new(Mutex::new(()));
-        let (entered, started) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel();
-        let hydration = spawn_catalog_hydration(
-            Arc::clone(&current),
-            Arc::clone(&saved),
-            Arc::clone(&gate),
-            move || {
-                entered.send(()).unwrap();
-                released.recv().unwrap();
-                Ok::<_, std::io::Error>(catalog("spotify:track:loaded"))
-            },
-        );
-        started.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(current.lock().unwrap().counts().tracks, 0);
-        release.send(()).unwrap();
-        assert!(hydration.await.unwrap().unwrap());
-        assert!(current
-            .lock()
-            .unwrap()
-            .complete_track("spotify:track:loaded")
-            .is_some());
-        assert_eq!(
-            saved.load(Ordering::Acquire),
-            current.lock().unwrap().generation()
-        );
-
-        let (entered, started) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel();
-        let hydration = spawn_catalog_hydration(
-            Arc::clone(&current),
-            Arc::clone(&saved),
-            Arc::clone(&gate),
-            move || {
-                entered.send(()).unwrap();
-                released.recv().unwrap();
-                Ok::<_, std::io::Error>(catalog("spotify:track:stale"))
-            },
-        );
-        started.recv_timeout(Duration::from_secs(1)).unwrap();
-        current.lock().unwrap().observe_track(&SpotifyTrack {
-            uri: "spotify:track:current".into(),
-            name: "Current".into(),
-            duration_ms: Some(1_000),
-            track_number: Some(1),
-            disc_number: Some(1),
-            artists: vec![],
-            album: None,
-        });
-        release.send(()).unwrap();
-        assert!(!hydration.await.unwrap().unwrap());
-        {
-            let snapshot = current.lock().unwrap();
-            assert!(snapshot.complete_track("spotify:track:current").is_some());
-            assert!(snapshot.complete_track("spotify:track:stale").is_none());
-        }
-
-        let failed =
-            spawn_catalog_hydration(Arc::clone(&current), Arc::clone(&saved), gate, || {
-                Err::<SpotifyCatalog, _>(std::io::Error::other("broken"))
-            })
-            .await
-            .unwrap();
-        assert_eq!(failed.unwrap_err().to_string(), "broken");
-        assert!(current
-            .lock()
-            .unwrap()
-            .complete_track("spotify:track:current")
-            .is_some());
-    }
-
     #[test]
     fn repeated_exit_requests_wait_until_the_drain_is_complete() {
         let state = AtomicU8::new(0);
@@ -1801,7 +1152,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct RecordingOverlayStore(Arc<Mutex<Vec<Library>>>);
+    struct RecordingOverlayStore(Arc<std::sync::Mutex<Vec<Library>>>);
 
     impl OverlayStore for RecordingOverlayStore {
         type Error = store::StoreError;
@@ -1818,6 +1169,9 @@ mod tests {
         }
     }
 
+    use crate::store::{
+        FsCooldownStore, FsOverlayStore, FsPlaylistStore, LibraryState, PlaylistState,
+    };
     use retune_core::model::NewTrack;
     use retune_spotify::{
         auth,
@@ -1825,34 +1179,10 @@ mod tests {
             fake_client, FakeTransport, Image, Page, Response, SimplifiedArtist, SpotifyClient,
             Track,
         },
-        tokens::{InMemoryTokenStore, Tokens},
     };
 
     use super::*;
-    use crate::backup::{
-        commit_restore, export_with_settings, export_with_settings_and_mappings,
-        import_with_settings, import_with_settings_and_mappings, refresh_completed_restore_with,
-        ExportSettings,
-    };
-    use crate::store::{BrowserPanes, LastFmScrobblingProfile};
-
-    #[test]
-    fn corrupt_token_quarantine_preserves_the_damaged_file() {
-        for (use_dev_store, name) in [(true, "dev-tokens.json"), (false, "tokens.enc")] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join(name);
-            fs::write(&path, b"damaged").unwrap();
-
-            let quarantined = quarantine_token_file(directory.path(), use_dev_store, 42).unwrap();
-
-            assert!(!path.exists());
-            assert_eq!(
-                quarantined.file_name().unwrap().to_string_lossy(),
-                format!("{name}.corrupt-42")
-            );
-            assert_eq!(fs::read(quarantined).unwrap(), b"damaged");
-        }
-    }
+    use crate::store::LastFmScrobblingProfile;
 
     #[test]
     fn spotify_album_id_accepts_only_strict_album_uris() {
@@ -1861,12 +1191,6 @@ mod tests {
         assert_eq!(album_id("spotify:album:album:extra"), None);
         assert_eq!(album_id("spotify:track:track"), None);
         assert_eq!(album_id("file:///tmp/album"), None);
-    }
-
-    fn shared_token_store(tokens: Option<Tokens>) -> SharedTokenStore {
-        Arc::new(CachedTokenStore::new(
-            Box::new(InMemoryTokenStore::new(tokens)) as Box<dyn TokenStore>,
-        ))
     }
 
     fn metadata_track(uri: &str, cat: &str, art: &str, alb: &str) -> NewTrack {
@@ -1996,9 +1320,9 @@ mod tests {
         }
     }
 
-    fn playlist_cache() -> playlists::PlaylistCache {
-        playlists::PlaylistCache {
-            playlists: vec![playlists::CachedPlaylist {
+    fn playlist_cache() -> retune_app::playlists::PlaylistCache {
+        retune_app::playlists::PlaylistCache {
+            playlists: vec![retune_app::playlists::CachedPlaylist {
                 id: "playlist".into(),
                 name: "Playlist".into(),
                 snapshot_id: "old".into(),
@@ -2007,7 +1331,7 @@ mod tests {
                 track_count: 2,
                 tracks: vec!["one".into(), "two".into()].into(),
                 shadow: None,
-                track_metadata_version: playlists::TRACK_METADATA_VERSION,
+                track_metadata_version: retune_app::playlists::TRACK_METADATA_VERSION,
                 spotify_tracks: Default::default(),
             }],
         }
@@ -2078,7 +1402,10 @@ mod tests {
         assert!(state.snapshot().is_err());
         assert!(state.begin_mutation().await.is_err());
         let (_guard, refresh_base) = state.begin_sync().await.unwrap();
-        assert_eq!(*refresh_base, playlists::PlaylistCache::default());
+        assert_eq!(
+            *refresh_base,
+            retune_app::playlists::PlaylistCache::default()
+        );
         assert_eq!(
             FsPlaylistStore::new(directory.path()).load().unwrap(),
             before
@@ -2151,51 +1478,6 @@ mod tests {
 
         assert!(error.contains("after Spotify resets it"));
         assert!(store.cooldowns(100).unwrap().is_empty());
-    }
-
-    #[test]
-    fn partial_import_message_covers_the_variant_matrix() {
-        let now = chrono::Local::now();
-        let time = provider::format_resume_time(90, now);
-        let detail = "2 of 5 albums";
-        assert_eq!(
-            partial_import_message("", true, None, now),
-            "Partial import — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
-        );
-        assert_eq!(
-            partial_import_message(detail, true, None, now),
-            format!(
-                "Partial import ({detail}) — Spotify Development Mode quota is exhausted; sync again after Spotify resets it."
-            )
-        );
-        assert_eq!(
-            partial_import_message("", false, None, now),
-            "Partial import (Spotify rate limit) — run File → Sync later to finish."
-        );
-        assert_eq!(
-            partial_import_message(detail, false, None, now),
-            format!("Partial import ({detail}) — run File → Sync later to finish.")
-        );
-        assert_eq!(
-            partial_import_message("", true, Some(90), now),
-            format!(
-                "Partial import (Spotify Development Mode quota) — will finish automatically after {time}."
-            )
-        );
-        assert_eq!(
-            partial_import_message(detail, true, Some(90), now),
-            format!(
-                "Partial import (Spotify Development Mode quota) — {detail} — will finish automatically after {time}."
-            )
-        );
-        assert_eq!(
-            partial_import_message("", false, Some(90), now),
-            format!("Partial import — will finish automatically after {time}.")
-        );
-        assert_eq!(
-            partial_import_message(detail, false, Some(90), now),
-            format!("Partial import — {detail} — will finish automatically after {time}.")
-        );
     }
 
     #[tokio::test]
@@ -2321,8 +1603,8 @@ mod tests {
         let tagged = dir.path().join("tagged.mp3");
         let tagged_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../crates/retune-audio/tests/fixtures/cc0-audio-tagged.mp3");
-        fs::copy(&tagged_fixture, &tagged).unwrap();
-        let uri = localfiles::file_uri(&tagged.canonicalize().unwrap());
+        std::fs::copy(&tagged_fixture, &tagged).unwrap();
+        let uri = retune_app::local_files::file_uri(&tagged.canonicalize().unwrap());
 
         let artwork = resolve_track_artwork(
             None::<&SpotifyClient<FakeTransport>>,
@@ -2364,7 +1646,7 @@ mod tests {
                 None::<&SpotifyClient<FakeTransport>>,
                 &cache,
                 Ok(Some(wav.clone())),
-                &localfiles::file_uri(&wav),
+                &retune_app::local_files::file_uri(&wav),
                 64
             )
             .await
@@ -2506,7 +1788,7 @@ mod tests {
         cache.playlists[0].track_count = 0;
         cache.playlists[0].tracks = Default::default();
 
-        playlists::add(
+        retune_app::playlist_remote::add(
             &client,
             &mut cache,
             &Library::new(),
@@ -2784,147 +2066,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_playlist_refresh_failure_is_not_shown() {
-        use crate::main_events::MainEvent;
-        let quota = || "Spotify Development Mode quota exhausted for /me".to_string();
-        assert_eq!(startup_failure_event(StartupAction::Nothing, quota()), None);
-        assert_eq!(
-            startup_failure_event(StartupAction::Sync, quota()),
-            Some(MainEvent::SpotifySyncError)
-        );
-        assert_eq!(
-            startup_failure_event(StartupAction::Connect, quota()),
-            Some(MainEvent::OperationError(quota()))
-        );
-    }
-
-    #[test]
-    fn startup_action_syncs_connects_or_does_nothing() {
-        let connected = ConnectionState {
-            connected: true,
-            needs_reauth: false,
-            playback_authorized: false,
-            missing_scopes: vec![],
-        };
-        let disconnected = ConnectionState::from_tokens(None);
-        let needs_reauth = ConnectionState {
-            connected: true,
-            needs_reauth: true,
-            playback_authorized: false,
-            missing_scopes: vec!["playlist-read-private".into()],
-        };
-        assert_eq!(
-            startup_action(&connected, "", false, None, None, None, 1_000),
-            StartupAction::Sync
-        );
-        assert_eq!(
-            startup_action(&connected, "", false, Some(999), None, None, 1_000),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(&connected, "", false, Some(99), None, None, 1_000),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(&connected, "", false, None, Some(999), None, 1_000),
-            StartupAction::Sync
-        );
-        assert_eq!(
-            startup_action(&connected, "", false, None, Some(1_001), None, 1_000,),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(
-                &connected,
-                "",
-                false,
-                None,
-                Some(999),
-                Some(store::Cooldown {
-                    kind: store::CooldownKind::Quota,
-                    deadline: 1_200,
-                }),
-                1_000,
-            ),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(&disconnected, "client-id", true, None, None, None, 1_000),
-            StartupAction::Connect
-        );
-        assert_eq!(
-            startup_action(&disconnected, "", true, None, None, None, 1_000),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(&disconnected, "client-id", false, None, None, None, 1_000),
-            StartupAction::Nothing
-        );
-        assert_eq!(
-            startup_action(&needs_reauth, "client-id", true, None, None, None, 1_000),
-            StartupAction::Sync
-        );
-        assert_eq!(
-            scheduled_sync_deadline(None, Some(1_000)),
-            Some(1_000 + 24 * 60 * 60)
-        );
-    }
-
-    #[test]
-    fn connection_state_reports_missing_scopes() {
-        let legacy = Tokens {
-            access: String::new(),
-            refresh: String::new(),
-            expires_at: 0,
-            scopes: "user-library-read".into(),
-            playback_credentials: None,
-        };
-        let current = Tokens {
-            scopes: auth::SCOPES.clone(),
-            playback_credentials: Some(retune_spotify::tokens::PlaybackCredentials {
-                username: "user".into(),
-                auth_data: vec![1, 2, 3],
-            }),
-            ..legacy.clone()
-        };
-
-        assert_eq!(
-            stored_connection_state(&shared_token_store(Some(legacy))).unwrap(),
-            ConnectionState {
-                connected: true,
-                needs_reauth: true,
-                playback_authorized: false,
-                missing_scopes: auth::REQUIRED_SCOPES
-                    .into_iter()
-                    .filter(|scope| *scope != "user-library-read")
-                    .map(String::from)
-                    .collect(),
-            }
-        );
-        assert_eq!(
-            stored_connection_state(&shared_token_store(Some(current.clone()))).unwrap(),
-            ConnectionState {
-                connected: true,
-                needs_reauth: false,
-                playback_authorized: true,
-                missing_scopes: vec![],
-            }
-        );
-        let empty_playback = Tokens {
-            playback_credentials: Some(retune_spotify::tokens::PlaybackCredentials {
-                username: String::new(),
-                auth_data: vec![],
-            }),
-            ..current
-        };
-        assert!(
-            !stored_connection_state(&shared_token_store(Some(empty_playback)))
-                .unwrap()
-                .playback_authorized
-        );
-    }
-
-    #[test]
     fn partial_completion_records_the_sync_without_marking_it_complete() {
         let mut settings = Settings::default();
         assert!(!record_full_sync(&mut settings, true, 42));
@@ -2971,7 +2112,7 @@ mod tests {
     #[test]
     fn lastfm_profile_is_account_bound_and_survives_toggles() {
         let mut settings = Settings::default();
-        settings_commands::reconcile_lastfm_scrobbling_profile(&mut settings, "first-user", 10);
+        retune_app::settings::reconcile_lastfm_scrobbling_profile(&mut settings, "first-user", 10);
         assert_eq!(
             settings.lastfm_scrobbling_profile,
             Some(LastFmScrobblingProfile {
@@ -2980,7 +2121,7 @@ mod tests {
             })
         );
         settings.lastfm_scrobbling = false;
-        settings_commands::reconcile_lastfm_scrobbling_profile(&mut settings, "first-user", 20);
+        retune_app::settings::reconcile_lastfm_scrobbling_profile(&mut settings, "first-user", 20);
         assert_eq!(
             settings
                 .lastfm_scrobbling_profile
@@ -2989,7 +2130,7 @@ mod tests {
                 .started_at,
             10
         );
-        settings_commands::reconcile_lastfm_scrobbling_profile(&mut settings, "second-user", 30);
+        retune_app::settings::reconcile_lastfm_scrobbling_profile(&mut settings, "second-user", 30);
         assert_eq!(
             settings.lastfm_scrobbling_profile,
             Some(LastFmScrobblingProfile {
@@ -2997,790 +2138,5 @@ mod tests {
                 started_at: 30,
             })
         );
-    }
-
-    #[test]
-    fn export_restore_round_trips_visual_settings_and_playlist_order() {
-        let library = fixture::library();
-        let playlists = playlists::PlaylistCache {
-            playlists: ["second", "first"]
-                .map(|id| playlists::CachedPlaylist {
-                    id: id.into(),
-                    name: id.into(),
-                    snapshot_id: "snapshot".into(),
-                    owned: true,
-                    owner: None,
-                    track_count: 0,
-                    tracks: Default::default(),
-                    shadow: None,
-                    track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                    spotify_tracks: Default::default(),
-                })
-                .to_vec(),
-        };
-        let exported = Settings {
-            theme: Theme::Dark,
-            zoom: 1.4,
-            zebra: false,
-            pl_collapsed: true,
-            browser_visible: false,
-            browser_panes: BrowserPanes {
-                cat: false,
-                art: true,
-                alb: false,
-            },
-            column_order: [
-                "name",
-                "plays",
-                "track",
-                "rating",
-                "artist",
-                "album",
-                "disc",
-                "genre",
-                "time",
-                "kind",
-                "bitrate",
-                "lastPlayed",
-                "added",
-                "releaseDate",
-            ]
-            .map(String::from)
-            .to_vec(),
-            column_widths: BTreeMap::from([("name".into(), 260), ("artist".into(), 140)]),
-            hidden_columns: vec![
-                "genre".into(),
-                "disc".into(),
-                "kind".into(),
-                "bitrate".into(),
-                "added".into(),
-                "releaseDate".into(),
-            ],
-            playlist_hidden_columns: BTreeMap::from([(
-                "first".into(),
-                vec!["plays".into(), "genre".into()],
-            )]),
-            playlist_column_orders: BTreeMap::from([(
-                "first".into(),
-                [
-                    "genre",
-                    "name",
-                    "artist",
-                    "album",
-                    "time",
-                    "rating",
-                    "plays",
-                    "disc",
-                    "kind",
-                    "bitrate",
-                    "lastPlayed",
-                    "added",
-                    "releaseDate",
-                    "track",
-                ]
-                .map(String::from)
-                .to_vec(),
-            )]),
-            playlist_column_widths: BTreeMap::from([(
-                "first".into(),
-                BTreeMap::from([("name".into(), 220), ("genre".into(), 120)]),
-            )]),
-            sort_column: Some("plays".into()),
-            sort_desc: true,
-            ignore_leading_the: true,
-            auto_add_spotify_library: false,
-            auto_connect: false,
-            spotify_client_id: "exported-machine".into(),
-            spotify_sync_completed: true,
-            last_full_sync: Some(42),
-            next_spotify_sync: Some(86_442),
-            playback_backend: PlaybackBackend::Local,
-            repeat: RepeatMode::All,
-            shuffle: true,
-            volume: 40,
-            streaming_bitrate: 160,
-            normalize_volume: true,
-            gapless: false,
-            audio_cache_gb: 10,
-            play_threshold_percent: 100,
-            lastfm_scrobbling: true,
-            lastfm_scrobbling_profile: Some(LastFmScrobblingProfile {
-                username: "exported-user".into(),
-                started_at: 1786804381,
-            }),
-        };
-        let plain = export_with_settings(&library, &exported, &playlists).unwrap();
-        // Gzip the export ourselves so import's GzDecoder path stays covered
-        // (the import file filter still accepts .gz).
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut encoder, &plain).unwrap();
-        let bytes = encoder.finish().unwrap();
-        let (restored_library, visual, restored_playlists) =
-            import_with_settings(&bytes, true).unwrap();
-        let mut restored = Settings {
-            spotify_client_id: "local-machine".into(),
-            auto_add_spotify_library: true,
-            auto_connect: true,
-            spotify_sync_completed: false,
-            ..Settings::default()
-        };
-        visual.unwrap().apply_to(&mut restored).unwrap();
-
-        assert_eq!(restored_library, library);
-        assert_eq!(restored_playlists, Some(playlists));
-        assert_eq!(restored.theme, Theme::Dark);
-        assert!(restored.pl_collapsed);
-        assert!(!restored.browser_visible);
-        assert_eq!(restored.browser_panes, exported.browser_panes);
-        assert_eq!(restored.column_order, exported.column_order);
-        assert_eq!(restored.column_widths, exported.column_widths);
-        assert_eq!(restored.hidden_columns, exported.hidden_columns);
-        assert_eq!(
-            restored.playlist_hidden_columns,
-            exported.playlist_hidden_columns
-        );
-        assert_eq!(
-            restored.playlist_column_orders,
-            exported.playlist_column_orders
-        );
-        assert_eq!(
-            restored.playlist_column_widths,
-            exported.playlist_column_widths
-        );
-        assert_eq!(restored.sort_column.as_deref(), Some("plays"));
-        assert!(restored.sort_desc);
-        assert!(restored.shuffle);
-        assert_eq!(restored.spotify_client_id, "local-machine");
-        assert!(restored.auto_add_spotify_library);
-        assert!(restored.auto_connect);
-        assert!(!restored.spotify_sync_completed);
-        assert_eq!(
-            restored.lastfm_scrobbling_profile,
-            exported.lastfm_scrobbling_profile
-        );
-    }
-
-    #[test]
-    fn visual_settings_apply_restored_browser_visibility() {
-        let mut settings = Settings::default();
-        let mut visual = ExportSettings::from_settings(&settings);
-        visual.browser_panes = BrowserPanes {
-            cat: true,
-            art: false,
-            alb: true,
-        };
-
-        visual.apply_to(&mut settings).unwrap();
-
-        assert_eq!(
-            settings.browser_panes,
-            BrowserPanes {
-                cat: true,
-                art: false,
-                alb: true,
-            }
-        );
-    }
-
-    #[test]
-    fn backup_round_trip_exports_mappings_but_not_machine_sync_state() {
-        let mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            lastfm_username: Some("lastfm-user".into()),
-            spotify_account_id: Some("spotify-user".into()),
-            dormant: false,
-            mappings: retune_app::lastfm::importer::LastFmMappings {
-                track_mappings: BTreeMap::from([(
-                    "artist\u{1f}album\u{1f}song".into(),
-                    "spotify:track:song".into(),
-                )]),
-                ..retune_app::lastfm::importer::LastFmMappings::default()
-            },
-        };
-        let bytes = export_with_settings_and_mappings(
-            &fixture::library(),
-            &Settings::default(),
-            &playlists::PlaylistCache::default(),
-            Some(&mappings),
-        )
-        .unwrap();
-        let exported: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(exported.get("lastfmMappings").is_some());
-        assert!(exported.get("lastfm-sync").is_none());
-        assert!(exported.get("spotifyCatalog").is_none());
-
-        let (_, _, _, restored) = import_with_settings_and_mappings(&bytes, true).unwrap();
-        assert_eq!(restored, Some(mappings.clone()));
-        let (_, _, _, merged) = import_with_settings_and_mappings(&bytes, false).unwrap();
-        assert!(merged.is_none());
-    }
-
-    #[test]
-    fn successful_runtime_restore_agrees_in_memory_and_on_disk_before_refresh() {
-        use std::sync::atomic::AtomicUsize;
-
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            lastfm_import::Service::new(directory.path()),
-        );
-        let before_generation = state.playlists.versioned_snapshot().unwrap().generation();
-        let library_events = Arc::new(AtomicUsize::new(0));
-        let playlist_events = Arc::new(AtomicUsize::new(0));
-        let settings_events = Arc::new(AtomicUsize::new(0));
-
-        let imported = fixture::library();
-        let restored_settings = Settings {
-            zebra: false,
-            ..Settings::default()
-        };
-        let export_settings = ExportSettings::from_settings(&restored_settings);
-        let restored_playlists = playlists::PlaylistCache {
-            playlists: vec![playlists::CachedPlaylist {
-                id: "restored".into(),
-                name: "Restored".into(),
-                snapshot_id: "snapshot".into(),
-                owned: true,
-                owner: None,
-                track_count: 1,
-                tracks: vec!["spotify:track:restored".into()].into(),
-                shadow: None,
-                track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: Default::default(),
-            }],
-        };
-        let restored_mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            lastfm_username: Some("listener".into()),
-            ..lastfm_import::PersistedLastFmMappings::default()
-        };
-
-        commit_restore(
-            &state.library,
-            &state.settings,
-            &state.playlists,
-            state.lastfm_import.as_ref(),
-            state.restore_mutations.as_ref(),
-            directory.path(),
-            imported.clone(),
-            Some(export_settings),
-            Some(restored_playlists.clone()),
-            Some(restored_mappings.clone()),
-            |refresh| {
-                assert_eq!(
-                    state.playlists.versioned_snapshot().unwrap().generation() - before_generation,
-                    1
-                );
-                // Cleanup must finish under the gates before a callback can begin another restore.
-                assert!(!directory.path().join("restore-journal.json").exists());
-                assert_eq!(library_events.load(Ordering::SeqCst), 0);
-                assert_eq!(playlist_events.load(Ordering::SeqCst), 0);
-                assert_eq!(settings_events.load(Ordering::SeqCst), 0);
-                refresh_completed_restore_with(
-                    refresh,
-                    |_, _| {
-                        settings_events.fetch_add(1, Ordering::SeqCst);
-                        Err("settings refresh rejected".into())
-                    },
-                    || {
-                        playlist_events.fetch_add(1, Ordering::SeqCst);
-                        Ok(())
-                    },
-                    || {
-                        library_events.fetch_add(1, Ordering::SeqCst);
-                        Ok(())
-                    },
-                );
-            },
-        )
-        .unwrap();
-
-        assert_eq!(*state.library.lock().unwrap(), imported);
-        assert_eq!(state.settings.snapshot(), restored_settings);
-        assert_eq!(state.playlists.snapshot().unwrap(), restored_playlists);
-        let expected_mappings =
-            lastfm_import::normalize_restored_mappings(restored_mappings).unwrap();
-        assert_eq!(
-            tauri::async_runtime::block_on(state.lastfm_import.export_mappings()),
-            expected_mappings
-        );
-        assert_eq!(
-            FsOverlayStore::new(directory.path()).load().unwrap(),
-            Some(imported)
-        );
-        assert_eq!(
-            FsSettingsStore::new(directory.path()).load().unwrap(),
-            Some(restored_settings)
-        );
-        assert_eq!(
-            FsPlaylistStore::new(directory.path()).load().unwrap(),
-            restored_playlists
-        );
-        assert_eq!(
-            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
-            expected_mappings
-        );
-        assert_eq!(library_events.load(Ordering::SeqCst), 1);
-        assert_eq!(playlist_events.load(Ordering::SeqCst), 1);
-        assert_eq!(settings_events.load(Ordering::SeqCst), 1);
-        assert!(!directory.path().join("restore-journal.json").exists());
-    }
-
-    #[test]
-    fn runtime_restore_rolls_forward_after_transient_completion_failure() {
-        let directory = tempfile::tempdir().unwrap();
-        let service = lastfm_import::Service::new(directory.path());
-        let state = test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            Arc::clone(&service),
-        );
-        let mut imported = Library::new();
-        imported.add(NewTrack {
-            uri: "file:///restored.mp3".into(),
-            name: "Restored".into(),
-            ..NewTrack::default()
-        });
-        let restored_settings = Settings {
-            zebra: false,
-            ..Settings::default()
-        };
-        let restored_playlists = playlists::PlaylistCache {
-            playlists: vec![playlists::CachedPlaylist {
-                id: "restored".into(),
-                name: "Restored".into(),
-                snapshot_id: "snapshot".into(),
-                owned: true,
-                owner: None,
-                track_count: 0,
-                tracks: Default::default(),
-                shadow: None,
-                track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: Default::default(),
-            }],
-        };
-        let restored_mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            lastfm_username: Some("listener".into()),
-            ..lastfm_import::PersistedLastFmMappings::default()
-        };
-        restore::RestoreStore::new(directory.path()).fail_next_complete();
-
-        commit_restore(
-            &state.library,
-            &state.settings,
-            &state.playlists,
-            state.lastfm_import.as_ref(),
-            state.restore_mutations.as_ref(),
-            directory.path(),
-            imported.clone(),
-            Some(ExportSettings::from_settings(&restored_settings)),
-            Some(restored_playlists.clone()),
-            Some(restored_mappings.clone()),
-            |_| {},
-        )
-        .unwrap();
-
-        let expected_mappings =
-            lastfm_import::normalize_restored_mappings(restored_mappings).unwrap();
-        assert_eq!(*state.library.lock().unwrap(), imported);
-        assert_eq!(state.settings.snapshot(), restored_settings);
-        assert_eq!(state.playlists.snapshot().unwrap(), restored_playlists);
-        assert_eq!(
-            tauri::async_runtime::block_on(service.export_mappings()),
-            expected_mappings
-        );
-        assert_eq!(
-            FsOverlayStore::new(directory.path()).load().unwrap(),
-            Some(imported)
-        );
-        assert_eq!(
-            FsSettingsStore::new(directory.path()).load().unwrap(),
-            Some(restored_settings)
-        );
-        assert_eq!(
-            FsPlaylistStore::new(directory.path()).load().unwrap(),
-            restored_playlists
-        );
-        assert_eq!(
-            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
-            expected_mappings
-        );
-        assert!(!directory.path().join("restore-journal.json").exists());
-
-        state.library.mutate(|_| Ok(())).unwrap();
-        tauri::async_runtime::block_on(state.settings.mutate(
-            |settings| {
-                settings.zebra = !settings.zebra;
-                Ok(())
-            },
-            |_, _| Ok(()),
-        ))
-        .unwrap();
-        drop(tauri::async_runtime::block_on(state.playlists.begin_mutation()).unwrap());
-        let mut guard = tauri::async_runtime::block_on(service.begin_mappings_restore()).unwrap();
-        let mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            ..lastfm_import::PersistedLastFmMappings::default()
-        };
-        retune_app::lastfm::storage::save_mappings_for_recovery(directory.path(), &mappings)
-            .unwrap();
-        guard.install_recovered(mappings);
-    }
-
-    #[test]
-    fn failed_runtime_recovery_latches_all_restore_owners_until_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let service = lastfm_import::Service::new(directory.path());
-        let state = Arc::new(test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            Arc::clone(&service),
-        ));
-        let mut imported = Library::new();
-        imported.add(NewTrack {
-            uri: "file:///restored.mp3".into(),
-            ..NewTrack::default()
-        });
-        let baseline_playlists = playlists::PlaylistCache::default();
-        FsPlaylistStore::new(directory.path())
-            .save(&baseline_playlists)
-            .unwrap();
-        let restored_playlists = playlists::PlaylistCache {
-            playlists: vec![playlists::CachedPlaylist {
-                id: "restored".into(),
-                name: "Restored".into(),
-                snapshot_id: "snapshot".into(),
-                owned: true,
-                owner: None,
-                track_count: 0,
-                tracks: Default::default(),
-                shadow: None,
-                track_metadata_version: playlists::TRACK_METADATA_VERSION,
-                spotify_tracks: Default::default(),
-            }],
-        };
-        let baseline_mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            ..lastfm_import::PersistedLastFmMappings::default()
-        };
-        retune_app::lastfm::storage::save_mappings_for_recovery(
-            directory.path(),
-            &baseline_mappings,
-        )
-        .unwrap();
-        let restored_mappings = lastfm_import::PersistedLastFmMappings {
-            version: lastfm_import::LASTFM_MAPPINGS_VERSION,
-            lastfm_username: Some("restored".into()),
-            ..lastfm_import::PersistedLastFmMappings::default()
-        };
-        let settings_path = directory.path().join("settings.json");
-        fs::create_dir(&settings_path).unwrap();
-
-        let mut third_library = imported.clone();
-        third_library.add(NewTrack {
-            uri: "file:///third.mp3".into(),
-            ..NewTrack::default()
-        });
-        let third_settings = Settings {
-            zebra: false,
-            ..Settings::default()
-        };
-        let library_mutated = AtomicBool::new(false);
-        let settings_mutated = AtomicBool::new(false);
-
-        let error = commit_restore(
-            &state.library,
-            &state.settings,
-            &state.playlists,
-            state.lastfm_import.as_ref(),
-            state.restore_mutations.as_ref(),
-            directory.path(),
-            imported.clone(),
-            Some(ExportSettings::from_settings(&Settings::default())),
-            Some(restored_playlists.clone()),
-            Some(restored_mappings.clone()),
-            |_| panic!("failed recovery must not refresh"),
-        )
-        .unwrap_err();
-        // The first component reached disk, but the incomplete restore must
-        // never be published to concurrent readers.
-        assert_eq!(state.library.snapshot(), Library::new());
-        assert!(error.contains("Restore failed"));
-        assert!(error.contains("immediate recovery failed"));
-        assert!(error.contains("Restart Retune"));
-
-        assert!(state
-            .library
-            .mutate(|library| {
-                library_mutated.store(true, Ordering::SeqCst);
-                *library = third_library.clone();
-                Ok(())
-            })
-            .is_err());
-        assert!(tauri::async_runtime::block_on(state.settings.mutate(
-            |settings| {
-                settings_mutated.store(true, Ordering::SeqCst);
-                *settings = third_settings;
-                Ok(())
-            },
-            |_, _| Ok(()),
-        ))
-        .is_err());
-        assert!(tauri::async_runtime::block_on(state.playlists.begin_mutation()).is_err());
-        assert!(tauri::async_runtime::block_on(service.begin_mappings_restore()).is_err());
-        assert!(!library_mutated.load(Ordering::SeqCst));
-        assert!(!settings_mutated.load(Ordering::SeqCst));
-        assert_eq!(
-            FsOverlayStore::new(directory.path()).load().unwrap(),
-            Some(imported.clone())
-        );
-        assert_eq!(
-            FsPlaylistStore::new(directory.path()).load().unwrap(),
-            baseline_playlists
-        );
-        assert_eq!(
-            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
-            baseline_mappings
-        );
-        assert!(settings_path.is_dir());
-        let journal: serde_json::Value = serde_json::from_slice(
-            &fs::read(directory.path().join("restore-journal.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(journal["phase"], "applying");
-
-        fs::remove_dir(&settings_path).unwrap();
-        restore::RestoreStore::new(directory.path())
-            .recover()
-            .unwrap();
-        assert!(!directory.path().join("restore-journal.json").exists());
-        assert_eq!(
-            FsPlaylistStore::new(directory.path()).load().unwrap(),
-            restored_playlists
-        );
-        assert_eq!(
-            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
-            lastfm_import::normalize_restored_mappings(restored_mappings).unwrap()
-        );
-        let restarted_service = lastfm_import::Service::new(directory.path());
-        let restarted = test_app_state(
-            directory.path(),
-            imported,
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            restarted_service,
-        );
-        restarted
-            .library
-            .mutate(|library| {
-                *library = third_library.clone();
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            FsOverlayStore::new(directory.path()).load().unwrap(),
-            Some(third_library)
-        );
-    }
-
-    #[test]
-    fn spotify_catalog_flush_persists_dirty_data_and_clear() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            lastfm_import::Service::new(directory.path()),
-        );
-        state
-            .spotify_catalog
-            .lock()
-            .unwrap()
-            .observe_track(&SpotifyTrack {
-                uri: "spotify:track:one".into(),
-                name: "One".into(),
-                duration_ms: Some(1_000),
-                track_number: Some(1),
-                disc_number: Some(1),
-                artists: vec![],
-                album: None,
-            });
-
-        flush_spotify_catalog(&state).unwrap();
-        let store = FsSpotifyCatalogStore::new(directory.path());
-        assert_eq!(store.load().unwrap().counts().tracks, 1);
-
-        clear_spotify_catalog(&state).unwrap();
-        assert_eq!(store.load().unwrap().counts().tracks, 0);
-    }
-
-    #[test]
-    fn concurrent_catalog_flushes_leave_a_parseable_current_generation() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            lastfm_import::Service::new(directory.path()),
-        ));
-        state
-            .spotify_catalog
-            .lock()
-            .unwrap()
-            .observe_track(&SpotifyTrack {
-                uri: "spotify:track:current".into(),
-                name: "Current".into(),
-                duration_ms: Some(1_000),
-                track_number: Some(1),
-                disc_number: Some(1),
-                artists: vec![],
-                album: None,
-            });
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                let state = Arc::clone(&state);
-                scope.spawn(move || flush_spotify_catalog(&state).unwrap());
-            }
-        });
-
-        let persisted = FsSpotifyCatalogStore::new(directory.path()).load().unwrap();
-        assert_eq!(persisted.counts().tracks, 1);
-        assert_eq!(
-            state
-                .spotify_catalog_saved_generation
-                .load(Ordering::Acquire),
-            state.spotify_catalog.lock().unwrap().generation()
-        );
-    }
-
-    #[test]
-    fn clean_spotify_catalog_flush_does_not_write() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state(
-            directory.path(),
-            Library::new(),
-            SpotifyLibraryState::default(),
-            lastfm::Service::new_for_test(directory.path(), true, false),
-            lastfm_import::Service::new(directory.path()),
-        );
-
-        flush_spotify_catalog(&state).unwrap();
-
-        assert!(!directory.path().join("spotify-catalog.json").exists());
-    }
-
-    #[test]
-    fn export_restore_rejects_invalid_lastfm_profile() {
-        for profile in [
-            LastFmScrobblingProfile {
-                username: " ".into(),
-                started_at: 1,
-            },
-            LastFmScrobblingProfile {
-                username: "user".into(),
-                started_at: 0,
-            },
-        ] {
-            let mut settings = Settings::default();
-            let mut export = ExportSettings::from_settings(&settings);
-            export.lastfm_scrobbling_profile = Some(profile);
-            assert!(export.apply_to(&mut settings).is_err());
-        }
-
-        let invalid = Settings {
-            lastfm_scrobbling_profile: Some(LastFmScrobblingProfile {
-                username: " ".into(),
-                started_at: 1,
-            }),
-            ..Settings::default()
-        };
-        let bytes = export_with_settings(
-            &fixture::library(),
-            &invalid,
-            &playlists::PlaylistCache { playlists: vec![] },
-        )
-        .unwrap();
-        assert!(import_with_settings(&bytes, true).is_err());
-    }
-
-    #[test]
-    fn visual_settings_apply_normalizes_legacy_columns() {
-        let mut json =
-            serde_json::to_value(ExportSettings::from_settings(&Settings::default())).unwrap();
-        let object = json.as_object_mut().unwrap();
-        object.insert(
-            "columnOrder".into(),
-            serde_json::json!(["track", "name", "time", "artist", "album", "genre", "rating"]),
-        );
-        object.insert("hiddenColumns".into(), serde_json::json!(["name", "genre"]));
-        object.remove("playlistColumnOrders");
-        object.remove("playlistColumnWidths");
-        object.remove("sortColumn");
-        object.remove("sortDesc");
-        let visual: ExportSettings = serde_json::from_value(json).unwrap();
-        let mut settings = Settings::default();
-
-        visual.apply_to(&mut settings).unwrap();
-
-        assert_eq!(
-            settings.column_order,
-            [
-                "track",
-                "name",
-                "time",
-                "artist",
-                "album",
-                "genre",
-                "rating",
-                "plays",
-                "disc",
-                "kind",
-                "bitrate",
-                "lastPlayed",
-                "added",
-                "releaseDate",
-            ]
-        );
-        assert_eq!(
-            settings.hidden_columns,
-            [
-                "genre",
-                "disc",
-                "kind",
-                "bitrate",
-                "lastPlayed",
-                "added",
-                "releaseDate"
-            ]
-        );
-        assert_eq!(settings.sort_column, None);
-        assert!(!settings.sort_desc);
-        assert!(settings.playlist_column_orders.is_empty());
-        assert!(settings.playlist_column_widths.is_empty());
-    }
-
-    #[test]
-    fn merge_ignores_exported_visual_settings() {
-        let library = fixture::library();
-        let bytes = export_with_settings(
-            &library,
-            &Settings::default(),
-            &playlists::PlaylistCache::default(),
-        )
-        .unwrap();
-        let (merged, visual, playlists) = import_with_settings(&bytes, false).unwrap();
-        assert_eq!(merged, library);
-        assert_eq!(visual, None);
-        assert_eq!(playlists, None);
     }
 }

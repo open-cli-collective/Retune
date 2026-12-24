@@ -122,7 +122,7 @@ pub(super) async fn restore_retune_track(
 mod tests {
     use super::*;
     use crate::{
-        library_state::LibraryState,
+        store::LibraryState,
         store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
     };
 

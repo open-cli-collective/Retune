@@ -54,7 +54,7 @@ impl Service {
     }
 
     /// Retry accepted batches that failed and are due another attempt.
-    pub async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
+    pub(crate) async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
         if !self
             .inspect_sync(|state| state.apply_queue.iter().any(|job| retry_due(job, now)))
             .await
@@ -88,7 +88,7 @@ impl Service {
         .unwrap_or(plan.batch_id)
     }
 
-    pub async fn apply_work(&self) -> Option<super::ApplyWork> {
+    pub(crate) async fn apply_work(&self) -> Option<super::ApplyWork> {
         self.inspect_sync(|state| {
             let bulk = state.accept_all.is_some();
             super::work_pending(&state.apply_queue, bulk)
@@ -162,7 +162,7 @@ impl Service {
             .await
     }
 
-    pub fn claim_apply_runner(&self) -> Option<super::RunnerGuard> {
+    pub(crate) fn claim_apply_runner(&self) -> Option<super::RunnerGuard> {
         super::RunnerGuard::claim(&self.apply_running, &self.self_weak)
     }
 }
@@ -375,7 +375,7 @@ where
     }
 }
 
-pub async fn execute_apply_job<'a, F>(
+pub(crate) async fn execute_apply_job<'a, F>(
     service: &Service,
     job: &'a ReviewApplyJob,
     effect: impl FnMut(ApplyJobStage, &'a ApplyPlan) -> F,

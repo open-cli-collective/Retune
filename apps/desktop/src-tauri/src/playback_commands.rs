@@ -1,79 +1,26 @@
-use retune_app::{
-    library::BrowseSnapshot,
-    playlists::{PlaylistCache, PlaylistSnapshot},
-};
-use std::sync::Arc;
 use tauri::Manager;
 
-use crate::{
-    media_keys::MediaControl,
+use retune_app::{
     playback::{
-        PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackEffect,
-        PlaybackRequests, PlaybackSources, PreloadRequest, QueueRequest, RepeatMode,
-        TransportPreference,
+        PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PreloadRequest, QueueRequest,
+        RepeatMode, TransportPreference,
     },
     playback_resources::{self, PlaybackResource},
-    provider_from,
-    settings_commands::emit_settings_changed,
-    AppState,
 };
 
-pub(crate) fn execute_effect(app: &tauri::AppHandle, effect: PlaybackEffect) {
-    match effect {
-        PlaybackEffect::PlayerState(event) => {
-            let _ = crate::emit_main_event(
-                app,
-                crate::main_events::MainEvent::PlayerState(event.clone()),
-            );
-            let state = app.state::<AppState>();
-            if state.media_keys.update(&event) && event.uri.is_some() {
-                tauri::async_runtime::spawn(crate::publish_media_artwork(app.clone(), event));
-            }
-        }
-        PlaybackEffect::OperationError(error) => {
-            log::error!("{error}");
-            let _ =
-                crate::emit_main_event(app, crate::main_events::MainEvent::OperationError(error));
-        }
-        PlaybackEffect::OperationRecovered => {
-            let _ = crate::emit_main_event(app, crate::main_events::MainEvent::OperationRecovered);
-        }
-        PlaybackEffect::ConnectionRefresh => {
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) = crate::emit_connection_state_async(&handle).await {
-                    crate::notify_error(&handle, error);
-                }
-            });
-        }
-        PlaybackEffect::AuthorizationRequired(prompt) => {
-            let _ = crate::emit_main_event(
-                app,
-                crate::main_events::MainEvent::PlaybackAuthorizationRequired(prompt),
-            );
-        }
-        PlaybackEffect::Persist(effect) => {
-            if let Err(error) = app.state::<AppState>().playback_effects.submit(effect) {
-                crate::notify_error(app, error);
-            }
-        }
-    }
-}
+use crate::{media_keys::MediaControl, AppState};
 
 pub(crate) async fn handle_media_control(
     app: &tauri::AppHandle,
     control: MediaControl,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let client = provider_from(&state).ok();
+    let services = &app.state::<AppState>().services;
     match control {
-        MediaControl::SetPlaying(playing) => {
-            state.playback.set_playing(client.as_deref(), playing).await
-        }
-        MediaControl::Toggle => state.playback.toggle(client.as_deref()).await,
-        MediaControl::Next => player_step(app, 1).await,
-        MediaControl::Previous => player_step(app, -1).await,
-        MediaControl::Seek(seconds) => state.playback.seek(client.as_deref(), seconds).await,
+        MediaControl::SetPlaying(playing) => services.set_playing(playing).await,
+        MediaControl::Toggle => services.toggle_playback().await,
+        MediaControl::Next => services.step(1).await,
+        MediaControl::Previous => services.step(-1).await,
+        MediaControl::Seek(seconds) => services.seek(seconds).await,
     }
 }
 
@@ -113,8 +60,7 @@ pub(super) async fn preload_playlist_track(
 }
 
 async fn preload(app: &tauri::AppHandle, request: PreloadRequest<'_>) {
-    let state = app.state::<AppState>();
-    state.playback.preload(state.inner(), request).await;
+    app.state::<AppState>().services.preload(request).await;
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -132,42 +78,16 @@ pub(super) async fn play_tracks(
         (None, None, Some(rows)) => QueueRequest::Resources(rows),
         _ => return Err("Expected one playback queue.".into()),
     };
-    requests(&app)
-        .start(
+    app.state::<AppState>()
+        .services
+        .play(
             PlayRequest {
                 queue,
                 start: start_index,
             },
             disconnected_target.as_deref(),
-            |effect| execute_effect(&app, effect),
         )
         .await
-}
-
-impl PlaybackSources for AppState {
-    fn library(&self) -> BrowseSnapshot {
-        self.library.browse_snapshot(None)
-    }
-    fn playlists(&self) -> Result<Arc<PlaylistCache>, String> {
-        self.playlists.read_snapshot()
-    }
-    async fn authorized_playlist(&self, id: &str) -> Result<PlaylistSnapshot, String> {
-        crate::playlist_commands::authorized_playlist(self, id).await
-    }
-}
-
-fn requests(app: &tauri::AppHandle) -> PlaybackRequests<'_, AppState> {
-    let state = app.state::<AppState>().inner();
-    PlaybackRequests {
-        application: &app
-            .state::<crate::library_commands::BrowseRevision>()
-            .inner()
-            .application,
-        player: &state.playback,
-        session: &state.spotify_session,
-        sources: state,
-        catalog: &state.spotify_catalog,
-    }
 }
 
 #[tauri::command]
@@ -182,76 +102,46 @@ pub(super) fn pending_playback(
     state.playback.pending_prompt()
 }
 
-pub(super) async fn resume_pending(app: &tauri::AppHandle, claim: Option<PendingRetry>) {
-    if let Err(error) = requests(app)
-        .resume(claim, |effect| execute_effect(app, effect))
-        .await
-    {
-        crate::notify_error(app, error);
-    }
-}
-
 #[tauri::command]
 pub(super) async fn player_toggle(app: tauri::AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let client = provider_from(&state).ok();
-    state.playback.toggle(client.as_deref()).await
+    app.state::<AppState>().services.toggle_playback().await
 }
 
 #[tauri::command]
 pub(super) async fn player_next(app: tauri::AppHandle) -> Result<(), String> {
-    player_step(&app, 1).await
-}
-
-pub(crate) async fn player_step(app: &tauri::AppHandle, direction: i8) -> Result<(), String> {
-    requests(app)
-        .step(direction, |effect| execute_effect(app, effect))
-        .await
+    app.state::<AppState>().services.step(1).await
 }
 
 #[tauri::command]
 pub(super) async fn player_prev(app: tauri::AppHandle) -> Result<(), String> {
-    player_step(&app, -1).await
+    app.state::<AppState>().services.step(-1).await
 }
 
 #[tauri::command]
 pub(super) async fn player_seek(app: tauri::AppHandle, seconds: u64) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let client = provider_from(&state).ok();
-    state.playback.seek(client.as_deref(), seconds).await
+    app.state::<AppState>().services.seek(seconds).await
 }
 
 #[tauri::command]
 pub(super) async fn player_set_volume(app: tauri::AppHandle, volume: u8) -> Result<(), String> {
-    set_preference(&app, TransportPreference::Volume(volume)).await
+    app.state::<AppState>()
+        .services
+        .set_transport(TransportPreference::Volume(volume))
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn set_repeat(app: tauri::AppHandle, mode: RepeatMode) -> Result<(), String> {
-    set_preference(&app, TransportPreference::Repeat(mode)).await
+    app.state::<AppState>()
+        .services
+        .set_transport(TransportPreference::Repeat(mode))
+        .await
 }
 
 #[tauri::command]
 pub(super) async fn set_shuffle(app: tauri::AppHandle, shuffle: bool) -> Result<(), String> {
-    set_preference(&app, TransportPreference::Shuffle(shuffle)).await
-}
-
-async fn set_preference(
-    app: &tauri::AppHandle,
-    preference: TransportPreference,
-) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    state
-        .playback
-        .set_preference(
-            &state.settings,
-            &state.spotify_session,
-            preference,
-            |previous, current| emit_settings_changed(app, previous, current),
-            |event| {
-                crate::emit_main_event(app, crate::main_events::MainEvent::PlayerState(event))
-                    .map_err(|e| e.to_string())
-            },
-        )
+    app.state::<AppState>()
+        .services
+        .set_transport(TransportPreference::Shuffle(shuffle))
         .await
 }

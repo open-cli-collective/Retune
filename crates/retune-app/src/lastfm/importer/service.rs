@@ -523,7 +523,7 @@ impl Service {
         *self.session.lock().await = SessionResidency::resident(Some(session));
     }
 
-    pub async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
+    pub(crate) async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
         match &*self.session.lock().await {
             SessionResidency::Resident(Some(session), _) => {
                 Some(ImportOwnerPhase::from(session.as_ref()))
@@ -1516,7 +1516,7 @@ impl Service {
         .await
     }
 
-    pub async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
+    pub(crate) async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
         self.mutate_session(|session| {
             let Some(mut session) = session else {
                 return Ok((None, ()));
@@ -1659,7 +1659,7 @@ impl Service {
         Ok(true)
     }
 
-    pub async fn start_or_resume(
+    pub(crate) async fn start_or_resume(
         &self,
         username: &str,
         history_to: u64,
@@ -2653,7 +2653,7 @@ impl Service {
         .await
     }
 
-    pub fn claim_runner(&self) -> Option<RunnerGuard> {
+    pub(crate) fn claim_runner(&self) -> Option<RunnerGuard> {
         self.ensure_hydrated().ok()?;
         RunnerGuard::claim(&self.running, &self.self_weak)
     }

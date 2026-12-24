@@ -656,6 +656,9 @@ fn validate_reorder(
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod measurements {
     use super::*;
     use std::{hint::black_box, time::Instant};

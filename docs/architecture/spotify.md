@@ -451,7 +451,7 @@ requests contents for owned or collaborative playlists. Other playlists can be
 explicitly **shadowed** using the separately authorized librespot metadata path;
 shadows never write to the source playlist.
 
-`shadow_playlists::Reader` opens a short-lived metadata-only session using the
+`retune_app::shadow_playlists::Reader` opens a short-lived metadata-only session using the
 shared token store's verified playback credentials. It creates no audio player
 and shuts down even on cancellation. Discovery pages the account's saved
 rootlist, including saved Discover Weekly and Release Radar playlists omitted

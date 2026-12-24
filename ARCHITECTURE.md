@@ -53,11 +53,21 @@ Services start background work through `retune_app::tasks`, so a host needs no
 async runtime of its own. The desktop supplies Tauri's; other hosts get one on
 first use.
 
-The composition root is `run()` in
-`apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
-shell owns the runtime and IPC. Playback orchestration lives in
-`retune-app`, which depends on the domain and backend crates. None of these
-crates depends on Tauri.
+`retune_app::services::Services` is the composition root for every frontend. It
+opens the stores, connects playback, library, playlists, Spotify and Last.fm,
+runs their background work, and exposes each user action as a method. A frontend
+supplies a `Host`: app version, credentials, a way to open a web page, and a
+callback that receives every `AppEvent`. It then calls `start`, and `shutdown`
+before it exits. None of the crates under `crates/` depends on Tauri.
+
+`Services` never holds window, menu or media-key state. A new user action
+belongs there unless it only concerns one frontend, so that no other frontend
+has to repeat it.
+
+The desktop starts in `run()` in `apps/desktop/src-tauri/src/lib.rs`; `main.rs`
+only calls it. Its `AppState` adds windows, menus and media keys to `Services`,
+`show_event` turns each `AppEvent` into window events, and its commands
+translate IPC arguments into `Services` calls.
 
 ## Package map
 
@@ -66,15 +76,15 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | App-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
-| `apps/desktop/src-tauri` | Commands, menus, librespot shadow reader, playback effects, media keys, app lifecycle |
+| `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
 ## State ownership
 
 - The core `Library` owns durable overlay records and pure projections.
 - `retune-app` owns published library and playlist generations and browse indexes.
-- `retune-app` owns the file stores. The Tauri shell hosts the sessions and serializes their writes.
+- `retune-app` owns the file stores, hosts the sessions and serializes their writes.
 - Spotify owns remote library membership, follows, and owned-playlist content.
 - `retune-spotify` owns the install-local versioned Spotify music catalog;
   `retune-app` loads and atomically persists it, while account changes
@@ -86,13 +96,14 @@ crates depends on Tauri.
   planning, retry checkpoints, journal recovery and file storage including
   the raw-page cache. It also owns review residency transitions and durable
   session publication. Its `importer` service supplies locks, scheduling and
-  provider calls; the desktop maps commands and events to windows.
+  provider calls; `Services` runs its workers, and the desktop maps commands and
+  events to windows.
 
 ## Principal flows
 
 ### Library sync
 
-The shell asks the shared Spotify provider for one complete library snapshot.
+`Services` asks the shared Spotify provider for one complete library snapshot.
 Progressive batches update a sync-owned working copy. `retune-app` owns
 schedule updates and decides whether a repeat sync needs data publication.
 When neither library nor membership changes and their files exist, the
@@ -125,8 +136,8 @@ page checkpoints, retries and resumption. Its transaction module coordinates com
 windows, mapping sweeps, library writes, recovery and receipt retirement.
 `retune-core` remains deterministic and Last.fm-free.
 The connector owns authentication, API requests, scrobble receipts, and its
-queue, while the importer depends inward on those connector models. The Tauri
-composition root coordinates account changes and incremental scheduling.
+queue, while the importer depends inward on those connector models. `Services`
+coordinates account changes and incremental scheduling.
 Inside the connector facade, focused `api`, `store`, and `listening` modules own
 signed request execution, credential/ledger persistence, and playback-fact
 policy respectively. The facade remains available in a loading state while an

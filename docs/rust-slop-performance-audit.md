@@ -90,12 +90,12 @@ case; it is not a replacement for the production filtering contract.
 
 3. **[P2] Startup backfill does quadratic work and saves on every no-op run.**
 
-   [backfill_metadata](../apps/desktop/src-tauri/src/localfiles.rs#L122)
+   [backfill_metadata](../crates/retune-app/src/local_files.rs)
    collects an update for every track, even if all fields are present, and calls
    `fill_missing_metadata` separately for every ID. Each call rescans the vector.
    [Startup](../apps/desktop/src-tauri/src/lib.rs#L1313)
    invokes this through
-   [LibraryOwner::mutate](../apps/desktop/src-tauri/src/library_state.rs#L222),
+   [LibraryOwner::mutate](../crates/retune-app/src/persistence.rs),
    which clones, serializes, and saves regardless of the returned `false`. That
    holds the mutation gates while doing approximately 728 ms of unnecessary CPU
    work at 50k, plus the unmeasured copy and disk costs.
@@ -199,7 +199,7 @@ case; it is not a replacement for the production filtering contract.
    Two other concrete move opportunities are
    [import session save](../crates/retune-app/src/lastfm/importer/service.rs#L860)
    (`next.clone()`) and
-   [playlist commit](../apps/desktop/src-tauri/src/playlist_state.rs#L134)
+   [playlist commit](../crates/retune-app/src/playlist_state.rs)
    (`let saved = next.clone()`). Move the candidate into the blocking save task,
    return it on success, then publish it. Retain the outer owned completion and
    mutation guards so cancellation cannot separate disk from memory. These two

@@ -22,6 +22,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 log = "0.4"
 unicode-normalization = "0.1"
 url = "2"
+protobuf = "3.7"
 librespot-audio = { version = "0.8", default-features = false }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-metadata = { version = "0.8", default-features = false }

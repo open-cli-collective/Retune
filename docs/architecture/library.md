@@ -186,7 +186,7 @@ intervening plays or edits. Spotify lookups happen outside the library lock;
 local mutation and persistence run on blocking work. Removed and merged-away
 IDs are excluded from the existing queue after the durable mutation.
 
-The desktop shell composes the live `Library`, its filesystem store, write
+`Services` composes the live `Library`, its filesystem store, write
 gate, and long-running transaction exclusion as one concrete `LibraryState`.
 Ordinary changes clone the current library, save the candidate, and only then
 swap live memory. An unchanged candidate completes under the same mutation and
@@ -364,7 +364,7 @@ well as Last.fm identity and cutoff. Errors apply only in the phase that failed.
 durable review write. An owner mismatch suspends only that same aggregating
 snapshot. Graph installation and raw cache cleanup share the persistence gate
 and require the committed review to still be active. A saved Downloading or Aggregating session
-is claimed and resumed once by the Tauri shell after Last.fm hydration using its
+is claimed and resumed once by `Services` after Last.fm hydration using its
 stored username and cutoff; Downloading remains Last.fm-only, while Aggregating
 also checks the live Last.fm username before claiming the runner and suspends
 with redacted state when a different one is connected. An account that cannot be

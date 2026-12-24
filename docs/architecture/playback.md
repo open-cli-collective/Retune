@@ -115,14 +115,14 @@ publish, count, or advance after a newer intent. A built-in runtime prepared
 asynchronously is discarded if Connect or another backend intent wins before
 installation.
 
-`Playback` owns the controller, reducer, and backend implementations. Application
-composition injects a current-provider resolver and consumes a closed
+`Playback` owns the controller, reducer, and backend implementations. `Services`
+injects a current-provider resolver and consumes a closed
 `PlaybackEffect` callback for player state, errors/recovery, authorization,
 connection refresh, play completion, and listening facts. `crates/retune-app` has no
 Tauri or `AppState` dependency. The listener takes its receiver synchronously
-and returns a future for the shell to spawn on its runtime. The shell maps
-those effects to main-window events, media/artwork updates, connection refresh,
-and durable play/Last.fm work. The callback runs on the serialized playback event path and must not
+and returns a future to spawn. `Services` handles connection refresh and durable
+play/Last.fm work, and passes the rest on as `AppEvent`s; the desktop maps those
+to main-window events and media/artwork updates. The callback runs on the serialized playback event path and must not
 synchronously re-enter `Playback`; artwork publication remains spawned by the
 shell.
 
@@ -399,7 +399,7 @@ newer track.
 
 The same generation-scoped reducer emits neutral listening facts when playback
 starts, advances, seeks, or completes; it does not know about Last.fm or its
-thresholds. The Tauri shell and Last.fm service track cumulative forward time,
+thresholds. `Services` and the Last.fm service track cumulative forward time,
 use the original start timestamp, and decide eligibility for tracks longer than
 30 seconds at `min(duration / 2, 240 seconds)`. Explicit seeks, discontinuous
 position jumps, and stale backend events do not advance that listening total,
