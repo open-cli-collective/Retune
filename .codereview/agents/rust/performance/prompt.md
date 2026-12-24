@@ -44,9 +44,10 @@ domain contract. These are clues about cost, not budgets or required designs.
   platforms run. docs/hardware-acceleration.md lists the differences.
 - Acceleration matters less here than it sounds. Converting 44.1 to 48 kHz
   took 0.065% of a core with NEON and 0.082% without any SIMD. Decoding took
-  0.01 to 0.12%. Neither justifies a platform decoder, a GPU path or a
-  `target-cpu` flag, which stops the app on older processors. Dropping a
-  portable fallback is worse than losing the speedup.
+  0.01 to 0.12%. Neither justifies a platform decoder or a GPU path. SSE2 and
+  NEON are on every processor Retune runs on, so don't ask for work on
+  machines without SIMD. AVX and later do vary. Report a build flag or code
+  that assumes them instead of detecting them at run time.
 - Consider the lifetime of retained snapshots, per-source caches and idle
   workers across repeated use. Distinguish peak scratch space from retained
   growth. Faster dispatch alone says little about backlog or completion.

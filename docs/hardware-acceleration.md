@@ -54,8 +54,9 @@ if a graphics driver leaves the window blank, WebKitGTK's own switch is
   Foundation or a DSP offload would add three platform code paths and their
   failures to save nothing that can be measured.
 - **A build that requires SIMD.** Converting 44.1 to 48 kHz takes 0.065% of
-  one core with NEON and 0.082% with RustFFT's SIMD removed, so the portable
-  path is a real fallback and not a degraded mode.
+  one core with NEON and 0.082% with RustFFT's SIMD removed. Every supported
+  processor has SSE2 or NEON, so the portable path rarely runs. AVX is what
+  differs between machines, and requiring it would gain nothing here.
 - **AES instructions on ARM.** `aes` 0.8 needs `--cfg aes_armv8` for them.
   Decrypting a 320 kbps stream in software takes about 0.01% of one core.
 - **`-C target-cpu`.** It would make a build crash on older processors. Do not
