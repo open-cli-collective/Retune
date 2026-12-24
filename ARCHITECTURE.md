@@ -1,16 +1,16 @@
 # Retune architecture
 
 Retune is a single-process application with two hosts. The desktop is a Tauri
-shell whose React views invoke commands. `retune-cli` does the same work without
-a window. Both open `retune_app::services::Services`, which composes a pure
-library domain, Spotify integration, local-audio support, persistence, and
-playback.
+shell whose React views invoke commands. The `retune` command does the same
+work without a window. Both open `retune_app::services::Services`, which
+composes a pure library domain, Spotify integration, local-audio support,
+persistence, and playback.
 
 ```text
 React UI
    │ Tauri commands/events
    ▼
-desktop application shell      retune-cli
+desktop application shell      retune command (retune-cli)
    │                              │
    └──────────────┬───────────────┘
                   ▼

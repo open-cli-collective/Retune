@@ -36,7 +36,8 @@ they do not carry the release certificate identity. On macOS, for
 local release-mode testing without repeated native
 credential prompts, run `scripts/build-install.sh` from the repository root.
 
-Run Retune without a window through the same services:
+Run Retune without a window through the same services. The `retune-cli` crate
+builds the `retune` command:
 
 ```sh
 cargo run -p retune-cli -- --data-dir /tmp/retune add-files ~/Music

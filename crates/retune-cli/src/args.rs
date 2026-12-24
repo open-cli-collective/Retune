@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// output, one JSON object per line. Without a command, Retune reads commands
 /// from the input until it ends.
 #[derive(Parser)]
-#[command(name = "retune-cli", version)]
+#[command(name = "retune", version)]
 pub struct Cli {
     /// The folder with the library, settings and accounts. Created if missing.
     #[arg(long, env = "RETUNE_DATA_DIR")]

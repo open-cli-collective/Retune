@@ -8,7 +8,7 @@ use std::{
 };
 
 fn retune(data: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_retune-cli"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_retune"));
     command.arg("--data-dir").arg(data);
     command
 }

@@ -182,7 +182,7 @@ const MENU: &[&str] = &[
 
 fn parse(line: &str) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(
-        ["retune-cli", "--data-dir", "d"]
+        ["retune", "--data-dir", "d"]
             .into_iter()
             .chain(line.split(' ')),
     )
