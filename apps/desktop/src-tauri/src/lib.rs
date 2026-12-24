@@ -29,7 +29,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
-use retune_app::artwork::{authorized_local_artwork_path, LocalArtworkCache};
+use retune_app::artwork::Cover;
 
 use playback::PlayerStateEvent;
 #[cfg(test)]
@@ -38,18 +38,14 @@ use retune_core::model::Library;
 #[cfg(test)]
 use retune_core::model::{AlbumKey, Rating, SourceId};
 #[cfg(test)]
-use retune_spotify::client::{Album, Track as SpotifyTrack};
-use retune_spotify::client::{HttpTransport, SpotifyClient, Transport};
+use retune_spotify::client::Album;
 #[cfg(test)]
 use spotify_commands::{
     artist_albums_outcome, mark_album_membership, mark_track_membership, record_full_sync,
     SyncProgressState,
 };
 #[cfg(test)]
-use spotify_commands::{
-    spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
-    SpotifyOpenTarget,
-};
+use spotify_commands::{spotify_item_link, SpotifyOpenTarget};
 #[cfg(test)]
 use store::{OverlayStore, SpotifyLibraryState};
 use store::{Settings, Theme};
@@ -59,7 +55,6 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-type SpotifyProvider = SpotifyClient<HttpTransport>;
 use retune_app::services::{AppEvent, Background, BackupImport, ConnectionState, Host, Services};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -213,67 +208,10 @@ pub(crate) fn emit_main<R: tauri::Runtime, S: serde::Serialize + Clone>(
     app.emit_to("main", event, payload)
 }
 
-fn provider_from(state: &AppState) -> Result<Arc<SpotifyProvider>, String> {
-    state.provider()
-}
-
-fn track_id(uri: &str) -> Option<&str> {
-    provider::spotify_id(uri, "track").ok()
-}
-
 #[cfg(test)]
 use retune_app::spotify_actions::album_id;
 
-async fn resolve_track_artwork<T: Transport>(
-    client: Option<&SpotifyClient<T>>,
-    cache: &LocalArtworkCache,
-    local_path: Result<Option<PathBuf>, String>,
-    uri: &str,
-    min_width: u32,
-) -> Result<Option<String>, String> {
-    let local_cache = cache.clone();
-    let local_uri = uri.to_owned();
-    resolve_track_artwork_with(client, local_path, uri, min_width, move |path| {
-        local_cache
-            .read(&local_uri, &path, min_width)
-            .and_then(|artwork| artwork.map(local_artwork_data_url).transpose())
-    })
-    .await
-}
-
-async fn resolve_track_artwork_with<T, F>(
-    client: Option<&SpotifyClient<T>>,
-    local_path: Result<Option<PathBuf>, String>,
-    uri: &str,
-    min_width: u32,
-    read_local: F,
-) -> Result<Option<String>, String>
-where
-    T: Transport,
-    F: FnOnce(PathBuf) -> Result<Option<String>, String> + Send + 'static,
-{
-    let local_path = local_path?;
-    let id = local_path.is_none().then(|| track_id(uri)).flatten();
-    if local_path.is_none() && id.is_none() {
-        return Ok(None);
-    }
-    let artwork = if let Some(path) = local_path {
-        tauri::async_runtime::spawn_blocking(move || read_local(path))
-            .await
-            .map_err(|error| error.to_string())??
-    } else {
-        let client = client.ok_or_else(|| "Connect to Spotify to load artwork.".to_string())?;
-        retune_app::artwork::spotify_cover(
-            client,
-            id.expect("validated Spotify track URI"),
-            min_width,
-        )
-        .await
-    };
-    Ok(artwork)
-}
-
-fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, String> {
+fn local_artwork_data_url(artwork: retune_audio::Artwork) -> String {
     let mime = artwork
         .mime
         .as_deref()
@@ -283,28 +221,16 @@ fn local_artwork_data_url(artwork: retune_audio::Artwork) -> Result<String, Stri
     data_url.push_str(mime);
     data_url.push_str(";base64,");
     BASE64_STANDARD.encode_string(&artwork.bytes, &mut data_url);
-    Ok(data_url)
+    data_url
 }
 
 pub(crate) async fn publish_media_artwork(app: tauri::AppHandle, event: PlayerStateEvent) {
     let state = app.state::<AppState>();
-    let provider = provider_from(&state).ok();
-    let local_path = authorized_local_artwork_path(
-        &state.library.lock().expect("library mutex poisoned"),
-        event.uri.as_deref().unwrap_or_default(),
-    )
-    .ok()
-    .flatten();
-    let Ok(Some(url)) = resolve_track_artwork(
-        provider.as_deref(),
-        &state.local_artwork_cache,
-        Ok(local_path),
-        event.uri.as_deref().unwrap_or_default(),
-        300,
-    )
-    .await
-    else {
-        return;
+    let uri = event.uri.as_deref().unwrap_or_default();
+    let url = match state.artwork(uri, 300).await {
+        Ok(Some(Cover::Url(url))) => url,
+        Ok(Some(Cover::Image(image))) => local_artwork_data_url(image),
+        _ => return,
     };
     state.media_keys.update_artwork(&event, &url);
 }
@@ -1451,271 +1377,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn track_artwork_resolves_requested_sizes_from_spotify_catalog() {
-        let track = serde_json::json!({
-            "uri": "spotify:track:track",
-            "name": "Track",
-            "album": {
-                "id": "album",
-                "uri": "spotify:album:album",
-                "name": "Album",
-                "images": [
-                    {"url": "large", "width": 300},
-                    {"url": "small", "width": 64},
-                    {"url": "tiny", "width": 63}
-                ]
-            }
-        });
-        let client = playlist_client([
-            Response::json(200, track.clone()),
-            Response::json(
-                200,
-                serde_json::json!({"uri": "spotify:track:missing", "name": "Missing"}),
-            ),
-        ]);
-        let local_cache = LocalArtworkCache::new("unused");
-        assert_eq!(track_id("spotify:track:track"), Some("track"));
-        assert_eq!(track_id("spotify:album:album"), None);
-        assert_eq!(track_id("spotify:track:"), None);
-        assert_eq!(track_id("spotify:track:../albums"), None);
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:track",
-                64
-            )
-            .await
-            .unwrap()
-            .as_deref(),
-            Some("small")
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:track",
-                64
-            )
-            .await
-            .unwrap(),
-            Some("small".into())
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:track",
-                300
-            )
-            .await
-            .unwrap(),
-            Some("large".into())
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:album:album",
-                64
-            )
-            .await
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:missing",
-                64
-            )
-            .await
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:missing",
-                64
-            )
-            .await
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                Some(&client),
-                &local_cache,
-                Ok(None),
-                "spotify:track:../albums",
-                64
-            )
-            .await
-            .unwrap(),
-            None
-        );
-        assert_eq!(client.transport().requests().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn local_track_artwork_uses_disk_cache_across_requested_sizes() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = LocalArtworkCache::new(dir.path().join("artwork-cache"));
-        let tagged = dir.path().join("tagged.mp3");
-        let tagged_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../crates/retune-audio/tests/fixtures/cc0-audio-tagged.mp3");
-        std::fs::copy(&tagged_fixture, &tagged).unwrap();
-        let uri = retune_app::local_files::file_uri(&tagged.canonicalize().unwrap());
-
-        let artwork = resolve_track_artwork(
-            None::<&SpotifyClient<FakeTransport>>,
-            &cache,
-            Ok(Some(tagged.clone())),
-            &uri,
-            64,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(artwork.starts_with("data:image/png;base64,"));
-        let encoded = artwork.split_once(',').unwrap().1;
-        assert_eq!(
-            BASE64_STANDARD.decode(encoded).unwrap(),
-            retune_audio::read_tags(&tagged_fixture)
-                .unwrap()
-                .artwork
-                .unwrap()
-                .bytes
-        );
-        assert_eq!(
-            resolve_track_artwork(
-                None::<&SpotifyClient<FakeTransport>>,
-                &cache,
-                Ok(Some(tagged.clone())),
-                &uri,
-                300
-            )
-            .await
-            .unwrap(),
-            Some(artwork)
-        );
-
-        let wav = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../crates/retune-audio/tests/fixtures/cc0-audio.wav");
-        assert_eq!(
-            resolve_track_artwork(
-                None::<&SpotifyClient<FakeTransport>>,
-                &cache,
-                Ok(Some(wav.clone())),
-                &retune_app::local_files::file_uri(&wav),
-                64
-            )
-            .await
-            .unwrap(),
-            None
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn slow_local_artwork_read_does_not_block_the_async_worker() {
-        let started = Arc::new(tokio::sync::Notify::new());
-        let (release, released) = std::sync::mpsc::channel();
-        let resolver = {
-            let started = Arc::clone(&started);
-            tokio::spawn(async move {
-                resolve_track_artwork_with(
-                    None::<&SpotifyClient<FakeTransport>>,
-                    Ok(Some(PathBuf::from("slow.mp3"))),
-                    "file:///slow.mp3",
-                    64,
-                    move |_| {
-                        started.notify_one();
-                        released.recv().unwrap();
-                        Ok(None)
-                    },
-                )
-                .await
-            })
-        };
-        started.notified().await;
-
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            tokio::time::sleep(Duration::from_millis(1)),
-        )
-        .await
-        .expect("slow tag I/O must not block the Tokio worker");
-        release.send(()).unwrap();
-        assert_eq!(resolver.await.unwrap().unwrap(), None);
-    }
-
-    #[test]
-    fn local_artwork_requires_membership() {
-        let library = Library::new();
-        assert!(authorized_local_artwork_path(&library, "file:///etc/passwd").is_err());
-    }
-
-    #[tokio::test]
-    async fn rejected_local_artwork_never_reads_tags() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache_dir = dir.path().join("artwork-cache");
-        let cache = LocalArtworkCache::new(&cache_dir);
-
-        let result = resolve_track_artwork(
-            None::<&SpotifyClient<FakeTransport>>,
-            &cache,
-            Err("Local artwork resource is not in the library.".into()),
-            "file:///etc/passwd",
-            64,
-        )
-        .await;
-
-        assert!(result.is_err());
-        assert!(!cache_dir.exists());
-    }
-
-    #[test]
-    fn spotify_links_and_track_destinations_are_canonical() {
-        assert_eq!(
-            spotify_item_link("playlist", "abc123", SpotifyOpenTarget::Web).unwrap(),
-            "https://open.spotify.com/playlist/abc123"
-        );
-        assert_eq!(
-            spotify_item_link("playlist", "abc123", SpotifyOpenTarget::App).unwrap(),
-            "spotify:playlist:abc123"
-        );
-        assert!(spotify_item_link("playlist", "", SpotifyOpenTarget::App).is_err());
-        assert!(spotify_item_link("playlist", "../account", SpotifyOpenTarget::Web).is_err());
-
-        let track: SpotifyTrack = serde_json::from_value(serde_json::json!({
-            "uri": "spotify:track:track1", "name": "Song", "artists": [{"id": "artist1", "name": "Artist"}],
-            "album": {"id": "album1", "uri": "spotify:album:album1", "name": "Album"}
-        })).unwrap();
-        assert_eq!(
-            spotify_track_destination(&track, SpotifyDestination::Album).unwrap(),
-            SpotifyNavigation::Album {
-                uri: "spotify:album:album1".into(),
-                highlight: "spotify:track:track1".into()
-            }
-        );
-        assert_eq!(
-            spotify_track_destination(&track, SpotifyDestination::Artist).unwrap(),
-            SpotifyNavigation::Artist {
-                id: "artist1".into()
-            }
-        );
-    }
-
-    #[tokio::test]
     async fn playlist_album_add_reloads_canonical_tracks() {
         let client = playlist_client([
             Response::json(
@@ -2108,5 +1769,28 @@ mod tests {
                 started_at: 30,
             })
         );
+    }
+
+    #[test]
+    fn spotify_links_are_canonical() {
+        assert_eq!(
+            spotify_item_link("playlist", "abc123", SpotifyOpenTarget::Web).unwrap(),
+            "https://open.spotify.com/playlist/abc123"
+        );
+        assert_eq!(
+            spotify_item_link("playlist", "abc123", SpotifyOpenTarget::App).unwrap(),
+            "spotify:playlist:abc123"
+        );
+        assert!(spotify_item_link("playlist", "", SpotifyOpenTarget::App).is_err());
+        assert!(spotify_item_link("playlist", "../account", SpotifyOpenTarget::Web).is_err());
+    }
+
+    #[test]
+    fn local_covers_become_data_urls_for_media_keys() {
+        let image = retune_audio::Artwork {
+            mime: Some("image/png".into()),
+            bytes: vec![1, 2, 3],
+        };
+        assert_eq!(local_artwork_data_url(image), "data:image/png;base64,AQID");
     }
 }

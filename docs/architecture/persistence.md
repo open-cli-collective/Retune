@@ -7,9 +7,15 @@ durable removal in `retune_app::durable_file`. Desktop tests enable the
 `retune_app::store` owns the app-data file formats and `retune_app::startup`
 opens them. Every host passes its application-data directory to
 `startup::load`, which finishes an interrupted Spotify sync or restore before
-it reads the library, settings, membership and playlists. Only one process may
-have a directory open; the desktop enforces that with its single-instance
-plugin. The desktop uses the platform application-data directory.
+it reads the library, settings, membership and playlists. The desktop uses the
+platform application-data directory.
+
+Only one process may have a directory open, because each keeps its state in
+memory and replaces whole files. `startup::load` takes an exclusive lock on
+`retune.lock` before it reads or repairs anything, `Services` holds it until
+the process ends, and a second process gets an error. A file system without
+locks only logs a warning. Versions from before this lock do not take it.
+
 Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
@@ -163,7 +169,8 @@ from backup/export, and its budget does not reduce the audio cache's separate
 limit. That limit is the `audioCacheGb` setting, 1–500 GiB with a default of 2.
 
 The retune-app artwork service checks library membership and owns the disk
-cache. The desktop host supplies its directory and schedules blocking reads.
+cache. `Services::artwork` returns the image of a local file or the link to a
+Spotify cover, and runs file reads on a blocking worker.
 The transport, sidebar and OS controls share one in-memory preview by URI and
 source stamp, including a successful lookup with no picture. Errors are retried.
 Requests above 512 pixels use the original directly.

@@ -9,9 +9,44 @@ use crate::{
     },
 };
 use retune_core::model::{Library, LibraryFingerprint};
-use std::path::Path;
+use std::{
+    fs::{File, TryLockError},
+    path::Path,
+};
+
+/// Held for as long as a program uses a data folder. Each program keeps the
+/// library in memory and writes whole files, so a second one would undo the
+/// first one's changes. The system releases it when the process ends.
+pub struct DataFolderLock {
+    _file: Option<File>,
+}
+
+impl DataFolderLock {
+    fn acquire(app_data_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(app_data_dir.join("retune.lock"))
+            .map_err(|error| error.to_string())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: Some(file) }),
+            Err(TryLockError::WouldBlock) => Err(format!(
+                "Another Retune is using {}. Close it and try again.",
+                app_data_dir.display()
+            )),
+            // Some network folders cannot lock. That must not stop Retune.
+            Err(TryLockError::Error(error)) => {
+                log::warn!("Could not lock the data folder: {error}");
+                Ok(Self { _file: None })
+            }
+        }
+    }
+}
 
 pub struct StartupFiles {
+    pub lock: DataFolderLock,
     pub library: Library,
     pub fingerprints: LibraryFingerprint,
     /// Tell the user when their library was set aside as unreadable.
@@ -24,11 +59,13 @@ pub struct StartupFiles {
 }
 
 /// Blocks on file I/O and may write: it finishes interrupted transactions and
-/// creates missing files. `first_library` supplies the library of a new install.
+/// creates missing files. Fails while another process has the folder open.
+/// `first_library` supplies the library of a new install.
 pub fn load(
     app_data_dir: &Path,
     first_library: impl FnOnce() -> Library,
 ) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+    let lock = DataFolderLock::acquire(app_data_dir)?;
     spotify_sync_commit::Store::new(app_data_dir)
         .recover()
         .map_err(std::io::Error::other)?;
@@ -70,6 +107,7 @@ pub fn load(
         .effective_cooldown(crate::unix_now())
         .map_err(std::io::Error::other)?;
     Ok(StartupFiles {
+        lock,
         library,
         fingerprints,
         recovery_notice,

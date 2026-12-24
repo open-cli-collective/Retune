@@ -1,15 +1,15 @@
 use retune_app::playlist_view::PlaylistListView;
-use retune_app::{playlist_remote as playlists, shadow_playlists};
+use retune_app::{
+    playlist_remote as playlists,
+    services::{SpotifyDestination, SpotifyNavigation},
+    shadow_playlists,
+};
 
 use tauri::Manager;
 
 use crate::{
-    provider_from,
-    spotify_commands::{
-        spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
-        SpotifyOpenTarget,
-    },
-    track_id, AppState,
+    spotify_commands::{spotify_item_link, SpotifyOpenTarget},
+    AppState,
 };
 
 #[tauri::command(rename_all = "camelCase")]
@@ -39,12 +39,7 @@ pub(super) async fn resolve_spotify_track_destination(
     uri: String,
     destination: SpotifyDestination,
 ) -> Result<SpotifyNavigation, String> {
-    let id = track_id(&uri).ok_or("This track is not from Spotify.")?;
-    let track = provider_from(&state)?
-        .track(id)
-        .await
-        .map_err(|error| error.to_string())?;
-    spotify_track_destination(&track, destination)
+    state.services.track_destination(&uri, destination).await
 }
 
 #[tauri::command]

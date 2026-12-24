@@ -74,7 +74,7 @@ fn recovers_an_interrupted_sync_then_edits_and_reopens() {
     let id = owner.read_snapshot().tracks()[1].id;
     owner.click_track_star(id, Rating::new(4).unwrap()).unwrap();
     let edited = owner.read_snapshot();
-    drop(owner);
+    drop((owner, files.lock));
     let reopened = startup::load(dir.path(), || panic!("not a first run")).unwrap();
     assert_eq!(reopened.library, *edited);
     assert_ne!(reopened.library, after);
@@ -86,6 +86,10 @@ fn a_new_install_saves_the_library_its_host_supplies() {
     let first = library(&["demo"]);
     let files = startup::load(dir.path(), || first.clone()).unwrap();
     assert_eq!(files.library, first);
+    let second = startup::load(dir.path(), || panic!("already open"));
+    let refused = second.err().expect("one program at a time").to_string();
+    assert!(refused.contains("Another Retune is using"), "{refused}");
+    drop(files);
     let again = startup::load(dir.path(), || panic!("already saved")).unwrap();
     assert_eq!(again.library, first);
 }

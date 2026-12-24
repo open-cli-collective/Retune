@@ -15,6 +15,7 @@ mod spotify;
 mod startup;
 
 pub use backup::BackupImport;
+pub use browse::{SpotifyDestination, SpotifyNavigation};
 pub use spotify::{ConnectionState, SpotifySyncStatus};
 pub use startup::Background;
 
@@ -30,7 +31,7 @@ use crate::{
     spotify_membership::SpotifyMembership,
     spotify_session::SpotifySession,
     spotify_sync::{SyncOrchestrator, SyncProgressCount},
-    startup::StartupFiles,
+    startup::{DataFolderLock, StartupFiles},
     store::{
         FsArtistGenresStore, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
         FsSpotifyCatalogStore, FsSpotifyLibraryStore, FsTokenStore, LibraryState, PlaylistState,
@@ -128,6 +129,7 @@ pub struct Services {
     development_credentials: bool,
     events: EventSink,
     open_url: UrlOpener,
+    _data_folder: Option<DataFolderLock>,
 }
 
 impl Services {
@@ -138,6 +140,7 @@ impl Services {
         host: Host,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let StartupFiles {
+            lock,
             library,
             fingerprints,
             recovery_notice,
@@ -260,6 +263,7 @@ impl Services {
             development_credentials: host.development_credentials,
             events: host.events,
             open_url: host.open_url,
+            _data_folder: Some(lock),
         }))
     }
 
@@ -345,6 +349,7 @@ impl Services {
             development_credentials: true,
             events: Arc::new(|_| Ok(())),
             open_url: Arc::new(|_| Err("Tests do not open a browser.".into())),
+            _data_folder: None,
         }
     }
 }

@@ -262,12 +262,15 @@ impl Service {
     }
 
     fn can_park(&self) -> bool {
-        self.activity.can_park(
-            self.running.load(Ordering::Acquire)
-                || self.apply_running.load(Ordering::Acquire)
-                || self.sync_running.load(Ordering::Acquire),
-            self.has_queued_writer(),
-        )
+        self.activity
+            .can_park(self.is_working(), self.has_queued_writer())
+    }
+
+    /// A download, sync or apply worker is running.
+    pub(crate) fn is_working(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+            || self.apply_running.load(Ordering::Acquire)
+            || self.sync_running.load(Ordering::Acquire)
     }
 
     pub(super) fn has_queued_writer(&self) -> bool {

@@ -1,15 +1,56 @@
 //! Searching Spotify and saving what is found there.
 use super::{AppEvent, Services};
 use crate::{
+    artwork::{self, authorized_local_artwork_path, Cover},
     library::BrowseSnapshot,
     spotify_actions as actions,
     spotify_browse::{self as browse, AlbumPageView, ArtistPageView},
     spotify_membership::SpotifyActionFailure,
-    spotify_provider::{format_resume_time, ArtistAlbumsPage, SearchResults},
+    spotify_provider::{format_resume_time, spotify_id, ArtistAlbumsPage, SearchResults},
     spotify_sync::PublishedMembership,
     unix_now,
 };
+use retune_spotify::client::Track;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+/// Where a track row can lead.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpotifyDestination {
+    Album,
+    Artist,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SpotifyNavigation {
+    Album { uri: String, highlight: String },
+    Artist { id: String },
+}
+
+fn track_destination(
+    track: &Track,
+    destination: SpotifyDestination,
+) -> Result<SpotifyNavigation, String> {
+    match destination {
+        SpotifyDestination::Album => track
+            .album
+            .as_ref()
+            .map(|album| SpotifyNavigation::Album {
+                uri: album.uri.clone(),
+                highlight: track.uri.clone(),
+            })
+            .ok_or_else(|| "Spotify album is unavailable.".into()),
+        SpotifyDestination::Artist => track
+            .artists
+            .first()
+            .map(|artist| SpotifyNavigation::Artist {
+                id: artist.id.clone(),
+            })
+            .ok_or_else(|| "Spotify artist is unavailable.".into()),
+    }
+}
 
 impl Services {
     fn saved_state(&self) -> (BrowseSnapshot, Arc<PublishedMembership>) {
@@ -166,5 +207,75 @@ impl Services {
             self.playback.exclude_track(id).await;
         }
         self.emit(AppEvent::LibraryChanged)
+    }
+
+    /// The album or first artist of a Spotify track.
+    pub async fn track_destination(
+        &self,
+        uri: &str,
+        destination: SpotifyDestination,
+    ) -> Result<SpotifyNavigation, String> {
+        let id = spotify_id(uri, "track").map_err(|_| "This track is not from Spotify.")?;
+        let track = self
+            .provider()?
+            .track(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        track_destination(&track, destination)
+    }
+
+    /// The cover for a library or Spotify track. A smaller width may return a
+    /// reduced copy.
+    pub async fn artwork(&self, uri: &str, min_width: u32) -> Result<Option<Cover>, String> {
+        let local = authorized_local_artwork_path(&self.library.read_snapshot(), uri)?;
+        let client = self.provider().ok();
+        artwork::cover(
+            client.as_deref(),
+            &self.local_artwork_cache,
+            local,
+            uri,
+            min_width,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_destinations_are_canonical() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "uri": "spotify:track:track1", "name": "Song", "artists": [{"id": "artist1", "name": "Artist"}],
+            "album": {"id": "album1", "uri": "spotify:album:album1", "name": "Album"}
+        })).unwrap();
+        assert_eq!(
+            track_destination(&track, SpotifyDestination::Album).unwrap(),
+            SpotifyNavigation::Album {
+                uri: "spotify:album:album1".into(),
+                highlight: "spotify:track:track1".into()
+            }
+        );
+        assert_eq!(
+            track_destination(&track, SpotifyDestination::Artist).unwrap(),
+            SpotifyNavigation::Artist {
+                id: "artist1".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn artwork_for_files_outside_the_library_is_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::for_test(
+            dir.path(),
+            retune_core::model::Library::new(),
+            Default::default(),
+            crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
+            crate::lastfm::importer::Service::new(dir.path()),
+        );
+        assert!(services.artwork("file:///etc/passwd", 64).await.is_err());
+        assert!(!dir.path().join("artwork-cache").exists());
     }
 }

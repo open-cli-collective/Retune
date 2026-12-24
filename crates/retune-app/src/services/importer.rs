@@ -323,6 +323,22 @@ impl Services {
             })
     }
 
+    /// Waits until no download, sync or apply is running. For a host that has
+    /// to exit when the work is done; windows follow the events instead.
+    pub async fn import_finished(&self) {
+        // One worker can hand over to the next, so a single quiet moment is
+        // not enough.
+        let mut quiet = 0;
+        while quiet < 3 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            quiet = if self.lastfm_import.is_working() {
+                0
+            } else {
+                quiet + 1
+            };
+        }
+    }
+
     /// Queues every batch with a confident match.
     pub async fn accept_all_imports(self: &Arc<Self>) -> Result<ImportStateView, String> {
         self.importer()

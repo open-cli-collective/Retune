@@ -1,7 +1,8 @@
 use crate::{
     provider::{ArtistAlbumsPage, SearchResults},
-    provider_from, resolve_track_artwork, AppState,
+    AppState,
 };
+use retune_app::artwork::Cover;
 use retune_app::services::{ConnectionState, SpotifySyncStatus};
 #[cfg(test)]
 use retune_app::spotify_browse as browse;
@@ -28,10 +29,9 @@ pub(super) fn mark_track_membership(
 use retune_app::spotify_browse::{AlbumPageView, ArtistPageView};
 #[cfg(test)]
 use retune_app::{library_view::rating_view, spotify_browse::required_artist_follow_state};
-use retune_spotify::client::Track as SpotifyTrack;
 #[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::Manager;
 
 #[cfg(test)]
@@ -167,43 +167,6 @@ pub(super) fn spotify_item_link(
     })
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum SpotifyDestination {
-    Album,
-    Artist,
-}
-
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub(super) enum SpotifyNavigation {
-    Album { uri: String, highlight: String },
-    Artist { id: String },
-}
-
-pub(super) fn spotify_track_destination(
-    track: &SpotifyTrack,
-    destination: SpotifyDestination,
-) -> Result<SpotifyNavigation, String> {
-    match destination {
-        SpotifyDestination::Album => track
-            .album
-            .as_ref()
-            .map(|album| SpotifyNavigation::Album {
-                uri: album.uri.clone(),
-                highlight: track.uri.clone(),
-            })
-            .ok_or_else(|| "Spotify album is unavailable.".into()),
-        SpotifyDestination::Artist => track
-            .artists
-            .first()
-            .map(|artist| SpotifyNavigation::Artist {
-                id: artist.id.clone(),
-            })
-            .ok_or_else(|| "Spotify artist is unavailable.".into()),
-    }
-}
-
 #[cfg(test)]
 pub(super) fn album_page_view(
     library: &Library,
@@ -244,28 +207,35 @@ pub(super) async fn disconnect_spotify(app: tauri::AppHandle) -> Result<(), Stri
     app.state::<AppState>().services.disconnect_spotify().await
 }
 
-fn local_cover_response(art: Option<retune_audio::Artwork>) -> tauri::ipc::Response {
-    match art {
-        Some(image) => tauri::ipc::Response::new(image.bytes),
-        None => tauri::ipc::Response::new("null".to_owned()),
-    }
+/// Local covers travel as raw bytes, Spotify covers as a link.
+fn cover_response(cover: Option<Cover>) -> Result<tauri::ipc::Response, String> {
+    let url = match cover {
+        Some(Cover::Image(image)) => return Ok(tauri::ipc::Response::new(image.bytes)),
+        Some(Cover::Url(url)) => Some(url),
+        None => None,
+    };
+    serde_json::to_string(&url)
+        .map(tauri::ipc::Response::new)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 #[test]
-fn local_covers_use_raw_ipc_and_absence_is_json_null() {
+fn covers_use_raw_bytes_links_or_null() {
     use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let body = |cover| cover_response(cover).unwrap().body().unwrap();
     let bytes = vec![0xff, 0xd8, 0xff, 0];
-    let art = retune_audio::Artwork {
+    let image = retune_audio::Artwork {
         bytes: bytes.clone(),
         mime: None,
     };
     assert!(
-        matches!(local_cover_response(Some(art)).body().unwrap(),InvokeResponseBody::Raw(raw) if raw==bytes)
+        matches!(body(Some(Cover::Image(image))), InvokeResponseBody::Raw(raw) if raw == bytes)
     );
     assert!(
-        matches!(local_cover_response(None).body().unwrap(),InvokeResponseBody::Json(json) if json=="null")
+        matches!(body(Some(Cover::Url("link".into()))), InvokeResponseBody::Json(json) if json == "\"link\"")
     );
+    assert!(matches!(body(None), InvokeResponseBody::Json(json) if json == "null"));
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -274,32 +244,8 @@ pub(super) async fn track_artwork(
     uri: String,
     min_width: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
-    let local_path = crate::authorized_local_artwork_path(
-        &state.library.lock().expect("library mutex poisoned"),
-        &uri,
-    )?;
-    if let Some(path) = local_path {
-        let cache = state.local_artwork_cache.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            cache
-                .read(&uri, &path, min_width.unwrap_or(64))
-                .map(local_cover_response)
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    let provider = provider_from(&state).ok();
-    let url = resolve_track_artwork(
-        provider.as_deref(),
-        &state.local_artwork_cache,
-        Ok(None),
-        &uri,
-        min_width.unwrap_or(64).clamp(1, 2048),
-    )
-    .await?;
-    serde_json::to_string(&url)
-        .map(tauri::ipc::Response::new)
-        .map_err(|e| e.to_string())
+    let min_width = min_width.unwrap_or(64).clamp(1, 2048);
+    cover_response(state.artwork(&uri, min_width).await?)
 }
 
 #[tauri::command]
