@@ -351,11 +351,11 @@ function App() {
       dispatch({ type: 'error', error: 'Couldn’t load your library. Existing rows are unchanged. Try again.' })
       const shown = shownSort.current
       if (!shown || !request.sort || !lastBrowse.current) return
-      // The header names the order of the rows, and the next click asks again.
-      lastBrowse.current = { ...lastBrowse.current, sort: JSON.stringify(shown) }
-      if (shown.column !== request.sort.column || shown.desc !== request.sort.desc) {
-        updateSettings({ sortColumn: shown.column, sortDesc: shown.desc })
-      }
+      // The settings name the order of the rows, and the next change asks again.
+      const order = JSON.stringify(shown)
+      lastBrowse.current = { ...lastBrowse.current, sort: order }
+      if (order === JSON.stringify(request.sort)) return
+      updateSettings({ sortColumn: shown.column, sortDesc: shown.desc, ignoreLeadingThe: shown.ignoreLeadingThe })
     }).finally(() => {
       browseInFlight.current = false
       drain()

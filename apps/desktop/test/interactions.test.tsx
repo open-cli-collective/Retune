@@ -1638,6 +1638,7 @@ describe('mounted native interaction boundaries', () => {
   it('asks for each new sort once and keeps the old rows until its order arrives', async () => {
     const tracks = [track(1, 'Beta'), track(2, 'Alpha')]
     const sorts: unknown[] = []
+    let settings = defaultSettings
     let reply: Promise<unknown> | undefined
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') {
@@ -1652,7 +1653,7 @@ describe('mounted native interaction boundaries', () => {
           counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
         }
       }
-      if (command === 'get_settings') return defaultSettings
+      if (command === 'get_settings') return settings
       if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
@@ -1691,6 +1692,14 @@ describe('mounted native interaction boundaries', () => {
     expect(header.textContent).toContain('▼')
     expect(first()).toBe('1')
     expect(sorts).toHaveLength(5)
+    // So does the preference that changes how names sort.
+    reply = Promise.reject(new Error('offline'))
+    settings = { ...defaultSettings, sortColumn: 'name', sortDesc: true, ignoreLeadingThe: true }
+    await emitNativeEvent('settings-changed', null)
+    expect(sorts.slice(5)).toEqual([{ column: 'name', desc: true, ignoreLeadingThe: true }])
+    expect(invokeMock).toHaveBeenLastCalledWith('update_settings', {
+      patch: { sortColumn: 'name', sortDesc: true, ignoreLeadingThe: false },
+    })
   })
 
   it('asks for each playlist sort once when a newer click overtakes it', async () => {
