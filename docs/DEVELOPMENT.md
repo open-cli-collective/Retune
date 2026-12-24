@@ -45,7 +45,9 @@ cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk
 ```
 
 Without a command it reads one command per line and answers each with one line
-of JSON. `--help` lists the commands. The data folder has no default: two
+of JSON. Events go to the error output. Reading them is optional: a program that
+does not misses events, and `status` has the current state. `--help` lists the
+commands. The data folder has no default: two
 programs cannot use one folder at the same time, and older desktop versions do
 not check. Debug builds keep development tokens in that folder in plain text.
 A new desktop command needs a counterpart in `crates/retune-cli/src/coverage.rs`,

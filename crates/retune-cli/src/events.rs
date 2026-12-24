@@ -5,7 +5,11 @@ use retune_app::{
     services::{AppEvent, EventSink},
 };
 use serde_json::{json, Value};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    sync::{mpsc, Arc, LazyLock},
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 #[derive(Clone, Default)]
@@ -29,10 +33,50 @@ impl Player {
     }
 }
 
-/// One line on the error output. A closed output must not stop the music.
+enum Line {
+    Text(String),
+    /// Everything before this was written.
+    Flush(mpsc::Sender<()>),
+}
+
+/// The lines waiting to be written, on a thread of their own.
+static LINES: LazyLock<mpsc::SyncSender<Line>> = LazyLock::new(|| {
+    let (send, lines) = mpsc::sync_channel(1_024);
+    std::thread::spawn(move || {
+        for line in lines {
+            match line {
+                // In one piece, so that it cannot mix with a result on the same
+                // terminal.
+                Line::Text(text) => {
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                }
+                Line::Flush(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    });
+    send
+});
+
+/// One line on the error output. The services report from the thread that
+/// drives playback, so this never waits. If nobody reads what is written, new
+/// lines are dropped, and `status` still tells the current state.
 pub fn write(value: Value) {
-    // In one piece, so that it cannot mix with a result on the same terminal.
-    let _ = std::io::stderr().write_all(format!("{value}\n").as_bytes());
+    let _ = LINES.try_send(Line::Text(format!("{value}\n")));
+}
+
+/// Gives what was reported a moment to be written before the program ends.
+pub fn flush() {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let (done, written) = mpsc::channel();
+    while LINES.try_send(Line::Flush(done.clone())).is_err() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
 pub fn channel() -> (EventSink, Arc<watch::Sender<Player>>) {

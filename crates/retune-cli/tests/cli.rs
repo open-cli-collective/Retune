@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 fn retune(data: &Path) -> Command {
@@ -84,6 +85,10 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     assert!(ask("unknown")["error"].is_string());
     assert_eq!(ask("tracks 'open")["error"], "Unfinished quote.");
     assert_eq!(ask("track 5")["error"], "unknown track id 5");
+    // Help has many lines, and is still one answer.
+    let help = ask("tracks --help");
+    assert!(help["help"].as_str().unwrap().contains("Usage:"), "{help}");
+    assert_eq!(ask("status")["shuffle"], true);
 
     let second = retune(data.path()).arg("tracks").output().unwrap();
     let refused = last_error(&second);
@@ -93,4 +98,30 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     drop(input);
     assert!(shell.wait().unwrap().success(), "ends with its input");
     result(retune(data.path()).arg("tracks").output().unwrap());
+}
+
+/// More than a pipe holds. Playback reports from the thread that drives it, so
+/// waiting for a reader would stop the music.
+#[test]
+fn nobody_has_to_read_the_events() {
+    let data = tempfile::tempdir().unwrap();
+    let mut shell = retune(data.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = shell.stdin.take().unwrap();
+    let lines = BufReader::new(shell.stdout.take().unwrap()).lines();
+    let (send, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || lines.for_each(|line| drop(send.send(line))));
+    // Every file that cannot be added is named in an event.
+    let missing = format!("/missing/{}.mp3", "x".repeat(1_000));
+    for number in 0..200 {
+        writeln!(input, "add-files {missing}").unwrap();
+        let answer = answers.recv_timeout(Duration::from_secs(20));
+        assert!(answer.is_ok(), "stopped at command {number}");
+    }
+    drop(input);
+    shell.wait().unwrap();
 }

@@ -10,8 +10,8 @@ use retune_app::{
     lastfm::importer::ImportMatchSelection,
     library_view::{BrowseTracks, Projection, TrackView},
     playback::{PlayOutcome, PlayRequest, QueueRequest, TransportPreference},
-    playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue},
-    playlist_view::PlaylistRow,
+    playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource},
+    playlist_view::{PlaylistRow, PlaylistTracksReply},
     services::Services,
     settings::SettingsView,
     shadow_playlists::Progress,
@@ -292,7 +292,7 @@ impl Session {
                 (QueueRequest::Library(queue), *start)
             }
             Play::Playlist { id, start } => {
-                let (queue, _) = self.playlist_rows(id).await?;
+                let queue = self.read_playlist(id, |reply| Ok(reply.queue)).await?;
                 (QueueRequest::Playlist(queue), *start)
             }
             Play::Tracks { tracks, start } => {
@@ -348,19 +348,13 @@ impl Session {
         tracks.iter().enumerate().map(resource).collect()
     }
 
-    async fn playlist_rows(&self, id: &str) -> Result<(PlaylistQueue, Vec<Value>), String> {
+    async fn read_playlist<T: Send + 'static>(
+        &self,
+        id: &str,
+        read: impl FnOnce(PlaylistTracksReply<'_>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         self.services
-            .playlist_tracks(
-                id.to_owned(),
-                None,
-                None,
-                |_| {},
-                |reply| {
-                    let rows = reply.rows.unwrap_or_default();
-                    let rows = rows.iter().map(playlist_row).collect::<Result<_, _>>()?;
-                    Ok((reply.queue, rows))
-                },
-            )
+            .playlist_tracks(id.to_owned(), None, None, |_| {}, read)
             .await
     }
 
@@ -412,7 +406,13 @@ impl Session {
         let services = &self.services;
         match command {
             Playlist::List { uris } => answer(services.list_playlists(uris).await?),
-            Playlist::Tracks { id } => answer(self.playlist_rows(id).await?.1),
+            Playlist::Tracks { id } => {
+                let rows = |reply: PlaylistTracksReply<'_>| {
+                    let rows = reply.rows.unwrap_or_default();
+                    rows.iter().map(playlist_row).collect::<Result<Vec<_>, _>>()
+                };
+                answer(self.read_playlist(id, rows).await?)
+            }
             Playlist::Create { name } => answer(services.create_playlist(name).await?),
             Playlist::Delete { id } => services.unfollow_playlist(id).await.map(done),
             Playlist::Add { id, uris } => {

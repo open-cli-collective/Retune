@@ -13,7 +13,11 @@ use retune_app::{
 };
 use run::{print, Session};
 use serde_json::json;
-use std::{io::BufRead, process::ExitCode, sync::Arc};
+use std::{
+    io::{BufRead, IsTerminal},
+    process::ExitCode,
+    sync::Arc,
+};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -31,13 +35,15 @@ fn main() -> ExitCode {
             result.map_err(Error::from)
         })
     });
-    match result {
+    let code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             events::write(json!({ "error": error.to_string() }));
             ExitCode::FAILURE
         }
-    }
+    };
+    events::flush();
+    code
 }
 
 fn open(cli: Cli) -> Result<(Session, Option<args::Command>), Error> {
@@ -89,10 +95,12 @@ async fn read_lines(session: &Session) -> Result<(), String> {
         let words = shlex::split(&line).ok_or("Unfinished quote.".to_string());
         let answer = match words.map(Line::try_parse_from) {
             Err(error) => Err(error),
-            // Help is text for a person, so it is not an answer in JSON.
             Ok(Err(error)) if !error.use_stderr() => {
-                let _ = error.print();
-                continue;
+                if std::io::stdout().is_terminal() {
+                    let _ = error.print();
+                    continue;
+                }
+                Ok(json!({ "help": error.to_string().trim_end() }))
             }
             Ok(Err(error)) => Err(error.to_string().trim_end().to_owned()),
             Ok(Ok(line)) => match line.action {
