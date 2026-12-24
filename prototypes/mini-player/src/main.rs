@@ -1,6 +1,7 @@
 //! A small GPUI player on the same services as the desktop app and the CLI.
 mod art;
 mod player;
+mod playlist;
 
 use gpui::{
     point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions,

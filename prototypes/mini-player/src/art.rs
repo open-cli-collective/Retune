@@ -8,6 +8,9 @@ pub const DARK: u32 = 0x14151f;
 pub const LCD: u32 = 0x05070a;
 pub const GREEN: u32 = 0x25e667;
 pub const DIM: u32 = 0x123c20;
+pub const FAINT: u32 = 0x2c7a45;
+pub const SELECTED: u32 = 0x24357a;
+pub const BRIGHT: u32 = 0xd5d8e8;
 pub const GOLD: u32 = 0xe5b94f;
 
 pub const PREVIOUS: &[&str] = &[
@@ -31,6 +34,7 @@ pub const ADD: &[&str] = &[
 pub const STAR: &[&str] = &[
     "...#...", "...#...", "#######", ".#####.", "..###..", ".##.##.", ".#...#.",
 ];
+pub const DOWN: &[&str] = &["#####", ".###.", "..#.."];
 pub const MINIMIZE: &[&str] = &[".....", ".....", ".....", ".....", "#####"];
 pub const CLOSE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
 

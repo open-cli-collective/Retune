@@ -1,20 +1,21 @@
 //! The window: what it shows, and what each control asks the services to do.
-use crate::art;
+use crate::{
+    art,
+    playlist::{Playlist, SCROLLBAR},
+};
 use gpui::{
     div, prelude::*, px, rgb, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Render, SharedString,
-    Stateful, Task, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Render,
+    SharedString, Stateful, Task, Window,
 };
 use retune_app::{
-    library_view::{rating_view, SelectionDto},
-    playback::{
-        PlayOutcome, PlayRequest, PlayerStateEvent, QueueRequest, RepeatMode, TransportPreference,
-    },
-    services::{AppEvent, Services},
+    library_view::rating_view,
+    playback::{PlayOutcome, PlayerStateEvent, RepeatMode, TransportPreference},
+    services::{AppEvent, ListSource, Services},
     settings::Settings,
-    tasks, BrowseRequest,
+    tasks,
 };
-use retune_core::model::{SourceId, TrackId};
+use retune_core::model::TrackId;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -24,22 +25,24 @@ pub const WIDTH: f32 = 275.;
 pub const HEIGHT: f32 = 116.;
 
 /// Left edge, top, width and height, in skin pixels.
-type Area = (f32, f32, f32, f32);
+pub type Area = (f32, f32, f32, f32);
 pub const SEEK: Area = (16., 72., 243., 10.);
-pub const VOLUME: Area = (110., 56., 155., 11.);
-const THUMB: f32 = 14.;
+pub const VOLUME: Area = (110., 56., 124., 11.);
+pub const THUMB: f32 = 14.;
 /// How much of the title fits.
 const TITLE_CHARS: usize = 33;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Slider {
+pub enum Slider {
     Seek,
     Volume,
+    List,
 }
 
 pub struct Player {
-    services: Arc<Services>,
+    pub services: Arc<Services>,
     focus: FocusHandle,
+    pub playlist: Playlist,
     pub state: PlayerStateEvent,
     pub settings: Settings,
     pub stars: u8,
@@ -78,6 +81,7 @@ impl Player {
             settings: services.settings.snapshot(),
             services,
             focus,
+            playlist: Playlist::default(),
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -101,9 +105,14 @@ impl Player {
                     self.scrolled = 0;
                     self.read_track();
                 }
+                self.follow_queue(cx);
                 self.update_scrolling(cx);
             }
-            AppEvent::LibraryChanged => self.read_track(),
+            AppEvent::LibraryChanged => {
+                self.read_track();
+                self.reload_playlist(false, cx);
+            }
+            AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings.snapshot(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
             AppEvent::PlaybackAuthorizationRequired(_) => {
@@ -111,8 +120,10 @@ impl Player {
             }
             AppEvent::LocalImportStarted => self.say("Adding music...", cx),
             // Failures were already reported, and must stay readable.
-            AppEvent::LocalImportComplete(summary) if summary.failure_count == 0 => {
-                self.say(format!("Added {} tracks", summary.imported), cx)
+            AppEvent::LocalImportComplete(summary)
+                if summary.failure_count == 0 && !summary.added.is_empty() =>
+            {
+                self.say(format!("Added {} tracks", summary.added.len()), cx)
             }
             _ => return,
         }
@@ -130,7 +141,7 @@ impl Player {
             .map_or_else(SharedString::default, |rate| format!("{rate} kbps").into());
     }
 
-    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.message = Some(text.into());
         self.scrolled = 0;
         self.update_scrolling(cx);
@@ -169,7 +180,7 @@ impl Player {
     }
 
     /// Runs off the window's thread and shows what went wrong.
-    fn run<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
+    pub fn run<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
     where
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
@@ -189,7 +200,11 @@ impl Player {
 
     fn play(&mut self, cx: &mut Context<Self>) {
         match (self.state.uri.is_some(), self.state.is_playing) {
-            (false, _) => self.run(play_library, cx),
+            // The chosen list if it is in view, or all music.
+            (false, _) => match (self.playlist.open, self.playlist.selected) {
+                (true, Some(row)) => self.play_row(row, cx),
+                _ => self.run(play_library, cx),
+            },
             (true, false) => self.run(|on| async move { on.set_playing(true).await }, cx),
             (true, true) => self.run(|on| async move { on.seek(0).await }, cx),
         }
@@ -203,11 +218,7 @@ impl Player {
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         if self.state.uri.is_some() {
-            let stop = |on: Arc<Services>| async move {
-                on.set_playing(false).await?;
-                on.seek(0).await
-            };
-            self.run(stop, cx);
+            self.run(|on| async move { on.stop().await }, cx);
         }
     }
 
@@ -218,7 +229,7 @@ impl Player {
     }
 
     fn seek(&mut self, seconds: u64, cx: &mut Context<Self>) {
-        if self.state.uri.is_some() {
+        if self.state.uri.is_some() && !self.state.stopped {
             self.state.elapsed = seconds;
             self.run(move |on| async move { on.seek(seconds).await }, cx);
         }
@@ -298,11 +309,16 @@ impl Player {
         }
     }
 
+    /// Plays them too, also those that were here before.
     fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        // The import reports its own progress, result and problems.
-        let services = Arc::clone(&self.services);
-        tasks::spawn(async move { services.import_local_files(paths).await });
-        cx.notify();
+        let add = |on: Arc<Services>| async move {
+            let tracks = on.import_local_files(paths).await?.tracks;
+            match tracks.is_empty() {
+                true => Ok(()),
+                false => started(on.play_tracks(&tracks).await?),
+            }
+        };
+        self.run(add, cx);
     }
 
     fn choose_files(&mut self, cx: &mut Context<Self>) {
@@ -320,11 +336,13 @@ impl Player {
         .detach();
     }
 
-    fn drag_to(&mut self, slider: Slider, x: Pixels, cx: &mut Context<Self>) {
-        let at = position(slider, f32::from(x) / SCALE);
+    pub fn drag_to(&mut self, slider: Slider, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let at = position(slider, f32::from(to.x) / SCALE, f32::from(to.y) / SCALE);
         self.drag = Some((slider, at));
-        if slider == Slider::Volume {
-            self.set_volume((at * 100.).round() as u8, cx);
+        match slider {
+            Slider::Seek => {}
+            Slider::Volume => self.set_volume((at * 100.).round() as u8, cx),
+            Slider::List => self.playlist.scroll_to(at),
         }
         cx.notify();
     }
@@ -336,11 +354,18 @@ impl Player {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        if self.playlist_key(key, cx) {
+            return;
+        }
+        match key {
+            "p" => self.toggle_playlist(window, cx),
+            "=" | "+" => self.change_volume(2, cx),
+            "-" => self.change_volume(-2, cx),
             "z" => self.step(-1, cx),
             "x" => self.play(cx),
             "c" | "space" => self.pause(cx),
@@ -363,7 +388,7 @@ impl Player {
             let all = self.state.duration_secs.unwrap_or(0);
             return format!("Seek to {} / {}", minutes(to), minutes(all));
         }
-        if self.drag.is_some() {
+        if let Some((Slider::Volume, _)) = self.drag {
             return format!("Volume: {}%", self.settings.volume);
         }
         if let Some(message) = &self.message {
@@ -391,48 +416,38 @@ impl Player {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     if slider == Slider::Volume || this.state.uri.is_some() {
-                        this.drag_to(slider, event.position.x, cx);
+                        this.drag_to(slider, event.position, cx);
                     }
                 }),
             )
     }
 }
 
-/// Plays all music, in the library's own order.
 async fn play_library(services: Arc<Services>) -> Result<(), String> {
-    let queue = {
-        let snapshot = services.library.browse_snapshot(None);
-        if snapshot.library().tracks().is_empty() {
-            return Err("Drop some music here first".into());
-        }
-        let everything = BrowseRequest {
-            source: SourceId::Music,
-            query: None,
-            known_revision: None,
-            known_stats: None,
-            sort: Default::default(),
-        };
-        services
-            .application
-            .library_queue(&snapshot, everything, SelectionDto::default())?
-    };
-    let request = PlayRequest {
-        queue: QueueRequest::Library(queue),
-        start: None,
-    };
-    match services.play(request, None).await? {
+    let music = services.track_list(ListSource::Library).await?;
+    if music.is_empty() {
+        return Err("Drop some music here first".into());
+    }
+    started(services.play_list(&music, None).await?)
+}
+
+pub fn started(outcome: PlayOutcome) -> Result<(), String> {
+    match outcome {
         PlayOutcome::Started => Ok(()),
         _ => Err("Connect Spotify in Retune first".into()),
     }
 }
 
 /// Where a click lands on a slider. The middle of the thumb follows the mouse.
-fn position(slider: Slider, x: f32) -> f32 {
-    let (left, _, width, _) = match slider {
-        Slider::Seek => SEEK,
-        Slider::Volume => VOLUME,
+fn position(slider: Slider, x: f32, y: f32) -> f32 {
+    let along = |at: f32, start: f32, length: f32| {
+        ((at - start - THUMB / 2.) / (length - THUMB)).clamp(0., 1.)
     };
-    ((x - left - THUMB / 2.) / (width - THUMB)).clamp(0., 1.)
+    match slider {
+        Slider::Seek => along(x, SEEK.0, SEEK.2),
+        Slider::Volume => along(x, VOLUME.0, VOLUME.2),
+        Slider::List => along(y, SCROLLBAR.1, SCROLLBAR.3),
+    }
 }
 
 /// Stays off the very end, which would start the next track.
@@ -441,7 +456,7 @@ fn seconds_at(at: f32, duration: Option<u64>) -> u64 {
     ((at * duration as f32) as u64).min(duration.saturating_sub(1))
 }
 
-fn minutes(seconds: u64) -> String {
+pub fn minutes(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -456,7 +471,7 @@ fn scroll(text: &str, scrolled: usize) -> String {
     looped.cycle().skip(start).take(TITLE_CHARS).collect()
 }
 
-fn place((x, y, w, h): Area) -> Div {
+pub fn place((x, y, w, h): Area) -> Div {
     div()
         .absolute()
         .left(px(x * SCALE))
@@ -465,7 +480,12 @@ fn place((x, y, w, h): Area) -> Div {
         .h(px(h * SCALE))
 }
 
-fn text(area: Area, size: f32, color: u32, text: impl Into<SharedString>) -> Div {
+pub fn text(area: Area, size: f32, color: u32, text: impl Into<SharedString>) -> Div {
+    lettering(area, size, color).child(text.into())
+}
+
+/// Where text goes, and what it looks like.
+pub fn lettering(area: Area, size: f32, color: u32) -> Div {
     place(area)
         .overflow_hidden()
         .whitespace_nowrap()
@@ -477,10 +497,9 @@ fn text(area: Area, size: f32, color: u32, text: impl Into<SharedString>) -> Div
         .text_size(px(size * SCALE))
         .line_height(px(area.3 * SCALE))
         .text_color(rgb(color))
-        .child(text.into())
 }
 
-fn button(id: &'static str, area: Area) -> Stateful<Div> {
+pub fn button(id: &'static str, area: Area) -> Stateful<Div> {
     place(area)
         .id(id)
         .child(art::bevel(true, art::PANEL))
@@ -493,7 +512,7 @@ fn switch(id: &'static str, area: Area, label: &'static str, on: bool) -> Statef
     let light = if on { art::GREEN } else { art::DIM };
     button(id, area)
         .child(place((4., height / 2. - 2., 4., 4.)).bg(rgb(light)))
-        .child(text((11., 0., width - 12., height), 6., 0xd5d8e8, label))
+        .child(text((11., 0., width - 12., height), 6., art::BRIGHT, label))
 }
 
 impl Render for Player {
@@ -510,7 +529,7 @@ impl Render for Player {
         };
         let status = match (&self.state.uri, self.state.is_playing) {
             (_, true) => art::PLAY,
-            (Some(_), _) if self.state.elapsed > 0 => art::PAUSE,
+            (Some(_), _) if !self.state.stopped => art::PAUSE,
             _ => art::STOP,
         };
         let place_name = match self.state.uri.as_deref() {
@@ -544,7 +563,7 @@ impl Render for Player {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let held = event.pressed_button == Some(MouseButton::Left);
                 match this.drag {
-                    Some((slider, _)) if held => this.drag_to(slider, event.position.x, cx),
+                    Some((slider, _)) if held => this.drag_to(slider, event.position, cx),
                     Some(_) => this.release(cx),
                     None => {}
                 }
@@ -560,7 +579,7 @@ impl Render for Player {
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
                 this.add(files.paths().to_vec(), cx)
             }))
-            .child(art::bevel(true, art::PANEL))
+            .child(place((0., 0., WIDTH, HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(
                 place((0., 0., WIDTH, 15.))
                     .child(place((7., 5., 98., 6.)).child(art::stripes()))
@@ -570,12 +589,12 @@ impl Render for Player {
             )
             .child(
                 button("minimize", (243., 3., 11., 10.))
-                    .child(art::icon(art::MINIMIZE, 0xd5d8e8))
+                    .child(art::icon(art::MINIMIZE, art::BRIGHT))
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
                 button("close", (257., 3., 11., 10.))
-                    .child(art::icon(art::CLOSE, 0xd5d8e8))
+                    .child(art::icon(art::CLOSE, art::BRIGHT))
                     .on_click(|_, window, _| window.remove_window()),
             )
             .child(place((9., 19., 95., 47.)).child(art::bevel(false, art::LCD)))
@@ -612,6 +631,10 @@ impl Render for Player {
             ))
             .child(self.slider(Slider::Volume, VOLUME, volume, cx))
             .child(self.slider(Slider::Seek, SEEK, seek.min(1.), cx))
+            .child(
+                switch("playlist", (238., 55., 28., 13.), "PL", self.playlist.open)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_playlist(window, cx))),
+            )
             .children(
                 [
                     ("previous", art::PREVIOUS),
@@ -626,7 +649,7 @@ impl Render for Player {
                 .map(|(index, (id, icon))| {
                     let gap = if id == "add" { 6. } else { 0. };
                     button(id, (16. + 23. * index as f32 + gap, 89., 22., 18.))
-                        .child(art::icon(icon, 0xd5d8e8))
+                        .child(art::icon(icon, art::BRIGHT))
                         .on_click(cx.listener(move |this, _, _, cx| match id {
                             "previous" => this.step(-1, cx),
                             "play" => this.play(cx),
@@ -655,6 +678,9 @@ impl Render for Player {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
             )
+            .when(self.playlist.open, |player| {
+                player.child(self.playlist_panel(cx))
+            })
     }
 }
 

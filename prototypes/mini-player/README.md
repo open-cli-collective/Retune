@@ -17,13 +17,19 @@ are connected in Retune or the CLI, not here.
 | --- | --- |
 | Previous, play, pause, stop, next | `z` `x` `c` `v` `b` |
 | Pause or resume | space |
-| Add files (or drop them on the window) | `l` |
+| Add files and play them (or drop them on the window) | `l` |
 | Shuffle, repeat | `s` `r` |
 | Seek 5 seconds | left, right |
-| Volume | up, down |
+| Volume | `+` `-`, or up and down while the playlist is closed |
+| Playlist | `p` |
+| Select a track, play it | up, down, page up, page down, home, end; enter |
 
 Play starts the whole music library when nothing is loaded. Click the stars to
 rate the track, and the clock to show the time left.
+
+The playlist shows what is playing, in the order it will play. The button under
+it switches to all music or one of the playlists. Double-click a track to play
+from there.
 
 `cargo test` clicks the controls of a window nobody sees, plays silent files
 through the real services, and needs an audio output. With
@@ -31,17 +37,10 @@ through the real services, and needs an audio output. With
 
 ## What it showed
 
-Nothing in the shared crates had to change. Playback, queueing, seeking,
-volume, repeat, shuffle, ratings and importing all work through `Services`.
-
-Things a fuller player would want from the backend:
-
-- **Audio samples.** Nothing reports them, so there is no spectrum display.
-- **Balance and an equalizer.** The output has neither.
-- **Stop.** `Services` has none. This player pauses and seeks to the start.
-- **The tracks an import added.** The summary only counts them, so dropped
-  files cannot start playing.
-- **Sample rate and channels.** Only the bitrate is stored for a track.
+A native frontend needs little code of its own: it draws, and calls `Services`.
+Reading the playing queue, stopping, playing imported files, and showing any
+list the same way were missing or awkward at first. They are now part of the
+services, and the CLI has them too.
 
 ## Dependencies
 

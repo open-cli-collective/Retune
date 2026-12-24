@@ -1,5 +1,6 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
+use crate::playlist::{CHOOSE, LIST};
 use gpui::{point, size, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::services::Background;
 use std::{path::Path, time::Instant};
@@ -35,6 +36,12 @@ fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
     return Arc::new(gpui_platform_apple::AppleTextSystem::new());
     #[cfg(not(target_os = "macos"))]
     gpui_platform::current_platform(true).text_system()
+}
+
+/// Unlike a real window, this one does not say when it was resized.
+fn draw(window: &mut Window, cx: &mut gpui::App) {
+    window.bounds_changed(cx);
+    window.draw(cx).clear(cx);
 }
 
 impl Rig {
@@ -92,7 +99,7 @@ impl Rig {
         let event = event.to_platform_input();
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                draw(window, cx);
                 window.dispatch_event(event, cx);
             })
             .unwrap();
@@ -124,6 +131,50 @@ impl Rig {
         });
     }
 
+    fn double_click(&mut self, at: Point<Pixels>) {
+        for click_count in [1, 2] {
+            self.mouse(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count,
+                ..Default::default()
+            });
+            self.mouse(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn key(&mut self, key: &'static str) {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                draw(window, cx);
+                window.dispatch_keystroke(key, cx);
+            })
+            .unwrap();
+    }
+
+    /// Adds silent files, which also plays them, without a sound.
+    fn add_music(&mut self, seconds: impl IntoIterator<Item = u32>) -> tempfile::TempDir {
+        // Hidden folders, tempfile's default, are not imported.
+        let music = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+        for (number, seconds) in (1..).zip(seconds) {
+            silence(&music.path().join(format!("song {number:02}.wav")), seconds);
+        }
+        let paths = vec![music.path().to_path_buf()];
+        self.cx
+            .update_window(self.window.into(), |root, _, cx| {
+                let player = root.downcast::<Player>().unwrap();
+                player.update(cx, |player, cx| player.add(paths, cx));
+            })
+            .unwrap();
+        music
+    }
+
     /// In skin pixels.
     fn click(&mut self, x: f32, y: f32) {
         self.press(skin(x, y));
@@ -136,9 +187,7 @@ impl Rig {
             return;
         };
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx)
-            })
+            .update_window(self.window.into(), |_, window, cx| draw(window, cx))
             .unwrap();
         let image = self.cx.capture_screenshot(self.window.into()).unwrap();
         image.save(Path::new(&folder).join(name)).unwrap();
@@ -159,11 +208,6 @@ const BUTTONS: f32 = 98.;
 #[test]
 fn every_control_reaches_the_services() {
     let mut rig = Rig::open();
-    // Hidden folders, tempfile's default, are not imported.
-    let music = tempfile::Builder::new().prefix("music").tempdir().unwrap();
-    for (name, seconds) in [("a.wav", 100), ("b.wav", 200), ("c.wav", 300)] {
-        silence(&music.path().join(name), seconds);
-    }
     rig.click(PLAY, BUTTONS);
     rig.wait("nothing to play", |p| p.title().contains("Drop some music"));
 
@@ -174,16 +218,8 @@ fn every_control_reaches_the_services() {
     assert_eq!(rig.services.settings.snapshot().volume, 0, "saved");
     rig.picture("empty.png");
 
-    let paths = vec![music.path().to_path_buf()];
-    rig.cx
-        .update_window(rig.window.into(), |root, _, cx| {
-            let player = root.downcast::<Player>().unwrap();
-            player.update(cx, |player, cx| player.add(paths, cx));
-        })
-        .unwrap();
+    let music = rig.add_music([100, 200, 300]);
     rig.wait("added", |p| p.title() == "Added 3 tracks");
-
-    rig.click(PLAY, BUTTONS);
     rig.wait("playing", |p| p.state.is_playing && p.state.elapsed >= 1);
     assert_eq!(rig.read(|p| p.state.duration_secs), Some(100));
 
@@ -224,8 +260,179 @@ fn every_control_reaches_the_services() {
     assert!(saved.shuffle && saved.repeat == RepeatMode::One, "saved");
 
     rig.click(STOP, BUTTONS);
-    rig.wait("stopped", |p| !p.state.is_playing && p.state.elapsed == 0);
+    rig.wait("stopped", |p| p.state.stopped && p.state.elapsed == 0);
     rig.picture("stopped.png");
+    rig.key("right");
+    rig.click(PLAY, BUTTONS);
+    rig.wait("started again", |p| p.state.is_playing);
+
+    // Files that are already here play when they are dropped again.
+    rig.click(STOP, BUTTONS);
+    rig.wait("stopped again", |p| p.state.stopped);
+    let again = vec![music.path().join("song 03.wav")];
+    rig.cx
+        .update_window(rig.window.into(), |root, _, cx| {
+            let player = root.downcast::<Player>().unwrap();
+            player.update(cx, |player, cx| player.add(again, cx));
+        })
+        .unwrap();
+    rig.wait("dropped again", |p| {
+        p.state.is_playing && p.state.duration_secs == Some(300) && p.state.queue_length == 1
+    });
+    tasks::block_on(rig.services.shutdown());
+}
+
+/// The middle of a visible row.
+fn row(row: usize) -> Point<Pixels> {
+    skin(100., LIST.1 + 9. * row as f32 + 4.)
+}
+
+fn shown(player: &Player) -> Vec<String> {
+    let list = player.playlist.list.as_ref().unwrap();
+    let name = |row| list.get(row).unwrap().name.to_owned();
+    (0..list.len()).map(name).collect()
+}
+
+fn top(player: &Player) -> usize {
+    player.playlist.top()
+}
+
+/// The highlighted row is the track that plays.
+fn follows(player: &Player) -> bool {
+    let list = player.playlist.list.as_ref().unwrap();
+    let playing = player.playing_row(list).and_then(|row| list.get(row));
+    playing.is_some_and(|row| Some(row.uri) == player.state.uri.as_deref())
+}
+
+#[test]
+fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
+    let mut rig = Rig::open();
+    let _music = rig.add_music([100; 20]);
+    rig.wait("playing", |p| p.state.is_playing);
+    rig.click(252., 61.);
+    rig.wait("opened", |p| {
+        p.playlist
+            .list
+            .as_ref()
+            .is_some_and(|list| list.len() == 20)
+    });
+    let height = |rig: &mut Rig| {
+        let size = |_, window: &mut Window, cx: &mut gpui::App| {
+            draw(window, cx);
+            window.viewport_size()
+        };
+        rig.cx
+            .update_window(rig.window.into(), size)
+            .unwrap()
+            .height
+    };
+    assert_eq!(height(&mut rig), px((HEIGHT + 146.) * SCALE));
+    assert_eq!(rig.read(|p| p.playlist.name.clone()), "Now playing");
+    assert_eq!(rig.read(|p| p.playlist.selected), Some(0));
+    assert!(rig.read(follows));
+    let order = rig.read(shown);
+    assert_eq!(
+        (order[0].as_str(), order[19].as_str()),
+        ("song 01", "song 20")
+    );
+
+    rig.picture("playlist-opened.png");
+    // One click only selects.
+    rig.press(row(3));
+    rig.let_go(row(3));
+    assert_eq!(rig.read(|p| p.playlist.selected), Some(3));
+    assert_eq!(rig.read(|p| p.state.queue_index), Some(0));
+    rig.double_click(row(5));
+    rig.wait("row 5", |p| {
+        p.state.queue_index == Some(5) && p.state.is_playing
+    });
+    rig.picture("playlist.png");
+
+    let bottom = skin(SCROLLBAR.0 + 3., SCROLLBAR.1 + SCROLLBAR.3 - 1.);
+    rig.press(bottom);
+    rig.let_go(bottom);
+    rig.picture("playlist-end.png");
+    assert_eq!(rig.read(top), 7);
+    rig.double_click(row(12));
+    rig.wait("last row", |p| {
+        p.state.queue_index == Some(19) && p.state.is_playing
+    });
+
+    for (key, selected) in [
+        ("home", 0),
+        ("pagedown", 13),
+        ("down", 14),
+        ("up", 13),
+        ("end", 19),
+    ] {
+        rig.key(key);
+        assert_eq!(rig.read(|p| p.playlist.selected), Some(selected), "{key}");
+        let top = rig.read(top);
+        assert!(
+            (top..top + 13).contains(&selected),
+            "{key} scrolls to {top}"
+        );
+    }
+    rig.key("home");
+    rig.key("enter");
+    rig.wait("enter", |p| {
+        p.state.queue_index == Some(0) && p.state.is_playing
+    });
+
+    // The list turns into the order that will play.
+    rig.key("s");
+    rig.wait("shuffled", |p| {
+        p.state.shuffle && shown(p) != order && follows(p)
+    });
+    let shuffled = rig.read(shown);
+    assert_eq!(shuffled[0], order[0]);
+    rig.double_click(row(4));
+    rig.wait("row of a shuffled queue", |p| {
+        p.state.name.as_ref() == Some(&shuffled[4]) && p.state.is_playing
+    });
+    rig.key("s");
+    rig.wait("in order", |p| {
+        !p.state.shuffle && shown(p) == order && follows(p)
+    });
+
+    // Stopping keeps the list, and play goes on from there.
+    let stopped_at = rig.read(|p| p.state.queue_index);
+    rig.click(STOP, BUTTONS);
+    rig.wait("stopped", |p| p.state.stopped);
+    assert_eq!(rig.read(shown), order);
+    rig.click(PLAY, BUTTONS);
+    rig.wait("started again", |p| p.state.is_playing);
+    assert_eq!(rig.read(|p| p.state.queue_index), stopped_at);
+
+    // A playlist with a track in it twice.
+    let library = rig.services.library.read_snapshot();
+    let uri = |index: usize| library.tracks()[index].uri.clone();
+    let mix = serde_json::json!({ "playlists": [{
+        "id": "mix", "name": "Mix", "owned": true, "snapshot_id": "one",
+        "tracks": [uri(8), uri(2), uri(8)],
+    }] });
+    let playlists = &rig.services.playlists;
+    tasks::block_on(async {
+        let (operation, _) = playlists.begin_mutation().await.unwrap();
+        let cache = serde_json::from_value(mix).unwrap();
+        drop(playlists.commit(operation, cache).await.unwrap());
+    });
+    rig.click(30., CHOOSE.1 + 7.);
+    rig.wait("choices", |p| p.playlist.len() == 3);
+    rig.picture("lists.png");
+    rig.press(row(2));
+    rig.let_go(row(2));
+    rig.wait("mix", |p| {
+        p.playlist.list.is_some() && p.playlist.len() == 3
+    });
+    assert_eq!(rig.read(shown), ["song 09", "song 03", "song 09"]);
+    rig.double_click(row(2));
+    rig.wait("the second of two", |p| {
+        p.state.queue_index == Some(2) && p.state.queue_length == 3 && p.state.is_playing
+    });
+
+    rig.key("p");
+    assert_eq!(height(&mut rig), px(HEIGHT * SCALE));
     tasks::block_on(rig.services.shutdown());
 }
 
@@ -244,6 +451,6 @@ fn a_seek_never_lands_on_the_end() {
     assert_eq!(seconds_at(1., Some(200)), 199);
     assert_eq!(seconds_at(0.5, Some(200)), 100);
     assert_eq!(seconds_at(1., None), 0);
-    assert_eq!(position(Slider::Seek, SEEK.0), 0.);
-    assert_eq!(position(Slider::Seek, SEEK.0 + SEEK.2), 1.);
+    assert_eq!(position(Slider::Seek, SEEK.0, 0.), 0.);
+    assert_eq!(position(Slider::Seek, SEEK.0 + SEEK.2, 0.), 1.);
 }
