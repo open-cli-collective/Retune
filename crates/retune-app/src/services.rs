@@ -195,6 +195,7 @@ impl Services {
         let playback = Arc::new(Playback::new(
             settings.repeat,
             settings.shuffle,
+            settings.volume,
             settings.play_threshold_percent,
             AudioSettings {
                 bitrate: settings.streaming_bitrate,

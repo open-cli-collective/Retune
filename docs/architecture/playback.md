@@ -174,6 +174,10 @@ that distinguishes this from a persistence failure. Reapplying a saved value
 checks the recovery policy and writer gate, skips the settings copy and
 write, then retries the live operation after releasing the gate.
 
+A new controller starts at the saved volume. A local file always starts at the
+controller's volume, so a change made while Spotify played, or while nothing
+played and Spotify is not set up, applies to the next file.
+
 Ordinary queues omit overlay tracks disabled by the user. Explicitly starting a
 disabled track includes that track for the run while later advancement still skips
 the other disabled tracks.

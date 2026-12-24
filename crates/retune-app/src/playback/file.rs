@@ -95,6 +95,11 @@ impl FileEngine {
     }
 
     #[cfg(test)]
+    pub(super) fn volume(&self) -> u8 {
+        self.volume
+    }
+
+    #[cfg(test)]
     pub(super) fn request_id(&self) -> u64 {
         self.request_id
     }

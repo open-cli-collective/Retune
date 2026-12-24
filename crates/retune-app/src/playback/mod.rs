@@ -669,6 +669,7 @@ impl Default for Playback {
         Self::new(
             RepeatMode::Off,
             false,
+            62,
             100,
             AudioSettings {
                 bitrate: 320,
@@ -694,6 +695,7 @@ impl Playback {
     pub fn new(
         repeat: RepeatMode,
         shuffle: bool,
+        volume: u8,
         play_threshold_percent: u8,
         audio: AudioSettings,
         cache_dir: Option<PathBuf>,
@@ -707,10 +709,10 @@ impl Playback {
         reducer.set_play_threshold_percent(play_threshold_percent);
         Self {
             state: tokio::sync::Mutex::new(ControllerState {
-                file: FileEngine::new(events.clone(), generation, 62),
+                file: FileEngine::new(events.clone(), generation, volume),
                 generation,
                 reducer,
-                volume: 62,
+                volume,
                 load_intent: 0,
             }),
             backend: tokio::sync::Mutex::new(PlayerBackend::Connect(ConnectBackend::new(
@@ -1153,7 +1155,11 @@ impl Playback {
             state.volume = volume;
             return Ok(());
         }
-        let client = require_spotify(client)?;
+        let Some(client) = client else {
+            // Without Spotify only files can play. The next one uses this.
+            state.volume = volume;
+            return Ok(());
+        };
         let generation = state.generation;
         drop(state);
         self.ensure_player(&mut backend, client).await?;
@@ -1679,6 +1685,9 @@ impl Playback {
             }
             state.reducer.queue_load(&uri, true);
             state.load_intent = intent;
+            // Volume may have changed while Spotify was playing.
+            let volume = state.volume;
+            state.file.set_volume(volume);
             return Ok(state.file.load(&uri, true, 0)?);
         }
 
@@ -2784,6 +2793,34 @@ mod tests {
         let state = playback.state.lock().await;
         assert!(!state.file.is_active());
         assert!(state.reducer.snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn local_files_start_at_the_saved_or_last_chosen_volume() {
+        let playback = Playback::new(
+            RepeatMode::Off,
+            false,
+            17,
+            100,
+            *Playback::default().audio.lock().unwrap(),
+            None,
+        );
+        let file = || SnapshotTrack {
+            id: 1,
+            uri: "file:///definitely/missing/one.mp3".into(),
+            name: "One".into(),
+            art: "Artist".into(),
+            alb: "Album".into(),
+            duration_secs: 60,
+        };
+        playback.play(None, vec![file()], 0).await.unwrap();
+        assert_eq!(playback.state.lock().await.file.volume(), 17);
+        playback.stop(None).await.unwrap();
+
+        // Nothing is playing and Spotify is not set up.
+        playback.set_volume(None, 25).await.unwrap();
+        playback.play(None, vec![file()], 0).await.unwrap();
+        assert_eq!(playback.state.lock().await.file.volume(), 25);
     }
 
     #[tokio::test]
