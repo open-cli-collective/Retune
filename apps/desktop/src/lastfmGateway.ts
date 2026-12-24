@@ -1,5 +1,5 @@
 import { createProgressChannel, tauriInvoker, type Invoker, type SpotifyPlayRequest } from './ipc.ts'
-import type { ReviewState, CountMode, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
+import type { ReviewState, CountMode, ImportConfidence, ImportQueuePage, ImportSourceRow, QueueRequest, QueueWindow } from './lastfmImportState.ts'
 import type { LastFmImportDefaults, LastFmImportState, LastFmState, SearchAlbum } from './types.ts'
 
 export type AlbumCandidate = { uri: string; name: string; artist: string; inLibrary: boolean; relation: 'best-match' | 'same-songs' | 'superset' | null; trackUris: string[]; trackNames: string[]; trackArtists: string[]; trackAlbums: string[]; imageUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number; trackNumbers?: (number | null)[]; trackDurations?: number[] }
@@ -7,7 +7,7 @@ export type CollectionAlbumCoverage = { uri: string; matched: number; uniqueCove
 export type CollectionAlbumPreviewCoverage = { uri: string; selected: boolean; matched: number; uniqueCoverage: number; marginalMatches: number; ambiguityChanges: number; trackStatuses: Array<{ uri: string; status: 'matched' | 'ambiguous' | 'unmatched' }> }
 export type CollectionMatchView = { cachedAlbums: AlbumCandidate[]; selectedAlbumUris: string[]; fullAlbumUris: string[]; wholeAlbumReady: boolean; coverage: { matched: number; ambiguous: number; unresolved: number; selectedAlbums: CollectionAlbumCoverage[]; previews: CollectionAlbumPreviewCoverage[] } }
 export type MatchResult = { sourceId: string; searchTerm: string; confidence: 'exact' | 'likely' | 'low' | null; selectedUri: string | null; candidates: AlbumCandidate[]; trackMatches: Record<string, string> }
-export type PageItem = { source: ImportSourceRow; decision: { status: 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist' }; matchResult: MatchResult | null; suggestion?: number; ambiguousChoices?: Array<{ album: number; track: number; projectedMatches: number; recommended: boolean }> }
+export type PageItem = { source: ImportSourceRow; decision: { status: 'pending' | 'done' | 'skipped' | 'ignored-album' | 'ignored-artist' }; matchResult: MatchResult | null; confidence?: ImportConfidence; suggestion?: number; ambiguousChoices?: Array<{ album: number; track: number; projectedMatches: number; recommended: boolean }> }
 export type LibraryMatchInfo = { inLibrary: boolean; albumInLibrary: boolean; genres: string[]; playCount: number | null; rating: number | null }
 export type ReviewDraft = {
   mapped: number[]
@@ -15,7 +15,7 @@ export type ReviewDraft = {
   albumRow: number | null
   toggle: 'skip-album' | 'restore' | null
 }
-export type PageView = { draft: ReviewDraft; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; controls: ReviewState; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo> }
+export type PageView = { draft: ReviewDraft; albumMatch?: { strong: boolean; extraTrackCount: number }; batchId: number; name?: string; artist: string; album: string; customBatch?: boolean; archived?: boolean; collectionShaped?: boolean; albumLabelCount?: number; pageNumber: number; pageCount: number; rows: PageItem[]; controls: ReviewState; fuzzyGroups: Record<string, string[]>; countModes: Record<string, CountMode>; resolvedCounts: Record<string, number>; lockedCountModes: string[]; collection: CollectionMatchView | null; libraryMatches?: Record<string, LibraryMatchInfo> }
 export type ReviewStep = 'stay' | 'advance' | 'archive-remainder'
 export type ReviewAction = 'archive-batch' | 'unarchive-batch' | 'skip-album' | 'restore' | 'ignore-album' | 'ignore-artist'
 

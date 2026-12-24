@@ -30,6 +30,7 @@ pub struct ImportPageView {
     #[serde(serialize_with = "serialize_rows")]
     pub rows: Vec<ImportPageItem>,
     pub draft: ReviewDraft,
+    pub album_match: super::AlbumMatch,
     #[serde(skip)]
     pub options: PageOptions,
     pub controls: super::ReviewControls,
@@ -141,6 +142,7 @@ impl QueueRowHints {
         let draft = super::ReviewDraft::project(&items, archived);
         Some(ImportPageView {
             controls: super::ReviewControls::project(session, batch, &options, &draft),
+            album_match: super::AlbumMatch::project(artist, &items, &draft),
             draft,
             spotify_account_id: session.spotify_account_id.clone(),
             batch_id,

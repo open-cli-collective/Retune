@@ -15225,6 +15225,7 @@ fn draft_classifies_visible_mappings_and_retained_history_in_page_order() {
     let mapped = ImportPageItem {
         source,
         decision: RowDecision::default(),
+        confidence: None,
         suggestion: None,
         ambiguous_choices: vec![],
         match_result: Some(result),
@@ -15629,6 +15630,7 @@ fn hint_item(i: usize) -> ImportPageItem {
         match_result: Some(collection_result(&source, vec![candidate])),
         source,
         decision: RowDecision::default(),
+        confidence: None,
         suggestion: None,
         ambiguous_choices: vec![],
     }

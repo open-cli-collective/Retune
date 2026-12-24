@@ -60,34 +60,8 @@ export function moveImportNavigationRow(current: number, rowCount: number, direc
   return Math.min(Math.max(0, current + direction), Math.max(0, rowCount - 1))
 }
 
-export type ImportStrongMatchCandidate = {
-  artist: string
-  relation: ImportMatchRelation
-  trackUris: string[]
-}
-
-export type ImportStrongMatchRow = {
-  targetUri: string | null
-  standaloneLowConfidence?: boolean
-}
-
-export type ImportStrongMatch = {
-  strong: boolean
-  extraTrackCount: number
-}
-
-export function normalizeImportMatch(value: string): string {
+function normalizeImportMatch(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-}
-
-export function strongImportAlbumMatch(batchArtist: string, candidate: ImportStrongMatchCandidate, rows: ImportStrongMatchRow[]): ImportStrongMatch {
-  const included = rows
-  const albumUris = new Set(candidate.trackUris)
-  const mappedUris = included.map((row) => row.targetUri)
-  if (!included.length || (candidate.relation !== 'best-match' && candidate.relation !== 'superset') || normalizeImportMatch(batchArtist) !== normalizeImportMatch(candidate.artist) || included.some((row) => !row.targetUri || !albumUris.has(row.targetUri) || row.standaloneLowConfidence)) return { strong: false, extraTrackCount: 0 }
-  const uniqueMappedUris = new Set(mappedUris)
-  if (uniqueMappedUris.size !== mappedUris.length) return { strong: false, extraTrackCount: 0 }
-  return { strong: true, extraTrackCount: candidate.relation === 'superset' ? Math.max(0, albumUris.size - uniqueMappedUris.size) : 0 }
 }
 
 export type ImportVariant = {
@@ -446,15 +420,6 @@ export function pickerCandidates<T extends { uri: string }>(kind: ImportPickerKi
 export function pickerSelectedUri(kind: ImportPickerKind, sourceId: string, selectedUri: string | null, trackMatches: Record<string, string>): string | null {
   if (kind === 'track') return trackMatches[sourceId] ?? (selectedUri?.startsWith('spotify:track:') ? selectedUri : null)
   return selectedUri?.startsWith('spotify:album:') ? selectedUri : null
-}
-
-export function selectedImportTrackConfidence(sourceId: string, selectedUri: string | null, trackMatches: Record<string, string>, albumConfidence: ImportConfidence, candidates: Array<{ uri: string; relation: ImportMatchRelation }>): ImportConfidence {
-  const targetUri = trackMatches[sourceId] ?? (selectedUri?.startsWith('spotify:track:') ? selectedUri : null)
-  const standalone = targetUri?.startsWith('spotify:track:') ? candidates.find((candidate) => candidate.uri === targetUri) : undefined
-  if (!standalone) return albumConfidence
-  if (standalone.relation === 'best-match') return 'exact'
-  if (standalone.relation === 'same-songs' || standalone.relation === 'superset') return 'likely'
-  return selectedUri?.startsWith('spotify:album:') ? albumConfidence : 'low'
 }
 
 export function resolveImportCount(rows: ImportSourceRow[], mode: CountMode): number {

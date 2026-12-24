@@ -706,6 +706,13 @@ positions and carry projected coverage and a recommendation flag. These
 positions belong to the current page response only. The client sorts rows
 for display and submits stable source IDs and Spotify URIs for validation.
 
+The page also says how sure each row's match is and whether its release is a
+strong match, so every host gives the same advice. A release is strong when it
+is the best match or a superset, its artist is the same apart from case and
+punctuation, and every row has a different track of that release. A track that
+was only guessed rules it out. For a superset the page counts the extra
+Spotify tracks. This is advice for the reader. It never accepts anything.
+
 
 The selected collection albums form a deduplicated union of Spotify track URIs.
 Accepted mappings and manual choices win first. Remaining rows prefer exact

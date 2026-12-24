@@ -8,7 +8,7 @@ import { formatDiagnosticReport, reportWindow, type DiagnosticEntry } from '../s
 import { initialState, reducer, type Action } from '../src/appState.ts'
 import type { BrowseView, PlaybackTrack, PlayOutcome, Settings, SpotifyResults } from '../src/types.ts'
 import { createSpotifySearchState, expandSpotifySearchGroup, failSpotifySearchGroup, moreSpotifySearchLabel, receiveSpotifySearchPage, replaceSpotifySearchResults, resetSpotifySearchQuery, retrySpotifySearchGroup, setSpotifySearchTab, spotifyMembership, spotifySearchGroupHeader, spotifySearchPendingPageKey } from '../src/spotifySearch.ts'
-import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, selectedImportTrackConfidence, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, strongImportAlbumMatch, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
+import { reviewSelection, activeImportQueue, applyCurrentImportRefresh, beginImportRefresh, canHandleImportShortcut, collectionAlbumActionLabel, collectionAlbumTrackStatuses, collectionCoverageStatus, collectionDialogInitialState, collectionDialogScreen, collectionDialogTransition, collectionImportBranch, collectionPreviewCoverageCopy, downloadAction, filterImportQueue, handleImportQueueTab, importAlbumActionAdvances, importApplyErrorCode, importCountMergePresentation, importDownloadCopy, importDownloadPercent, importDownloadProgressLabel, importEmptyPageMessage, importHistoryBreadcrumb, importQueueHighlightIndex, importQueueTabTarget, importQueueVisibleRange, importStatusText, isCurrentImportPageResponse, loadSelectedImportPage, mergeReviewBatchDraft, moveImportNavigationRow, moveImportQueueIndex, nextRemainingImportQueue, parseImportApplyResult, pickerCandidates, pickerPool, pickerSelectedUri, projectAcknowledgedImportApply, resolveImportCount, runCheckedImportMutation, selectImportRows, selectedCollectionAlbumUris, shouldRefreshImportEvent, showsImportRemaining, sortImportQueue, sortImportRows, spotifyLimitCountdown, stablePartitionImportRows, trackPickerQuery, validImportIntent, type ImportQueueItem, type ImportSourceRow, type ReviewState } from '../src/lastfmImportState.ts'
 import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, browseFacetValues, browseRequestKey, browseViewForRequest, cancelTrackInfoLoad, clearedTrackRating, compareBrowseTracks, compareMusicText, compareTracks, createTrackOrder, prepareTrackOrders, contiguousRange, currentPlaylistRows, dialogTabTarget, entityRequestGeneration, facetLabel, failedPlaylistRows, insertionIndexAtY, isCurrentTrack, LIBRARY_DEFAULT_COLUMN_ORDER, LIBRARY_DEFAULT_HIDDEN_COLUMNS, subscribeArtwork, loadArtwork, loadCurrentGeneration, loadingPlaylistRows, menuPosition, mergeByUri, moveBefore, moveToIndex, normalizeZoom, overlayEditTargets, pendingEntities, playbackAuthorizationPrompt, playbackOriginAction, playbackQueue, playlistLayoutFor, playlistOverride, playlistRows, playlistRowsReady, PLAYLIST_DEFAULT_COLUMN_ORDER, PLAYLIST_DEFAULT_HIDDEN_COLUMNS, rememberSelection, playlistSubjectOf, hasLocalTracks, remapPositions, resolvedPlaylistRows, restoreSelection, resizedColumnWidth, resizedPaneHeight, selectionAfterFacet, SYNTHETIC_BASE, visibleColumnOrder } from '../src/ui.ts'
 
 test('revisiting an order reuses only positions from the exact immutable input and rule', () => {
@@ -245,31 +245,6 @@ test('Last.fm next batch retains a removed current batch as its sorted position'
     assert.equal(nextRemainingImportQueue([], queue[1], sort), null)
     assert.equal(nextRemainingImportQueue(remaining, null, sort)?.page, 1)
   }
-})
-
-test('Last.fm strong album match advisory accepts exact and supersets but rejects unsafe mappings', () => {
-  const exact = { artist: 'The Artist', relation: 'best-match' as const, trackUris: ['spotify:track:one', 'spotify:track:two'] }
-  assert.deepEqual(strongImportAlbumMatch('the-artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]), { strong: true, extraTrackCount: 0 })
-  const superset = { artist: 'The Artist', relation: 'superset' as const, trackUris: [...exact.trackUris, 'spotify:track:bonus'] }
-  assert.deepEqual(strongImportAlbumMatch('THE ARTIST', superset, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]), { strong: true, extraTrackCount: 1 })
-  assert.equal(strongImportAlbumMatch('The Artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:one' },
-  ]).strong, false)
-  assert.equal(strongImportAlbumMatch('The Artist', exact, [
-    { targetUri: 'spotify:track:standalone', standaloneLowConfidence: true },
-    { targetUri: null },
-  ]).strong, false)
-  assert.equal(strongImportAlbumMatch('The Other Artist', exact, [
-    { targetUri: 'spotify:track:one' },
-    { targetUri: 'spotify:track:two' },
-  ]).strong, false)
 })
 
 test('Last.fm visible rows keep required work first with stable source order', () => {
@@ -608,19 +583,6 @@ test('Last.fm track picker starts from the source row and cancel preserves album
   assert.deepEqual(pickerPool(rows, ['b', 'missing', 'a']), [rows[1].matchResult.candidates[0], ...rows[0].matchResult.candidates])
   assert.equal(pickerSelectedUri('track', 'now', albumUri, pageMatches.tracks), pageMatches.tracks.now)
   assert.deepEqual(pageMatches, beforeCancel)
-})
-
-test('Last.fm row confidence uses a standalone track candidate without changing album confidence', () => {
-  const albumUri = 'spotify:album:gladiator'
-  const rematchedUri = 'spotify:track:rematched'
-  const honorUri = 'spotify:track:honor-him'
-  const candidates = [
-    { uri: albumUri, relation: 'best-match' as const },
-    { uri: rematchedUri, relation: null },
-  ]
-
-  assert.equal(selectedImportTrackConfidence('now', albumUri, { now: rematchedUri, honor: honorUri }, 'likely', candidates), 'likely')
-  assert.equal(selectedImportTrackConfidence('honor', albumUri, { honor: honorUri }, 'likely', candidates), 'likely')
 })
 
 test('Spotify search uses 5 rows in All and 10 in filtered tabs', () => {
