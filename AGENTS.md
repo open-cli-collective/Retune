@@ -11,6 +11,7 @@ the behavior you are changing:
 | Last.fm import matching, candidate ranking, ambiguity | [Import matching](docs/architecture/lastfm-import-matching.md) |
 | OAuth, Spotify API, sync, playlists, rate limits | [Spotify](docs/architecture/spotify.md) |
 | Queueing, backends, playback events, play counts | [Playback](docs/architecture/playback.md) |
+| Audio devices, resampling, SIMD and GPU use per platform, what belongs in the librespot fork | [Audio output and hardware acceleration](docs/hardware-acceleration.md) |
 | Files, tokens, backup/restore | [Persistence](docs/architecture/persistence.md) |
 | Tauri shell, IPC, capabilities, lifecycle, platform config | [Tauri](docs/tauri.md) |
 | Build, test, run, package, manual validation | [Development](docs/DEVELOPMENT.md) |

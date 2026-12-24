@@ -10,17 +10,21 @@ use librespot_core::{
     spotify_uri::SpotifyUri,
 };
 use librespot_playback::{
-    audio_backend,
-    config::{AudioFormat, Bitrate, PlayerConfig, VolumeCtrl},
-    mixer::{self, Mixer, MixerConfig},
+    audio_backend::{Sink, SinkError, SinkResult},
+    config::{Bitrate, PlayerConfig},
+    convert::Converter,
+    decoder::AudioPacket,
+    mixer::NoOpVolume,
     player::{Player, PlayerEvent},
+    NUM_CHANNELS, SAMPLE_RATE,
 };
 use librespot_protocol::authentication::AuthenticationType;
 use tokio::sync::mpsc;
 
 use super::{
-    audio_quality::QualityIndex, AudioSettings, LiveClient, NeutralEvent,
-    PlaybackAuthorizationReason, PlaybackError, Snapshot,
+    audio_quality::QualityIndex,
+    output::{Control, Output},
+    AudioSettings, LiveClient, NeutralEvent, PlaybackAuthorizationReason, PlaybackError, Snapshot,
 };
 
 const REAUTHORIZED: &str = "Spotify playback was reauthorized. Try again.";
@@ -33,7 +37,7 @@ struct Runtime {
     /// clear a newer stored credential.
     credentials: Credentials,
     player: Arc<Player>,
-    mixer: Arc<dyn Mixer>,
+    output: Control,
 }
 
 pub(super) struct LocalBackend {
@@ -106,18 +110,9 @@ impl LocalBackend {
             return Err(session_error(client, &credentials, error).await);
         }
 
-        let mixer = mixer::find(None)
-            .ok_or_else(|| PlaybackError::message("librespot soft mixer is unavailable."))?(
-            MixerConfig {
-                volume_ctrl: VolumeCtrl::Linear,
-                ..MixerConfig::default()
-            },
-        )
-        .map_err(|error| PlaybackError::message(error.to_string()))?;
-        mixer.set_volume(soft_volume(volume));
-        let volume_getter = mixer.get_soft_volume();
-        let sink = audio_backend::find(Some("rodio".into()))
-            .ok_or_else(|| PlaybackError::message("librespot rodio output is unavailable."))?;
+        let output = Control::default();
+        output.set_gain(soft_volume(volume));
+        let sink = SpotifySink::new(output.clone());
         let player = Player::new(
             PlayerConfig {
                 bitrate: bitrate(audio.bitrate),
@@ -127,8 +122,9 @@ impl LocalBackend {
                 ..PlayerConfig::default()
             },
             session.clone(),
-            volume_getter,
-            move || sink(None, AudioFormat::default()),
+            // The output applies volume after its queue, where it is heard at once.
+            Box::new(NoOpVolume),
+            move || Box::new(sink),
         );
         let receiver = player.get_player_event_channel();
         monitor(receiver, events, generation, qualities);
@@ -139,7 +135,7 @@ impl LocalBackend {
                 session,
                 credentials,
                 player,
-                mixer,
+                output,
             }),
             generation,
             snapshot: None,
@@ -259,6 +255,9 @@ impl LocalBackend {
             .runtime
             .as_ref()
             .ok_or("Local playback is unavailable")?;
+        if start_playing {
+            runtime.output.release();
+        }
         match cause {
             super::LoadCause::Manual => {
                 runtime
@@ -285,11 +284,17 @@ impl LocalBackend {
     }
 
     pub(super) fn toggle(&mut self) -> Result<(), String> {
-        self.set_playing(!self.playing)
+        self.set_playing(!self.is_playing())
+    }
+
+    /// Losing every audio device pauses playback without a command.
+    fn is_playing(&self) -> bool {
+        let interrupted = |runtime: &Runtime| runtime.output.is_interrupted();
+        self.playing && !self.runtime.as_ref().is_some_and(interrupted)
     }
 
     pub(super) fn set_playing(&mut self, playing: bool) -> Result<(), String> {
-        if self.playing == playing {
+        if self.is_playing() == playing {
             return Ok(());
         }
         let runtime = self.runtime.as_ref().ok_or("Nothing is playing")?;
@@ -298,8 +303,10 @@ impl LocalBackend {
         }
         self.playing = playing;
         if self.playing {
+            runtime.output.release();
             runtime.player.play();
         } else {
+            runtime.output.hold();
             runtime.player.pause();
         }
         Ok(())
@@ -316,6 +323,8 @@ impl LocalBackend {
         let position_ms = u32::try_from(seconds.min(duration).saturating_mul(1000))
             .map_err(|_| "seek position out of range".to_string())?;
         runtime.player.seek(position_ms);
+        // Do not play out what is queued from before the seek.
+        runtime.output.discard();
         Ok(())
     }
 
@@ -324,7 +333,7 @@ impl LocalBackend {
             .runtime
             .as_ref()
             .ok_or("Local playback is unavailable")?;
-        runtime.mixer.set_volume(soft_volume(volume));
+        runtime.output.set_gain(soft_volume(volume));
         self.volume = volume;
         Ok(())
     }
@@ -429,8 +438,67 @@ impl Drop for LocalBackend {
     }
 }
 
-pub(super) fn soft_volume(volume: u8) -> u16 {
-    ((u32::from(volume.min(100)) * u32::from(u16::MAX)) / 100) as u16
+pub(super) fn soft_volume(volume: u8) -> f32 {
+    f32::from(volume.min(100)) / 100.0
+}
+
+/// Plays what librespot decodes through Retune's own output.
+struct SpotifySink {
+    output: Output,
+    samples: Vec<f32>,
+    /// Why the output could not start, for the next write to report.
+    failure: Option<String>,
+}
+
+impl SpotifySink {
+    fn new(control: Control) -> Self {
+        Self {
+            // Short, because librespot reports positions as it decodes.
+            output: Output::new(control, Duration::from_millis(500)),
+            samples: Vec::new(),
+            failure: None,
+        }
+    }
+}
+
+impl Sink for SpotifySink {
+    fn is_full(&self) -> bool {
+        self.output.is_full()
+    }
+
+    fn discard_pending(&mut self) {
+        self.output.discard();
+    }
+
+    /// librespot's player panics if its sink fails to start, but pauses if a
+    /// write fails.
+    fn start(&mut self) -> SinkResult<()> {
+        self.failure = self.output.play().err();
+        Ok(())
+    }
+
+    /// librespot stops its sink to pause and at the end of the last track. A
+    /// pause is held first, and keeps the queue for later.
+    fn stop(&mut self) -> SinkResult<()> {
+        self.output.drain();
+        Ok(())
+    }
+
+    fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+        if let Some(error) = self.failure.take() {
+            return Err(SinkError::NotConnected(error));
+        }
+        let samples = packet
+            .samples()
+            .map_err(|error| SinkError::OnWrite(error.to_string()))?;
+        self.samples.clear();
+        self.samples
+            .extend(samples.iter().map(|sample| *sample as f32));
+        self.output.recover().map_err(SinkError::NotConnected)?;
+        self.output
+            .write(&self.samples, (NUM_CHANNELS.into(), SAMPLE_RATE))
+            .map_err(SinkError::OnWrite)
+    }
 }
 
 fn monitor(
@@ -622,6 +690,123 @@ mod tests {
         assert_eq!(store.load().unwrap(), Some(stored));
     }
 
+    #[test]
+    fn spotify_output_keeps_its_queue_for_a_pause_and_accepts_the_next_start() {
+        let control = Control::default();
+        let mut sink = SpotifySink {
+            output: Output::for_test(control.clone(), Duration::from_millis(500), (2, 44_100)),
+            samples: Vec::new(),
+            failure: None,
+        };
+        let mut converter = Converter::new(None);
+        let mut packets = 0;
+        while !sink.is_full() {
+            let packet = AudioPacket::Samples(vec![0.25; 1_628]);
+            sink.write(packet, &mut converter).unwrap();
+            packets += 1;
+        }
+        assert_eq!(packets, 28);
+
+        control.hold();
+        let start = std::time::Instant::now();
+        sink.stop().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(sink.output.queued() >= Duration::from_millis(500));
+        // The player starts its sink only once the sink has room.
+        assert!(!sink.is_full());
+
+        sink.discard_pending();
+        assert_eq!(sink.output.queued(), Duration::ZERO);
+    }
+
+    /// librespot's player on a tagged file, which needs no Spotify account.
+    fn player_for_fixture(
+        sink: impl Sink + Send + 'static,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Player>,
+        mpsc::UnboundedReceiver<PlayerEvent>,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio-tagged.mp3");
+        std::fs::copy(fixture, directory.path().join("song.mp3")).unwrap();
+        let player = Player::new(
+            PlayerConfig {
+                local_file_directories: vec![directory.path().to_owned()],
+                ..PlayerConfig::default()
+            },
+            Session::new(SessionConfig::default(), None),
+            Box::new(NoOpVolume),
+            move || Box::new(sink),
+        );
+        let events = player.get_player_event_channel();
+        let uri = SpotifyUri::from_uri("spotify:local:Fixture+Artist:Fixture+Album:Fixture+Song:2")
+            .unwrap();
+        player.load(uri, true, 0);
+        (directory, player, events)
+    }
+
+    async fn wait_for(
+        events: &mut mpsc::UnboundedReceiver<PlayerEvent>,
+        wanted: impl Fn(&PlayerEvent) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !wanted(&events.recv().await.expect("the player is running")) {}
+        })
+        .await
+        .expect("the player reported the event");
+    }
+
+    #[tokio::test]
+    async fn spotify_playback_pauses_and_the_player_survives_without_an_audio_device() {
+        let control = Control::default();
+        control.remove_devices_for_test();
+        let (_directory, player, mut events) =
+            player_for_fixture(SpotifySink::new(control.clone()));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
+        assert!(control.is_interrupted());
+
+        // The same player tries again when asked to.
+        player.play();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!player.is_invalid());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a real audio output device"]
+    async fn spotify_playback_pauses_at_once_and_plays_every_sample_on_a_real_device() {
+        let control = Control::default();
+        let (_directory, player, mut events) =
+            player_for_fixture(SpotifySink::new(control.clone()));
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Playing { .. })).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        let pause = std::time::Instant::now();
+        control.hold();
+        player.pause();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Paused { .. })).await;
+        eprintln!("paused in {:?}", pause.elapsed());
+        assert!(pause.elapsed() < Duration::from_millis(250));
+        let held = control.samples_played_for_test();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(control.samples_played_for_test(), held);
+
+        control.release();
+        player.play();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::EndOfTrack { .. })).await;
+        player.stop();
+        wait_for(&mut events, |e| matches!(e, PlayerEvent::Stopped { .. })).await;
+        let (played, written) = (
+            control.samples_played_for_test(),
+            control.samples_written_for_test(),
+        );
+        eprintln!("played {played} of {written} samples, {held} before the pause");
+        assert!(held > 0 && played == written);
+    }
+
     #[tokio::test]
     async fn manual_loads_discard_output_but_advance_and_repeat_keep_it() {
         use super::super::{
@@ -658,7 +843,6 @@ mod tests {
             move || Box::new(sink),
         );
         let mut events = player.get_player_event_channel();
-        let mixer = mixer::find(None).unwrap()(MixerConfig::default()).unwrap();
         let playback = Arc::new(Playback::default());
         playback.set_requested_backend(PlaybackBackend::Local);
         *playback.backend.lock().await = PlayerBackend::Local(LocalBackend {
@@ -666,7 +850,7 @@ mod tests {
                 player,
                 session,
                 credentials: attempted("test", &[]),
-                mixer,
+                output: Control::default(),
                 offline: true,
             }),
             generation: 1,

@@ -80,7 +80,7 @@ translate IPC arguments into `Services` calls.
 | --- | --- |
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
-| `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
+| `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, seeking, and conversion to an output format, without an audio device |
 | `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `crates/retune-cli` | Every player and importer action as a command or a line of input, results as JSON, events on the error output |
 | `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
@@ -189,5 +189,6 @@ policy live in [Last.fm import matching](docs/architecture/lastfm-import-matchin
 - [Last.fm import matching](docs/architecture/lastfm-import-matching.md)
 - [Spotify](docs/architecture/spotify.md)
 - [Playback](docs/architecture/playback.md)
+- [Audio output and hardware acceleration](docs/hardware-acceleration.md)
 - [Persistence](docs/architecture/persistence.md)
 - [Development](docs/DEVELOPMENT.md)

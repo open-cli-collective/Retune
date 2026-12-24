@@ -5,6 +5,7 @@ mod effects;
 pub use effects::{PlaybackDurableEffect, PlaybackEffects, PlaybackWorker};
 mod file;
 mod local;
+mod output;
 mod pending;
 pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
 mod preferences;
@@ -3723,8 +3724,10 @@ mod tests {
 
     #[test]
     fn volume_mapping_endpoints_are_exact() {
-        assert_eq!(local::soft_volume(0), 0);
-        assert_eq!(local::soft_volume(100), u16::MAX);
+        assert_eq!(local::soft_volume(0), 0.0);
+        assert_eq!(local::soft_volume(50), 0.5);
+        assert_eq!(local::soft_volume(100), 1.0);
+        assert_eq!(local::soft_volume(200), 1.0);
     }
 
     #[test]

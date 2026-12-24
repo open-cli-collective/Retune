@@ -27,8 +27,9 @@ librespot-audio = { version = "0.8", default-features = false }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-metadata = { version = "0.8", default-features = false }
 librespot-protocol = { version = "0.8", default-features = false }
-librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend", "rustls-tls-native-roots"] }
-rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
+librespot-playback = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
+cpal = "0.18.2"
+rtrb = "0.4"
 rand = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]

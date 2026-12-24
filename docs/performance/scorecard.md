@@ -161,6 +161,24 @@ Medians of three runs on macOS with concurrent workstation activity. Release Rus
 
 The local fixture was a 2,400 × 2,400 JPEG. The thumbnail path uses macOS ImageIO. Windows and Linux keep the binary original. The full-resolution lightbox uses the original on every platform.
 
+### [#205](https://github.com/open-cli-collective/Retune/pull/205) · Audio output
+
+| `retune` with a 320 kbps 44.1 kHz MP3 on a 48 kHz device | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| CPU time, playing 40 s | 0.47 s | 0.26 s | −45% |
+| Context switches, playing 40 s | 5,747 | 3,010 | −48% |
+| CPU time, paused 20 s | 0.18 s | under 0.01 s | |
+| Context switches, paused 20 s | 1,995 | 6 | −99.7% |
+
+| 44.1 to 48 kHz, signal over distortion | Before (linear) | After (FFT) |
+| --- | ---: | ---: |
+| 1 kHz tone | 62 dB | 136 dB |
+| 10 kHz tone | 20 dB | 136 dB |
+| 19 kHz tone | 5 dB, and 5.7 dB too quiet | 136 dB |
+| CPU, share of one core | 0.057% | 0.062% |
+
+macOS ARM64 release builds at volume 0. Playing is the median of three runs, with both builds running at the same time. Paused is one run of each and excludes the first second. Tones were converted without a device. Spotify output also changes from 16-bit samples after volume, which left 36 dB for a quiet passage at 10% volume, to the device's own format, usually 32-bit float. Its CPU use was not measured. Symphonia's SIMD option decodes a three-minute AAC or Vorbis file 13–14% faster and leaves the other formats unchanged. `audit_local_pcm` now measures conversion to a different sample rate where the rows below measured a mixer. No interactive scorecard totals change.
+
 ### [#189](https://github.com/open-cli-collective/Retune/pull/189) · Local audio conversion and playback
 
 | Local audio workload | Before (ms) | After (ms) | Change | Faster pairs |

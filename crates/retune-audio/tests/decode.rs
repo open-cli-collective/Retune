@@ -1,7 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use retune_audio::{AudioError, FileSource, probe};
-use rodio::Source;
+use retune_audio::{AudioError, Converter, FileSource, probe};
 
 const FORMATS: &[&str] = &[
     "cc0-audio.mp3",
@@ -66,7 +65,7 @@ fn seek_reduces_remaining_audio_for_containers() {
         let prefix_samples = source.sample_rate() as usize * source.channels() as usize / 2;
         assert_eq!(source.by_ref().take(prefix_samples).count(), prefix_samples);
         source
-            .try_seek(Duration::from_secs(1))
+            .seek(Duration::from_secs(1))
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         let rate = source.sample_rate() as f64;
         let channels = source.channels() as f64;
@@ -75,7 +74,7 @@ fn seek_reduces_remaining_audio_for_containers() {
             let mut reference =
                 FileSource::open(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
             reference
-                .try_seek(Duration::from_secs(1))
+                .seek(Duration::from_secs(1))
                 .unwrap_or_else(|error| panic!("{name}: reference seek: {error}"));
             let expected_prefix: Vec<_> = reference.by_ref().take(4096).collect();
             assert!(
@@ -89,6 +88,22 @@ fn seek_reduces_remaining_audio_for_containers() {
             (seconds - 1.4).abs() <= 0.5,
             "{name}: {seconds}s after seek"
         );
+    }
+}
+
+#[test]
+fn packets_hold_the_same_samples_as_the_iterator() {
+    for name in FORMATS {
+        let mut source = FileSource::open(fixture(name)).unwrap();
+        // Take part of a packet first, so that a read must return its rest.
+        let mut samples: Vec<f32> = source.by_ref().take(10).collect();
+        while let Some(packet) = source.read() {
+            assert!(!packet.is_empty(), "{name}");
+            samples.extend_from_slice(packet);
+        }
+        assert!(source.read().is_none(), "{name}");
+        let expected = FileSource::open(fixture(name)).unwrap();
+        assert!(expected.eq(samples), "{name}");
     }
 }
 
@@ -154,14 +169,16 @@ fn audit_local_pcm() {
             assert_eq!(n, output.len());
         });
         let mixed = median(|| {
-            let (mixer, mut out) = rodio::mixer::mixer(2, 48_000);
-            mixer.add(open());
-            let mut n = 0;
-            for s in &mut out {
-                black_box(s);
-                n += 1;
+            let mut source = open();
+            let from = (source.channels(), source.sample_rate());
+            let to = if from.1 == 48_000 { 44_100 } else { 48_000 };
+            let mut converter = Converter::new(from, (2, to)).unwrap();
+            let mut out = Vec::new();
+            while let Some(samples) = source.read() {
+                out.clear();
+                converter.push(samples, &mut out).unwrap();
+                black_box(&out);
             }
-            assert!(n > 0);
         });
         eprintln!("PCM {name} {probe_ns} {first} {resume} {decode} {mixed}");
     }
@@ -174,7 +191,7 @@ fn resume_matches_an_explicit_seek_including_the_first_frame() {
         for position in [Duration::ZERO, Duration::from_millis(917)] {
             let mut reference = FileSource::open(&path).unwrap();
             if !position.is_zero() {
-                reference.try_seek(position).unwrap();
+                reference.seek(position).unwrap();
             }
             let resumed = FileSource::open_at(&path, position).unwrap();
             assert!(
