@@ -12,29 +12,6 @@ use retune_app::lastfm::review::{
     due_retries, finish_decision_with_page, prepare_apply, retry_due, retry_plan,
 };
 
-impl From<crate::spotify_membership::SpotifyActionFailure> for ApplyFailure {
-    fn from(failure: crate::spotify_membership::SpotifyActionFailure) -> Self {
-        let code = match failure.kind {
-            crate::spotify_membership::SpotifyActionFailureKind::RateLimited => {
-                ApplyFailureCode::SpotifyRateLimited
-            }
-            crate::spotify_membership::SpotifyActionFailureKind::QuotaExhausted => {
-                ApplyFailureCode::SpotifyQuotaExhausted
-            }
-            crate::spotify_membership::SpotifyActionFailureKind::Other => {
-                ApplyFailureCode::ApplyFailed
-            }
-        };
-        Self {
-            code,
-            message: failure.message,
-            endpoint_family: failure.endpoint_family,
-            retry_at: failure.retry_at,
-            ambiguous_outcome: failure.ambiguous_outcome,
-        }
-    }
-}
-
 impl Service {
     pub(super) async fn enqueue_apply_plan(
         &self,

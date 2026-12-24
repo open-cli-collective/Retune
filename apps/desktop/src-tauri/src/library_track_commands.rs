@@ -21,27 +21,12 @@ fn edits(
     }
 }
 
-pub(crate) async fn notify_edit<T>(
-    library: &crate::library_state::LibraryState,
-    edit: impl std::future::Future<Output = Result<T, String>>,
-    notify: impl FnOnce() -> Result<(), String>,
-) -> Result<T, String> {
-    let before = library.read_snapshot();
-    let result = edit.await;
-    if result.is_ok() || !std::sync::Arc::ptr_eq(&before, &library.read_snapshot()) {
-        let emitted = notify();
-        // Preserve the persistence error even if delivery also failed.
-        return result.and_then(|value| emitted.map(|()| value));
-    }
-    result
-}
-
 async fn publish_edit<T>(
     app: &tauri::AppHandle,
     state: &AppState,
     edit: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    notify_edit(&state.library, edit, || {
+    retune_app::track_edits::notify_edit(&state.library, edit, || {
         crate::emit_main(app, "library-changed", ()).map_err(|e| e.to_string())
     })
     .await

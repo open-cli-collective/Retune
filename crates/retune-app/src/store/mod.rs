@@ -1,3 +1,5 @@
+//! App-data files shared by every host. The desktop and any other frontend
+//! open the same formats through these stores.
 use std::{
     collections::BTreeMap,
     fs,
@@ -6,7 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 
 #[cfg(unix)]
@@ -18,23 +20,21 @@ use retune_spotify::client::{endpoint_family, SearchSource};
 use retune_spotify::tokens::{TokenStore, Tokens};
 
 use crate::{
-    persistence::{atomic_write, durable_remove, read_limited_file},
+    durable_file::{atomic_write, durable_remove, read_limited_file},
     playlists::PlaylistCache,
 };
 
-#[cfg(test)]
-use retune_app::playback::{PlaybackBackend, RepeatMode};
-pub use retune_app::settings::{
+pub use crate::settings::{
     BrowserPanes, LastFmScrobblingProfile, Settings, SettingsPatch, SettingsView, Theme,
 };
 
 mod catalog;
 mod fingerprints;
 mod membership;
-pub(crate) use catalog::UserEdit;
+pub use catalog::UserEdit;
 
 const MAX_CREDENTIAL_BYTES: u64 = 1024 * 1024;
-pub(crate) const GLOBAL_QUOTA_KEY: &str = "__global_quota__";
+pub const GLOBAL_QUOTA_KEY: &str = "__global_quota__";
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -95,25 +95,34 @@ impl From<std::time::SystemTimeError> for StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-pub use retune_app::persistence::OverlayStore;
+pub use crate::persistence::OverlayStore;
 
 #[derive(Clone)]
 pub struct FsOverlayStore {
     directory_synced: Arc<AtomicBool>,
     path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
 }
 
 #[derive(Clone)]
 pub struct FsSettingsStore {
     path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
 }
 
-pub(crate) type SettingsState = retune_app::settings_session::SettingsSession<
+pub type SettingsState = crate::settings_session::SettingsSession<
     FsSettingsStore,
+    crate::restore_latch::RestoreMutationState,
+>;
+
+pub type LibraryState =
+    crate::persistence::LibraryState<FsOverlayStore, crate::restore_latch::RestoreMutationState>;
+pub type LibraryOwner =
+    crate::persistence::LibraryOwner<FsOverlayStore, crate::restore_latch::RestoreMutationState>;
+pub type PlaylistState = crate::playlist_state::PlaylistState<
+    FsPlaylistStore,
     crate::restore_latch::RestoreMutationState,
 >;
 
@@ -132,9 +141,9 @@ struct CooldownState {
 pub struct FsArtistGenresStore {
     path: PathBuf,
     state: Arc<Mutex<ArtistGenresState>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_count: Arc<AtomicUsize>,
 }
 
@@ -146,48 +155,48 @@ struct ArtistGenresState {
 }
 
 #[derive(Clone)]
-pub(crate) struct FsSpotifyLibraryStore {
+pub struct FsSpotifyLibraryStore {
     cursor: Arc<Mutex<Option<membership::Cursor>>>,
     path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
 }
 
 #[derive(Clone)]
 pub struct FsPlaylistStore {
     path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     save_hook: Arc<Mutex<Option<Arc<SaveHook>>>>,
 }
 
-#[cfg(test)]
-pub(crate) use crate::persistence::SaveHook;
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::durable_file::SaveHook;
 
 #[derive(Clone)]
 pub struct FsSpotifyCatalogStore {
     path: PathBuf,
 }
 
-pub use retune_app::spotify_browse::{Cooldown, CooldownKind};
-#[cfg(test)]
-pub use retune_app::spotify_sync::SavedAlbumRecord;
-pub use retune_app::spotify_sync::SpotifyLibraryState;
+pub use crate::spotify_browse::{Cooldown, CooldownKind};
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::spotify_sync::SavedAlbumRecord;
+pub use crate::spotify_sync::SpotifyLibraryState;
 
 impl FsPlaylistStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("playlists.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) fn exists(&self) -> std::io::Result<bool> {
+    pub fn exists(&self) -> std::io::Result<bool> {
         self.path.try_exists()
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
@@ -196,11 +205,23 @@ impl FsPlaylistStore {
     }
 
     pub fn save(&self, playlists: &PlaylistCache) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
         atomic_write(&self.path, &serde_json::to_vec(playlists)?, None).map_err(Into::into)
+    }
+}
+
+impl crate::playlist_state::PlaylistStore for FsPlaylistStore {
+    fn exists(&self) -> Result<bool, String> {
+        self.exists().map_err(|e| e.to_string())
+    }
+    fn load(&self) -> Result<PlaylistCache, String> {
+        self.load().map_err(|e| e.to_string())
+    }
+    fn save(&self, cache: &PlaylistCache) -> Result<(), String> {
+        self.save(cache).map_err(|e| e.to_string())
     }
 }
 
@@ -369,7 +390,7 @@ impl FsCooldownStore {
         Ok(result)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn save_cooldowns(&self, cooldowns: &BTreeMap<String, Cooldown>) -> StoreResult<()> {
         self.load_cooldowns()?;
         let mut state = self.state.lock().expect("cooldown state mutex poisoned");
@@ -401,9 +422,35 @@ impl FsCooldownStore {
     }
 }
 
-pub(crate) fn effective_cooldown_in_map(
-    cooldowns: &BTreeMap<String, Cooldown>,
-) -> Option<Cooldown> {
+impl crate::spotify_browse::ArtistCooldowns for FsCooldownStore {
+    async fn active(&self, now: u64) -> Result<Option<Cooldown>, String> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store
+                .cooldown_for("/artists", now)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    async fn record(
+        &self,
+        endpoint: &str,
+        kind: CooldownKind,
+        deadline: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        let store = self.clone();
+        let endpoint = endpoint.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::spotify_membership::record_cooldown(&store, &endpoint, kind, deadline, now)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+pub fn effective_cooldown_in_map(cooldowns: &BTreeMap<String, Cooldown>) -> Option<Cooldown> {
     cooldowns.get(GLOBAL_QUOTA_KEY).copied().or_else(|| {
         cooldowns
             .values()
@@ -412,7 +459,7 @@ pub(crate) fn effective_cooldown_in_map(
     })
 }
 
-pub(crate) fn cooldown_for_family_in_map(
+pub fn cooldown_for_family_in_map(
     cooldowns: &BTreeMap<String, Cooldown>,
     family: &str,
 ) -> Option<Cooldown> {
@@ -467,14 +514,14 @@ impl FsArtistGenresStore {
         Self {
             path: app_data_dir.as_ref().join("artist-genres.json"),
             state: Arc::new(Mutex::new(ArtistGenresState::default())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn artist_genres(&self) -> StoreResult<BTreeMap<String, Vec<String>>> {
         self.load_artist_genres()?;
         Ok(self
@@ -500,7 +547,7 @@ impl FsArtistGenresStore {
             .cloned())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn save_artist_genres(&self, genres: &BTreeMap<String, Vec<String>>) -> StoreResult<()> {
         self.load_artist_genres()?;
         {
@@ -545,7 +592,7 @@ impl FsArtistGenresStore {
                     serde_json::to_vec(state.genres.as_ref().expect("artist genres were loaded"))?,
                 )
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.save_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -584,13 +631,13 @@ impl FsArtistGenresStore {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    #[cfg(test)]
-    pub(crate) fn save_count(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save_count(&self) -> usize {
         self.save_count.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -600,17 +647,17 @@ impl FsSpotifyLibraryStore {
         Self {
             cursor: Default::default(),
             path: app_data_dir.as_ref().join("spotify-library.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) fn exists(&self) -> std::io::Result<bool> {
+    pub fn exists(&self) -> std::io::Result<bool> {
         self.path.try_exists()
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 }
@@ -633,17 +680,17 @@ impl FsSettingsStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("settings.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) fn exists(&self) -> std::io::Result<bool> {
+    pub fn exists(&self) -> std::io::Result<bool> {
         self.path.try_exists()
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
@@ -677,7 +724,7 @@ impl FsSettingsStore {
     }
 
     fn save_validated(&self, settings: &Settings) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -685,7 +732,7 @@ impl FsSettingsStore {
     }
 }
 
-impl retune_app::settings_session::SettingsStore for FsSettingsStore {
+impl crate::settings_session::SettingsStore for FsSettingsStore {
     fn exists(&self) -> Result<bool, String> {
         self.exists().map_err(|e| e.to_string())
     }
@@ -704,21 +751,21 @@ impl FsOverlayStore {
         Self {
             directory_synced: Arc::default(),
             path: app_data_dir.as_ref().join("library.json"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             save_hook: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) fn exists(&self) -> std::io::Result<bool> {
+    pub fn exists(&self) -> std::io::Result<bool> {
         self.path.try_exists()
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_save(&self, hook: Arc<SaveHook>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_save(&self, hook: Arc<SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    pub(crate) fn load_with_fingerprints(
+    pub fn load_with_fingerprints(
         &self,
         seed: Option<&mut retune_core::model::LibraryFingerprint>,
     ) -> StoreResult<Option<Library>> {
@@ -754,7 +801,7 @@ impl OverlayStore for FsOverlayStore {
     }
 
     fn save(&self, library: &Library) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -766,7 +813,7 @@ impl OverlayStore for FsOverlayStore {
         next: &Library,
         batch: &retune_core::model::PlayBatch,
     ) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -776,9 +823,9 @@ impl OverlayStore for FsOverlayStore {
     fn save_structural(
         &self,
         next: &Library,
-        edit: &retune_app::track_edits::StructuralEdit,
+        edit: &crate::track_edits::StructuralEdit,
     ) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -786,7 +833,7 @@ impl OverlayStore for FsOverlayStore {
     }
 
     fn save_edit(&self, before: &Library, edit: &UserEdit) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -903,7 +950,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::fixture;
+    use crate::{
+        fixture,
+        playback::{PlaybackBackend, RepeatMode},
+    };
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
 
     #[test]
     fn startup_settings_create_missing_defaults_without_rewriting_existing_or_invalid_files() {
@@ -956,7 +1014,7 @@ mod tests {
         let user = thread::spawn(move || {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            tauri::async_runtime::block_on(user_settings.mutate(
+            block_on(user_settings.mutate(
                 |current| {
                     SettingsPatch {
                         theme: Some(Theme::Dark),
@@ -971,7 +1029,7 @@ mod tests {
         });
 
         started_rx.recv().unwrap();
-        tauri::async_runtime::block_on(settings.mutate(
+        block_on(settings.mutate(
             |current| {
                 current.spotify_sync_completed = true;
                 current.last_full_sync = Some(42);
@@ -1005,7 +1063,7 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 thread::spawn(move || {
                     barrier.wait();
-                    tauri::async_runtime::block_on(settings.mutate(
+                    block_on(settings.mutate(
                         |current| {
                             current.zebra = false;
                             Ok(())
@@ -1020,7 +1078,7 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 thread::spawn(move || {
                     barrier.wait();
-                    tauri::async_runtime::block_on(settings.mutate(
+                    block_on(settings.mutate(
                         |current| {
                             current.auto_connect = false;
                             Ok(())
@@ -1209,14 +1267,14 @@ mod tests {
             FsSettingsStore::new(dir.path()),
             Arc::clone(&restore_mutations),
         ));
-        let restore = tauri::async_runtime::block_on(settings.begin_transaction()).unwrap();
+        let restore = block_on(settings.begin_transaction()).unwrap();
         let hook = restore_mutations.arm_after_wait();
         let mutated = Arc::new(AtomicBool::new(false));
         let worker = {
             let settings = Arc::clone(&settings);
             let mutated = Arc::clone(&mutated);
             thread::spawn(move || {
-                tauri::async_runtime::block_on(settings.mutate(
+                block_on(settings.mutate(
                     |current| {
                         mutated.store(true, Ordering::SeqCst);
                         current.zebra = false;
@@ -1244,7 +1302,7 @@ mod tests {
         let settings = SettingsState::new(Settings::default(), FsSettingsStore::new(dir.path()));
         let committed = AtomicUsize::new(0);
 
-        tauri::async_runtime::block_on(settings.mutate(
+        block_on(settings.mutate(
             |current| {
                 current.zoom = 1.2;
                 Ok(())
@@ -1255,7 +1313,7 @@ mod tests {
             },
         ))
         .unwrap();
-        tauri::async_runtime::block_on(settings.mutate(
+        block_on(settings.mutate(
             |current| {
                 current.zoom = 1.2;
                 Ok(())
@@ -1291,23 +1349,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(patch.sort_column, Some(None));
-    }
-
-    #[test]
-    fn settings_patch_matches_the_shared_frontend_fixture() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../test/fixtures/ipc-contracts.json")).unwrap();
-        let patch: SettingsPatch =
-            serde_json::from_value(fixture["settingsPatch"].clone()).unwrap();
-
-        assert_eq!(patch.theme, Some(Theme::Dark));
-        assert_eq!(patch.sort_column, Some(None));
-        assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
-        assert_eq!(patch.playback_backend, Some(PlaybackBackend::Local));
-        assert_eq!(patch.streaming_bitrate, Some(320));
-        assert_eq!(patch.audio_cache_gb, Some(50));
-        assert_eq!(patch.play_threshold_percent, Some(90));
-        assert_eq!(patch.lastfm_scrobbling, Some(false));
     }
 
     #[test]
@@ -2699,13 +2740,11 @@ mod tests {
                 black_box(serde_json::to_string(&SettingsView::from(snapshot.as_ref())).unwrap());
             });
             measure("noop", 50, || {
-                black_box(
-                    tauri::async_runtime::block_on(settings.mutate_private(|_| Ok(()))).unwrap(),
-                );
+                black_box(block_on(settings.mutate_private(|_| Ok(()))).unwrap());
             });
             measure("save", 1, || {
                 black_box(
-                    tauri::async_runtime::block_on(settings.mutate_private(|s| {
+                    block_on(settings.mutate_private(|s| {
                         s.zebra = !s.zebra;
                         Ok(())
                     }))

@@ -2800,7 +2800,8 @@ async fn restored_mappings_activate_only_for_the_exact_backup_identities() {
     {
         let mut guard = service.begin_mappings_restore().await.unwrap();
         let mappings = normalize_restored_mappings(imported).unwrap();
-        save_mappings_for_recovery(directory.path(), &mappings).unwrap();
+        retune_app::lastfm::storage::save_mappings_for_recovery(directory.path(), &mappings)
+            .unwrap();
         guard.install_recovered(mappings);
     }
 

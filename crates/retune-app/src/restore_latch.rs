@@ -1,25 +1,25 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, Barrier, Mutex};
 
 const RECOVERY_REQUIRED: &str =
     "Restore recovery is required before changes can be saved. Restart Retune to recover.";
 
 #[derive(Default)]
-pub(crate) struct RestoreMutationState {
+pub struct RestoreMutationState {
     recovery_required: AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     after_wait: Mutex<Option<Arc<AfterWaitHook>>>,
 }
 
-#[cfg(test)]
-pub(crate) struct AfterWaitHook {
+#[cfg(any(test, feature = "test-support"))]
+pub struct AfterWaitHook {
     reached: Barrier,
     release: Barrier,
 }
 
 impl RestoreMutationState {
-    pub(crate) fn ensure_allowed(&self) -> Result<(), String> {
+    pub fn ensure_allowed(&self) -> Result<(), String> {
         if self.recovery_required.load(Ordering::Acquire) {
             Err(RECOVERY_REQUIRED.into())
         } else {
@@ -27,12 +27,12 @@ impl RestoreMutationState {
         }
     }
 
-    pub(crate) fn mark_recovery_required(&self) {
+    pub fn mark_recovery_required(&self) {
         self.recovery_required.store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
-    pub(crate) fn arm_after_wait(&self) -> Arc<AfterWaitHook> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_after_wait(&self) -> Arc<AfterWaitHook> {
         let hook = Arc::new(AfterWaitHook {
             reached: Barrier::new(2),
             release: Barrier::new(2),
@@ -41,8 +41,8 @@ impl RestoreMutationState {
         hook
     }
 
-    #[cfg(test)]
-    pub(crate) fn after_wait(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn after_wait(&self) {
         if let Some(hook) = self.after_wait.lock().unwrap().take() {
             hook.reached.wait();
             hook.release.wait();
@@ -50,20 +50,20 @@ impl RestoreMutationState {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl AfterWaitHook {
-    pub(crate) fn wait_until_reached(&self) {
+    pub fn wait_until_reached(&self) {
         self.reached.wait();
     }
 
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         self.release.wait();
     }
 }
 
-impl retune_app::persistence::WritePolicy for RestoreMutationState {
+impl crate::persistence::WritePolicy for RestoreMutationState {
     fn ensure_allowed(&self) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.after_wait();
         self.ensure_allowed()
     }

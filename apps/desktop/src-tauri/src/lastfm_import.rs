@@ -127,9 +127,7 @@ use source::{
 };
 #[cfg(test)]
 use store::incremental_cache_session;
-pub(crate) use store::{
-    load_mappings_for_recovery, normalize_restored_mappings, save_mappings_for_recovery,
-};
+pub(crate) use store::normalize_restored_mappings;
 use store::{
     suspended_source_phase, ImportSessionStore, IncrementalStore, MappingsStore, ReviewTransaction,
     ReviewTransactionStore,

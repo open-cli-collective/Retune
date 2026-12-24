@@ -7,8 +7,8 @@ use std::{
     sync::atomic::Ordering,
 };
 
-pub(crate) use retune_app::library::UserEdit;
-use retune_app::track_edits::{GetInfoEdit, GetInfoTargets, StructuralEdit};
+pub use crate::library::UserEdit;
+use crate::track_edits::{GetInfoEdit, GetInfoTargets, StructuralEdit};
 use retune_core::{
     io::{import, SCHEMA_VERSION},
     model::{AlbumKey, Library, Rating, TrackId, TrackState},
@@ -16,7 +16,7 @@ use retune_core::{
 use serde::{Deserialize, Serialize};
 
 use super::{atomic_write, FsOverlayStore, StoreResult};
-use crate::persistence::read_limited;
+use crate::durable_file::read_limited;
 
 const MAX_STATE_BYTES: u64 = 512 * 1024;
 const PREFIX: &[u8] = br#"{"retune_state":"#;
@@ -371,7 +371,7 @@ impl FsOverlayStore {
         std::thread::scope(|scope| -> io::Result<()> {
             let write = std::thread::Builder::new()
                 .spawn_scoped(scope, || atomic_write(&slot, &empty, None))?;
-            crate::persistence::atomic_write_stream(&self.path, None, |file| {
+            crate::durable_file::atomic_write_stream(&self.path, None, |file| {
                 let mut sink = io::BufWriter::with_capacity(
                     library
                         .tracks()
@@ -463,20 +463,20 @@ impl FsOverlayStore {
         // Also guard the first append after restart in case the previous
         // process exited between a rename and the directory barrier.
         if !self.directory_synced.load(Ordering::Relaxed) {
-            #[cfg(test)]
-            crate::persistence::check_append_failure(
+            #[cfg(any(test, feature = "test-support"))]
+            crate::durable_file::check_append_failure(
                 &path,
-                crate::persistence::FailureStage::ParentSync,
+                crate::durable_file::FailureStage::ParentSync,
             )?;
-            crate::persistence::sync_parent(&path)?;
+            crate::durable_file::sync_parent(&path)?;
             self.directory_synced.store(true, Ordering::Relaxed);
         }
         let mut file = OpenOptions::new().append(true).open(&path)?;
-        #[cfg(test)]
-        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Write)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durable_file::check_append_failure(&path, crate::durable_file::FailureStage::Write)?;
         file.write_all(&frame)?;
-        #[cfg(test)]
-        crate::persistence::check_append_failure(&path, crate::persistence::FailureStage::Sync)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durable_file::check_append_failure(&path, crate::durable_file::FailureStage::Sync)?;
         file.sync_all()?;
         Ok(())
     }
@@ -486,10 +486,9 @@ impl FsOverlayStore {
 mod tests {
     use super::*;
     use crate::{
+        durable_file::{fail_next_atomic_write, FailureStage},
         fixture,
-        library_state::LibraryState,
-        persistence::{fail_next_atomic_write, FailureStage},
-        store::OverlayStore,
+        store::{LibraryState, OverlayStore},
     };
     use retune_core::io::export_json;
     use std::fs;
@@ -589,7 +588,7 @@ mod tests {
         owner.record_play("track:700", 77).unwrap();
         owner.set_track_enabled(id, false).unwrap();
         assert_eq!(check_startup(&store), owner.snapshot());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         decisions(&owner, &playback)
             .remove(vec![id.0])
             .await
@@ -662,23 +661,23 @@ mod tests {
 
     fn decisions<'a>(
         library: &'a LibraryState,
-        playback: &'a retune_app::playback::Playback,
-    ) -> retune_app::track_edits::TrackEdits<
+        playback: &'a crate::playback::Playback,
+    ) -> crate::track_edits::TrackEdits<
         'a,
         FsOverlayStore,
         crate::restore_latch::RestoreMutationState,
-        impl Fn() -> std::sync::Arc<retune_app::spotify_sync::PublishedMembership>,
+        impl Fn() -> std::sync::Arc<crate::spotify_sync::PublishedMembership>,
     > {
-        retune_app::track_edits::TrackEdits {
+        crate::track_edits::TrackEdits {
             library,
             playback,
-            membership: || retune_app::spotify_sync::PublishedMembership::new(Default::default()),
+            membership: || crate::spotify_sync::PublishedMembership::new(Default::default()),
         }
     }
 
     #[tokio::test]
     async fn get_info_replays_rating_intent_and_genres_across_removal() {
-        use retune_app::track_edits::RatingChange;
+        use crate::track_edits::RatingChange;
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
         let library = fixture::library();
@@ -695,7 +694,7 @@ mod tests {
         };
         owner.save_get_info(batch.clone(), edit.clone()).unwrap();
         owner.record_play(&b.uri, 123).unwrap();
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         decisions(&owner, &playback)
             .remove(vec![a.id.0])
             .await
@@ -845,7 +844,7 @@ mod tests {
         store.save(&library).unwrap();
         let generation = store.generation().unwrap();
         let owner = LibraryState::new(library.clone(), store.clone());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         let edits = decisions(&owner, &playback);
         fail_next_atomic_write(&store.path, FailureStage::Rename);
         assert!(edits.remove(ids.clone()).await.is_err());
@@ -864,7 +863,7 @@ mod tests {
         store.save(&library).unwrap();
         let generation = store.generation().unwrap();
         let owner = LibraryState::new(library, store.clone());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         let edits = decisions(&owner, &playback);
         for _ in 0..MAX_STRUCTURAL / 2 {
             let first = owner.read_snapshot().tracks()[0].clone();
@@ -882,7 +881,7 @@ mod tests {
 
     #[tokio::test]
     async fn structural_merges_replay_exact_targets_before_later_edits_and_undo() {
-        use retune_app::track_edits::MergeEdit;
+        use crate::track_edits::MergeEdit;
         use retune_core::model::{MergePlayCount, NewTrack};
         let dir = tempfile::tempdir().unwrap();
         let store = FsOverlayStore::new(dir.path());
@@ -891,7 +890,7 @@ mod tests {
         store.save(&library).unwrap();
         let generation = store.generation().unwrap();
         let owner = LibraryState::new(library, store.clone());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         let edits = decisions(&owner, &playback);
         let lookup = |id: String| async move {
             Ok(NewTrack {
@@ -980,7 +979,7 @@ mod tests {
         let generation = store.generation().unwrap().unwrap();
         let slot = store.slot(generation);
         let owner = LibraryState::new(library, store.clone());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         let edits = decisions(&owner, &playback);
         owner.record_play(&first.uri, 101).unwrap();
         owner.set_track_enabled(first.id, false).unwrap();
@@ -1028,7 +1027,7 @@ mod tests {
         store.save(&library).unwrap();
         let slot = store.slot(store.generation().unwrap().unwrap());
         let owner = LibraryState::new(library.clone(), store.clone());
-        let playback = retune_app::playback::Playback::default();
+        let playback = crate::playback::Playback::default();
         let edits = decisions(&owner, &playback);
         let events = std::cell::Cell::new(0);
         let notify = || {
@@ -1037,13 +1036,10 @@ mod tests {
         };
         for (stage, count) in [(FailureStage::Write, 0), (FailureStage::Sync, 1)] {
             fail_next_atomic_write(&slot, stage);
-            let error = crate::library_track_commands::notify_edit(
-                &owner,
-                edits.remove(vec![track.id.0]),
-                notify,
-            )
-            .await
-            .unwrap_err();
+            let error =
+                crate::track_edits::notify_edit(&owner, edits.remove(vec![track.id.0]), notify)
+                    .await
+                    .unwrap_err();
             assert_ne!(error, "delivery failed");
             assert_eq!(events.get(), count);
             if count == 0 {
@@ -1233,7 +1229,7 @@ mod tests {
             .unwrap()
             .write_all(b"short")
             .unwrap();
-        crate::persistence::fail_atomic_writes(&slot, FailureStage::ParentSync, 2);
+        crate::durable_file::fail_atomic_writes(&slot, FailureStage::ParentSync, 2);
         assert!(owner.record_play(&uri, 5).is_err());
         let visible = fs::read(&slot).unwrap();
         assert_eq!(store.load().unwrap().unwrap(), owner.snapshot());

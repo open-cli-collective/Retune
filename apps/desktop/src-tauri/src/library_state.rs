@@ -1,10 +1,6 @@
-use crate::{restore_latch::RestoreMutationState, store::FsOverlayStore};
 #[cfg(test)]
 pub(crate) use retune_app::persistence::LibraryTransactionGuard;
-pub(crate) type LibraryState =
-    retune_app::persistence::LibraryState<FsOverlayStore, RestoreMutationState>;
-pub(crate) type LibraryOwner =
-    retune_app::persistence::LibraryOwner<FsOverlayStore, RestoreMutationState>;
+pub(crate) use retune_app::store::{LibraryOwner, LibraryState};
 
 #[cfg(test)]
 mod tests {
@@ -13,7 +9,8 @@ mod tests {
         Arc,
     };
 
-    use crate::store::OverlayStore;
+    use crate::restore_latch::RestoreMutationState;
+    use crate::store::{FsOverlayStore, OverlayStore};
     use retune_core::model::{Library, NewTrack, Rating, TrackId};
 
     use super::*;

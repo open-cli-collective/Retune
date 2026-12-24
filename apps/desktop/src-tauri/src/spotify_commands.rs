@@ -6,8 +6,8 @@ use crate::{
     provider::{self, ArtistAlbumsPage, SearchResults, SpotifySyncProvider},
     provider_from, resolve_track_artwork,
     settings_commands::set_auto_connect,
-    spotify_membership::{self, SpotifyActionFailure},
-    store::{self, FsCooldownStore, SpotifyLibraryState},
+    spotify_membership::SpotifyActionFailure,
+    store::{self, SpotifyLibraryState},
     stored_connection_state, unix_now, AppState, ConnectionState, LoopbackListener, OpenerExt,
     Pkce,
 };
@@ -536,7 +536,7 @@ pub(super) fn record_full_sync(settings: &mut store::Settings, partial: bool, no
 #[cfg(test)]
 pub(super) async fn artist_albums_outcome<T: Transport>(
     provider: &SpotifyClient<T>,
-    cooldown_store: &FsCooldownStore,
+    cooldown_store: &store::FsCooldownStore,
     artist_id: &str,
     offset: u32,
     now: u64,
@@ -551,34 +551,6 @@ pub(super) async fn artist_albums_outcome<T: Transport>(
         |deadline| provider::format_resume_time(deadline, display_now),
     )
     .await
-}
-
-impl browse::ArtistCooldowns for FsCooldownStore {
-    async fn active(&self, now: u64) -> Result<Option<browse::Cooldown>, String> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            store
-                .cooldown_for("/artists", now)
-                .map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-    async fn record(
-        &self,
-        endpoint: &str,
-        kind: browse::CooldownKind,
-        deadline: u64,
-        now: u64,
-    ) -> Result<(), String> {
-        let store = self.clone();
-        let endpoint = endpoint.to_owned();
-        tokio::task::spawn_blocking(move || {
-            spotify_membership::record_cooldown(&store, &endpoint, kind, deadline, now)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
 }
 
 #[derive(Clone, Copy, Deserialize)]

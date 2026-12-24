@@ -509,7 +509,7 @@ async fn save_info(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let writer = app.clone();
-    crate::library_track_commands::notify_edit(
+    retune_app::track_edits::notify_edit(
         &state.library,
         async move {
             tauri::async_runtime::spawn_blocking(move || {

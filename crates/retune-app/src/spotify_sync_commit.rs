@@ -4,7 +4,7 @@ use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    persistence::{atomic_write, durable_remove},
+    durable_file::{atomic_write, durable_remove},
     store::{
         FsOverlayStore, FsSettingsStore, FsSpotifyLibraryStore, OverlayStore, Settings,
         SpotifyLibraryState,
@@ -14,21 +14,21 @@ use crate::{
 const VERSION: u8 = 1;
 const FILE: &str = "spotify-sync-journal.json";
 
-pub(crate) use retune_app::transaction::Change;
-use retune_app::transaction::{self, JournalStore, Phase};
+pub use crate::transaction::Change;
+use crate::transaction::{self, JournalStore, Phase};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Journal {
+pub struct Journal {
     version: u8,
     phase: Phase,
-    pub(crate) membership: Change<SpotifyLibraryState>,
-    pub(crate) library: Change<Library>,
-    pub(crate) settings: Change<Settings>,
+    pub membership: Change<SpotifyLibraryState>,
+    pub library: Change<Library>,
+    pub settings: Change<Settings>,
 }
 
 impl Journal {
-    pub(crate) fn applying(
+    pub fn applying(
         membership: Change<SpotifyLibraryState>,
         library: Change<Library>,
         settings: Change<Settings>,
@@ -43,25 +43,25 @@ impl Journal {
     }
 }
 
-pub(crate) struct Store {
+pub struct Store {
     membership: FsSpotifyLibraryStore,
     app_data_dir: PathBuf,
     path: PathBuf,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_after: Option<usize>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause_before: Option<(usize, std::sync::Arc<crate::store::SaveHook>)>,
 }
 
 impl Store {
-    pub(crate) fn new(app_data_dir: &Path) -> Self {
+    pub fn new(app_data_dir: &Path) -> Self {
         Self {
             membership: FsSpotifyLibraryStore::new(app_data_dir),
             app_data_dir: app_data_dir.to_owned(),
             path: app_data_dir.join(FILE),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_after: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pause_before: None,
         }
     }
@@ -73,8 +73,8 @@ impl Store {
         store
     }
 
-    #[cfg(test)]
-    pub(crate) fn pausing_before(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pausing_before(
         app_data_dir: &Path,
         writes: usize,
         hook: std::sync::Arc<crate::store::SaveHook>,
@@ -84,12 +84,12 @@ impl Store {
         store
     }
 
-    pub(crate) fn with_membership(mut self, store: FsSpotifyLibraryStore) -> Self {
+    pub fn with_membership(mut self, store: FsSpotifyLibraryStore) -> Self {
         self.membership = store;
         self
     }
 
-    pub(crate) fn commit(
+    pub fn commit(
         &self,
         journal: Journal,
         policy: &crate::restore_latch::RestoreMutationState,
@@ -97,7 +97,7 @@ impl Store {
         transaction::commit(self, policy, journal, |record| self.roll_forward(record))
     }
 
-    pub(crate) fn recover(&self) -> Result<(), String> {
+    pub fn recover(&self) -> Result<(), String> {
         transaction::recover(self)
     }
 
@@ -125,11 +125,11 @@ impl Store {
         _index: usize,
         write: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.fail_after == Some(_index) {
             return Err(format!("injected failure before component {_index}"));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some((pause_index, hook)) = &self.pause_before {
             if *pause_index == _index {
                 hook.pause().map_err(|error| error.to_string())?;
@@ -337,7 +337,7 @@ mod tests {
                 .unwrap();
             let path = dir.path().join("spotify-library.json");
             let checkpoint = std::fs::read(&path).unwrap();
-            let edit = retune_app::spotify_sync::MembershipEdit::SaveTracks {
+            let edit = crate::spotify_sync::MembershipEdit::SaveTracks {
                 uris: vec!["new".into()],
                 added_at: 1,
             };
@@ -405,9 +405,9 @@ mod tests {
         complete.phase = Phase::Complete;
         store.save(&complete).unwrap();
 
-        crate::persistence::fail_next_atomic_write(
+        crate::durable_file::fail_next_atomic_write(
             &dir.path().join(FILE),
-            crate::persistence::FailureStage::ParentSync,
+            crate::durable_file::FailureStage::ParentSync,
         );
         assert!(store.recover().is_err());
         assert_eq!(store.load().unwrap(), Some(complete));
@@ -457,9 +457,9 @@ mod tests {
         let store = Store::new(dir.path());
         store.save(&unrelated).unwrap();
 
-        crate::persistence::fail_next_atomic_write(
+        crate::durable_file::fail_next_atomic_write(
             &dir.path().join(FILE),
-            crate::persistence::FailureStage::Rename,
+            crate::durable_file::FailureStage::Rename,
         );
         let policy = crate::restore_latch::RestoreMutationState::default();
         let error = store.commit(expected, &policy).unwrap_err();

@@ -8,6 +8,8 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+base64 = "0.22"
+flate2 = "1"
 md-5 = "0.10"
 serde_json = { workspace = true, features = ["raw_value"] }
 retune-audio = { path = "../retune-audio" }

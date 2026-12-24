@@ -221,10 +221,10 @@ fn audit_indexed_checkpoint_sink() {
     for _ in 0..3 {
         match kind.as_str() {
             "buffer" => {
-                crate::persistence::atomic_write(&path, &encode(&library, 1).unwrap(), None)
+                crate::durable_file::atomic_write(&path, &encode(&library, 1).unwrap(), None)
                     .unwrap()
             }
-            "stream" => crate::persistence::atomic_write_stream(&path, None, |file| {
+            "stream" => crate::durable_file::atomic_write_stream(&path, None, |file| {
                 let mut sink = io::BufWriter::with_capacity(1024 * 1024, file);
                 write_checkpoint(&library, 1, &mut sink)?;
                 sink.flush()

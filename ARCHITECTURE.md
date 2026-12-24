@@ -12,9 +12,8 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        settings, Last.fm review, library and playlist sessions, playback controller, reducer and backends
-   ├── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
-   └── store             app-data persistence
+   ├── retune-app        app-data files and startup, settings, Last.fm review, library and playlist sessions, playback controller, reducer and backends
+   └── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
 ```
 
 The desktop uses the Tauri-independent `retune_app::Application` facade for
@@ -33,6 +32,10 @@ worker. It uses empty in-memory credentials and never opens an audio device.
 Run `cargo test -p retune-app
 --example headless` to check the same path including stale hit rejection.
 
+Append `-- /path/to/app-data [query]` to open a private copy of a real library
+through the same startup and recovery as the desktop, then browse and search
+it. Credentials are never copied.
+
 Append `-- /path/to/checkpoint.json` to the run command for five isolated
 saves or `-- /path/to/checkpoint.json query` for review and search. Use a
 standalone V2 checkpoint with completed history for search. The example
@@ -40,15 +43,16 @@ copies the file to temporary storage, simulates the original owner offline
 for review and prints aggregate results. It ignores sidecars, credentials
 and live account state. It is a benchmark, not a recovery or backup tool.
 
-Settings and library mutation sessions in `retune-app` coordinate writes,
-publication and recovery through host-provided stores. The same crate owns
-cross-file commit and recovery decisions for Spotify library sync and backup
-restore. The desktop acquires the component gates, handles journal formats
-and durable I/O, and publishes the committed snapshots while holding the gates.
+`retune-app` is meant to run every player and importer action without a
+window, so a CLI or another GUI can be a complete frontend. It owns the
+app-data formats, startup recovery, and the settings, membership and library
+sessions that coordinate writes. It also owns cross-file commit and recovery
+for Spotify library sync and backup restore. The desktop acquires the component
+gates and publishes the committed snapshots while holding them.
 
 The composition root is `run()` in
 `apps/desktop/src-tauri/src/lib.rs`; `main.rs` only calls it. The application
-shell owns the runtime, IPC and filesystem adapters. Playback orchestration lives in
+shell owns the runtime and IPC. Playback orchestration lives in
 `retune-app`, which depends on the domain and backend crates. None of these
 crates depends on Tauri.
 
@@ -59,18 +63,18 @@ crates depends on Tauri.
 | `crates/retune-core` | Tracks, overlay edits, ratings, browse projections, merge/restore, portable serialization |
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, and seeking |
-| `crates/retune-app` | Settings, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
-| `apps/desktop/src-tauri` | Commands, menus, sync provider, stores, librespot shadow reader, playback effects, media keys, app lifecycle |
+| `crates/retune-app` | App-data stores and startup recovery, settings, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, shadow refresh, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
+| `apps/desktop/src-tauri` | Commands, menus, sync provider, librespot shadow reader, playback effects, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 
 ## State ownership
 
 - The core `Library` owns durable overlay records and pure projections.
 - `retune-app` owns published library and playlist generations and browse indexes.
-- The Tauri shell hosts the sessions, serializes writes and saves changes through stores.
+- `retune-app` owns the file stores. The Tauri shell hosts the sessions and serializes their writes.
 - Spotify owns remote library membership, follows, and owned-playlist content.
 - `retune-spotify` owns the install-local versioned Spotify music catalog;
-  the desktop shell loads and atomically persists it, while account changes
+  `retune-app` loads and atomically persists it, while account changes
   clear it before a new grant is exposed.
 - The playback controller owns the canonical queue, active order, generation,
   and user-facing playback state.

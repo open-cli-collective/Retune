@@ -1,7 +1,6 @@
 mod backup;
 mod diagnostics;
 mod external_links;
-mod fixture;
 mod lastfm;
 mod lastfm_import;
 mod library_commands;
@@ -12,20 +11,21 @@ mod main_events;
 mod media_keys;
 pub(crate) use retune_app::durable_file as persistence;
 use retune_app::playback;
+pub(crate) use retune_app::{
+    fixture, restore, restore_latch, spotify_sync_commit,
+    startup::{self, StartupFiles},
+    store, unix_now,
+};
 mod playback_commands;
 use retune_app::playback_resources;
 mod playlist_commands;
 mod playlist_state;
 mod playlists;
 mod provider;
-mod restore;
-mod restore_latch;
 mod settings_commands;
 mod shadow_playlists;
 mod spotify_commands;
 mod spotify_membership;
-mod spotify_sync_commit;
-mod store;
 #[cfg(test)]
 mod sync;
 
@@ -36,7 +36,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
@@ -73,13 +73,12 @@ use spotify_commands::{
     spotify_item_link, spotify_track_destination, SpotifyDestination, SpotifyNavigation,
     SpotifyOpenTarget,
 };
-#[cfg(test)]
-use store::SpotifyLibraryState;
 use store::{
     FsArtistGenresStore, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
-    FsSpotifyCatalogStore, FsSpotifyLibraryStore, OverlayStore, Settings, SettingsState,
-    StoreError, Theme,
+    FsSpotifyCatalogStore, FsSpotifyLibraryStore, Settings, SettingsState, Theme,
 };
+#[cfg(test)]
+use store::{OverlayStore, SpotifyLibraryState};
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     Emitter, Manager,
@@ -568,13 +567,6 @@ pub(crate) async fn publish_media_artwork(app: tauri::AppHandle, event: PlayerSt
     state.media_keys.update_artwork(&event, &url);
 }
 
-pub(crate) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 fn initial_library(debug: bool) -> Library {
     if debug {
         fixture::library()
@@ -859,17 +851,6 @@ pub(crate) fn emit_main_event<R: tauri::Runtime>(
     state.main_events.send(event)
 }
 
-struct StartupFiles {
-    library: Library,
-    fingerprints: retune_core::model::LibraryFingerprint,
-    recovery_notice: Option<String>,
-    spotify_library: store::SpotifyLibraryState,
-    spotify_library_store: FsSpotifyLibraryStore,
-    playlists: playlists::PlaylistCache,
-    settings: Settings,
-    startup_cooldown: Option<store::Cooldown>,
-}
-
 async fn start_startup_load(app_data_dir: PathBuf) -> Result<StartupFiles, String> {
     tauri::async_runtime::spawn_blocking(move || {
         load_startup_files(app_data_dir).map_err(|error| error.to_string())
@@ -892,56 +873,7 @@ async fn await_startup(
 fn load_startup_files(
     app_data_dir: PathBuf,
 ) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
-    spotify_sync_commit::Store::new(&app_data_dir)
-        .recover()
-        .map_err(std::io::Error::other)?;
-    restore::RestoreStore::new(&app_data_dir)
-        .recover()
-        .map_err(std::io::Error::other)?;
-    let store = FsOverlayStore::new(&app_data_dir);
-    let mut fingerprints = Default::default();
-    let (library, recovery_notice, needs_save) = match store
-        .load_with_fingerprints(Some(&mut fingerprints))
-    {
-        Ok(Some(library)) => (library, None, false),
-        Ok(None) => {
-            let library = initial_library(cfg!(debug_assertions));
-            (library, None, true)
-        }
-        Err(StoreError::Import(error)) => {
-            let corrupt = store.quarantine_corrupt()?;
-            let library = Library::new();
-            (
-            library,
-            Some(format!(
-                "Retune could not load your library ({error}). The corrupt file was moved to {} and an empty library was started.",
-                corrupt.display()
-            )),
-            true,
-        )
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if needs_save {
-        store.save(&library)?;
-    }
-    let spotify_library_store = FsSpotifyLibraryStore::new(&app_data_dir);
-    let spotify_library = spotify_library_store.load()?;
-    let playlists = FsPlaylistStore::new(&app_data_dir).load()?;
-    let settings = FsSettingsStore::new(&app_data_dir).load_for_startup()?;
-    let startup_cooldown = FsCooldownStore::new(&app_data_dir)
-        .effective_cooldown(unix_now())
-        .map_err(std::io::Error::other)?;
-    Ok(StartupFiles {
-        library,
-        fingerprints,
-        recovery_notice,
-        spotify_library,
-        spotify_library_store,
-        playlists,
-        settings,
-        startup_cooldown,
-    })
+    startup::load(&app_data_dir, || initial_library(cfg!(debug_assertions)))
 }
 
 fn finish_startup(
@@ -3389,7 +3321,7 @@ mod tests {
             restored_playlists
         );
         assert_eq!(
-            lastfm_import::load_mappings_for_recovery(directory.path()).unwrap(),
+            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
             expected_mappings
         );
         assert_eq!(library_events.load(Ordering::SeqCst), 1);
@@ -3477,7 +3409,7 @@ mod tests {
             restored_playlists
         );
         assert_eq!(
-            lastfm_import::load_mappings_for_recovery(directory.path()).unwrap(),
+            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
             expected_mappings
         );
         assert!(!directory.path().join("restore-journal.json").exists());
@@ -3497,7 +3429,8 @@ mod tests {
             version: lastfm_import::LASTFM_MAPPINGS_VERSION,
             ..lastfm_import::PersistedLastFmMappings::default()
         };
-        lastfm_import::save_mappings_for_recovery(directory.path(), &mappings).unwrap();
+        retune_app::lastfm::storage::save_mappings_for_recovery(directory.path(), &mappings)
+            .unwrap();
         guard.install_recovered(mappings);
     }
 
@@ -3539,7 +3472,11 @@ mod tests {
             version: lastfm_import::LASTFM_MAPPINGS_VERSION,
             ..lastfm_import::PersistedLastFmMappings::default()
         };
-        lastfm_import::save_mappings_for_recovery(directory.path(), &baseline_mappings).unwrap();
+        retune_app::lastfm::storage::save_mappings_for_recovery(
+            directory.path(),
+            &baseline_mappings,
+        )
+        .unwrap();
         let restored_mappings = lastfm_import::PersistedLastFmMappings {
             version: lastfm_import::LASTFM_MAPPINGS_VERSION,
             lastfm_username: Some("restored".into()),
@@ -3611,7 +3548,7 @@ mod tests {
             baseline_playlists
         );
         assert_eq!(
-            lastfm_import::load_mappings_for_recovery(directory.path()).unwrap(),
+            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
             baseline_mappings
         );
         assert!(settings_path.is_dir());
@@ -3631,7 +3568,7 @@ mod tests {
             restored_playlists
         );
         assert_eq!(
-            lastfm_import::load_mappings_for_recovery(directory.path()).unwrap(),
+            retune_app::lastfm::storage::load_mappings_for_recovery(directory.path()).unwrap(),
             lastfm_import::normalize_restored_mappings(restored_mappings).unwrap()
         );
         let restarted_service = lastfm_import::Service::new(directory.path());

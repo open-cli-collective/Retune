@@ -3,7 +3,7 @@ use super::{
     atomic_write, catalog::checksum, read_or_default, FsSpotifyLibraryStore, SpotifyLibraryState,
     StoreResult,
 };
-use retune_app::spotify_sync::MembershipEdit;
+use crate::spotify_sync::MembershipEdit;
 use std::{
     fs::OpenOptions,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -85,7 +85,7 @@ impl FsSpotifyLibraryStore {
         Ok(())
     }
     fn before_write(&self) -> StoreResult<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -108,7 +108,7 @@ impl FsSpotifyLibraryStore {
             sync_directory: false,
         }))
     }
-    pub(crate) fn persist_edit(
+    pub fn persist_edit(
         &self,
         before: &SpotifyLibraryState,
         edit: &MembershipEdit,
@@ -156,24 +156,24 @@ impl FsSpotifyLibraryStore {
             return Err(invalid().into());
         }
         if cursor.sync_directory {
-            #[cfg(test)]
-            crate::persistence::check_append_failure(
+            #[cfg(any(test, feature = "test-support"))]
+            crate::durable_file::check_append_failure(
                 &self.path,
-                crate::persistence::FailureStage::ParentSync,
+                crate::durable_file::FailureStage::ParentSync,
             )?;
-            crate::persistence::sync_parent(&self.path)?;
+            crate::durable_file::sync_parent(&self.path)?;
             cursor.sync_directory = false;
         }
-        #[cfg(test)]
-        crate::persistence::check_append_failure(
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durable_file::check_append_failure(
             &self.path,
-            crate::persistence::FailureStage::Write,
+            crate::durable_file::FailureStage::Write,
         )?;
         file.write_all(&record)?;
-        #[cfg(test)]
-        crate::persistence::check_append_failure(
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durable_file::check_append_failure(
             &self.path,
-            crate::persistence::FailureStage::Sync,
+            crate::durable_file::FailureStage::Sync,
         )?;
         file.sync_all()?;
         cursor.tail.extend(record);
@@ -184,7 +184,7 @@ impl FsSpotifyLibraryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persistence::{fail_next_atomic_write, FailureStage};
+    use crate::durable_file::{fail_next_atomic_write, FailureStage};
     use std::fs;
     fn exact() -> SpotifyLibraryState {
         SpotifyLibraryState {

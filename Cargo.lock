@@ -4090,7 +4090,9 @@ dependencies = [
 name = "retune-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cc",
+ "flate2",
  "librespot-audio",
  "librespot-core",
  "librespot-metadata",

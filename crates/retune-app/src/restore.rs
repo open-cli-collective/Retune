@@ -7,35 +7,36 @@ use retune_core::model::Library;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    lastfm_import::{
-        load_mappings_for_recovery, save_mappings_for_recovery, PersistedLastFmMappings,
+    durable_file::{atomic_write, durable_remove},
+    lastfm::{
+        review::model::PersistedLastFmMappings,
+        storage::{load_mappings_for_recovery, save_mappings_for_recovery},
     },
-    persistence::{atomic_write, durable_remove},
     playlists::PlaylistCache,
     store::{FsOverlayStore, FsPlaylistStore, FsSettingsStore, OverlayStore, Settings},
 };
 
 const RESTORE_JOURNAL_VERSION: u8 = 1;
 const RESTORE_JOURNAL_FILE: &str = "restore-journal.json";
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const FAIL_COMPLETE_ONCE_FILE: &str = ".fail-restore-complete-once";
 
-pub(crate) use retune_app::transaction::Change;
-use retune_app::transaction::{self, JournalStore, Phase};
+pub use crate::transaction::Change;
+use crate::transaction::{self, JournalStore, Phase};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RestoreJournal {
+pub struct RestoreJournal {
     version: u8,
     phase: Phase,
-    pub(crate) library: Change<Library>,
-    pub(crate) settings: Option<Change<Settings>>,
-    pub(crate) playlists: Option<Change<PlaylistCache>>,
-    pub(crate) lastfm_mappings: Option<Change<PersistedLastFmMappings>>,
+    pub library: Change<Library>,
+    pub settings: Option<Change<Settings>>,
+    pub playlists: Option<Change<PlaylistCache>>,
+    pub lastfm_mappings: Option<Change<PersistedLastFmMappings>>,
 }
 
 impl RestoreJournal {
-    pub(crate) fn applying(
+    pub fn applying(
         library: Change<Library>,
         settings: Option<Change<Settings>>,
         playlists: Option<Change<PlaylistCache>>,
@@ -53,7 +54,7 @@ impl RestoreJournal {
 }
 
 #[derive(Debug)]
-pub(crate) enum RestoreError {
+pub enum RestoreError {
     Corrupt(String),
     Conflict(&'static str),
     Persistence(String),
@@ -74,25 +75,25 @@ impl std::fmt::Display for RestoreError {
 
 impl std::error::Error for RestoreError {}
 
-pub(crate) struct RestoreStore {
+pub struct RestoreStore {
     app_data_dir: PathBuf,
     path: PathBuf,
 }
 
 impl RestoreStore {
-    pub(crate) fn new(app_data_dir: &Path) -> Self {
+    pub fn new(app_data_dir: &Path) -> Self {
         Self {
             app_data_dir: app_data_dir.to_owned(),
             path: app_data_dir.join(RESTORE_JOURNAL_FILE),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn fail_next_complete(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_complete(&self) {
         fs::write(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE), b"fail").unwrap();
     }
 
-    pub(crate) fn recover(&self) -> Result<(), RestoreError> {
+    pub fn recover(&self) -> Result<(), RestoreError> {
         transaction::recover(self)
     }
 }
@@ -111,7 +112,7 @@ impl JournalStore for RestoreStore {
         durable_remove(&self.path).map_err(|error| RestoreError::Persistence(error.to_string()))
     }
     fn save(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if journal.phase == Phase::Complete
             && fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok()
         {
@@ -270,7 +271,7 @@ mod tests {
 
     fn mappings() -> Change<PersistedLastFmMappings> {
         let before = PersistedLastFmMappings {
-            version: crate::lastfm_import::LASTFM_MAPPINGS_VERSION,
+            version: crate::lastfm::review::LASTFM_MAPPINGS_VERSION,
             ..PersistedLastFmMappings::default()
         };
         let mut after = before.clone();
@@ -430,9 +431,9 @@ mod tests {
         // A subsequent edit has returned the library to its original state.
         let overlay = FsOverlayStore::new(dir.path());
         overlay.save(&library.before).unwrap();
-        crate::persistence::fail_next_atomic_write(
+        crate::durable_file::fail_next_atomic_write(
             &store.path,
-            crate::persistence::FailureStage::Rename,
+            crate::durable_file::FailureStage::Rename,
         );
         let policy = crate::restore_latch::RestoreMutationState::default();
         let result = transaction::commit(&store, &policy, expected, |_| panic!("begin failed"));
@@ -473,9 +474,9 @@ mod tests {
         complete.phase = Phase::Complete;
         store.save(&complete).unwrap();
 
-        crate::persistence::fail_next_atomic_write(
+        crate::durable_file::fail_next_atomic_write(
             &path,
-            crate::persistence::FailureStage::ParentSync,
+            crate::durable_file::FailureStage::ParentSync,
         );
         assert!(transaction::recover_exact(&store, &journal, true).is_err());
         assert!(path.exists());

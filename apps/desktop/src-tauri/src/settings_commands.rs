@@ -263,6 +263,26 @@ mod tests {
     };
 
     #[test]
+    fn settings_patch_matches_the_shared_frontend_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/ipc-contracts.json")).unwrap();
+        let patch: SettingsPatch =
+            serde_json::from_value(fixture["settingsPatch"].clone()).unwrap();
+
+        assert_eq!(patch.theme, Some(Theme::Dark));
+        assert_eq!(patch.sort_column, Some(None));
+        assert_eq!(patch.spotify_client_id.as_deref(), Some("fixture-client"));
+        assert_eq!(
+            patch.playback_backend,
+            Some(retune_app::playback::PlaybackBackend::Local)
+        );
+        assert_eq!(patch.streaming_bitrate, Some(320));
+        assert_eq!(patch.audio_cache_gb, Some(50));
+        assert_eq!(patch.play_threshold_percent, Some(90));
+        assert_eq!(patch.lastfm_scrobbling, Some(false));
+    }
+
+    #[test]
     fn history_cutoff_is_persisted_for_the_account() {
         let temp = tempfile::tempdir().unwrap();
         let settings = SettingsState::new(Settings::default(), FsSettingsStore::new(temp.path()));

@@ -192,7 +192,7 @@ case; it is not a replacement for the production filtering contract.
    it to `from_value`. Using `as_object_mut()` and `remove("library")` keeps the
    same validation/error sequence and moves the subtree instead. This applies to
    normal library startup through
-   [FsOverlayStore::load](../apps/desktop/src-tauri/src/store.rs#L1564).
+   [FsOverlayStore::load](../crates/retune-app/src/store/mod.rs#L768).
    The experiment reduces 50k parsing/validation from 106.3 ms to 73.5 ms and avoids
    the duplicate JSON tree. Peak RSS was not measured.
 

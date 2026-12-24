@@ -1,21 +1,10 @@
-use crate::{
-    playlists::PlaylistCache, restore_latch::RestoreMutationState, store::FsPlaylistStore,
-};
-pub(crate) type PlaylistState =
-    retune_app::playlist_state::PlaylistState<FsPlaylistStore, RestoreMutationState>;
-impl retune_app::playlist_state::PlaylistStore for FsPlaylistStore {
-    fn exists(&self) -> Result<bool, String> {
-        self.exists().map_err(|e| e.to_string())
-    }
-    fn load(&self) -> Result<PlaylistCache, String> {
-        self.load().map_err(|e| e.to_string())
-    }
-    fn save(&self, cache: &PlaylistCache) -> Result<(), String> {
-        self.save(cache).map_err(|e| e.to_string())
-    }
-}
+pub(crate) use retune_app::store::PlaylistState;
+
 #[cfg(test)]
 mod tests {
+    use crate::{
+        playlists::PlaylistCache, restore_latch::RestoreMutationState, store::FsPlaylistStore,
+    };
     use std::sync::Arc;
 
     use std::sync::atomic::{AtomicBool, Ordering};

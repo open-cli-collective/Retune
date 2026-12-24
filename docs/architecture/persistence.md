@@ -4,7 +4,12 @@ The desktop and application stores share bounded reads, atomic writes and
 durable removal in `retune_app::durable_file`. Desktop tests enable the
 `test-support` feature to inject failures into the same implementation.
 
-The Tauri shell stores Retune state in the platform application-data directory.
+`retune_app::store` owns the app-data file formats and `retune_app::startup`
+opens them. Every host passes its application-data directory to
+`startup::load`, which finishes an interrupted Spotify sync or restore before
+it reads the library, settings, membership and playlists. Only one process may
+have a directory open; the desktop enforces that with its single-instance
+plugin. The Tauri shell uses the platform application-data directory.
 Snapshot writes and journal compaction use a shared primitive that creates a unique,
 same-directory temporary file without truncating an existing writer, syncs it,
 atomically renames it into place, and on Unix syncs the containing directory
@@ -205,8 +210,8 @@ commit, startup and immediate recovery for restore and Spotify sync. After a
 successful begin, a missing or mismatched journal blocks further mutations.
 Cleanup runs under the transaction gates before refresh callbacks can start
 another restore. Exact recovery
-matches and replays one decoded record. The desktop adapters in `restore.rs`
-and `spotify_sync_commit.rs` own versioned JSON, component checks and file I/O.
+matches and replays one decoded record. `retune-app::restore` and
+`retune-app::spotify_sync_commit` own versioned JSON, component checks and file I/O.
 
 Version 2 library envelopes preserve local track decisions in an optional
 `decisions` object: removed full records, merge before/after records, and retained
@@ -556,8 +561,8 @@ its trimmed username is non-empty and `startedAt` is positive. Settings load,
 save, and export restore all validate this boundary.
 
 The portable `SettingsSession` in `retune-app` owns the mutation gate, immutable
-settings snapshots, patch effects, and recovery after a failed save. The desktop
-provides the file store, shared recovery latch and clock. Spotify sync and
+settings snapshots, patch effects, and recovery after a failed save. It uses the
+shared file store and recovery latch. Spotify sync and
 restore take the same exclusive transaction before installing a journaled
 value. Readers share the current snapshot while a worker saves the next one.
 
@@ -680,7 +685,7 @@ in-memory state.
 
 ## Recovery and portability
 
-The desktop store reads standalone v1/v2 libraries and migrates on the first
+The library store reads standalone v1/v2 libraries and migrates on the first
 write. A checkpoint adds a leading `retune_state` generation to the v2 envelope.
 Its low bit selects a state file. Under the library write gate, a full
 checkpoint syncs an empty state in the inactive slot while serializing the catalog.
@@ -712,7 +717,7 @@ checkpoint. Checkpoints with at least 1,024 tracks can carry a final
 checksum over the emitted bytes through the separator before the checksum.
 The desktop uses the existing ring dependency for hardware acceleration.
 The portable model retains its own SHA-256 implementation for replay.
-The desktop streams active rows one logical block at a time into a buffered
+The library store streams active rows one logical block at a time into a buffered
 temporary file. Removed tracks and archived merges stream through a 64 KiB
 buffer. For large catalogs a four-entry queue overlaps encoding with the
 file write. Each queued chunk is capped at 64 KiB. The inactive slot must finish its durability barriers before
