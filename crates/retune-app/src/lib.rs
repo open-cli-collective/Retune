@@ -39,6 +39,9 @@ pub mod track_edits;
 pub mod track_selection;
 pub mod transaction;
 
+/// Log target for messages that belong in a user's diagnostic report.
+pub const DIAGNOSTICS_LOG_TARGET: &str = "retune::diagnostics";
+
 /// Wall-clock seconds for persisted deadlines and timestamps.
 pub fn unix_now() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};

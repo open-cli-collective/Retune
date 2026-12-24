@@ -9,7 +9,7 @@ use super::model::{LastFmImportSessionV2, PersistedLastFmMappings};
 #[cfg(test)]
 use super::{batch_options_key, QueueRowHints};
 #[cfg(test)]
-use retune_app::lastfm::review::{
+use crate::lastfm::review::{
     apply_review_action, default_decision, ignore_artist, is_actionable,
     model::{
         AlbumCandidate, CollectionAlbumCandidate, CollectionCoverage, CollectionMatchView,
@@ -41,8 +41,7 @@ pub(super) fn project_library_matches(
     project_snapshot_matches(
         page,
         &CollectionSnapshot {
-            catalog: retune_app::library::LibrarySession::new(library.clone())
-                .browse_snapshot(None),
+            catalog: crate::library::LibrarySession::new(library.clone()).browse_snapshot(None),
             spotify: crate::spotify_membership::PublishedMembership::new(spotify.clone()),
         },
     );
@@ -52,7 +51,7 @@ pub(super) fn project_snapshot_matches(page: &mut ImportPageView, snapshot: &Col
 }
 
 pub(super) struct CollectionSnapshot {
-    catalog: retune_app::library::BrowseSnapshot,
+    catalog: crate::library::BrowseSnapshot,
     spotify: std::sync::Arc<crate::spotify_membership::PublishedMembership>,
 }
 
@@ -76,7 +75,7 @@ impl CollectionLookup for CollectionSnapshot {
 }
 
 pub(super) fn collection_membership_from(
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> CollectionSnapshot {
     CollectionSnapshot {
@@ -100,7 +99,7 @@ pub(super) fn album_source_ids(
 }
 
 #[cfg(test)]
-pub(crate) fn ignore_album(session: &mut LastFmImportSessionV2, artist: &str, album: &str) {
+pub fn ignore_album(session: &mut LastFmImportSessionV2, artist: &str, album: &str) {
     let ids = album_source_ids(session, artist, album);
     for id in ids {
         if is_actionable(session, &id) {
@@ -115,7 +114,7 @@ pub(crate) fn ignore_album(session: &mut LastFmImportSessionV2, artist: &str, al
 }
 
 #[cfg(test)]
-pub(crate) fn skip_album(session: &mut LastFmImportSessionV2, artist: &str, album: &str) {
+pub fn skip_album(session: &mut LastFmImportSessionV2, artist: &str, album: &str) {
     let ids = album_source_ids(session, artist, album);
     for id in ids {
         if is_actionable(session, &id) {
@@ -132,7 +131,7 @@ pub(crate) fn skip_album(session: &mut LastFmImportSessionV2, artist: &str, albu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lastfm_import::model::ExternalScrobble;
+    use crate::lastfm::importer::model::ExternalScrobble;
 
     fn row(id: &str, artist: &str, album: &str) -> SourceRow {
         SourceRow {
@@ -290,13 +289,13 @@ mod tests {
         };
         let mut legacy_mappings = serde_json::to_value(PersistedLastFmMappings::default()).unwrap();
         legacy_mappings["mappings"]["excludedTracks"] =
-            serde_json::json!([crate::lastfm_import::source::source_id(
+            serde_json::json!([crate::lastfm::importer::source::source_id(
                 &event.artist,
                 &event.album,
                 &event.track
             )]);
         let mappings: PersistedLastFmMappings = serde_json::from_value(legacy_mappings).unwrap();
-        let result = crate::lastfm_import::reconciliation::reconcile_incremental(
+        let result = crate::lastfm::importer::reconciliation::reconcile_incremental(
             std::slice::from_ref(&event),
             &[],
             &mappings.mappings,

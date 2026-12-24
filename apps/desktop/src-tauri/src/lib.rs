@@ -3189,12 +3189,12 @@ mod tests {
             lastfm_username: Some("lastfm-user".into()),
             spotify_account_id: Some("spotify-user".into()),
             dormant: false,
-            mappings: lastfm_import::LastFmMappings {
+            mappings: retune_app::lastfm::importer::LastFmMappings {
                 track_mappings: BTreeMap::from([(
                     "artist\u{1f}album\u{1f}song".into(),
                     "spotify:track:song".into(),
                 )]),
-                ..lastfm_import::LastFmMappings::default()
+                ..retune_app::lastfm::importer::LastFmMappings::default()
             },
         };
         let bytes = export_with_settings_and_mappings(

@@ -1,6 +1,6 @@
-pub(crate) use retune_app::lastfm::review::normalize_for_match;
+pub(crate) use crate::lastfm::review::normalize_for_match;
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::review::{aggregate_scrobbles, source_id};
+pub(crate) use crate::lastfm::review::{aggregate_scrobbles, source_id};
 use std::{future::Future, sync::Arc};
 
 #[cfg(test)]
@@ -11,17 +11,17 @@ use super::model::{ParsedScrobble, RetryableError};
 use super::Service;
 
 #[cfg(test)]
-use retune_app::lastfm::history::sort_scrobbles;
-pub(super) use retune_app::lastfm::recent_tracks::parse_recent_tracks_page;
+use crate::lastfm::history::sort_scrobbles;
+pub(super) use crate::lastfm::recent_tracks::parse_recent_tracks_page;
 
 #[cfg(test)]
-pub(super) use retune_app::lastfm::history_worker::SourceWindowOutcome;
+pub(super) use crate::lastfm::history_worker::SourceWindowOutcome;
 #[cfg(test)]
-pub(super) use retune_app::lastfm::history_worker::{source_runner_step, SourceRunnerStep};
+pub(super) use crate::lastfm::history_worker::{source_runner_step, SourceRunnerStep};
 
 #[cfg(test)]
-pub(super) use retune_app::lastfm::page_window::source_page_window;
-use retune_app::lastfm::page_window::{FetchFailure, SourcePageFetchResult};
+pub(super) use crate::lastfm::page_window::source_page_window;
+use crate::lastfm::page_window::{FetchFailure, SourcePageFetchResult};
 
 #[cfg(test)]
 pub(super) async fn download_page_window<F, Fut>(
@@ -41,7 +41,7 @@ where
 }
 
 pub(super) async fn fetch_source_page(
-    lastfm: &Arc<crate::lastfm::Service>,
+    lastfm: &Arc<crate::lastfm::connection::Service>,
     username: &str,
     page: u32,
     from: u64,
@@ -72,14 +72,14 @@ pub(super) fn startup_resume_plan(
         .map(|session| (session.lastfm_username.clone(), session.history_to))
 }
 
-use retune_app::lastfm::{
+use crate::lastfm::{
     download::PageSource,
     history_worker::{self, HistoryHost},
 };
 use std::time::Duration;
 #[derive(Clone)]
 pub(super) struct LastFmPageSource {
-    pub(super) lastfm: Arc<crate::lastfm::Service>,
+    pub(super) lastfm: Arc<crate::lastfm::connection::Service>,
     pub(super) delay: Duration,
 }
 impl PageSource for LastFmPageSource {
@@ -95,10 +95,10 @@ impl PageSource for LastFmPageSource {
 }
 
 impl LastFmPageSource {
-    pub(super) fn new(lastfm: Arc<crate::lastfm::Service>) -> Self {
+    pub(super) fn new(lastfm: Arc<crate::lastfm::connection::Service>) -> Self {
         Self {
             lastfm,
-            delay: crate::lastfm::import_retry_delay(usize::MAX),
+            delay: crate::lastfm::connection::import_retry_delay(usize::MAX),
         }
     }
 }
@@ -129,14 +129,14 @@ impl HistoryHost for Service {
             Arc::make_mut(&mut before.session).total_pages = Some(total);
         }
         let store = self.store.clone();
-        tauri::async_runtime::spawn_blocking(move || store.write_page(&before, &parsed))
+        crate::tasks::spawn_blocking(move || store.write_page(&before, &parsed))
             .await
             .map_err(|_| "Last.fm import cache task stopped.".to_string())?
     }
 }
 
-pub(super) async fn run_import<F, Fut>(
-    lastfm: Arc<crate::lastfm::Service>,
+pub async fn run_import<F, Fut>(
+    lastfm: Arc<crate::lastfm::connection::Service>,
     service: Arc<Service>,
     username: String,
     progress: F,
@@ -150,17 +150,13 @@ pub(super) async fn run_import<F, Fut>(
         &source,
         &username,
         |snapshot| {
-            retune_app::lastfm::publication::publish_history(
-                service.as_ref(),
-                lastfm.as_ref(),
-                snapshot,
-            )
+            crate::lastfm::publication::publish_history(service.as_ref(), lastfm.as_ref(), snapshot)
         },
         progress,
     )
     .await
     {
-        log::warn!(target:crate::diagnostics::LOG_TARGET,"Last.fm history worker stopped: {error}");
+        log::warn!(target:crate::DIAGNOSTICS_LOG_TARGET,"Last.fm history worker stopped: {error}");
     }
 }
 

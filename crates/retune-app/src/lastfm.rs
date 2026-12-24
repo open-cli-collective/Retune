@@ -5,6 +5,7 @@ pub mod deferred;
 pub mod download;
 pub mod history;
 pub mod history_worker;
+pub mod importer;
 pub mod layout;
 mod match_records;
 pub mod mutation;

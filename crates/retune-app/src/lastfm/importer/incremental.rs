@@ -6,7 +6,7 @@ pub(super) async fn set_sync_problem(
 ) -> Result<(), String> {
     if let Some(problem) = &message {
         if service.sync_status().await.sync_problem.as_ref() != Some(problem) {
-            log::warn!(target: crate::diagnostics::LOG_TARGET, "Last.fm sync: {problem}");
+            log::warn!(target: crate::DIAGNOSTICS_LOG_TARGET, "Last.fm sync: {problem}");
         }
     }
     service
@@ -20,7 +20,7 @@ pub(super) async fn set_sync_problem(
         .await
 }
 
-use retune_app::lastfm::{
+use crate::lastfm::{
     reconciliation::AcceptedScrobbleReceipt,
     transaction::{self, ReceiptHost, SyncHost},
 };
@@ -57,7 +57,7 @@ impl SyncHost for Service {
 }
 
 struct Connector<'a> {
-    lastfm: &'a Arc<crate::lastfm::Service>,
+    lastfm: &'a Arc<crate::lastfm::connection::Service>,
     spotify_membership: &'a crate::spotify_membership::SpotifyMembership,
 }
 impl ReceiptHost for Connector<'_> {
@@ -90,8 +90,8 @@ impl ReceiptHost for Connector<'_> {
 
 #[cfg(test)]
 pub(super) async fn apply_completed_incremental_range(
-    library: &crate::library_state::LibraryState,
-    lastfm: &Arc<crate::lastfm::Service>,
+    library: &crate::store::LibraryState,
+    lastfm: &Arc<crate::lastfm::connection::Service>,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
     username: &str,
@@ -109,8 +109,8 @@ pub(super) async fn apply_completed_incremental_range(
 }
 
 pub(super) async fn recover_pending_incremental_journal(
-    library: &crate::library_state::LibraryState,
-    lastfm: &Arc<crate::lastfm::Service>,
+    library: &crate::store::LibraryState,
+    lastfm: &Arc<crate::lastfm::connection::Service>,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     service: &Service,
 ) -> Result<(), String> {
@@ -125,7 +125,7 @@ pub(super) async fn recover_pending_incremental_journal(
     .await
 }
 
-use retune_app::lastfm::download::{self, DownloadHost};
+use crate::lastfm::download::{self, DownloadHost};
 impl DownloadHost for Service {
     async fn problem(&self, message: Option<String>) -> Result<(), String> {
         set_sync_problem(self, message).await
@@ -136,9 +136,9 @@ impl DownloadHost for Service {
 }
 
 pub(super) async fn run_incremental_sync(
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    lastfm: &Arc<crate::lastfm::Service>,
+    lastfm: &Arc<crate::lastfm::connection::Service>,
     service: &Arc<Service>,
     username: &str,
 ) -> Result<(), String> {

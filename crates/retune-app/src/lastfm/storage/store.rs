@@ -642,11 +642,11 @@ pub fn incremental_cache_session(
 }
 
 impl ImportSessionStore {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn cache_root(&self) -> &Path {
         &self.cache_root
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn path(&self) -> &Path {
         &self.path
     }

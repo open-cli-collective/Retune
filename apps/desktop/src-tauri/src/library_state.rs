@@ -1,6 +1,6 @@
 #[cfg(test)]
 pub(crate) use retune_app::persistence::LibraryTransactionGuard;
-pub(crate) use retune_app::store::{LibraryOwner, LibraryState};
+pub(crate) use retune_app::store::LibraryState;
 
 #[cfg(test)]
 mod tests {

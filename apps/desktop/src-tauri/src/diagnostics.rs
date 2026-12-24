@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
-pub(crate) const LOG_TARGET: &str = "retune::diagnostics";
+pub(crate) use retune_app::DIAGNOSTICS_LOG_TARGET as LOG_TARGET;
 pub(crate) const SESSION_START_MARKER: &str = "retune.session.start";
 const MAX_DIAGNOSTIC_EMAIL_BODY_BYTES: usize = 256 * 1024;
 const MAX_DIAGNOSTIC_MAILTO_BYTES: usize = 1024 * 1024;

@@ -12,8 +12,7 @@ desktop application shell
    ├── retune-core       pure library and browse model
    ├── retune-spotify    OAuth, Web API, normalization, materialized catalog
    ├── retune-audio      local-file scan, tags, decoding
-   ├── retune-app        app-data files and startup, settings, Last.fm review, library and playlist sessions, playback controller, reducer and backends
-   └── lastfm_import     account-bound history, incremental reconciliation, review, and apply boundary
+   └── retune-app        app-data files and startup, settings, Last.fm connection and importer, library and playlist sessions, playback controller, reducer and backends
 ```
 
 The desktop uses the Tauri-independent `retune_app::Application` facade for
@@ -86,8 +85,8 @@ crates depends on Tauri.
 - `retune-app::lastfm` owns review sessions, queue projection, decision
   planning, retry checkpoints, journal recovery and file storage including
   the raw-page cache. It also owns review residency transitions and durable
-  session publication. The desktop
-  `lastfm_import` service supplies locks, scheduling and provider calls.
+  session publication. Its `importer` service supplies locks, scheduling and
+  provider calls; the desktop maps commands and events to windows.
 
 ## Principal flows
 
@@ -116,8 +115,8 @@ updates state, advances the queue, and records threshold-based play counts.
 
 ### Last.fm import
 
-The shell exposes historical import and incremental reconciliation behind one
-`lastfm_import` facade. The `retune-app` history worker and incremental downloader share the
+`retune_app::lastfm::importer` exposes historical import and incremental
+reconciliation behind one facade. The `retune-app` history worker and incremental downloader share the
 recent-tracks parser, account-bound page source and ordered request window.
 The history publisher consumes the worker’s leased snapshot, checks ownership
 at commit, installs the cluster cache and retires completed pages.

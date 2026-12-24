@@ -96,7 +96,7 @@ where
 
 pub(super) async fn current_matching_account<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     membership_guard: &crate::spotify_membership::SpotifyMembershipGuard,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -148,7 +148,7 @@ pub(super) fn owner_account_matches(
 
 pub(super) async fn cached_spotify_binding_is_current(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
 ) -> Result<Option<bool>, String> {
     let Some(owner) = service.owner_phase().await else {
@@ -181,7 +181,7 @@ pub(super) fn cached_spotify_identity_matches(
 #[cfg(test)]
 pub(super) async fn lazy_match_page_with_search<T, F, FFut>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
@@ -217,7 +217,7 @@ where
 
 pub(super) async fn lazy_match_page_with_search_source<T, F, FFut>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
@@ -330,9 +330,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn lazy_seed_collection_page<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     cooldown_store: &crate::store::FsCooldownStore,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
@@ -433,9 +433,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn lazy_match_page<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     cooldown_store: &crate::store::FsCooldownStore,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,

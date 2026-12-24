@@ -1,31 +1,31 @@
 use super::cluster_store::ClusterStore;
 use super::*;
-use retune_app::lastfm::backlog::BacklogReconciler;
-use retune_app::lastfm::mutation::{self, SessionMutation};
+use crate::lastfm::backlog::BacklogReconciler;
+use crate::lastfm::mutation::{self, SessionMutation};
 #[cfg(test)]
-use retune_app::lastfm::publication;
-use retune_app::lastfm::publication::PublicationHost;
+use crate::lastfm::publication;
+use crate::lastfm::publication::PublicationHost;
 
 use super::store::{DeferredSaves, ImportStorage, LoadedImport};
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(load)
+    crate::tasks::spawn_blocking(load)
         .await
         .map_err(|error| error.to_string())
 }
 
-pub(crate) struct MappingsRestore {
+pub struct MappingsRestore {
     current: tokio::sync::OwnedMutexGuard<PersistedLastFmMappings>,
     _persistence_gate: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl MappingsRestore {
-    pub(crate) fn snapshot(&self) -> PersistedLastFmMappings {
+    pub fn snapshot(&self) -> PersistedLastFmMappings {
         self.current.clone()
     }
 
-    pub(crate) fn install_recovered(&mut self, next: PersistedLastFmMappings) {
+    pub fn install_recovered(&mut self, next: PersistedLastFmMappings) {
         *self.current = next;
     }
 }
@@ -35,14 +35,14 @@ pub(super) fn requires_spotify_ownership(session: &LastFmImportSessionV2) -> boo
     ImportOwnerPhase::from(session).requires_spotify_ownership()
 }
 
-pub(super) use retune_app::lastfm::reconciliation::ImportOwnerPhase;
+pub(super) use crate::lastfm::reconciliation::ImportOwnerPhase;
 
-pub(super) use retune_app::lastfm::residency::QueueEdit;
-type SessionResidency = retune_app::lastfm::residency::SessionResidency<crate::store::Cooldown>;
+pub(super) use crate::lastfm::residency::QueueEdit;
+type SessionResidency = crate::lastfm::residency::SessionResidency<crate::store::Cooldown>;
 
 use mutation::SessionWrite;
 
-pub(crate) struct SessionSnapshot {
+pub struct SessionSnapshot {
     pub(super) session: Arc<LastFmImportSessionV2>,
     _lease: SessionLease,
 }
@@ -62,8 +62,8 @@ impl std::ops::Deref for SessionSnapshot {
     }
 }
 
-use retune_app::lastfm::residency::{ReviewActivity, ReviewHost};
-pub(super) type SessionLease = retune_app::lastfm::residency::SessionLease<Service>;
+use crate::lastfm::residency::{ReviewActivity, ReviewHost};
+pub(super) type SessionLease = crate::lastfm::residency::SessionLease<Service>;
 impl ReviewHost for Service {
     fn activity(&self) -> &ReviewActivity {
         &self.activity
@@ -73,7 +73,7 @@ impl ReviewHost for Service {
     }
 }
 
-pub(crate) struct Service {
+pub struct Service {
     pub(super) self_weak: std::sync::Weak<Service>,
     pub(super) store: ImportSessionStore,
     pub(super) incremental_store: IncrementalStore,
@@ -101,9 +101,9 @@ pub(crate) struct Service {
     hydration: std::sync::atomic::AtomicU8,
 }
 
-pub(super) type RunnerGuard = retune_app::lastfm::worker::RunnerGuard<Service>;
+pub type RunnerGuard = crate::lastfm::worker::RunnerGuard<Service>;
 
-impl retune_app::lastfm::worker::RunnerOwner for Service {
+impl crate::lastfm::worker::RunnerOwner for Service {
     fn runner_released(&self) {
         self.schedule_park_if_closed();
     }
@@ -149,8 +149,8 @@ impl PublicationHost for Service {
 }
 
 impl Service {
-    #[cfg(test)]
-    pub(crate) fn new(app_data_dir: impl AsRef<Path>) -> Arc<Self> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(app_data_dir: impl AsRef<Path>) -> Arc<Self> {
         let service = Self::new_with_restore_state(
             app_data_dir,
             Arc::new(crate::restore_latch::RestoreMutationState::default()),
@@ -159,8 +159,8 @@ impl Service {
         service
     }
 
-    #[cfg(test)]
-    pub(crate) fn new_with_restore_state(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_with_restore_state(
         app_data_dir: impl AsRef<Path>,
         restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     ) -> Arc<Self> {
@@ -183,7 +183,7 @@ impl Service {
         service
     }
 
-    pub(crate) fn new_unhydrated_with_restore_state(
+    pub fn new_unhydrated_with_restore_state(
         app_data_dir: impl AsRef<Path>,
         restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
     ) -> Arc<Self> {
@@ -234,7 +234,7 @@ impl Service {
         self.hydration.load(Ordering::Acquire) == 1
     }
 
-    pub(crate) fn set_importer_window_open(&self, open: bool) {
+    pub fn set_importer_window_open(&self, open: bool) {
         self.activity.set_visible(open);
         if !open {
             self.schedule_park_if_closed();
@@ -254,7 +254,7 @@ impl Service {
         let Some(service) = self.self_weak.upgrade() else {
             return;
         };
-        tauri::async_runtime::spawn(async move {
+        crate::tasks::spawn(async move {
             if let Err(error) = service.park_if_closed().await {
                 log::warn!(target: "lastfm_import", "Could not park idle Last.fm importer state: {error}");
             }
@@ -291,7 +291,7 @@ impl Service {
         }
     }
 
-    pub(crate) async fn park_if_closed(&self) -> Result<(), String> {
+    pub async fn park_if_closed(&self) -> Result<(), String> {
         if !self.can_park() {
             return Ok(());
         }
@@ -325,7 +325,7 @@ impl Service {
         }
         // Computing the view and validating batch coverage can both scan the
         // full history. Keep the gate through publication even on cancellation.
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             let payload = {
                 let mut slot = service.session.blocking_lock();
                 // Resident readers acquire their leases under this same lock. Recheck after taking
@@ -367,7 +367,7 @@ impl Service {
         let sync = self.sync_state.clone();
         // A legacy checkpoint can need a write. Cancellation must not release
         // the gate while the blocking task can still publish that upgrade.
-        let (session, gate) = tauri::async_runtime::spawn_blocking(move || {
+        let (session, gate) = crate::tasks::spawn_blocking(move || {
             let session = store.reopen(&owner, || sync.blocking_lock().clone())?;
             Ok::<_, String>((session, gate))
         })
@@ -417,7 +417,7 @@ impl Service {
         SessionLease::acquire(&self.self_weak.upgrade().expect("live importer"))
     }
 
-    pub(crate) async fn hydrate(&self) -> Result<(), String> {
+    pub async fn hydrate(&self) -> Result<(), String> {
         let files = self.review_files();
         let closed = !self.activity.visible();
         let LoadedImport {
@@ -436,19 +436,19 @@ impl Service {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn restore_mutations(&self) -> Arc<crate::restore_latch::RestoreMutationState> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restore_mutations(&self) -> Arc<crate::restore_latch::RestoreMutationState> {
         Arc::clone(&self.restore_mutations)
     }
 
-    pub(crate) async fn sync_status(&self) -> super::model::SyncStatus {
+    pub async fn sync_status(&self) -> super::model::SyncStatus {
         self.sync_state.lock().await.status(
             self.sync_running.load(Ordering::Acquire),
             self.deferred_saves.waiting(),
         )
     }
 
-    pub(crate) async fn state(&self) -> ImportStateView {
+    pub async fn state(&self) -> ImportStateView {
         if self.hydration.load(Ordering::Acquire) != 1 {
             let mut view = state_view(None);
             view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
@@ -523,7 +523,7 @@ impl Service {
         *self.session.lock().await = SessionResidency::resident(Some(session));
     }
 
-    pub(super) async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
+    pub async fn owner_phase(&self) -> Option<ImportOwnerPhase> {
         match &*self.session.lock().await {
             SessionResidency::Resident(Some(session), _) => {
                 Some(ImportOwnerPhase::from(session.as_ref()))
@@ -660,8 +660,8 @@ impl Service {
         let store = self.incremental_store.clone();
         let current = Arc::clone(&self.sync_state);
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn(async move {
-            let next = tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn(async move {
+            let next = crate::tasks::spawn_blocking(move || {
                 store.save(&next)?;
                 Ok::<_, String>(next)
             })
@@ -720,17 +720,16 @@ impl Service {
         let current = Arc::clone(&self.mappings);
         let persisted = next.clone();
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn(async move {
-            let save =
-                match tauri::async_runtime::spawn_blocking(move || store.save(&persisted)).await {
-                    Ok(save) => save,
-                    Err(error) => {
-                        restore_mutations.mark_recovery_required();
-                        return Err(format!(
-                            "Last.fm mappings persistence task stopped: {error}"
-                        ));
-                    }
-                };
+        crate::tasks::spawn(async move {
+            let save = match crate::tasks::spawn_blocking(move || store.save(&persisted)).await {
+                Ok(save) => save,
+                Err(error) => {
+                    restore_mutations.mark_recovery_required();
+                    return Err(format!(
+                        "Last.fm mappings persistence task stopped: {error}"
+                    ));
+                }
+            };
             if let Err(error) = save {
                 restore_mutations.mark_recovery_required();
                 return Err(error);
@@ -767,9 +766,9 @@ impl Service {
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         restore_mutations.ensure_allowed()?;
-        tauri::async_runtime::spawn(async move {
+        crate::tasks::spawn(async move {
             let _sync_gate = sync_gate.lock_owned().await;
-            let recovered = match tauri::async_runtime::spawn_blocking(move || {
+            let recovered = match crate::tasks::spawn_blocking(move || {
                 transactions.recover(&sessions, &sync, &mappings)
             })
             .await
@@ -841,8 +840,8 @@ impl Service {
         let current_session = Arc::clone(&self.session);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn(async move {
-            let saved = tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn(async move {
+            let saved = crate::tasks::spawn_blocking(move || {
                 files.commit(&transaction)?;
                 Ok::<_, String>((
                     transaction.session.expect("transaction session"),
@@ -952,11 +951,11 @@ impl Service {
         self.commit_mappings(persistence_gate, next, ()).await
     }
 
-    pub(crate) async fn export_mappings(&self) -> PersistedLastFmMappings {
+    pub async fn export_mappings(&self) -> PersistedLastFmMappings {
         self.mappings.lock().await.clone()
     }
 
-    pub(crate) async fn begin_mappings_restore(&self) -> Result<MappingsRestore, String> {
+    pub async fn begin_mappings_restore(&self) -> Result<MappingsRestore, String> {
         self.ensure_hydrated()?;
         let persistence_gate = Arc::clone(&self.persistence_gate).lock_owned().await;
         let persistence_gate = self
@@ -970,7 +969,7 @@ impl Service {
         })
     }
 
-    pub(crate) async fn backfill_completed_mappings(&self) -> Result<(), String> {
+    pub async fn backfill_completed_mappings(&self) -> Result<(), String> {
         self.ensure_hydrated()?;
         let Some(session) = self.snapshot_for_work().await? else {
             return Ok(());
@@ -1066,7 +1065,7 @@ impl Service {
         let account = spotify_account_id.map(str::to_owned);
         let lease = self.session_lease();
         // The worker owns both guards through publication even if the caller cancels.
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             let _lease = lease;
             let _gate = gate;
             BacklogReconciler {
@@ -1089,12 +1088,11 @@ impl Service {
 
     pub(super) async fn sweep_backlog_with_mappings(
         &self,
-        library: &crate::library_state::LibraryState,
+        library: &crate::store::LibraryState,
         username: &str,
         spotify_account_id: &str,
     ) -> Result<(), String> {
-        retune_app::lastfm::transaction::sweep_backlog(library, self, username, spotify_account_id)
-            .await
+        crate::lastfm::transaction::sweep_backlog(library, self, username, spotify_account_id).await
     }
 
     pub(super) fn claim_sync_runner(&self) -> Option<RunnerGuard> {
@@ -1116,7 +1114,7 @@ impl Service {
         let current = Arc::clone(&self.session);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         let service = self.self_weak.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::tasks::spawn(async move {
             loop {
                 let persistence_gate = persistence_gate.clone().lock_owned().await;
                 if restore_mutations.ensure_allowed().is_err() {
@@ -1155,7 +1153,7 @@ impl Service {
                     drop(persistence_gate);
                     continue;
                 };
-                let result = tauri::async_runtime::spawn_blocking({
+                let result = crate::tasks::spawn_blocking({
                     let store = store.clone();
                     move || write.persist(&store, &next)
                 })
@@ -1201,7 +1199,7 @@ impl Service {
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
         let service = self.self_weak.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::tasks::spawn(async move {
             loop {
                 let persistence_gate = persistence_gate.clone().lock_owned().await;
                 if restore_mutations.ensure_allowed().is_err() {
@@ -1235,7 +1233,7 @@ impl Service {
                 };
                 let mappings = current_mappings.lock().await.clone();
                 let transaction = ReviewTransaction::new(session, mappings);
-                let result = tauri::async_runtime::spawn_blocking({
+                let result = crate::tasks::spawn_blocking({
                     let files = files.clone();
                     move || files.commit(&transaction)
                 })
@@ -1518,7 +1516,7 @@ impl Service {
         .await
     }
 
-    pub(super) async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
+    pub async fn suspend_for_account_mismatch(&self) -> Result<(), String> {
         self.mutate_session(|session| {
             let Some(mut session) = session else {
                 return Ok((None, ()));
@@ -1529,7 +1527,7 @@ impl Service {
         .await
     }
 
-    pub(crate) async fn migrate_spotify_account_id(
+    pub async fn migrate_spotify_account_id(
         &self,
         legacy_id: &str,
         account_id: &str,
@@ -1614,8 +1612,8 @@ impl Service {
         let current_sync = Arc::clone(&self.sync_state);
         let current_mappings = Arc::clone(&self.mappings);
         let restore_mutations = Arc::clone(&self.restore_mutations);
-        tauri::async_runtime::spawn(async move {
-            let saved = tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn(async move {
+            let saved = crate::tasks::spawn_blocking(move || {
                 files.commit(&transaction)?;
                 Ok::<_, String>(transaction)
             })
@@ -1661,7 +1659,7 @@ impl Service {
         Ok(true)
     }
 
-    pub(crate) async fn start_or_resume(
+    pub async fn start_or_resume(
         &self,
         username: &str,
         history_to: u64,
@@ -1725,7 +1723,7 @@ impl Service {
             .snapshot_for_work()
             .await?
             .ok_or("No Last.fm import session is active.")?;
-        retune_app::lastfm::history_worker::HistoryDownload::new(self, &snapshot)
+        crate::lastfm::history_worker::HistoryDownload::new(self, &snapshot)
             .checkpoint(page, parsed)
             .await?;
         Ok(self.state().await)
@@ -1739,7 +1737,7 @@ impl Service {
         parsed: ParsedRecentTracksPage,
     ) -> Result<(), String> {
         let state = self.committed_sync().await;
-        retune_app::lastfm::download::checkpoint_page(
+        crate::lastfm::download::checkpoint_page(
             self,
             username,
             state.active.as_ref().unwrap(),
@@ -1752,10 +1750,10 @@ impl Service {
     #[cfg(test)]
     pub(super) async fn aggregate_cached(
         &self,
-        lastfm: Option<&crate::lastfm::Service>,
+        lastfm: Option<&crate::lastfm::connection::Service>,
     ) -> Result<(), String> {
         struct TestOwner;
-        impl retune_app::lastfm::publication::HistoryOwner for TestOwner {
+        impl crate::lastfm::publication::HistoryOwner for TestOwner {
             async fn commit(
                 &self,
                 _: &str,
@@ -2151,7 +2149,7 @@ impl Service {
         let mut resident = self.lock_resident_session().await?;
         let lease = self.session_lease();
         let service = Arc::clone(self);
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             let _lease = lease;
             let SessionResidency::Resident(Some(session), changes) = &mut *resident else {
                 return Ok(None);
@@ -2187,11 +2185,7 @@ impl Service {
         .map_err(|_| "Last.fm queue projection failed.".to_string())?
     }
 
-    pub(crate) async fn queue_page(
-        &self,
-        cursor: usize,
-        limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    pub async fn queue_page(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {
         if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
             return Err(format!(
                 "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
@@ -2293,7 +2287,7 @@ impl Service {
         Some(page)
     }
 
-    pub(crate) async fn page_for_work(
+    pub async fn page_for_work(
         &self,
         batch_id: u32,
         artist: &str,
@@ -2328,12 +2322,7 @@ impl Service {
     }
 
     #[cfg(test)]
-    pub(crate) async fn page(
-        &self,
-        batch_id: u32,
-        artist: &str,
-        album: &str,
-    ) -> Option<ImportPageView> {
+    pub async fn page(&self, batch_id: u32, artist: &str, album: &str) -> Option<ImportPageView> {
         self.page_for_work(batch_id, artist, album)
             .await
             .expect("Last.fm import page should load in test")
@@ -2664,7 +2653,7 @@ impl Service {
         .await
     }
 
-    pub(super) fn claim_runner(&self) -> Option<RunnerGuard> {
+    pub fn claim_runner(&self) -> Option<RunnerGuard> {
         self.ensure_hydrated().ok()?;
         RunnerGuard::claim(&self.running, &self.self_weak)
     }

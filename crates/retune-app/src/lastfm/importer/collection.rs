@@ -25,12 +25,13 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
     provider: &retune_spotify::client::SpotifyClient<T>,
     query: &str,
     mode: AlbumDiscovery<'_>,
-    preview: impl FnOnce(&[retune_app::SearchAlbum]),
+    preview: impl FnOnce(&[crate::SearchAlbum]),
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
-    let (results, source) = crate::provider::search_albums_with_source(provider, query).await?;
+    let (results, source) =
+        crate::spotify_provider::search_albums_with_source(provider, query).await?;
     let candidates = mode
         .retrieve(results.items, preview, |uri| async move {
-            crate::provider::album_tracks(provider, &uri).await
+            crate::spotify_provider::album_tracks(provider, &uri).await
         })
         .await?;
     Ok((candidates, source))
@@ -44,7 +45,7 @@ where
     T: retune_spotify::client::Transport,
 {
     let album = provider
-        .album(crate::provider::spotify_id(uri, "album")?)
+        .album(crate::spotify_provider::spotify_id(uri, "album")?)
         .await
         .map_err(|error| error.to_string())?;
     if !album_tracks_complete(&album) {
@@ -68,16 +69,16 @@ pub(super) struct AccountBinding {
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReviewBatchKey {
-    pub(super) batch_id: u32,
-    pub(super) artist: String,
-    pub(super) album: String,
+pub struct ReviewBatchKey {
+    pub batch_id: u32,
+    pub artist: String,
+    pub album: String,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn current_account_binding<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     membership_guard: &crate::spotify_membership::SpotifyMembershipGuard,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -152,9 +153,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn review_import<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
     key: ReviewBatchKey,
@@ -202,7 +203,7 @@ where
 
 pub(super) async fn update_import_options<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -241,7 +242,7 @@ where
 
 pub(super) async fn update_import_count_mode<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -279,7 +280,7 @@ where
 
 pub(super) async fn update_import_search_terms<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -310,7 +311,7 @@ where
 
 pub(super) async fn select_import_matches<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -349,7 +350,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search_collection_albums_with_source<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
@@ -407,9 +408,11 @@ where
             )
         }
         CollectionSearch::Text(term) => {
-            let (results, source) =
-                crate::provider::search_albums_with_source(resolved_provider.as_ref(), &term)
-                    .await?;
+            let (results, source) = crate::spotify_provider::search_albums_with_source(
+                resolved_provider.as_ref(),
+                &term,
+            )
+            .await?;
             (CollectionResults::Summaries(results.items), source)
         }
     };
@@ -445,9 +448,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn preview_or_add_collection_album<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     batch_id: u32,
@@ -527,9 +530,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn remove_collection_album<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
     batch_id: u32,
@@ -582,7 +585,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn set_collection_album_import<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
@@ -631,9 +634,9 @@ where
 
 pub(super) async fn activate_collection<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: impl FnOnce() -> Result<bool, String>,
     key: ReviewBatchKey,
@@ -681,9 +684,9 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn change_import_track_with_source<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
-    library: &crate::library_state::LibraryState,
+    library: &crate::store::LibraryState,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     batch_id: u32,
@@ -721,7 +724,7 @@ where
     let plan = TrackPickerSearch::new(&session, batch_id, id, query)?;
     let (candidates, source) = if let Some(uri) = plan.direct_uri() {
         let track = resolved_provider
-            .track(crate::provider::spotify_id(uri, "track")?)
+            .track(crate::spotify_provider::spotify_id(uri, "track")?)
             .await
             .map_err(|error| error.to_string())?;
         let artist = track
@@ -750,9 +753,11 @@ where
             retune_spotify::client::SearchSource::Cache,
         )
     } else {
-        let (results, source) =
-            crate::provider::search_tracks_with_source(resolved_provider.as_ref(), plan.term())
-                .await?;
+        let (results, source) = crate::spotify_provider::search_tracks_with_source(
+            resolved_provider.as_ref(),
+            plan.term(),
+        )
+        .await?;
         (
             results
                 .items
@@ -812,14 +817,14 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn change_import_album_with_source<T>(
     service: &Service,
-    lastfm: &crate::lastfm::Service,
+    lastfm: &crate::lastfm::connection::Service,
     spotify_membership: &crate::spotify_membership::SpotifyMembership,
     provider: &impl Fn() -> Result<Arc<retune_spotify::client::SpotifyClient<T>>, String>,
     connection_state: &impl Fn() -> Result<bool, String>,
     batch_id: u32,
     id: &str,
     query: &str,
-    preview: impl FnOnce(&[retune_app::SearchAlbum]),
+    preview: impl FnOnce(&[crate::SearchAlbum]),
 ) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
 where
     T: retune_spotify::client::Transport,

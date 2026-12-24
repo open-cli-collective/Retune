@@ -1,5 +1,5 @@
 use super::{AlbumCandidate, CollectionAlbumCandidate};
-pub(crate) use retune_app::lastfm::review::matching::*;
+pub(crate) use crate::lastfm::review::matching::*;
 pub(super) fn collection_album_candidate(
     album: &retune_spotify::client::Album,
     membership: &dyn CollectionLookup,
@@ -40,7 +40,7 @@ pub(super) fn collection_album_candidate(
     };
     CollectionAlbumCandidate {
         matching,
-        image_url: crate::provider::image_url(&album.images),
+        image_url: crate::spotify_provider::image_url(&album.images),
         release_date: album.release_date.clone(),
         album_type: album.album_type.clone(),
         total_tracks: album.total_tracks.max(tracks.len() as u32),

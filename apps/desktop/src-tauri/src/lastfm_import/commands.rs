@@ -1,13 +1,16 @@
 use serde::Serialize;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use super::application::{Owners, UseCases};
-use super::model::{ApplyFailure, ImportApplyFinished};
-use super::{
-    apply::execute_apply_job, check_progress_owner, lastfm_username, recover_before_apply_job,
-    AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportDefaults, ImportMatchSelection,
-    ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewApplyJob, ReviewBatchKey,
-    ReviewControls, Service, LASTFM_QUEUE_PAGE_LIMIT,
+use retune_app::lastfm::{
+    importer::{
+        check_progress_owner, different_account_connected, execute_apply_job, lastfm_username,
+        model::{ApplyFailure, ImportApplyFinished, ReviewApplyJob, SyncStatus},
+        recover_before_apply_job, run_import, AcceptAllSummary, CollectionAlbumCandidate,
+        CountMode, ImportDefaults, ImportMatchSelection, ImportPageView, ImportPhase,
+        ImportQueuePage, ImportStateView, Owners, ReviewAction, ReviewBatchKey, RunnerGuard,
+        Service, UseCases,
+    },
+    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
 };
 
 const IMPORT_WINDOWS: [&str; 2] = ["main", "lastfm-importer"];
@@ -71,9 +74,8 @@ pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
     let service = std::sync::Arc::clone(&state.lastfm_import);
     use retune_app::lastfm::history_worker::{resume_history, HistoryResume};
     if let Some(owner) = service.owner_phase().await {
-        if owner.phase == super::ImportPhase::Suspended
-            && !super::different_account_connected(&owner, &state.lastfm, &state.spotify_membership)
-                .await
+        if owner.phase == ImportPhase::Suspended
+            && !different_account_connected(&owner, &state.lastfm, &state.spotify_membership).await
         {
             match service
                 .start_or_resume(&owner.lastfm_username, 0, None)
@@ -104,12 +106,12 @@ pub(crate) async fn resume_persisted_import(app: tauri::AppHandle) {
 
 async fn run_history(
     app: &tauri::AppHandle,
-    _run: super::RunnerGuard,
+    _run: RunnerGuard,
     lastfm: std::sync::Arc<crate::lastfm::Service>,
     service: std::sync::Arc<Service>,
     username: String,
 ) {
-    super::run_import(lastfm.clone(), service.clone(), username, || async {
+    run_import(lastfm.clone(), service.clone(), username, || async {
         let _ = emit_import_changed(app, &service, &lastfm).await;
     })
     .await;
@@ -207,7 +209,7 @@ fn queue_page_request(
 }
 
 #[tauri::command]
-pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> super::model::SyncStatus {
+pub(crate) async fn lastfm_sync_status(app: tauri::AppHandle) -> SyncStatus {
     app.state::<crate::AppState>()
         .lastfm_import
         .sync_status()
@@ -335,16 +337,16 @@ pub(crate) async fn lastfm_import_state(app: tauri::AppHandle) -> Result<ImportS
     result
 }
 
-fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
+fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
     match view {
-        super::QueueRequest::Open { query, .. }
-        | super::QueueRequest::Focus { query, .. }
-        | super::QueueRequest::Filter { query, .. }
+        QueueRequest::Open { query, .. }
+        | QueueRequest::Focus { query, .. }
+        | QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
         {
             Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
         }
-        super::QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
+        QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
             Err("Invalid Last.fm queue window.".into())
         }
         _ => Ok(()),
@@ -354,7 +356,7 @@ fn validate_queue_view(view: &super::QueueRequest) -> Result<(), String> {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum QueueResponse {
-    Window(super::QueueWindow),
+    Window(QueueWindow),
     Page(ImportQueuePage),
 }
 
@@ -363,14 +365,14 @@ pub(crate) async fn lastfm_import_queue(
     app: tauri::AppHandle,
     cursor: Option<usize>,
     limit: Option<usize>,
-    view: Option<super::QueueRequest>,
+    view: Option<QueueRequest>,
 ) -> Result<QueueResponse, String> {
     let (cursor, limit) = queue_page_request(cursor, limit)?;
     let state = app.state::<crate::AppState>();
     let cases = use_cases(&state);
     if let Some(request) = view {
         validate_queue_view(&request)?;
-        let opening = matches!(request, super::QueueRequest::Open { .. });
+        let opening = matches!(request, QueueRequest::Open { .. });
         if let Some(window) = cases.queue_view(request).await? {
             return Ok(QueueResponse::Window(window));
         }
@@ -397,7 +399,7 @@ pub(crate) async fn lastfm_import_page(
         album,
     };
     let (page, changed, network_search) = if prepare_only.unwrap_or(false) {
-        cases.detail(key, super::DetailIntent::Prepare).await?
+        cases.detail(key, DetailIntent::Prepare).await?
     } else {
         cases.page(key).await?
     };
@@ -824,7 +826,7 @@ mod tests {
 
     #[test]
     fn queue_view_bounds_utf8_bytes_and_terms_before_dispatch() {
-        use super::super::{QueueRequest, QueueSort};
+        use retune_app::lastfm::review::QueueSort;
         for (query, valid) in [
             ("é".repeat(512), true),
             ("é".repeat(513), false),
@@ -861,5 +863,43 @@ mod tests {
         );
         assert!(queue_page_request(None, Some(0)).is_err());
         assert!(queue_page_request(None, Some(LASTFM_QUEUE_PAGE_LIMIT + 1)).is_err());
+    }
+
+    #[test]
+    fn apply_failure_wire_contract_is_closed_and_stable() {
+        use retune_app::lastfm::{review::model::ApplyFailureCode, worker::apply_failure_event};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../test/fixtures/ipc-contracts.json"))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(ImportApplyFinished::Succeeded { batch_id: 4 }).unwrap(),
+            fixture["importApplyFinished"]["succeeded"]
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::SpotifyRateLimited).unwrap(),
+            serde_json::json!("spotify-rate-limited")
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::SpotifyQuotaExhausted).unwrap(),
+            serde_json::json!("spotify-quota-exhausted")
+        );
+        assert_eq!(
+            serde_json::to_value(ApplyFailureCode::ApplyFailed).unwrap(),
+            serde_json::json!("apply-failed")
+        );
+        assert_eq!(
+            serde_json::to_value(apply_failure_event(
+                4,
+                &ApplyFailure {
+                    code: ApplyFailureCode::SpotifyRateLimited,
+                    message: "try later".into(),
+                    endpoint_family: Some("/me/library".into()),
+                    retry_at: Some(8_000),
+                    ambiguous_outcome: false,
+                },
+            ))
+            .unwrap(),
+            fixture["importApplyFinished"]["failed"]
+        );
     }
 }

@@ -12,13 +12,13 @@ use super::{
     ReviewAction, ReviewBatchKey, ReviewControls, Service,
 };
 
-use retune_app::lastfm::deferred::{self, SaveHost, UpstreamHost};
+use crate::lastfm::deferred::{self, SaveHost, UpstreamHost};
 
-pub(super) struct UseCases<'a, Provider, Connected> {
+pub struct UseCases<'a, Provider, Connected> {
     service: &'a Arc<Service>,
-    lastfm: &'a Arc<crate::lastfm::Service>,
+    lastfm: &'a Arc<crate::lastfm::connection::Service>,
     membership: &'a crate::spotify_membership::SpotifyMembership,
-    library: &'a crate::library_state::LibraryState,
+    library: &'a crate::store::LibraryState,
     settings: &'a crate::store::SettingsState,
     cooldown_store: &'a crate::store::FsCooldownStore,
     provider: Provider,
@@ -26,19 +26,18 @@ pub(super) struct UseCases<'a, Provider, Connected> {
     receipt_budget: std::time::Duration,
 }
 
-pub(super) struct Owners<'a> {
-    pub(super) service: &'a Arc<Service>,
-    pub(super) lastfm: &'a Arc<crate::lastfm::Service>,
-    pub(super) membership: &'a crate::spotify_membership::SpotifyMembership,
-    pub(super) library: &'a crate::library_state::LibraryState,
-    pub(super) settings: &'a crate::store::SettingsState,
-    pub(super) cooldown_store: &'a crate::store::FsCooldownStore,
+pub struct Owners<'a> {
+    pub service: &'a Arc<Service>,
+    pub lastfm: &'a Arc<crate::lastfm::connection::Service>,
+    pub membership: &'a crate::spotify_membership::SpotifyMembership,
+    pub library: &'a crate::store::LibraryState,
+    pub settings: &'a crate::store::SettingsState,
+    pub cooldown_store: &'a crate::store::FsCooldownStore,
 }
 
-impl<Provider, Connected> retune_app::lastfm::service::ImportHost
-    for UseCases<'_, Provider, Connected>
+impl<Provider, Connected> crate::lastfm::service::ImportHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String>,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String>,
     Connected: Fn() -> Result<bool, String>,
 {
     type Guard = super::RunnerGuard;
@@ -51,7 +50,7 @@ where
         self.service.state().await
     }
     async fn history_cutoff(&self, user: &str) -> Result<u64, String> {
-        crate::settings_commands::history_cutoff_for_import(self.settings, user).await
+        crate::lastfm::importer::history_cutoff(self.settings, user).await
     }
     async fn owner(&self) -> Option<super::service::ImportOwnerPhase> {
         self.service.owner_phase().await
@@ -114,7 +113,7 @@ const ACCOUNT_CHANGED: &str =
 
 impl<Provider, Connected> SaveHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String> + Sync,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String> + Sync,
     Connected: Fn() -> Result<bool, String> + Sync,
 {
     type Account = crate::spotify_membership::SpotifyMembershipGuard;
@@ -146,7 +145,7 @@ where
 
 impl<Provider, Connected> UpstreamHost for UseCases<'_, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String> + Sync,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String> + Sync,
     Connected: Fn() -> Result<bool, String> + Sync,
 {
     type Review = super::service::SessionSnapshot;
@@ -170,10 +169,10 @@ where
 
 impl<'a, Provider, Connected> UseCases<'a, Provider, Connected>
 where
-    Provider: Fn() -> Result<Arc<crate::SpotifyProvider>, String>,
+    Provider: Fn() -> Result<Arc<crate::spotify_session::Provider>, String>,
     Connected: Fn() -> Result<bool, String>,
 {
-    pub(super) fn new(owners: Owners<'a>, provider: Provider, connected: Connected) -> Self {
+    pub fn new(owners: Owners<'a>, provider: Provider, connected: Connected) -> Self {
         Self {
             service: owners.service,
             lastfm: owners.lastfm,
@@ -188,7 +187,7 @@ where
     }
 
     #[cfg(test)]
-    pub(super) fn with_receipt_budget(mut self, budget: std::time::Duration) -> Self {
+    pub fn with_receipt_budget(mut self, budget: std::time::Duration) -> Self {
         self.receipt_budget = budget;
         self
     }
@@ -208,7 +207,7 @@ where
         page
     }
 
-    pub(super) async fn state(&self, now: u64) -> Result<ImportStateView, String> {
+    pub async fn state(&self, now: u64) -> Result<ImportStateView, String> {
         let loading = !self.service.is_hydrated() || !self.lastfm.is_hydrated();
         if !loading && self.service.has_session().await {
             let _ = self.readable().await?;
@@ -227,7 +226,7 @@ where
         Ok(view)
     }
 
-    pub(super) async fn queue_view(
+    pub async fn queue_view(
         &self,
         request: super::QueueRequest,
     ) -> Result<Option<super::QueueWindow>, String> {
@@ -244,11 +243,7 @@ where
         self.service.queue_view(request, cooldown).await
     }
 
-    pub(super) async fn queue(
-        &self,
-        cursor: usize,
-        limit: usize,
-    ) -> Result<ImportQueuePage, String> {
+    pub async fn queue(&self, cursor: usize, limit: usize) -> Result<ImportQueuePage, String> {
         if !self.readable().await? {
             if cursor != 0 {
                 return Err("Last.fm import queue cursor is out of range.".into());
@@ -269,14 +264,14 @@ where
         Ok(page)
     }
 
-    pub(super) async fn page(
+    pub async fn page(
         &self,
         key: ReviewBatchKey,
     ) -> Result<(Option<ImportPageView>, bool, bool), String> {
         self.detail(key, super::DetailIntent::Open).await
     }
 
-    pub(super) async fn detail(
+    pub async fn detail(
         &self,
         key: ReviewBatchKey,
         intent: super::DetailIntent,
@@ -299,7 +294,7 @@ where
         .map(|(page, changed, searched)| (self.with_library_metadata(page), changed, searched))
     }
 
-    pub(super) async fn combine_batches(
+    pub async fn combine_batches(
         &self,
         batch_ids: &[u32],
     ) -> Result<Option<ImportPageView>, String> {
@@ -327,7 +322,7 @@ where
         ))
     }
 
-    pub(super) async fn rename_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), String> {
+    pub async fn rename_batch(&self, key: ReviewBatchKey, name: &str) -> Result<(), String> {
         if !self.readable().await? {
             return Err("The Last.fm import is not available for this account.".into());
         }
@@ -353,7 +348,7 @@ where
             .await
     }
 
-    pub(super) async fn review(
+    pub async fn review(
         &self,
         key: ReviewBatchKey,
         action: ReviewAction,
@@ -371,7 +366,7 @@ where
         .await
     }
 
-    pub(super) async fn options(
+    pub async fn options(
         &self,
         key: ReviewBatchKey,
         options: ReviewControls,
@@ -388,7 +383,7 @@ where
         .await
     }
 
-    pub(super) async fn count_mode(
+    pub async fn count_mode(
         &self,
         target_uri: &str,
         mode: CountMode,
@@ -405,7 +400,7 @@ where
         .await
     }
 
-    pub(super) async fn search_terms(&self, show: bool) -> Result<ImportStateView, String> {
+    pub async fn search_terms(&self, show: bool) -> Result<ImportStateView, String> {
         super::update_import_search_terms(
             self.service,
             self.lastfm,
@@ -417,7 +412,7 @@ where
         .await
     }
 
-    pub(super) async fn select_matches(
+    pub async fn select_matches(
         &self,
         batch_id: u32,
         selections: Vec<ImportMatchSelection>,
@@ -439,7 +434,7 @@ where
         .map(|page| self.with_library_metadata(page))
     }
 
-    pub(super) async fn search_collection_albums(
+    pub async fn search_collection_albums(
         &self,
         batch_id: u32,
         artist: &str,
@@ -463,7 +458,7 @@ where
         ))
     }
 
-    pub(super) async fn preview_or_add_collection_album(
+    pub async fn preview_or_add_collection_album(
         &self,
         batch_id: u32,
         artist: &str,
@@ -486,7 +481,7 @@ where
         .map(|(page, _)| self.with_library_metadata(page))
     }
 
-    pub(super) async fn remove_collection_album(
+    pub async fn remove_collection_album(
         &self,
         batch_id: u32,
         artist: &str,
@@ -507,7 +502,7 @@ where
         .map(|(page, _)| self.with_library_metadata(page))
     }
 
-    pub(super) async fn set_collection_album_import(
+    pub async fn set_collection_album_import(
         &self,
         batch_id: u32,
         artist: &str,
@@ -529,7 +524,7 @@ where
         .map(|(page, _)| self.with_library_metadata(page))
     }
 
-    pub(super) async fn change_track(
+    pub async fn change_track(
         &self,
         batch_id: u32,
         id: &str,
@@ -554,12 +549,12 @@ where
         ))
     }
 
-    pub(super) async fn change_album(
+    pub async fn change_album(
         &self,
         batch_id: u32,
         id: &str,
         query: &str,
-        preview: impl FnOnce(&[retune_app::SearchAlbum]),
+        preview: impl FnOnce(&[crate::SearchAlbum]),
     ) -> Result<(Option<ImportPageView>, bool), String> {
         let (page, source) = super::change_import_album_with_source(
             self.service,
@@ -580,7 +575,7 @@ where
         ))
     }
 
-    pub(super) async fn activate_collection(
+    pub async fn activate_collection(
         &self,
         key: ReviewBatchKey,
     ) -> Result<Option<ImportPageView>, String> {
@@ -597,18 +592,22 @@ where
         .map(|(page, _)| self.with_library_metadata(page))
     }
 
-    pub(super) async fn start_import<Spawn, Changed>(
+    pub async fn start_import<Spawn, Changed>(
         &self,
         defaults: Option<ImportDefaults>,
         spawn: Spawn,
         changed: Changed,
     ) -> Result<ImportStateView, String>
     where
-        Spawn:
-            FnOnce(super::service::RunnerGuard, Arc<crate::lastfm::Service>, Arc<Service>, String),
+        Spawn: FnOnce(
+            super::service::RunnerGuard,
+            Arc<crate::lastfm::connection::Service>,
+            Arc<Service>,
+            String,
+        ),
         Changed: FnMut(),
     {
-        retune_app::lastfm::service::start_history(
+        crate::lastfm::service::start_history(
             self,
             defaults,
             |run, username| {
@@ -619,7 +618,7 @@ where
         .await
     }
 
-    pub(super) async fn sync<StartWorker, Changed>(
+    pub async fn sync<StartWorker, Changed>(
         &self,
         start_worker: StartWorker,
         changed: Changed,
@@ -628,11 +627,11 @@ where
         StartWorker: FnMut(),
         Changed: FnMut(),
     {
-        retune_app::lastfm::service::sync(self, start_worker, changed).await
+        crate::lastfm::service::sync(self, start_worker, changed).await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn apply<StartWorker, Changed>(
+    pub async fn apply<StartWorker, Changed>(
         &self,
         key: ReviewBatchKey,
         selected_ids: &[String],
@@ -642,7 +641,7 @@ where
         next: Option<ReviewBatchKey>,
         mut start_worker: StartWorker,
         mut changed: Changed,
-    ) -> Result<retune_app::lastfm::review::ReviewReceipt, String>
+    ) -> Result<crate::lastfm::review::ReviewReceipt, String>
     where
         StartWorker: FnMut(),
         Changed: FnMut(),
@@ -672,7 +671,7 @@ where
         .await?;
         start_worker();
         changed();
-        let mut receipt = retune_app::lastfm::review::ReviewReceipt {
+        let mut receipt = crate::lastfm::review::ReviewReceipt {
             step,
             prepared: None,
         };
@@ -699,7 +698,7 @@ where
         Ok(receipt)
     }
 
-    pub(super) async fn retry_apply<StartWorker, Changed>(
+    pub async fn retry_apply<StartWorker, Changed>(
         &self,
         batch_id: u32,
         mut start_worker: StartWorker,
@@ -742,9 +741,7 @@ where
         Ok(view)
     }
 
-    pub(super) async fn prepare_accept_all(
-        &self,
-    ) -> Result<(AcceptAllSummary, bool, bool), String> {
+    pub async fn prepare_accept_all(&self) -> Result<(AcceptAllSummary, bool, bool), String> {
         if !self.readable().await? {
             return Ok((
                 AcceptAllSummary {
@@ -784,7 +781,7 @@ where
         ))
     }
 
-    pub(super) async fn accept_all<StartWorker, Changed>(
+    pub async fn accept_all<StartWorker, Changed>(
         &self,
         mut start_worker: StartWorker,
         mut changed: Changed,
@@ -825,13 +822,13 @@ where
         Ok(view)
     }
 
-    pub(super) async fn validate_apply_account(
+    pub async fn validate_apply_account(
         &self,
         membership: &crate::spotify_membership::SpotifyMembershipGuard,
         plan: &ApplyPlan,
         require_provider: bool,
         changed_message: &str,
-    ) -> Result<Option<Arc<crate::SpotifyProvider>>, ApplyFailure> {
+    ) -> Result<Option<Arc<crate::spotify_session::Provider>>, ApplyFailure> {
         let (binding, provider) = current_account_binding(
             self.service,
             self.lastfm,
@@ -851,7 +848,7 @@ where
         Ok(provider)
     }
 
-    pub(super) async fn send_deferred_saves(&self) -> Result<usize, String>
+    pub async fn send_deferred_saves(&self) -> Result<usize, String>
     where
         Provider: Sync,
     {
@@ -865,7 +862,7 @@ where
         deferred::send_waiting(&host, &self.service.deferred_saves).await
     }
 
-    pub(super) async fn run_apply_effect<LibraryChanged>(
+    pub async fn run_apply_effect<LibraryChanged>(
         &self,
         stage: ApplyJobStage,
         plan: &ApplyPlan,

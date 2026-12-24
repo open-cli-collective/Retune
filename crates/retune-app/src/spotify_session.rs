@@ -10,6 +10,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
+pub type Provider = SpotifyClient<HttpTransport>;
+
 #[derive(Default)]
 pub struct SpotifySession {
     state: Mutex<SpotifySessionState>,

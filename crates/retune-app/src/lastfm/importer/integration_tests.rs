@@ -1,11 +1,10 @@
-use super::model::ImportApplyFinished;
 use super::service::ImportOwnerPhase;
 use super::*;
+use crate::lastfm::page_window::FetchFailure;
 use crate::{
     spotify_membership::SpotifyMembership,
     store::{FsSpotifyLibraryStore, SavedAlbumRecord, SpotifyLibraryState},
 };
-use retune_app::lastfm::page_window::FetchFailure;
 use retune_core::model::SourceId;
 use retune_spotify::{
     client::{fake_client, Response},
@@ -1628,15 +1627,60 @@ fn recent_tracks_response(page: u32, total_pages: u32, entries: Value) -> Value 
     })
 }
 
+struct TestHost {
+    library: crate::store::LibraryState,
+    spotify_membership: SpotifyMembership,
+    settings: crate::store::SettingsState,
+    cooldown_store: crate::store::FsCooldownStore,
+    token_store: Box<dyn TokenStore>,
+    lastfm: Arc<crate::lastfm::connection::Service>,
+    lastfm_import: Arc<Service>,
+}
+
+fn test_host(
+    directory: &Path,
+    library: Library,
+    spotify_library: SpotifyLibraryState,
+    lastfm: Arc<crate::lastfm::connection::Service>,
+    lastfm_import: Arc<Service>,
+) -> TestHost {
+    let restore = lastfm_import.restore_mutations();
+    TestHost {
+        library: crate::store::LibraryState::new_with_restore_state(
+            library,
+            crate::store::FsOverlayStore::new(directory),
+            Arc::clone(&restore),
+        ),
+        spotify_membership: SpotifyMembership::new_with_restore_state(
+            spotify_library,
+            FsSpotifyLibraryStore::new(directory),
+            Arc::clone(&restore),
+        ),
+        settings: crate::store::SettingsState::new_with_restore_state(
+            crate::store::Settings::default(),
+            crate::store::FsSettingsStore::new(directory),
+            restore,
+        ),
+        cooldown_store: crate::store::FsCooldownStore::new(directory),
+        token_store: Box::new(crate::store::FsTokenStore::new(directory)),
+        lastfm,
+        lastfm_import,
+    }
+}
+
 fn test_app_state(
     directory: &Path,
     library: Library,
     accepted: &[AcceptedScrobbleReceipt],
-) -> (Arc<crate::lastfm::Service>, Arc<Service>, crate::AppState) {
+) -> (
+    Arc<crate::lastfm::connection::Service>,
+    Arc<Service>,
+    TestHost,
+) {
     seed_lastfm_files(directory, accepted);
-    let lastfm = crate::lastfm::Service::new_for_test(directory, true, false);
+    let lastfm = crate::lastfm::connection::Service::new_for_test(directory, true, false);
     let service = Service::new(directory);
-    let state = crate::test_app_state(
+    let state = test_host(
         directory,
         library,
         SpotifyLibraryState::default(),
@@ -1650,15 +1694,16 @@ fn test_app_state_with_lastfm_executor(
     directory: &Path,
     library: Library,
 ) -> (
-    Arc<crate::lastfm::Service>,
-    Arc<crate::lastfm::FakeRequestExecutor>,
+    Arc<crate::lastfm::connection::Service>,
+    Arc<crate::lastfm::connection::FakeRequestExecutor>,
     Arc<Service>,
-    crate::AppState,
+    TestHost,
 ) {
     seed_lastfm_files(directory, &[]);
-    let (lastfm, executor) = crate::lastfm::Service::new_with_fake_executor(directory, true, false);
+    let (lastfm, executor) =
+        crate::lastfm::connection::Service::new_with_fake_executor(directory, true, false);
     let service = Service::new(directory);
-    let state = crate::test_app_state(
+    let state = test_host(
         directory,
         library,
         SpotifyLibraryState::default(),
@@ -1695,7 +1740,11 @@ async fn review_use_case_persists_without_waiting_for_backlog_reconciliation() {
                 lastfm.as_ref(),
                 &state.spotify_membership,
                 &state.library,
-                &|| Err::<Arc<crate::SpotifyProvider>, _>("provider should not be needed".into()),
+                &|| {
+                    Err::<Arc<crate::spotify_session::Provider>, _>(
+                        "provider should not be needed".into(),
+                    )
+                },
                 || Ok(true),
                 ReviewBatchKey {
                     batch_id: 1,
@@ -1742,7 +1791,7 @@ async fn count_mode_use_case_persists_session_and_reusable_mapping_default() {
         service.as_ref(),
         lastfm.as_ref(),
         &state.spotify_membership,
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("provider should not be needed".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("provider should not be needed".into()),
         || Ok(true),
         "spotify:track:one",
         CountMode::Overwrite,
@@ -1802,7 +1851,8 @@ async fn only_a_different_connected_account_stops_an_import() {
                 )
                 .unwrap();
             }
-            let lastfm = crate::lastfm::Service::new_for_test(directory.path(), true, false);
+            let lastfm =
+                crate::lastfm::connection::Service::new_for_test(directory.path(), true, false);
             assert_eq!(lastfm.state().await.username.as_deref(), lastfm_user);
             let membership = test_spotify_membership(directory.path());
             membership.set_for_test(spotify.clone());
@@ -1855,7 +1905,7 @@ async fn account_binding_resolves_provider_after_membership_gate_acquisition() {
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let provider = || {
         calls.fetch_add(1, Ordering::SeqCst);
-        Err::<Arc<crate::SpotifyProvider>, _>("provider resolved after gate".into())
+        Err::<Arc<crate::spotify_session::Provider>, _>("provider resolved after gate".into())
     };
 
     let gate = state.spotify_membership.lock().await;
@@ -1923,7 +1973,7 @@ async fn collection_removal_publishes_immediately_and_survives_queued_save() {
         lastfm.as_ref(),
         &state.spotify_membership,
         &state.library,
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("provider should not be needed".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("provider should not be needed".into()),
         || Ok(true),
         1,
         "Artist",
@@ -2427,14 +2477,14 @@ async fn audit_incremental_transaction() {
         let bytes = fs::metadata(directory.path().join("library.json"))
             .unwrap()
             .len();
-        let prior = crate::library_state::LibraryState::new(library, store.clone());
+        let prior = crate::store::LibraryState::new(library, store.clone());
         assert!(prior.record_play("spotify:track:500", 5).unwrap());
         drop(prior);
         let start = std::time::Instant::now();
-        let files = crate::load_startup_files(directory.path().to_owned()).unwrap();
+        let files = crate::startup::load(directory.path(), Library::new).unwrap();
         let load = start.elapsed().as_nanos();
         let (_, service, mut state) = test_app_state(directory.path(), Library::new(), &[]);
-        state.library = crate::library_state::LibraryState::from_checkpoint(
+        state.library = crate::store::LibraryState::from_checkpoint(
             files.library,
             store.clone(),
             service.restore_mutations(),
@@ -2550,7 +2600,7 @@ async fn recover_persisted_journal(library: Library) -> (Library, Value) {
             });
             sync.backlog = backlog_before.clone();
             sync.journal = Some(LastFmApplicationJournal {
-                library: retune_app::lastfm::LibraryTransition::Full {
+                library: crate::lastfm::LibraryTransition::Full {
                     before_library: before.clone(),
                     after_library: after.clone(),
                 },
@@ -2774,7 +2824,7 @@ async fn incremental_runner_activates_at_now_then_downloads_padded_range_without
     assert!(requests.iter().all(|params| {
         params.iter().find(|(key, _)| key == "to").unwrap().1 == query_to.to_string()
     }));
-    assert!(query_to - 1 <= retune_app::lastfm::reconciliation::settled_through(crate::unix_now()));
+    assert!(query_to - 1 <= crate::lastfm::reconciliation::settled_through(crate::unix_now()));
     let final_state = service.sync_snapshot().await;
     assert_eq!(final_state.synced_through, Some(query_to - 1));
     assert!(final_state.active.is_none());
@@ -2800,8 +2850,7 @@ async fn restored_mappings_activate_only_for_the_exact_backup_identities() {
     {
         let mut guard = service.begin_mappings_restore().await.unwrap();
         let mappings = normalize_restored_mappings(imported).unwrap();
-        retune_app::lastfm::storage::save_mappings_for_recovery(directory.path(), &mappings)
-            .unwrap();
+        crate::lastfm::storage::save_mappings_for_recovery(directory.path(), &mappings).unwrap();
         guard.install_recovered(mappings);
     }
 
@@ -3233,7 +3282,7 @@ async fn source_page_window_retryable_failure_preserves_prefix_and_retry_owner()
 async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
     let directory = tempfile::tempdir().unwrap();
     let (lastfm, executor) =
-        crate::lastfm::Service::new_with_fake_executor(directory.path(), true, true);
+        crate::lastfm::connection::Service::new_with_fake_executor(directory.path(), true, true);
     executor.queue_json(serde_json::json!({"token": "pending"}));
     lastfm.connect().await.unwrap();
     executor.queue_json(serde_json::json!({
@@ -3245,7 +3294,7 @@ async fn incremental_outer_retry_is_woken_by_lastfm_lifecycle_change() {
         let lastfm = Arc::clone(&lastfm);
         let service = Arc::clone(&service);
         tokio::spawn(async move {
-            retune_app::lastfm::download::wait_for_retry(
+            crate::lastfm::download::wait_for_retry(
                 service.as_ref(),
                 &super::source::LastFmPageSource {
                     lastfm,
@@ -3336,7 +3385,7 @@ async fn incremental_cache_resumes_and_filters_the_padded_query_window() {
         .await
         .unwrap();
 
-    let events = retune_app::lastfm::transaction::read_incremental_events(
+    let events = crate::lastfm::transaction::read_incremental_events(
         &service.store,
         &service.sync_snapshot().await,
         "user",
@@ -3360,7 +3409,7 @@ async fn incremental_cache_resumes_and_filters_the_padded_query_window() {
         })
         .await
         .unwrap();
-    assert!(retune_app::lastfm::transaction::read_incremental_events(
+    assert!(crate::lastfm::transaction::read_incremental_events(
         &service.store,
         &service.sync_snapshot().await,
         "user"
@@ -3664,7 +3713,7 @@ async fn backlog_replay_requires_both_owners_and_the_same_source_membership() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 1);
     let play = event("Artist", "Album", "Song", 10);
-    retune_app::lastfm::reconciliation::rebuild_backlog(&mut session, std::slice::from_ref(&play));
+    crate::lastfm::reconciliation::rebuild_backlog(&mut session, std::slice::from_ref(&play));
     ImportSessionStore::new(dir.path()).save(&session).unwrap();
     for (username, account, extra) in [
         ("other", Some("spotify"), false),
@@ -5054,7 +5103,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
     service.save(session).await.unwrap();
 
     seed_lastfm_files(dir.path(), &[]);
-    let lastfm = crate::lastfm::Service::new_for_test(dir.path(), true, false);
+    let lastfm = crate::lastfm::connection::Service::new_for_test(dir.path(), true, false);
     let gate = test_spotify_membership(dir.path());
     gate.set_for_test(SpotifyLibraryState {
         account_id: "spotify".into(),
@@ -5071,7 +5120,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
             first_service.as_ref(),
             first_lastfm.as_ref(),
             first_gate.as_ref(),
-            &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+            &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
             &|| Ok(true),
             &ReviewBatchKey {
                 batch_id: 1,
@@ -5112,7 +5161,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
             second_service.as_ref(),
             second_lastfm.as_ref(),
             second_gate.as_ref(),
-            &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+            &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
             &|| Ok(true),
             &ReviewBatchKey {
                 batch_id: 1,
@@ -5159,7 +5208,7 @@ async fn lazy_coordinator_shares_duplicate_opens_and_keeps_batch_scope() {
         &service,
         lastfm.as_ref(),
         gate.as_ref(),
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
         &|| Ok(true),
         &ReviewBatchKey {
             batch_id: 1,
@@ -5212,7 +5261,7 @@ async fn collection_page_open_does_not_refetch_legacy_album_search_rows() {
     service.save(session).await.unwrap();
 
     seed_lastfm_files(dir.path(), &[]);
-    let lastfm = crate::lastfm::Service::new_for_test(dir.path(), true, false);
+    let lastfm = crate::lastfm::connection::Service::new_for_test(dir.path(), true, false);
     let gate = test_spotify_membership(dir.path());
     gate.set_for_test(SpotifyLibraryState {
         account_id: "spotify".into(),
@@ -5227,7 +5276,7 @@ async fn collection_page_open_does_not_refetch_legacy_album_search_rows() {
         &service,
         lastfm.as_ref(),
         gate.as_ref(),
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
         &|| Ok(true),
         &ReviewBatchKey {
             batch_id: 1,
@@ -5267,7 +5316,7 @@ async fn collection_page_open_does_not_refetch_legacy_album_search_rows() {
         &service,
         lastfm.as_ref(),
         gate.as_ref(),
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
         &|| Ok(true),
         &ReviewBatchKey {
             batch_id: 1,
@@ -5337,7 +5386,7 @@ async fn cached_collection_page_reranks_with_unknown_spotify_membership() {
         &state.spotify_membership,
         &state.library,
         &state.cooldown_store,
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("provider should not be needed".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("provider should not be needed".into()),
         &|| Ok(false),
         ReviewBatchKey {
             batch_id: batch.page,
@@ -5392,7 +5441,7 @@ async fn lazy_coordinator_suspends_before_persisting_after_account_mismatch() {
     service.save(session).await.unwrap();
 
     seed_lastfm_files(dir.path(), &[]);
-    let lastfm = crate::lastfm::Service::new_for_test(dir.path(), true, false);
+    let lastfm = crate::lastfm::connection::Service::new_for_test(dir.path(), true, false);
     let gate = test_spotify_membership(dir.path());
     gate.set_for_test(SpotifyLibraryState {
         account_id: "spotify-a".into(),
@@ -5404,7 +5453,7 @@ async fn lazy_coordinator_suspends_before_persisting_after_account_mismatch() {
         &service,
         lastfm.as_ref(),
         gate.as_ref(),
-        &|| Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        &|| Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
         &|| Ok(true),
         &ReviewBatchKey {
             batch_id: 1,
@@ -5818,7 +5867,7 @@ async fn collection_album_search_and_preview_use_bounded_requests_and_cached_edi
         ],
         "",
     );
-    let summaries = crate::provider::search_albums(&client, "Artist Album")
+    let summaries = crate::spotify_provider::search_albums(&client, "Artist Album")
         .await
         .unwrap();
     assert_eq!(summaries.items.len(), 1);
@@ -9539,8 +9588,8 @@ async fn cached_collection_rerank_only_trusts_complete_spotify_membership() {
     );
     service.save(session).await.unwrap();
 
-    let lastfm = crate::lastfm::Service::new_for_test(dir.path(), true, false);
-    let state = crate::test_app_state(
+    let lastfm = crate::lastfm::connection::Service::new_for_test(dir.path(), true, false);
+    let state = test_host(
         dir.path(),
         Library::new(),
         SpotifyLibraryState {
@@ -11346,42 +11395,6 @@ fn apply_failure_policy_is_independent_of_display_text() {
     assert!(ambiguous.ambiguous_outcome);
 }
 
-#[test]
-fn apply_failure_wire_contract_is_closed_and_stable() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../test/fixtures/ipc-contracts.json")).unwrap();
-    assert_eq!(
-        serde_json::to_value(ImportApplyFinished::Succeeded { batch_id: 4 }).unwrap(),
-        fixture["importApplyFinished"]["succeeded"]
-    );
-    assert_eq!(
-        serde_json::to_value(ApplyFailureCode::SpotifyRateLimited).unwrap(),
-        serde_json::json!("spotify-rate-limited")
-    );
-    assert_eq!(
-        serde_json::to_value(ApplyFailureCode::SpotifyQuotaExhausted).unwrap(),
-        serde_json::json!("spotify-quota-exhausted")
-    );
-    assert_eq!(
-        serde_json::to_value(ApplyFailureCode::ApplyFailed).unwrap(),
-        serde_json::json!("apply-failed")
-    );
-    assert_eq!(
-        serde_json::to_value(apply_failure_event(
-            4,
-            &ApplyFailure {
-                code: ApplyFailureCode::SpotifyRateLimited,
-                message: "try later".into(),
-                endpoint_family: Some("/me/library".into()),
-                retry_at: Some(8_000),
-                ambiguous_outcome: false,
-            },
-        ))
-        .unwrap(),
-        fixture["importApplyFinished"]["failed"]
-    );
-}
-
 fn apply_test_session() -> LastFmImportSessionV2 {
     let mut session = LastFmImportSessionV2::new("lastfm-user".into(), "spotify-user".into(), 100);
     session.phase = ImportPhase::Review;
@@ -11475,7 +11488,7 @@ async fn enqueue_does_not_recover_or_mutate_an_incremental_journal() {
     service
         .mutate_sync(|sync| {
             sync.journal = Some(LastFmApplicationJournal {
-                library: retune_app::lastfm::LibraryTransition::Full {
+                library: crate::lastfm::LibraryTransition::Full {
                     before_library: Library::new(),
                     after_library: Library::new(),
                 },
@@ -12264,7 +12277,7 @@ async fn apply_during_spotify_limit(
     candidates: Vec<AlbumCandidate>,
 ) -> (
     Arc<Service>,
-    crate::AppState,
+    TestHost,
     Result<(), ApplyFailure>,
     ReviewApplyJob,
 ) {
@@ -12371,7 +12384,7 @@ async fn spotify_limit_postpones_the_save_but_not_the_play_counts() {
         cooldown_store: &state.cooldown_store,
         provider: || Ok(client.clone()),
     };
-    let send = || retune_app::lastfm::deferred::send_waiting(&host, &service.deferred_saves);
+    let send = || crate::lastfm::deferred::send_waiting(&host, &service.deferred_saves);
     assert_eq!(send().await, Ok(0));
     assert!(client.transport().requests().is_empty());
     state.cooldown_store.clear_quota(crate::unix_now()).unwrap();
@@ -12533,7 +12546,9 @@ async fn prepared_import_reads_use_cached_state_without_provider_calls_or_writes
         },
         || {
             provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+            Err::<Arc<crate::spotify_session::Provider>, _>(
+                "provider should not be resolved".into(),
+            )
         },
         || Ok(true),
     );
@@ -13172,7 +13187,7 @@ async fn incremental_progress_projects_checkpoint_counts_separately_from_history
     assert_eq!(view.downloaded_pages, 0);
     assert_eq!(
         view.sync_progress.unwrap(),
-        retune_app::lastfm::status::SyncProgress {
+        crate::lastfm::status::SyncProgress {
             downloaded_pages: 3,
             total_pages: Some(8)
         }
@@ -13377,7 +13392,7 @@ fn stale_retry_cannot_recreate_a_finished_job() {
     jobs.claim(&id).unwrap();
     jobs.checkpoint(&id, ApplyJobStage::Decision).unwrap();
     jobs.fail(&id, "retry".into(), ApplyFailureCode::ApplyFailed, None, 0);
-    let retry = retune_app::lastfm::review::retry_plan(
+    let retry = crate::lastfm::review::retry_plan(
         &session,
         jobs.apply_queue,
         &session.cache_id,
@@ -13874,7 +13889,7 @@ async fn audit_cluster_restart() {
                 directory.path().join("lastfm-import-layout.json").is_file()
             );
         }
-        retune_app::lastfm::reconciliation::ReviewBacklog::aggregate(
+        crate::lastfm::reconciliation::ReviewBacklog::aggregate(
             &service.sync_snapshot().await.backlog,
         )
         .replace(&mut reference);
@@ -14060,7 +14075,9 @@ async fn audit_cached_review_detail() {
         },
         || {
             provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+            Err::<Arc<crate::spotify_session::Provider>, _>(
+                "provider should not be resolved".into(),
+            )
         },
         || Ok(true),
     );
@@ -14122,13 +14139,13 @@ async fn one_page_sync_applies_three_mapped_plays_without_disturbing_unrelated_r
 
 #[tokio::test]
 async fn mapped_window_recovers_on_either_side_of_a_history_append() {
-    use crate::persistence::FailureStage;
+    use crate::durable_file::FailureStage;
     for stage in [FailureStage::Write, FailureStage::Sync] {
         exercise_mapped_window(Some(stage)).await;
     }
 }
 
-async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage>) {
+async fn exercise_mapped_window(failure: Option<crate::durable_file::FailureStage>) {
     use crate::store::{FsOverlayStore, OverlayStore};
     let directory = tempfile::tempdir().unwrap();
     let (_, executor, service, state) =
@@ -14178,7 +14195,7 @@ async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage
     let pinned = state.library.browse_snapshot(None);
     store.save(pinned.library()).unwrap();
     if let Some(stage) = failure {
-        crate::persistence::fail_next_atomic_write(
+        crate::durable_file::fail_next_atomic_write(
             &directory.path().join("library-state-0.json"),
             stage,
         );
@@ -14196,13 +14213,13 @@ async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage
         let saved = service.incremental_store.load().unwrap();
         assert!(matches!(
             saved.journal.unwrap().library,
-            retune_app::lastfm::LibraryTransition::Incremental { .. }
+            crate::lastfm::LibraryTransition::Incremental { .. }
         ));
         assert_eq!(store.load().unwrap().unwrap(), state.library.snapshot());
-        if failure == Some(crate::persistence::FailureStage::Sync) {
-            crate::persistence::fail_next_atomic_write(
+        if failure == Some(crate::durable_file::FailureStage::Sync) {
+            crate::durable_file::fail_next_atomic_write(
                 &directory.path().join("library.json"),
-                crate::persistence::FailureStage::Rename,
+                crate::durable_file::FailureStage::Rename,
             );
             assert!(recover_pending_incremental_journal(
                 &state.library,
@@ -14231,7 +14248,7 @@ async fn exercise_mapped_window(failure: Option<crate::persistence::FailureStage
         assert_eq!(current.metadata, pinned.metadata);
         assert_eq!(
             current.changed,
-            Some(vec![retune_app::library::RowChange::Plays([0].into())])
+            Some(vec![crate::library::RowChange::Plays([0].into())])
         );
     }
     assert_eq!(pinned.library().tracks()[0].play_count, 100);
@@ -14259,7 +14276,7 @@ fn audit_cluster_import() {
     let start = Instant::now();
     let expected = build_review_batches(&session.rows);
     let plain = start.elapsed();
-    let mut graph = retune_app::lastfm::review::ReviewClusterCache::default();
+    let mut graph = crate::lastfm::review::ReviewClusterCache::default();
     let start = Instant::now();
     let actual = graph.build_batches(&session.rows);
     let capture = start.elapsed();
@@ -14286,7 +14303,7 @@ fn audit_review_hydration() {
     let path = std::path::PathBuf::from(std::env::var("RETUNE_APPLY_FIXTURE").unwrap());
     for _ in 0..5 {
         let start = Instant::now();
-        let bytes = crate::persistence::read_limited(&path, 256 * 1024 * 1024).unwrap();
+        let bytes = crate::durable_file::read_limited(&path, 256 * 1024 * 1024).unwrap();
         let read = start.elapsed();
         let mut session = checkpoint::decode(&bytes).unwrap();
         let decode = start.elapsed() - read;
@@ -15519,7 +15536,7 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
 
 #[test]
 fn changing_review_overlay_kind_requires_compaction_in_both_directions() {
-    use retune_app::lastfm::reconciliation::ReviewBacklog;
+    use crate::lastfm::reconciliation::ReviewBacklog;
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());
     let mut review = apply_test_session();
@@ -15617,8 +15634,8 @@ fn hint_item(i: usize) -> ImportPageItem {
     }
 }
 
-fn hint_collection() -> retune_app::lastfm::review::model::CollectionMatchView {
-    use retune_app::lastfm::review::model::{CollectionCoverage, CollectionMatchView};
+fn hint_collection() -> crate::lastfm::review::model::CollectionMatchView {
+    use crate::lastfm::review::model::{CollectionCoverage, CollectionMatchView};
     let cached_albums = (0..4)
         .map(|a| {
             let mut album = collection_album(&format!("spotify:album:{a}"), "Artist", &[]);
@@ -15648,7 +15665,7 @@ fn hint_collection() -> retune_app::lastfm::review::model::CollectionMatchView {
 
 #[test]
 fn picker_hints_require_one_supported_artist_and_no_exact_track() {
-    use retune_app::lastfm::review::project_picker_hints;
+    use crate::lastfm::review::project_picker_hints;
     let mut items = [hint_item(0), hint_item(1)];
     project_picker_hints(&mut items, None);
     assert_eq!(items[0].suggestion, None);
@@ -15684,7 +15701,7 @@ fn picker_hints_require_one_supported_artist_and_no_exact_track() {
 
 #[test]
 fn picker_hints_rank_distinct_coverage_and_leave_ties_unrecommended() {
-    use retune_app::lastfm::review::{model::CollectionAlbumCoverage, project_picker_hints};
+    use crate::lastfm::review::{model::CollectionAlbumCoverage, project_picker_hints};
     let mut view = hint_collection();
     let mut items = [hint_item(25)];
     let mut other = hint_item(0)
@@ -15740,7 +15757,7 @@ fn audit_picker_hints() {
     let mut times = Vec::new();
     for i in 0..11 {
         let start = std::time::Instant::now();
-        retune_app::lastfm::review::project_picker_hints(&mut items, Some(&view));
+        crate::lastfm::review::project_picker_hints(&mut items, Some(&view));
         let elapsed = start.elapsed().as_secs_f64() * 1000.;
         if i > 0 {
             times.push(elapsed);
@@ -15903,7 +15920,7 @@ fn audit_discovery_classification() {
 #[ignore = "release membership lookup timing"]
 async fn audit_collection_identity() {
     let dir = tempfile::tempdir().unwrap();
-    let state = crate::test_app_state(
+    let state = test_host(
         dir.path(),
         Library::new(),
         SpotifyLibraryState {
@@ -15914,7 +15931,7 @@ async fn audit_collection_identity() {
                 .collect(),
             saved_albums: Default::default(),
         },
-        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
         Service::new(dir.path()),
     );
     let guard = state.spotify_membership.lock().await;
@@ -16081,11 +16098,11 @@ async fn collection_preview_cannot_commit_after_accept_all_freezes_review() {
     let uri = "spotify:album:one";
     let request = AlbumRequest::prepare(&session, 1, "Artist", uri, false).unwrap();
     service.save(session).await.unwrap();
-    let state = crate::test_app_state(
+    let state = test_host(
         dir.path(),
         Library::new(),
         SpotifyLibraryState::default(),
-        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
         Arc::clone(&service),
     );
     let cases = application::UseCases::new(
@@ -16352,11 +16369,11 @@ fn audit_collection_membership_lookup() {
             })
             .collect(),
     };
-    let state = crate::test_app_state(
+    let state = test_host(
         dir.path(),
         library,
         spotify,
-        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
         Service::new(dir.path()),
     );
     let keys = (0..100)
@@ -16433,11 +16450,11 @@ fn membership_snapshots_pin_aliases_and_album_indexes_until_replaced() {
             })
             .collect(),
     };
-    let state = crate::test_app_state(
+    let state = test_host(
         dir.path(),
         library,
         spotify,
-        crate::lastfm::Service::new_for_test(dir.path(), true, false),
+        crate::lastfm::connection::Service::new_for_test(dir.path(), true, false),
         Service::new(dir.path()),
     );
 
@@ -16676,7 +16693,7 @@ async fn album_choice_overlay_survives_restart_and_compacts_on_removal() {
 
 #[test]
 fn legacy_drafts_inherit_choices_and_invalid_targets_fail_before_changes() {
-    use retune_app::lastfm::layout::ReviewDrafts;
+    use crate::lastfm::layout::ReviewDrafts;
     let mut session = collection_edit_fixture(1);
     let page = session.batches[0].page;
     session
@@ -16814,7 +16831,7 @@ async fn audit_sync_control_reads() {
                 .await;
             let plan = service
                 .inspect_sync(|state| {
-                    retune_app::lastfm::sync::SyncPlan::prepare(
+                    crate::lastfm::sync::SyncPlan::prepare(
                         "user",
                         700,
                         state.synced_through,
@@ -16832,9 +16849,9 @@ async fn audit_sync_control_reads() {
                     && !active
                     && matches!(
                         plan,
-                        retune_app::lastfm::sync::SyncPlan::Continue {
+                        crate::lastfm::sync::SyncPlan::Continue {
                             bind_spotify: false,
-                            window: retune_app::lastfm::sync::Window::Current
+                            window: crate::lastfm::sync::Window::Current
                         }
                     )
             );
@@ -16894,7 +16911,7 @@ async fn audit_worker_controls() {
     let mut clear = vec![];
     for _ in 0..23 {
         let start = std::time::Instant::now();
-        use retune_app::lastfm::worker::{drain_apply, Handoff};
+        use crate::lastfm::worker::{drain_apply, Handoff};
         let run = service.claim_apply_runner().unwrap();
         let handoff = drain_apply(
             service.as_ref(),
@@ -16997,7 +17014,7 @@ async fn audit_page_handoff() {
                 .collect(),
         );
         let start = std::time::Instant::now();
-        let outcome = retune_app::lastfm::page_window::fetch_window(
+        let outcome = crate::lastfm::page_window::fetch_window(
             4,
             4,
             move |n| {
@@ -17038,14 +17055,14 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
         let retry = matches!(failure, FetchFailure::Retryable(_));
         #[derive(Clone)]
         struct Failed(FetchFailure);
-        impl retune_app::lastfm::download::PageSource for Failed {
+        impl crate::lastfm::download::PageSource for Failed {
             async fn fetch(
                 &self,
                 _: &str,
                 _: u32,
                 _: u64,
                 _: u64,
-            ) -> retune_app::lastfm::page_window::SourcePageFetchResult {
+            ) -> crate::lastfm::page_window::SourcePageFetchResult {
                 Err(self.0.clone())
             }
             async fn wait(&self, _: &str) -> Result<(), String> {
@@ -17068,14 +17085,10 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
             })
             .await
             .unwrap();
-        let error = retune_app::lastfm::download::download(
-            service.as_ref(),
-            &Failed(failure),
-            "user",
-            &range,
-        )
-        .await
-        .unwrap_err();
+        let error =
+            crate::lastfm::download::download(service.as_ref(), &Failed(failure), "user", &range)
+                .await
+                .unwrap_err();
         assert_eq!(
             error,
             if retry {
@@ -17288,7 +17301,7 @@ async fn a_bad_final_history_page_cannot_publish_partial_counts_or_remove_a_new_
             newer.phase = ImportPhase::Done;
             service.save(newer).await.unwrap();
         }
-        let result = retune_app::lastfm::publication::publish_history(
+        let result = crate::lastfm::publication::publish_history(
             service.as_ref(),
             lastfm.as_ref(),
             snapshot,
@@ -17328,13 +17341,9 @@ async fn history_owner_rejection_suspends_only_the_original_aggregation() {
             let replacement = LastFmImportSessionV2::new("user".into(), "spotify".into(), 200);
             service.save(replacement).await.unwrap();
         }
-        retune_app::lastfm::publication::publish_history(
-            service.as_ref(),
-            lastfm.as_ref(),
-            snapshot,
-        )
-        .await
-        .unwrap();
+        crate::lastfm::publication::publish_history(service.as_ref(), lastfm.as_ref(), snapshot)
+            .await
+            .unwrap();
         let saved = service.snapshot().await.unwrap();
         assert_eq!(
             saved.phase,
@@ -17870,7 +17879,7 @@ async fn check_review_receipt(contended: bool) {
     let mut session = apply_test_session_with_two_batches();
     session.lastfm_username = "user".into();
     session.cache_id =
-        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+        crate::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
     session.spotify_account_id = Some("spotify".into());
     assert!(QueueRowHints::default()
         .ready_detail_page(&session, &[], 2, "Artist", "Album")
@@ -17905,7 +17914,9 @@ async fn check_review_receipt(contended: bool) {
         },
         || {
             provider_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Err::<Arc<crate::SpotifyProvider>, _>("provider should not be resolved".into())
+            Err::<Arc<crate::spotify_session::Provider>, _>(
+                "provider should not be resolved".into(),
+            )
         },
         || Ok(true),
     )
@@ -17973,7 +17984,7 @@ async fn audit_review_progression() {
     let mut session = apply_test_session();
     session.lastfm_username = lastfm_username(&lastfm).await.unwrap();
     session.cache_id =
-        retune_app::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
+        crate::lastfm::review::snapshot_cache_id(&session.lastfm_username, session.history_to);
     session.spotify_account_id = Some("spotify".into());
     let template = session.rows.pop().unwrap();
     let batch = session.batches.pop().unwrap();
@@ -18023,7 +18034,7 @@ async fn audit_review_progression() {
             settings: &state.settings,
             cooldown_store: &state.cooldown_store,
         },
-        || Err::<Arc<crate::SpotifyProvider>, _>("unexpected provider".into()),
+        || Err::<Arc<crate::spotify_session::Provider>, _>("unexpected provider".into()),
         || Ok(true),
     );
     let provider = || Ok(client.clone());

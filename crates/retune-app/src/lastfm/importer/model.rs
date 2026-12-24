@@ -1,20 +1,19 @@
-pub(crate) use retune_app::lastfm::reconciliation::{ExternalScrobble, ReconciliationResult};
-pub(crate) use retune_app::lastfm::review::model::*;
-pub(crate) type ImportStateView =
-    retune_app::lastfm::status::ImportStateView<crate::store::Cooldown>;
-pub(crate) use retune_app::lastfm::status::SyncStatus;
+pub use crate::lastfm::reconciliation::{ExternalScrobble, ReconciliationResult};
+pub use crate::lastfm::review::model::*;
+pub type ImportStateView = crate::lastfm::status::ImportStateView<crate::store::Cooldown>;
+pub use crate::lastfm::status::SyncStatus;
 
-pub(crate) use retune_app::lastfm::review::ImportPageView;
+pub use crate::lastfm::review::ImportPageView;
 
-pub(crate) use retune_app::lastfm::history::ParsedRecentTracksPage;
+pub use crate::lastfm::history::ParsedRecentTracksPage;
 
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::storage::model::LastFmApplicationJournal;
-pub(crate) use retune_app::lastfm::storage::model::LastFmSyncState;
+pub use crate::lastfm::storage::model::LastFmApplicationJournal;
+pub use crate::lastfm::storage::model::LastFmSyncState;
 #[cfg(test)]
-pub(super) use retune_app::lastfm::storage::model::{CachedRawPage, RawCacheManifest};
+pub(super) use crate::lastfm::storage::model::{CachedRawPage, RawCacheManifest};
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::{JournalRecovery, JournalRecoveryError};
+pub use crate::lastfm::{JournalRecovery, JournalRecoveryError};
 #[cfg(test)]
 mod tests {
     use super::ReviewAction;

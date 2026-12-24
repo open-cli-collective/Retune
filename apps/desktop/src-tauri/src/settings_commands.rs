@@ -1,6 +1,4 @@
 pub(super) use retune_app::settings::reconcile_lastfm_scrobbling_profile;
-#[cfg(test)]
-use retune_app::settings::LastFmScrobblingProfile;
 use retune_app::settings_session::SettingsCommit;
 use std::sync::Arc;
 
@@ -11,7 +9,7 @@ use crate::{
     emit_main,
     playback::{AudioSettings, PlaybackBackend},
     provider_from,
-    store::{Settings, SettingsPatch, SettingsState, SettingsView, Theme},
+    store::{Settings, SettingsPatch, SettingsView, Theme},
     unix_now, AppState,
 };
 
@@ -230,30 +228,10 @@ pub(crate) async fn set_auto_connect(
     Ok(())
 }
 
-pub(crate) async fn history_cutoff_for_import(
-    settings: &SettingsState,
-    username: &str,
-) -> Result<u64, String> {
-    let (cutoff, _) = settings
-        .mutate(
-            |settings| {
-                reconcile_lastfm_scrobbling_profile(settings, username, unix_now());
-                settings
-                    .lastfm_scrobbling_profile
-                    .as_ref()
-                    .map(|profile| profile.started_at)
-                    .ok_or_else(|| "Could not establish the Last.fm history cutoff.".to_string())
-            },
-            |_, _| Ok(()),
-        )
-        .await?;
-    Ok(cutoff)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{FsSettingsStore, SaveHook};
+    use crate::store::{FsSettingsStore, SaveHook, SettingsState};
     use std::{
         collections::BTreeMap,
         sync::{
@@ -280,29 +258,6 @@ mod tests {
         assert_eq!(patch.audio_cache_gb, Some(50));
         assert_eq!(patch.play_threshold_percent, Some(90));
         assert_eq!(patch.lastfm_scrobbling, Some(false));
-    }
-
-    #[test]
-    fn history_cutoff_is_persisted_for_the_account() {
-        let temp = tempfile::tempdir().unwrap();
-        let settings = SettingsState::new(Settings::default(), FsSettingsStore::new(temp.path()));
-
-        let cutoff =
-            tauri::async_runtime::block_on(history_cutoff_for_import(&settings, "listener"))
-                .unwrap();
-
-        assert!(cutoff > 0);
-        assert_eq!(
-            tauri::async_runtime::block_on(history_cutoff_for_import(&settings, "listener")),
-            Ok(cutoff)
-        );
-        assert_eq!(
-            settings.snapshot().lastfm_scrobbling_profile,
-            Some(LastFmScrobblingProfile {
-                username: "listener".into(),
-                started_at: cutoff,
-            })
-        );
     }
 
     #[tokio::test]

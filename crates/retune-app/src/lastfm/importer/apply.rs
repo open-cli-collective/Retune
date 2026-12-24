@@ -7,8 +7,8 @@ use super::{
     },
     Service,
 };
-use retune_app::lastfm::deferred::{cached_collection_tracks, ResendHost, SaveHost};
-use retune_app::lastfm::review::{
+use crate::lastfm::deferred::{cached_collection_tracks, ResendHost, SaveHost};
+use crate::lastfm::review::{
     due_retries, finish_decision_with_page, prepare_apply, retry_due, retry_plan,
 };
 
@@ -54,7 +54,7 @@ impl Service {
     }
 
     /// Retry accepted batches that failed and are due another attempt.
-    pub(super) async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
+    pub async fn resume_failed_applies(&self, now: u64) -> Result<usize, String> {
         if !self
             .inspect_sync(|state| state.apply_queue.iter().any(|job| retry_due(job, now)))
             .await
@@ -88,7 +88,7 @@ impl Service {
         .unwrap_or(plan.batch_id)
     }
 
-    pub(super) async fn apply_work(&self) -> Option<super::ApplyWork> {
+    pub async fn apply_work(&self) -> Option<super::ApplyWork> {
         self.inspect_sync(|state| {
             let bulk = state.accept_all.is_some();
             super::work_pending(&state.apply_queue, bulk)
@@ -162,7 +162,7 @@ impl Service {
             .await
     }
 
-    pub(super) fn claim_apply_runner(&self) -> Option<super::RunnerGuard> {
+    pub fn claim_apply_runner(&self) -> Option<super::RunnerGuard> {
         super::RunnerGuard::claim(&self.apply_running, &self.self_weak)
     }
 }
@@ -221,7 +221,7 @@ pub(super) async fn commit_apply_plan(service: &Service, plan: &ApplyPlan) -> Re
 pub(super) async fn run_apply_upstream_effect<T: retune_spotify::client::Transport>(
     service: &Service,
     membership: &mut crate::spotify_membership::SpotifyMembershipGuard,
-    library_owner: &crate::library_state::LibraryOwner,
+    library_owner: &crate::store::LibraryOwner,
     cooldown_store: &crate::store::FsCooldownStore,
     provider: &retune_spotify::client::SpotifyClient<T>,
     plan: &ApplyPlan,
@@ -327,7 +327,7 @@ pub(super) fn save_limit(
 pub(super) struct WaitingSaves<'a, Provider> {
     pub(super) service: &'a Service,
     pub(super) membership: &'a crate::spotify_membership::SpotifyMembership,
-    pub(super) library: &'a crate::library_state::LibraryState,
+    pub(super) library: &'a crate::store::LibraryState,
     pub(super) cooldown_store: &'a crate::store::FsCooldownStore,
     pub(super) provider: Provider,
 }
@@ -375,7 +375,7 @@ where
     }
 }
 
-pub(super) async fn execute_apply_job<'a, F>(
+pub async fn execute_apply_job<'a, F>(
     service: &Service,
     job: &'a ReviewApplyJob,
     effect: impl FnMut(ApplyJobStage, &'a ApplyPlan) -> F,
@@ -383,7 +383,7 @@ pub(super) async fn execute_apply_job<'a, F>(
 where
     F: Future<Output = Result<(), ApplyFailure>>,
 {
-    retune_app::lastfm::review::run_claimed_job(job, effect, |id, next| async move {
+    crate::lastfm::review::run_claimed_job(job, effect, |id, next| async move {
         match next {
             Some(stage) => service.mark_apply_stage(id, stage).await?,
             None => {
@@ -397,10 +397,10 @@ where
 
 pub(super) async fn apply_work_pending(service: &Service) -> bool {
     let sync = service.sync_state.lock().await;
-    retune_app::lastfm::review::work_pending(&sync.apply_queue, sync.accept_all.is_some())
+    crate::lastfm::review::work_pending(&sync.apply_queue, sync.accept_all.is_some())
 }
 
-impl retune_app::lastfm::worker::ApplyHost for Service {
+impl crate::lastfm::worker::ApplyHost for Service {
     async fn work(&self) -> Option<super::ApplyWork> {
         self.apply_work().await
     }

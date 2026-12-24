@@ -203,13 +203,14 @@ with its reason; the import summary lists the first 100.
 
 ## Last.fm historical import
 
-Last.fm import is an application-shell boundary behind the `Service` facade in
-`apps/desktop/src-tauri/src/lastfm_import.rs`. The facade re-exports the narrow
+Last.fm import is an application boundary behind the `Service` facade in
+`crates/retune-app/src/lastfm/importer.rs`. The facade re-exports the narrow
 runtime surface; private `service`, `model`, and `store` modules own state and
 persistence; `source` and `clustering` own ingestion and review grouping;
 `matching`, `collection`, and `review` own candidate and page projection;
 `apply`, `incremental`, and `reconciliation` own durable execution; and
-`coordinator` plus `commands` own application orchestration and Tauri adaptation.
+`coordinator` and `application` own orchestration. The desktop's
+`lastfm_import/commands.rs` owns Tauri adaptation.
 The service holds the session lock while it clones a sync snapshot, then pure
 review functions build queue and page command DTOs from the borrowed session
 and owned snapshot. Those functions perform no filesystem or provider access.

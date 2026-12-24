@@ -1,4 +1,4 @@
-pub(crate) use retune_app::lastfm::review::{resolved_timestamps, source_album_key};
+pub(crate) use crate::lastfm::review::{resolved_timestamps, source_album_key};
 #[cfg(test)]
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use retune_core::model::{AlbumKey, Library, Rating, TrackEdit};
 
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::reconciliation::apply_incremental_updates;
+pub(crate) use crate::lastfm::reconciliation::apply_incremental_updates;
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::reconciliation::reconcile_incremental;
+pub(crate) use crate::lastfm::reconciliation::reconcile_incremental;
 
 #[cfg(test)]
 use super::model::HistoryUpdate;
@@ -22,10 +22,10 @@ use super::model::{JournalRecovery, JournalRecoveryError, LastFmApplicationJourn
 use super::source::source_id;
 
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::recover_application_journal;
+pub(crate) use crate::lastfm::recover_application_journal;
 
 #[cfg(test)]
-pub(crate) use retune_app::lastfm::reconciliation::{apply_history_updates, apply_metadata};
+pub(crate) use crate::lastfm::reconciliation::{apply_history_updates, apply_metadata};
 
 #[cfg(test)]
 mod tests {
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(after.tracks()[0].play_count, u32::MAX);
         assert_eq!(after.tracks()[0].last_played_at, Some(40));
         let journal = LastFmApplicationJournal {
-            library: retune_app::lastfm::LibraryTransition::Full {
+            library: crate::lastfm::LibraryTransition::Full {
                 before_library: before.clone(),
                 after_library: after.clone(),
             },
