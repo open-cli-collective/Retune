@@ -279,7 +279,9 @@ queue. Pausing stops the device and keeps the queue. A lost device is reopened
 and continues with the same queue, or from the same position if the new device
 runs in another format. A Spotify track cannot be repositioned from its sink
 and skips what was queued, up to half a second. If no device can be opened,
-playback pauses and Play tries again. [Audio output and hardware
+even for the first track, the engine reports `Interrupted`. The controller
+pauses that track with a message, and Play tries again. The queue does not
+advance, because the track is not at fault. [Audio output and hardware
 acceleration](../hardware-acceleration.md) has the platform details and says
 which steps belong to librespot and which to Retune.
 

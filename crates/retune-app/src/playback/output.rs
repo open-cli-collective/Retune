@@ -33,6 +33,7 @@ struct Shared {
     held: AtomicBool,
     lost: AtomicBool,
     interrupted: AtomicBool,
+    unreported: AtomicBool,
     gain: AtomicU32,
     written: AtomicU64,
     read: AtomicU64,
@@ -87,9 +88,15 @@ impl Control {
         self.0.interrupted.load(Ordering::Acquire)
     }
 
+    /// The same, but true only once for each time it stopped.
+    pub(super) fn take_interruption(&self) -> bool {
+        self.0.unreported.swap(false, Ordering::AcqRel)
+    }
+
     #[cfg(test)]
     pub(super) fn interrupt_for_test(&self) {
         self.0.interrupted.store(true, Ordering::Release);
+        self.0.unreported.store(true, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -193,6 +200,7 @@ impl Output {
             self.start().map_err(|error| self.interrupt(error))?;
         }
         self.shared().interrupted.store(false, Ordering::Release);
+        self.shared().unreported.store(false, Ordering::Release);
         self.control.release();
         Ok(queued)
     }
@@ -257,6 +265,12 @@ impl Output {
     /// full, so that the caller comes back to [`Self::recover`].
     pub(super) fn is_full(&self) -> bool {
         self.is_healthy() && self.queued() >= self.limit
+    }
+
+    /// Whether a working device needs more audio. Nothing is worth queueing
+    /// for a lost one, and there is no limit to how much that would be.
+    pub(super) fn wants_audio(&self) -> bool {
+        self.is_healthy() && self.queued() < self.limit
     }
 
     /// Reopens the output if its device was lost or stands still.
@@ -382,6 +396,7 @@ impl Output {
         self.close();
         self.shared().playing.store(false, Ordering::Release);
         self.shared().interrupted.store(true, Ordering::Release);
+        self.shared().unreported.store(true, Ordering::Release);
         error
     }
 

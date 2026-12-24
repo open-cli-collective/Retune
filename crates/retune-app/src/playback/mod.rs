@@ -416,6 +416,13 @@ pub(super) enum NeutralEvent {
         uri: String,
         position_ms: u32,
     },
+    /// Playback paused by itself because no audio device can be used.
+    Interrupted {
+        generation: u64,
+        request_id: u64,
+        uri: String,
+        position_ms: u32,
+    },
     PositionChanged {
         generation: u64,
         request_id: u64,
@@ -476,6 +483,7 @@ impl NeutralEvent {
             | Self::Loading { generation, .. }
             | Self::Playing { generation, .. }
             | Self::Paused { generation, .. }
+            | Self::Interrupted { generation, .. }
             | Self::PositionChanged { generation, .. }
             | Self::Seeked { generation, .. }
             | Self::PositionCorrection { generation, .. }

@@ -305,8 +305,13 @@ fn run(
                     position_ms,
                     playing,
                 ) {
-                    Ok(loaded) => {
+                    Ok((loaded, None)) => {
                         loaded.report_playing(&events, &output);
+                        runtime = Some(loaded);
+                    }
+                    // The file is fine. Play tries the devices again.
+                    Ok((mut loaded, Some(error))) => {
+                        loaded.interrupted(&error, &events, &output);
                         runtime = Some(loaded);
                     }
                     Err(error) => {
@@ -328,13 +333,13 @@ fn run(
                             if queued == Queued::Dropped {
                                 current.seek(&mut output, position);
                             }
+                            current.report_playing(&events, &output);
                         }
                         Err(error) => {
                             current.seek(&mut output, position);
-                            current.interrupted(&error);
+                            current.interrupted(&error, &events, &output);
                         }
                     }
-                    current.report_playing(&events, &output);
                 }
             }
             Ok(Command::Pause) => {
@@ -379,8 +384,7 @@ fn run(
             continue;
         }
         if let Err(error) = current.feed(&mut output) {
-            current.interrupted(&error);
-            current.report_playing(&events, &output);
+            current.interrupted(&error, &events, &output);
         } else if current.decoded && output.queued().is_zero() {
             let event = terminal_event(
                 current.generation,
@@ -436,15 +440,8 @@ impl Active {
             }
         }
         output.pump();
-        let format = (self.source.channels(), self.source.sample_rate());
-        while !self.decoded && !output.is_full() {
-            match self.source.read() {
-                Some(samples) => output.write(samples, format)?,
-                None => {
-                    output.finish();
-                    self.decoded = true;
-                }
-            }
+        if !self.decoded {
+            self.decoded = fill(&mut self.source, output)?;
         }
         Ok(())
     }
@@ -459,9 +456,21 @@ impl Active {
         (!self.paused).then_some(next.max(Duration::from_millis(10)))
     }
 
-    fn interrupted(&mut self, error: &str) {
+    /// Pauses because no device can play, which nobody asked for.
+    fn interrupted(
+        &mut self,
+        error: &str,
+        events: &tokio_mpsc::UnboundedSender<NeutralEvent>,
+        output: &Output,
+    ) {
         log::warn!("File playback paused at {}: {error}", self.uri);
         self.paused = true;
+        let _ = events.send(NeutralEvent::Interrupted {
+            generation: self.generation,
+            request_id: self.request_id,
+            uri: self.uri.clone(),
+            position_ms: duration_ms(self.position(output)),
+        });
     }
 
     fn report_playing(&self, events: &tokio_mpsc::UnboundedSender<NeutralEvent>, output: &Output) {
@@ -483,6 +492,19 @@ impl Active {
             }
         });
     }
+}
+
+/// Decodes until the output has enough. Returns whether the file ended.
+fn fill(source: &mut FileSource, output: &mut Output) -> Result<bool, String> {
+    let format = (source.channels(), source.sample_rate());
+    while output.wants_audio() {
+        let Some(samples) = source.read() else {
+            output.finish();
+            return Ok(true);
+        };
+        output.write(samples, format)?;
+    }
+    Ok(false)
 }
 
 fn terminal_event(
@@ -507,6 +529,7 @@ fn terminal_event(
     }
 }
 
+/// Opens the file, and tells why it is paused if no device can play it.
 fn load(
     output: &mut Output,
     generation: u64,
@@ -514,26 +537,28 @@ fn load(
     uri: String,
     position_ms: u32,
     playing: bool,
-) -> Result<Active, String> {
+) -> Result<(Active, Option<String>), String> {
     let path = retune_audio::path_from_file_uri(&uri)?;
     let start = Duration::from_millis(u64::from(position_ms));
     let source = FileSource::open_at(path, start).map_err(|error| error.to_string())?;
-    if playing {
-        output.play()?;
+    let failure = if playing {
+        output.play().err()
     } else {
         output.pause();
-    }
-    Ok(Active {
+        None
+    };
+    let active = Active {
         source,
         decoded: false,
-        paused: !playing,
+        paused: !playing || failure.is_some(),
         start,
         mark: output.mark(),
         generation,
         request_id,
         uri,
         last_tick: Instant::now(),
-    })
+    };
+    Ok((active, failure))
 }
 
 fn duration_ms(duration: Duration) -> u32 {
@@ -659,6 +684,48 @@ mod tests {
         assert!(active.feed(&mut output).is_err());
         assert!(control.is_interrupted());
         assert_eq!(active.position(&output), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn losing_the_device_while_feeding_does_not_queue_the_rest_of_the_file() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let control = Control::default();
+        let mut output = Output::for_test(control.clone(), QUEUED, (2, 48_000));
+        let mut source = FileSource::open(fixture).unwrap();
+        control.lose_device_for_test();
+
+        assert!(!output.wants_audio());
+        assert!(!fill(&mut source, &mut output).unwrap(), "more to decode");
+        assert_eq!(output.queued(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_file_waits_for_a_device_instead_of_being_unavailable() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../retune-audio/tests/fixtures/cc0-audio.wav");
+        let (events, mut receiver) = tokio_mpsc::unbounded_channel();
+        let mut engine = FileEngine::new(events, 7, 50);
+        engine.control.remove_devices_for_test();
+        let interrupted = |event: &NeutralEvent| {
+            assert!(!matches!(event, NeutralEvent::Unavailable { .. }));
+            matches!(
+                event,
+                NeutralEvent::Interrupted {
+                    position_ms: 500,
+                    ..
+                }
+            )
+        };
+
+        engine
+            .load(&retune_audio::file_uri(&fixture), true, 500)
+            .unwrap();
+        recv_until(&mut receiver, Duration::from_secs(5), interrupted);
+        assert!(!engine.is_playing());
+
+        engine.toggle().unwrap();
+        recv_until(&mut receiver, Duration::from_secs(5), interrupted);
     }
 
     #[test]

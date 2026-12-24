@@ -127,7 +127,7 @@ impl LocalBackend {
             move || Box::new(sink),
         );
         let receiver = player.get_player_event_channel();
-        monitor(receiver, events, generation, qualities);
+        monitor(receiver, events, generation, qualities, output.clone());
         Ok(Self {
             runtime: Some(Runtime {
                 #[cfg(test)]
@@ -506,6 +506,7 @@ fn monitor(
     events: mpsc::UnboundedSender<NeutralEvent>,
     generation: u64,
     qualities: Arc<QualityIndex>,
+    output: Control,
 ) {
     tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -535,7 +536,24 @@ fn monitor(
                     ),
                 }
             }
-            if let Some(event) = neutral_event(event, generation) {
+            if let Some(mut event) = neutral_event(event, generation) {
+                // The player pauses when the output fails, but not why.
+                if let NeutralEvent::Paused {
+                    generation,
+                    request_id,
+                    ref mut uri,
+                    position_ms,
+                } = event
+                {
+                    if output.take_interruption() {
+                        event = NeutralEvent::Interrupted {
+                            generation,
+                            request_id,
+                            uri: std::mem::take(uri),
+                            position_ms,
+                        };
+                    }
+                }
                 let _ = events.send(event);
             }
         }
@@ -974,10 +992,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monitor_reports_a_failed_output_once() {
+        let (player_events, receiver) = mpsc::unbounded_channel();
+        let (events, mut reported) = mpsc::unbounded_channel();
+        let output = Control::default();
+        let qualities = Arc::new(QualityIndex::new(None));
+        monitor(receiver, events, 7, qualities, output.clone());
+        let pause = || {
+            let paused = PlayerEvent::Paused {
+                play_request_id: 1,
+                track_id: SpotifyUri::from_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap(),
+                position_ms: 1_250,
+            };
+            player_events.send(paused).unwrap();
+        };
+
+        output.interrupt_for_test();
+        pause();
+        assert!(matches!(
+            reported.recv().await,
+            Some(NeutralEvent::Interrupted {
+                position_ms: 1_250,
+                ..
+            })
+        ));
+        // A later pause of a track that never needed a device is not a failure.
+        pause();
+        assert!(matches!(
+            reported.recv().await,
+            Some(NeutralEvent::Paused { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn monitor_reports_only_player_event_channel_closure() {
         let (player_events, receiver) = mpsc::unbounded_channel();
         let (events, mut event_receiver) = mpsc::unbounded_channel();
-        monitor(receiver, events, 7, Arc::new(QualityIndex::new(None)));
+        monitor(
+            receiver,
+            events,
+            7,
+            Arc::new(QualityIndex::new(None)),
+            Control::default(),
+        );
 
         tokio::task::yield_now().await;
         assert!(event_receiver.try_recv().is_err());
