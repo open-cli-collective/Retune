@@ -14,7 +14,7 @@ base-branch agents; validate this catalog locally before merging it.
 | security/credential-boundary | Spotify and Last.fm authentication, token stores, redaction, separation, and cleanup |
 | frontend/view-state | React state/effects, stale async results, navigation/playback independence, accessibility, and UI regression tests |
 | frontend/performance | WebView work before feedback, subscriptions, client requests, rendering and idle activity |
-| rust/performance | Backend work per action, contention, allocation lifetime, playback and incremental persistence |
+| rust/performance | Backend work per action, contention, allocation lifetime, playback, platform differences and incremental persistence |
 
 The selector can choose either performance reviewer for ordinary features
 and fixes. Keep explicit patterns for files directly under src alongside nested

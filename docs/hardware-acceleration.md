@@ -53,6 +53,9 @@ if a graphics driver leaves the window blank, WebKitGTK's own switch is
   M-series Mac, 850 to 10,000 times faster than playback. AudioToolbox, Media
   Foundation or a DSP offload would add three platform code paths and their
   failures to save nothing that can be measured.
+- **A build that requires SIMD.** Converting 44.1 to 48 kHz takes 0.065% of
+  one core with NEON and 0.082% with RustFFT's SIMD removed, so the portable
+  path is a real fallback and not a degraded mode.
 - **AES instructions on ARM.** `aes` 0.8 needs `--cfg aes_armv8` for them.
   Decrypting a 320 kbps stream in software takes about 0.01% of one core.
 - **`-C target-cpu`.** It would make a build crash on older processors. Do not
@@ -74,7 +77,7 @@ Output falls back in this order:
 2. The same with the system's own buffer size, then the device's other formats.
 3. Any other output device.
 4. After losing a device, one second of retries.
-5. Playback pauses at its position. Play tries again.
+5. Playback pauses at its position and says why. Play tries again.
 
 A device that reports no error but takes no samples for three seconds is
 reopened once, and then treated as lost.

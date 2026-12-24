@@ -6,6 +6,10 @@ file_globs:
   - "crates/**/*.rs"
   - "apps/desktop/src-tauri/src/*.rs"
   - "apps/desktop/src-tauri/src/**/*.rs"
+  - "Cargo.toml"
+  - "**/Cargo.toml"
+  - ".cargo/config.toml"
 applies_when:
   - A feature, fix or refactor changes runtime work in a command, projection, cache, provider, playback path, background task or store, including response construction.
+  - A change to dependency features, build profiles, target flags or a decoder, resampler or audio output that alters which code runs on some platform.
   - Skip changes confined to tests, build tooling or code with no plausible effect on runtime cost.
