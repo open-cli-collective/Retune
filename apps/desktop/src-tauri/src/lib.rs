@@ -25,7 +25,6 @@ use std::{
         atomic::{AtomicU8, Ordering},
         Arc,
     },
-    time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
@@ -891,7 +890,7 @@ pub fn run() {
         let ready = startup_ready.clone();
         tauri::async_runtime::spawn(async move {
             if matches!(
-                tokio::time::timeout(Duration::from_secs(1), await_startup(ready)).await,
+                tokio::time::timeout(std::time::Duration::from_secs(1), await_startup(ready)).await,
                 Ok(Ok(()))
             ) {
                 return;
@@ -1079,6 +1078,7 @@ mod tests {
 
     use super::*;
     use crate::store::LastFmScrobblingProfile;
+    use std::time::Duration;
 
     #[test]
     fn spotify_album_id_accepts_only_strict_album_uris() {
