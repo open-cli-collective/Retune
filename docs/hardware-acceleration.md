@@ -92,9 +92,9 @@ reopened once, and then treated as lost.
   and a line when one is lost.
 
 Checked by hand so far: macOS on Apple Silicon, with NEON and with RustFFT built
-without any SIMD. The Windows and Linux code has been type-checked for x64.
-Playback on real Windows and Linux devices, and switching devices there, has
-not been tried.
+without any SIMD. On Windows x64 and Ubuntu x64, CI builds the app and passes
+every test that needs no audio device. Playback on real Windows and Linux
+devices, and switching devices there, has not been tried.
 
 ## Rules for changes
 
