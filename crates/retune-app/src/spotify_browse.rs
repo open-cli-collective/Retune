@@ -63,6 +63,7 @@ pub struct SearchTrack {
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(rename = "{T}Group")]
 pub struct SearchGroup<T> {
     pub items: Vec<T>,
     pub total: u32,
