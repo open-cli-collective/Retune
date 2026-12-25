@@ -1,8 +1,8 @@
 # Mini player prototype
 
 A small player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
-It has no Tauri, web view or React. It calls the same `retune_app::Services` as
-the desktop app and the CLI, to test whether another native frontend can be
+It has no Tauri, web view or React. It uses the same API as the desktop
+app and the CLI, and nothing else of Retune, to test whether another native frontend can be
 built on them. It is not shipped, and CI does not build it.
 
 ```bash
@@ -46,9 +46,8 @@ through the real services, and needs an audio output. With
 ## What it showed
 
 A native frontend needs little code of its own: it draws, and calls `Services`.
-Reading the playing queue, stopping, playing imported files, and showing any
-list the same way were missing or awkward at first. They are now part of the
-services, and the CLI has them too.
+What was missing or awkward at first is now part of the API, and so in the CLI
+too. See [Building a frontend](../../docs/FRONTENDS.md).
 
 ## Dependencies
 

@@ -11,7 +11,7 @@ use gpui::{
     ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
 };
 use retune_app::{
-    services::{ListSource, Services, TrackList},
+    api::{ListSource, Services, TrackList},
     tasks,
 };
 use std::{ops::Range, sync::Arc};

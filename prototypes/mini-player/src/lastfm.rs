@@ -5,7 +5,10 @@ use crate::{
     playlist::PANEL_HEIGHT,
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
-use retune_app::{lastfm::connection::LastFmState, settings::SettingsPatch, tasks};
+use retune_app::{
+    api::{LastFmState, SettingsPatch},
+    tasks,
+};
 use std::sync::Arc;
 
 pub const STRIP_HEIGHT: f32 = 38.;
@@ -28,7 +31,7 @@ impl Player {
 
     pub fn read_lastfm(&mut self, cx: &mut Context<Self>) {
         let services = Arc::clone(&self.services);
-        let state = tasks::spawn(async move { services.lastfm.state().await });
+        let state = tasks::spawn(async move { services.lastfm().await });
         // Replaces a read that is still going, so an older answer never wins.
         self.lastfm.reading = Some(cx.spawn(async move |this, cx| {
             if let Ok(state) = state.await {
@@ -74,7 +77,7 @@ impl Player {
     fn change_account(&mut self, cx: &mut Context<Self>) {
         if self.connected() {
             self.run(
-                |on| async move { on.lastfm.disconnect().await.map(drop) },
+                |on| async move { on.disconnect_lastfm().await.map(drop) },
                 cx,
             );
         } else {

@@ -9,9 +9,8 @@ use gpui::{
 };
 use player::{Player, HEIGHT, SCALE, WIDTH};
 use retune_app::{
-    lastfm::connection::credentials_from,
-    services::{AppEvent, Background, Host, Services},
-    startup, tasks,
+    api::{self, credentials_from, AppEvent, Background, Host, Services},
+    tasks,
 };
 use std::{
     path::{Path, PathBuf},
@@ -30,12 +29,11 @@ pub enum Message {
 }
 
 pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Message>), Error> {
-    let files = startup::load(data, Default::default)?;
+    let files = api::load(data, Default::default())?;
     let (send, messages) = mpsc::unbounded_channel();
     let send = move |message| send.send(message).map_err(|error| error.to_string());
     let send_url = send.clone();
     let services = Services::open(
-        data,
         files,
         Host {
             version: env!("CARGO_PKG_VERSION").into(),

@@ -11,13 +11,12 @@ use gpui::{
     Render, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
-    library_view::rating_view,
-    playback::{PlayOutcome, PlayerStateEvent, RepeatMode, TransportPreference},
-    services::{AppEvent, ListSource, Services},
-    settings::Settings,
+    api::{
+        AppEvent, ListSource, PlayOutcome, PlayerStateEvent, RepeatMode, Services, SettingsView,
+        TrackRef, TransportPreference,
+    },
     tasks,
 };
-use retune_core::model::TrackId;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -47,7 +46,7 @@ pub struct Player {
     pub playlist: Playlist,
     pub lastfm: Lastfm,
     pub state: PlayerStateEvent,
-    pub settings: Settings,
+    pub settings: SettingsView,
     pub stars: u8,
     quality: SharedString,
     /// Shown instead of the title for a few seconds.
@@ -87,7 +86,7 @@ impl Player {
         cx.observe_window_activation(window, Self::finish_lastfm)
             .detach();
         Self {
-            settings: services.settings.snapshot(),
+            settings: services.settings(),
             services,
             focus,
             playlist: Playlist::default(),
@@ -123,7 +122,7 @@ impl Player {
                 self.reload_playlist(false, cx);
             }
             AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
-            AppEvent::SettingsChanged(_) => self.settings = self.services.settings.snapshot(),
+            AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
             AppEvent::LastfmChanged => self.read_lastfm(cx),
             AppEvent::PlaybackAuthorizationRequired(_) => {
@@ -150,11 +149,11 @@ impl Player {
     }
 
     fn read_track(&mut self) {
-        let library = self.services.library.read_snapshot();
-        let track = self.state.track_id.and_then(|id| library.get(TrackId(id)));
+        let track = self.state.track_id.and_then(|id| self.services.track(id));
+        let track = track.as_ref();
         self.stars = track
-            .and_then(|track| library.effective_rating(track))
-            .map_or(0, |rating| rating_view(rating).stars);
+            .and_then(|track| track.rating)
+            .map_or(0, |rating| rating.stars);
         self.quality = track
             .and_then(|track| track.bitrate_kbps)
             .map_or_else(SharedString::default, |rate| format!("{rate} kbps").into());
@@ -332,9 +331,10 @@ impl Player {
     fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let add = |on: Arc<Services>| async move {
             let tracks = on.import_local_files(paths).await?.tracks;
+            let tracks: Vec<_> = tracks.into_iter().map(TrackRef::Id).collect();
             match tracks.is_empty() {
                 true => Ok(()),
-                false => started(on.play_tracks(&tracks).await?),
+                false => started(on.play_tracks(&tracks, None).await?),
             }
         };
         self.run(add, cx);

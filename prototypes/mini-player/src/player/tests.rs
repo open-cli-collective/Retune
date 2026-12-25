@@ -3,8 +3,7 @@ use super::*;
 use crate::lastfm::STRIP_HEIGHT;
 use crate::playlist::{CHOOSE, LIST};
 use gpui::{point, size, HeadlessAppContext, Modifiers, Point, WindowHandle};
-use retune_app::lastfm::connection::LastFmState;
-use retune_app::services::Background;
+use retune_app::api::{Background, LastFmState};
 use std::{path::Path, time::Instant};
 
 struct Rig {
@@ -32,6 +31,15 @@ fn silence(path: &Path, seconds: u32) {
     std::fs::write(path, file).unwrap();
 }
 
+fn songs(seconds: impl IntoIterator<Item = u32>) -> tempfile::TempDir {
+    // Hidden folders, tempfile's default, are not imported.
+    let music = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    for (number, seconds) in (1..).zip(seconds) {
+        silence(&music.path().join(format!("song {number:02}.wav")), seconds);
+    }
+    music
+}
+
 /// Tests do not run on the main thread, which the Mac platform insists on.
 fn text_system() -> Arc<dyn gpui::PlatformTextSystem> {
     #[cfg(target_os = "macos")]
@@ -48,7 +56,10 @@ fn draw(window: &mut Window, cx: &mut gpui::App) {
 
 impl Rig {
     fn open() -> Self {
-        let data = tempfile::tempdir().unwrap();
+        Self::open_in(tempfile::tempdir().unwrap())
+    }
+
+    fn open_in(data: tempfile::TempDir) -> Self {
         let (services, messages) = crate::open(data.path()).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
@@ -161,20 +172,14 @@ impl Rig {
     }
 
     /// Adds silent files, which also plays them, without a sound.
-    fn add_music(&mut self, seconds: impl IntoIterator<Item = u32>) -> tempfile::TempDir {
-        // Hidden folders, tempfile's default, are not imported.
-        let music = tempfile::Builder::new().prefix("music").tempdir().unwrap();
-        for (number, seconds) in (1..).zip(seconds) {
-            silence(&music.path().join(format!("song {number:02}.wav")), seconds);
-        }
-        let paths = vec![music.path().to_path_buf()];
+    fn add_music(&mut self, music: &Path) {
+        let paths = vec![music.to_path_buf()];
         self.cx
             .update_window(self.window.into(), |root, _, cx| {
                 let player = root.downcast::<Player>().unwrap();
                 player.update(cx, |player, cx| player.add(paths, cx));
             })
             .unwrap();
-        music
     }
 
     /// In skin pixels.
@@ -217,10 +222,11 @@ fn every_control_reaches_the_services() {
     rig.press(skin(VOLUME.0 + THUMB / 2., 61.));
     rig.let_go(skin(VOLUME.0 + THUMB / 2., 61.));
     rig.wait("volume 0", |p| p.settings.volume == 0 && !p.sending_volume);
-    assert_eq!(rig.services.settings.snapshot().volume, 0, "saved");
+    assert_eq!(rig.services.settings().volume, 0, "saved");
     rig.picture("empty.png");
 
-    let music = rig.add_music([100, 200, 300]);
+    let music = songs([100, 200, 300]);
+    rig.add_music(music.path());
     rig.wait("added", |p| p.title() == "Added 3 tracks");
     rig.wait("playing", |p| p.state.is_playing && p.state.elapsed >= 1);
     assert_eq!(rig.read(|p| p.state.duration_secs), Some(100));
@@ -258,7 +264,7 @@ fn every_control_reaches_the_services() {
     rig.wait("repeat all", |p| p.settings.repeat == RepeatMode::All);
     rig.click(230., BUTTONS);
     rig.wait("repeat one", |p| p.settings.repeat == RepeatMode::One);
-    let saved = rig.services.settings.snapshot();
+    let saved = rig.services.settings();
     assert!(saved.shuffle && saved.repeat == RepeatMode::One, "saved");
 
     rig.click(STOP, BUTTONS);
@@ -308,8 +314,18 @@ fn follows(player: &Player) -> bool {
 
 #[test]
 fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
-    let mut rig = Rig::open();
-    let _music = rig.add_music([100; 20]);
+    let music = songs([100; 20]);
+    // A playlist with a track in it twice.
+    let folder = music.path().canonicalize().unwrap();
+    let uri = |number: u8| format!("file://{}/song%20{number:02}.wav", folder.display());
+    let playlists = serde_json::json!({ "playlists": [{
+        "id": "mix", "name": "Mix", "owned": true, "snapshot_id": "one",
+        "tracks": [uri(9), uri(3), uri(9)],
+    }] });
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join("playlists.json"), playlists.to_string()).unwrap();
+    let mut rig = Rig::open_in(data);
+    rig.add_music(music.path());
     rig.wait("playing", |p| p.state.is_playing);
     rig.click(252., 61.);
     rig.wait("opened", |p| {
@@ -406,19 +422,6 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
     rig.wait("started again", |p| p.state.is_playing);
     assert_eq!(rig.read(|p| p.state.queue_index), stopped_at);
 
-    // A playlist with a track in it twice.
-    let library = rig.services.library.read_snapshot();
-    let uri = |index: usize| library.tracks()[index].uri.clone();
-    let mix = serde_json::json!({ "playlists": [{
-        "id": "mix", "name": "Mix", "owned": true, "snapshot_id": "one",
-        "tracks": [uri(8), uri(2), uri(8)],
-    }] });
-    let playlists = &rig.services.playlists;
-    tasks::block_on(async {
-        let (operation, _) = playlists.begin_mutation().await.unwrap();
-        let cache = serde_json::from_value(mix).unwrap();
-        drop(playlists.commit(operation, cache).await.unwrap());
-    });
     rig.click(30., CHOOSE.1 + 7.);
     rig.wait("choices", |p| p.playlist.len() == 3);
     rig.picture("lists.png");
@@ -530,7 +533,7 @@ fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
     rig.picture("lastfm.png");
     rig.click(30., HEIGHT + 27.);
     rig.wait("not scrobbling", |p| !p.settings.lastfm_scrobbling);
-    assert!(!rig.services.settings.snapshot().lastfm_scrobbling, "saved");
+    assert!(!rig.services.settings().lastfm_scrobbling, "saved");
     assert_eq!(rig.read(Player::lastfm_light), art::FAINT);
     rig.click(30., HEIGHT + 27.);
     rig.wait("scrobbling", |p| p.lastfm_light() == art::GREEN);

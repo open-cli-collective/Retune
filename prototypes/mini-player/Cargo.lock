@@ -6024,6 +6024,7 @@ dependencies = [
  "retune-spotify",
  "ring",
  "rtrb",
+ "schemars",
  "serde",
  "serde_json",
  "sys-locale",
@@ -6049,6 +6050,7 @@ dependencies = [
 name = "retune-core"
 version = "0.1.0"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6063,7 +6065,6 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_apple",
  "retune-app",
- "retune-core",
  "serde_json",
  "tempfile",
  "tokio",
