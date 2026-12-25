@@ -700,6 +700,7 @@ impl Service {
                     .as_str(),
             )
             .append_pair("token", &token);
+        self.emit_state().await;
         Ok((url, self.state().await))
     }
 
@@ -713,10 +714,29 @@ impl Service {
         .filter(|token| !token.is_empty())
         .ok_or_else(|| "Start Last.fm authorization first.".to_string())?;
         let payload = match self
-            .post("auth.getSession", vec![("token".into(), token)], None)
+            .post(
+                "auth.getSession",
+                vec![("token".into(), token.clone())],
+                None,
+            )
             .await
         {
             Ok(payload) => payload,
+            Err(Failure::Api(14)) => return Err("Allow Retune on Last.fm first.".into()),
+            // This token will never work, so the next step is a new one.
+            Err(Failure::Api(4 | 15)) => {
+                let _credential_io = self.credential_io.lock().await;
+                let replaced = {
+                    let runtime = self.runtime.lock().await;
+                    runtime.pending.as_ref().is_some_and(|next| *next != token)
+                };
+                if !replaced {
+                    self.clear_pending().await?;
+                    self.runtime.lock().await.pending = None;
+                    self.emit_state().await;
+                }
+                return Err("That Last.fm sign-in expired. Connect again.".into());
+            }
             Err(error) => return Err(self.handle_failure(error).await),
         };
         let session = LastFmSession {
@@ -2194,6 +2214,36 @@ mod tests {
                 .await
                 .pending
         );
+    }
+
+    #[tokio::test]
+    async fn an_expired_sign_in_makes_way_for_a_new_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let (service, executor) = Service::new_with_fake_executor(directory.path(), true, true);
+        executor.queue_json(serde_json::json!({"token": "pending-token"}));
+        service.connect().await.unwrap();
+
+        // Not allowed yet: the same sign-in can still finish.
+        executor.queue_json(serde_json::json!({"error": 14}));
+        assert_eq!(
+            service.finish().await.unwrap_err(),
+            "Allow Retune on Last.fm first."
+        );
+        assert!(service.state().await.pending);
+
+        for code in [15, 4] {
+            executor.queue_json(serde_json::json!({"error": code}));
+            assert_eq!(
+                service.finish().await.unwrap_err(),
+                "That Last.fm sign-in expired. Connect again."
+            );
+            assert!(!service.state().await.pending);
+            assert!(service.load_pending().await.unwrap().is_none());
+
+            executor.queue_json(serde_json::json!({"token": "next-token"}));
+            service.connect().await.unwrap();
+            assert!(service.state().await.pending);
+        }
     }
 
     #[test]

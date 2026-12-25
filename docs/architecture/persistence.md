@@ -685,6 +685,8 @@ installing the new session. Ownerless or mixed legacy queues are never flushed
 and are cleared during account reconciliation. Disconnect clears the durable
 queue before clearing session or pending authorization state; a failed queue
 clear leaves the active account connected.
+A token that Last.fm reports as expired or unknown is removed, so the next step is
+a new sign-in. One that is not allowed yet is kept.
 
 Last.fm runtime mutations snapshot queue/account state under the persistence
 serialization mutex, perform filesystem and credential-store work in blocking
