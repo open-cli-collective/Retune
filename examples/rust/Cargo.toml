@@ -1,0 +1,13 @@
+[package]
+name = "retune-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# A frontend of its own, not a part of Retune's workspace.
+[workspace]
+
+[dependencies]
+# Outside this repository:
+# retune-app = { git = "https://github.com/open-cli-collective/Retune", rev = "<commit>" }
+retune-app = { path = "../../crates/retune-app" }

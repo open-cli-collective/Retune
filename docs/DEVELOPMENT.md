@@ -47,11 +47,12 @@ cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk -
 Without a command it reads one command per line and answers each with one line
 of JSON. Events go to the error output. Reading them is optional: a program that
 does not misses events, and `status` has the current state. `queue` lists what
-is playing, and `jump` plays one of its positions. `--help` lists the commands. The data folder has no default: two
-programs cannot use one folder at the same time, and older desktop versions do
+is playing, and `jump` plays one of its positions. `--help` lists the commands.
+Programs should use `retune serve` instead: see [Building a frontend](FRONTENDS.md).
+The data folder has no default: two programs cannot use one folder at the same time, and older desktop versions do
 not check. Debug builds keep development tokens in that folder in plain text.
-A new desktop command needs a counterpart in `crates/retune-cli/src/coverage.rs`,
-or the reason it needs a window.
+A new desktop command needs a counterpart in
+`apps/desktop/src-tauri/src/api_coverage.rs`, or the reason it needs a window.
 
 For direct local Tauri development, create `.env.lastfm.local` with those two
 `RETUNE_*` assignments, run `chmod 600 .env.lastfm.local`, then source it before

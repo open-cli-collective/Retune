@@ -156,7 +156,7 @@ The desktop decodes IPC arguments into one typed `PlayRequest`. The
 application resolves handles, validates revisions, filters disabled rows and
 checks catalog offsets against the pinned snapshot before allocating lazy
 slots. Hosts can also supply explicit rows for mixed queues. The standalone
-host test in `crates/retune-app/tests/playback_host.rs` exercises the
+host test in `crates/retune-app/src/tests/playback_host.rs` exercises the
 controller, file worker, reducer and effect callback on Tokio without opening
 an audio device.
 

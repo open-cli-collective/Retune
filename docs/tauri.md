@@ -106,7 +106,7 @@ the result on the blocking worker. Tauri receives the finished JSON response
 and the snapshot can be released before delivery to the webview. Track rows
 use fixed field order to avoid repeating property names. Only the library
 gateway unpacks them. Rust and TypeScript share the contract fixture in
-`apps/desktop/test/fixtures/browse-row.json`.
+`crates/retune-app/tests/fixtures/browse-row.json`.
 
 At startup a worker prepares the initial unfiltered Music response while
 the main window loads. Only the first browse can consume it, and only for

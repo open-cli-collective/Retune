@@ -1,10 +1,12 @@
 # Retune architecture
 
-Retune is a single-process application with two hosts. The desktop is a Tauri
-shell whose React views invoke commands. The `retune` command does the same
-work without a window. Both open `retune_app::services::Services`, which
-composes a pure library domain, Spotify integration, local-audio support,
-persistence, and playback.
+Retune is a backend with one public API, `retune_app::api`, and frontends that
+use nothing else. The desktop is a Tauri shell whose React views invoke
+commands. The `retune` command does the same work without a window, and
+`retune serve` offers it to programs in other languages. Each opens `Services`,
+which composes a pure library domain, Spotify integration, local-audio support,
+persistence, and playback, in its own process. [Building a frontend](docs/FRONTENDS.md)
+describes the API.
 
 ```text
 React UI
@@ -20,29 +22,25 @@ retune-app        app-data files and startup, settings, Last.fm connection and i
    └── retune-audio      local-file scan, tags, decoding
 ```
 
-The desktop uses the Tauri-independent `retune_app::Application` facade for
-library navigation, display registration, playlist reuse and library queue
-preparation. Each host supplies immutable snapshots and chooses its worker
-and rendering model. Native callers can consume borrowed rows directly.
+`Services` uses the `Application` facade for library navigation, display
+registration, playlist reuse and library queue preparation.
 
-Run `cargo run --release -p retune-app --example headless` for an offline
-50,000-track search, selection and queue check. The native host keeps a
-source order per complete browse revision and uses it for filtered rows.
-It drives the same playback requests as the desktop through filtered library,
+`cargo test --release -p retune-app headless -- --nocapture` is an offline
+50,000-track search, selection and queue check. It keeps a source order per
+complete browse revision and uses it for filtered rows. It drives the same playback requests as the desktop through filtered library,
 reversed playlist and resource resolution, plus deferred login and grant
 retries. It exercises client replacement, missing authorization, provider removal,
 a missing file and a simulated play completion through the ordered persistence
 worker. It uses empty in-memory credentials and never opens an audio device.
-Run `cargo test -p retune-app
---example headless` to check the same path including stale hit rejection.
 
-Append `-- /path/to/app-data [query]` to open a private copy of a real library
-through the same startup and recovery as the desktop, then browse and search
-it. Credentials are never copied.
+`cargo test --release -p retune-app real_data -- --ignored --nocapture` times
+real data. With `RETUNE_PERF_DATA=<app-data folder>` it opens a private copy
+through the same startup and recovery as the desktop, then browses it, and
+searches it for `RETUNE_PERF_QUERY`. Credentials are never copied.
 
-Append `-- /path/to/checkpoint.json` to the run command for five isolated
-saves or `-- /path/to/checkpoint.json query` for review and search. Use a
-standalone V2 checkpoint with completed history for search. The example
+`RETUNE_PERF_DATA` can also be an importer checkpoint, for five isolated saves,
+or for review and search with a query. Use a standalone V2 checkpoint with
+completed history for search. The test
 copies the file to temporary storage, simulates the original owner offline
 for review and prints aggregate results. It ignores sidecars, credentials
 and live account state. It is a benchmark, not a recovery or backup tool.
@@ -58,7 +56,7 @@ Services start background work through `retune_app::tasks`, so a host needs no
 async runtime of its own. The desktop supplies Tauri's; other hosts get one on
 first use.
 
-`retune_app::services::Services` is the composition root for every frontend. It
+`Services` is the composition root for every frontend. It
 opens the stores, connects playback, library, playlists, Spotify and Last.fm,
 runs their background work, and exposes each user action as a method. A frontend
 supplies a `Host`: app version, credentials, a way to open a web page, and a
@@ -67,7 +65,9 @@ before it exits. None of the crates under `crates/` depends on Tauri.
 
 `Services` never holds window, menu or media-key state. A new user action
 belongs there unless it only concerns one frontend, so that no other frontend
-has to repeat it.
+has to repeat it. `request.rs` lists every action once, with its parameters and
+reply. The CLI, `retune serve` and the schema are made from that list, and tests
+fail when the CLI or the list lacks something the desktop can do.
 
 `Services::track_list` reads what is playing, all music or a playlist as the
 same `TrackList`, and `play_list` plays it from any row. A native frontend keeps
@@ -87,8 +87,9 @@ translate IPC arguments into `Services` calls.
 | `crates/retune-spotify` | PKCE authentication, token storage interfaces, Web API client, retries/rate limits, response normalization |
 | `crates/retune-audio` | Local-file discovery, metadata/artwork probing, decoding, seeking, and conversion to an output format, without an audio device |
 | `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
-| `crates/retune-cli` | Every player and importer action as a command or a line of input, results as JSON, events on the error output |
-| `prototypes/mini-player` | A small GPUI player on the same services. A separate workspace, not shipped or built by CI |
+| `crates/retune-cli` | Every request of the API as a command or a line of input, with JSON results, and `retune serve`, the API for other languages |
+| `examples` | The smallest frontends in Rust and Go. CI builds the Rust one outside the repository |
+| `prototypes/mini-player` | A small GPUI player on the same API. A separate workspace, not shipped or built by CI |
 | `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

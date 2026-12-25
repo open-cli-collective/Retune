@@ -100,6 +100,10 @@ jobs:
       - name: Release native credential-store tests
         run: cargo test --workspace --release --locked
 
+      - name: Build a frontend outside the repository
+        if: startsWith(matrix.platform[matrix.arch].os, 'ubuntu-')
+        run: scripts/check-outside-frontend.sh
+
       - name: Build native bundle
         working-directory: apps/desktop
         run: npx tauri build --bundles ${{ matrix.platform.bundle }}

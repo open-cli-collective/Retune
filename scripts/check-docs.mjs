@@ -8,6 +8,7 @@ const required = [
   "ARCHITECTURE.md",
   "README.md",
   "docs/DEVELOPMENT.md",
+  "docs/FRONTENDS.md",
   "docs/INSTALL.md",
   "docs/hardware-acceleration.md",
   "docs/architecture/library.md",

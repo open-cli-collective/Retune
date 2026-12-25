@@ -1,8 +1,8 @@
 # Persistence
 
 The desktop and application stores share bounded reads, atomic writes and
-durable removal in `retune_app::durable_file`. Desktop tests enable the
-`test-support` feature to inject failures into the same implementation.
+durable removal in `retune_app::durable_file`. Its tests inject failures into
+the same implementation.
 
 `retune_app::store` owns the app-data file formats and `retune_app::startup`
 opens them. Every host passes its application-data directory to
