@@ -126,7 +126,7 @@ fn map_file(file: ImportedFile) -> NewTrack {
         track_no: file.tags.track_no,
         disc_no: file.tags.disc_no,
         added_at: Some(unix_now()),
-        release_date: None,
+        release_date: file.tags.release_date,
         kind,
         bitrate_kbps,
     }

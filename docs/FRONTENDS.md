@@ -103,6 +103,12 @@ one form, to draw only the rows in view. `listTracks`, `listPlaylistTracks` and
 and `playQueued` play from a row of them. `addToQueue` puts tracks after what is
 playing.
 
+Users bring their own Spotify app. They create it on
+<https://developer.spotify.com/dashboard> with the redirect URI
+`http://127.0.0.1:8898/callback`, and its Client ID goes into the
+`spotifyClientId` setting. In Rust, both addresses are constants of
+`retune_app::api`.
+
 Playing music from Spotify needs two permissions: `connectSpotify` for the
 library and `allowSpotifyPlayback` for the sound. Playing music from the library
 without them does not fail. The reply has `started: false` and names what it

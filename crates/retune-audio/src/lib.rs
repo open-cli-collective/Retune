@@ -106,6 +106,8 @@ pub struct FileTags {
     pub genre: Option<String>,
     /// Track number.
     pub track_no: Option<u32>,
+    /// A year, or a day like `1998-04-20`.
+    pub release_date: Option<String>,
     /// Disc number.
     pub disc_no: Option<u32>,
     /// Audio duration reported by Lofty.
@@ -365,6 +367,9 @@ fn read_tags_with_artwork(path: &Path, artwork: bool) -> Result<FileTags, AudioE
         tags.album = tag.album().map(|value| value.into_owned());
         tags.genre = tag.genre().map(|value| value.into_owned());
         tags.track_no = tag.track();
+        // The time of day, if any, comes after a `T`.
+        let date = tag.date().map(|date| date.to_string());
+        tags.release_date = date.map(|date| date.chars().take_while(|&at| at != 'T').collect());
         tags.disc_no = tag.disk();
         if artwork {
             tags.artwork = tag.pictures().first().map(|picture| Artwork {

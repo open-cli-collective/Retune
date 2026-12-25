@@ -384,7 +384,7 @@ impl LoopbackListener {
     }
 }
 
-fn loopback_redirect_uri(port: u16, path: &str) -> Result<String> {
+pub fn loopback_redirect_uri(port: u16, path: &str) -> Result<String> {
     if !path.starts_with('/') {
         return Err(Error::Callback("redirect path must start with '/'".into()));
     }

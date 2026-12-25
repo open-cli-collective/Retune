@@ -69,5 +69,17 @@ pub use crate::{
 pub use retune_audio::Artwork as CoverImage;
 pub use retune_core::model::{MergePlayCount, SourceId};
 
+/// Where users create the Spotify app that `spotify_client_id` belongs to.
+pub const SPOTIFY_APPS_PAGE: &str = "https://developer.spotify.com/dashboard";
+/// The redirect URI that the Spotify app needs, exactly like this.
+pub const SPOTIFY_REDIRECT_URI: &str = "http://127.0.0.1:8898/callback";
+
+#[test]
+fn the_redirect_uri_is_the_one_that_sign_in_uses() {
+    use retune_spotify::auth;
+    let used = auth::loopback_redirect_uri(auth::OAUTH_LOOPBACK_PORT, auth::WEB_CALLBACK_PATH);
+    assert_eq!(used.unwrap(), SPOTIFY_REDIRECT_URI);
+}
+
 /// The log target of messages that belong in a problem report.
 pub const DIAGNOSTICS_LOG_TARGET: &str = "retune::diagnostics";

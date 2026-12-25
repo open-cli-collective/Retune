@@ -457,7 +457,8 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
-tags without materializing embedded pictures. Artwork is read on demand on a
+tags, with the day or year of the release, without materializing embedded
+pictures. Artwork is read on demand on a
 blocking worker at any size, so tag I/O and media key base64
 encoding stay off the async executor. The app artwork service uses a shared
 512-pixel preview for small views

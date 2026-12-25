@@ -105,6 +105,24 @@ fn untagged_audio_has_no_tags_or_artwork() {
 }
 
 #[test]
+fn the_day_or_year_of_a_release_is_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("dated.flac");
+    std::fs::copy(fixture("cc0-audio-tagged.flac"), &file).unwrap();
+    for (written, read) in [
+        ("1998", "1998"),
+        ("1998-04-20", "1998-04-20"),
+        ("1998-04-20T10:11:12", "1998-04-20"),
+    ] {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.set_date(written.parse().unwrap());
+        tag.save_to_path(&file, WriteOptions::default()).unwrap();
+        let tags = read_basic_tags(&file).unwrap();
+        assert_eq!(tags.release_date.as_deref(), Some(read));
+    }
+}
+
+#[test]
 fn malformed_input_tag_read_fails_cleanly() {
     assert!(matches!(
         read_tags(fixture("not-audio.mp3")).unwrap_err(),

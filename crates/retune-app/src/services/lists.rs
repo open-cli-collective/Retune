@@ -380,16 +380,21 @@ struct PlaylistTrack<'a> {
     row: ListRow<'a>,
 }
 
+impl PlaylistTracks {
+    /// Each row, and its place in the playlist.
+    pub fn rows(&self) -> impl Iterator<Item = (usize, ListRow<'_>)> {
+        let count = self.order.as_ref().map_or(self.list.len(), Vec::len);
+        (0..count).filter_map(|at| {
+            let place = self.order.as_ref().map_or(at, |order| order[at] as usize);
+            Some((place, self.list.get(place)?))
+        })
+    }
+}
+
 impl Serialize for PlaylistTracks {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let row = |position| {
-            let row = self.list.get(position)?;
-            Some(PlaylistTrack { position, row })
-        };
-        match &self.order {
-            Some(order) => serializer.collect_seq(order.iter().filter_map(|&at| row(at as usize))),
-            None => serializer.collect_seq((0..self.list.len()).filter_map(row)),
-        }
+        let row = |(position, row)| PlaylistTrack { position, row };
+        serializer.collect_seq(self.rows().map(row))
     }
 }
 
