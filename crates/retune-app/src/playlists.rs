@@ -112,7 +112,7 @@ impl PlaylistSession {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Shadow {
     pub account: String,
@@ -122,7 +122,7 @@ pub struct Shadow {
 }
 
 impl Shadow {
-    pub fn due(&self, now: u64) -> bool {
+    pub(crate) fn due(&self, now: u64) -> bool {
         now.saturating_sub(self.refreshed_at) >= 6 * 60 * 60
             && now.saturating_sub(self.attempted_at) >= 15 * 60
     }

@@ -2,7 +2,7 @@
 //! webview, a Spotify session, or a physical audio output device.
 use std::{sync::Arc, time::Duration};
 
-use retune_app::{
+use crate::{
     library::{BrowseSnapshot, LibrarySession},
     playback::{
         PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaybackRequests, PlaybackSources,
@@ -116,7 +116,7 @@ async fn playlist_retries_recheck_access_and_generation_and_ignore_superseded_er
     );
     let application = Application::default();
     let player = Playback::default();
-    player.set_requested_backend(retune_app::playback::PlaybackBackend::Local);
+    player.set_requested_backend(crate::playback::PlaybackBackend::Local);
     for scenario in ["denied", "changed", "superseded"] {
         sources.allowed = true;
         let queue = PlaylistQueue {

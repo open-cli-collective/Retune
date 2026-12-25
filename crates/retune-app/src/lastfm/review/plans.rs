@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(test)]
 fn apply_plan_to_effective_session(session: &mut LastFmImportSessionV2, plan: &ApplyPlan) {
     if plan.session_id != session.cache_id {
         return;
@@ -27,6 +28,7 @@ fn apply_plan_to_effective_session(session: &mut LastFmImportSessionV2, plan: &A
     }
 }
 
+#[cfg(test)]
 pub fn effective_apply_session<'a>(
     session: &'a LastFmImportSessionV2,
     queued_jobs: &[ReviewApplyJob],
@@ -69,6 +71,7 @@ pub fn retry_plan_matches_request(
         }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_apply_plan(
     session: &LastFmImportSessionV2,
@@ -748,6 +751,7 @@ pub fn apply_frozen_mappings(mappings: &mut LastFmMappings, plan: &ApplyPlan) {
     }
 }
 
+#[cfg(test)]
 pub fn finish_decision(
     current: Option<LastFmImportSessionV2>,
     plan: &ApplyPlan,

@@ -9,14 +9,14 @@ use serde::Serialize;
 
 use crate::unix_now;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FailedImport {
     pub path: String,
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct ImportSummary {
     /// The library tracks of all files that could be read, new or not, in the
     /// order they were given.

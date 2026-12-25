@@ -281,6 +281,7 @@ pub fn matches_query(track: &TrackRecord, query: &str) -> bool {
             .any(|value| value.to_lowercase().contains(query))
 }
 
+#[cfg(test)]
 pub fn query_matches(
     library: &Library,
     source: SourceId,

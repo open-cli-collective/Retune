@@ -99,7 +99,10 @@ async fn every_list_plays_the_row_it_shows() {
     let stale = services.play_list(&queue, Some(0)).await;
     assert!(stale.is_err(), "that queue was replaced");
 
-    services.play_tracks(&[ids[9], ids[3]]).await.unwrap();
+    services
+        .play_tracks(&[TrackRef::Id(ids[9]), TrackRef::Id(ids[3])], None)
+        .await
+        .unwrap();
     let chosen = services.track_list(ListSource::Queue).await.unwrap();
     assert_eq!(
         uris(&chosen),

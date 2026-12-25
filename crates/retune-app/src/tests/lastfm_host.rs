@@ -1,5 +1,5 @@
 //! Drive a history import without a desktop runtime, network or filesystem.
-use retune_app::lastfm::{
+use crate::lastfm::{
     history::{HistoryAggregation, HistoryCheckpoint, ParsedRecentTracksPage},
     review::{
         apply_review_action,

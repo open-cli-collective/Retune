@@ -1,4 +1,4 @@
-use retune_app::lastfm::{
+use crate::lastfm::{
     review::{
         model::{LastFmImportSessionV2, PersistedLastFmMappings},
         LASTFM_MAPPINGS_VERSION,
@@ -53,7 +53,7 @@ fn corrupt_journal_blocks_startup() {
 
 #[test]
 fn park_restart_and_validate_owner_before_reopening() {
-    use retune_app::lastfm::{residency::SessionResidency, review::model::ImportPhase};
+    use crate::lastfm::{residency::SessionResidency, review::model::ImportPhase};
     let dir = tempfile::tempdir().unwrap();
     let files = ImportStorage::new(dir.path());
     let mut session = LastFmImportSessionV2::new("user".into(), "spotify".into(), 42);
@@ -99,7 +99,7 @@ fn park_restart_and_validate_owner_before_reopening() {
 
 #[test]
 fn reconcile_only_publishes_durable_structural_changes_for_the_right_owner() {
-    use retune_app::lastfm::{
+    use crate::lastfm::{
         backlog::BacklogReconciler, reconciliation::ExternalScrobble, residency::SessionResidency,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -175,7 +175,7 @@ fn reconcile_only_publishes_durable_structural_changes_for_the_right_owner() {
 #[test]
 #[ignore = "release timing with RETUNE_LASTFM_MEMORY_FIXTURE pointing to a standalone suspended checkpoint"]
 fn measure_suspended_refresh() {
-    use retune_app::lastfm::{
+    use crate::lastfm::{
         backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
     };
     use std::io;
@@ -233,7 +233,7 @@ fn measure_suspended_refresh() {
 
 #[test]
 fn parked_refresh_skips_inactive_imports_but_requires_an_eligible_checkpoint() {
-    use retune_app::lastfm::{
+    use crate::lastfm::{
         backlog::BacklogReconciler, residency::SessionResidency, review::model::ImportPhase,
     };
     let root = tempfile::tempdir().unwrap();

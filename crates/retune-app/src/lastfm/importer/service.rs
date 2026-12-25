@@ -149,7 +149,7 @@ impl PublicationHost for Service {
 }
 
 impl Service {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn new(app_data_dir: impl AsRef<Path>) -> Arc<Self> {
         let service = Self::new_with_restore_state(
             app_data_dir,
@@ -159,7 +159,7 @@ impl Service {
         service
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn new_with_restore_state(
         app_data_dir: impl AsRef<Path>,
         restore_mutations: Arc<crate::restore_latch::RestoreMutationState>,
@@ -439,7 +439,7 @@ impl Service {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn restore_mutations(&self) -> Arc<crate::restore_latch::RestoreMutationState> {
         Arc::clone(&self.restore_mutations)
     }

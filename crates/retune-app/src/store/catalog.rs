@@ -463,7 +463,7 @@ impl FsOverlayStore {
         // Also guard the first append after restart in case the previous
         // process exited between a rename and the directory barrier.
         if !self.directory_synced.load(Ordering::Relaxed) {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             crate::durable_file::check_append_failure(
                 &path,
                 crate::durable_file::FailureStage::ParentSync,
@@ -472,10 +472,10 @@ impl FsOverlayStore {
             self.directory_synced.store(true, Ordering::Relaxed);
         }
         let mut file = OpenOptions::new().append(true).open(&path)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         crate::durable_file::check_append_failure(&path, crate::durable_file::FailureStage::Write)?;
         file.write_all(&frame)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         crate::durable_file::check_append_failure(&path, crate::durable_file::FailureStage::Sync)?;
         file.sync_all()?;
         Ok(())

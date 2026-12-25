@@ -135,12 +135,12 @@ impl PendingTokenStore {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) struct SaveBlocker {
     pub(super) entered: std::sync::mpsc::Sender<()>,
     pub(super) release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl SaveBlocker {
     pub(super) fn pause(&self) {
         let _ = self.entered.send(());
@@ -155,7 +155,7 @@ impl SaveBlocker {
 #[derive(Clone)]
 pub(super) struct QueueStore {
     pub(super) path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) blocker: Option<Arc<SaveBlocker>>,
 }
 
@@ -188,7 +188,7 @@ impl QueueStore {
     pub(super) fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             path: dir.as_ref().join("lastfm-scrobbles.json"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             blocker: None,
         }
     }
@@ -234,7 +234,7 @@ impl QueueStore {
             .map_err(|_| "Could not serialize the Last.fm scrobble ledger.".to_string())?;
         crate::durable_file::atomic_write(&self.path, &bytes, None)
             .map_err(|_| "Could not save the Last.fm scrobble ledger.".to_string())?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(blocker) = &self.blocker {
             blocker.pause();
         }

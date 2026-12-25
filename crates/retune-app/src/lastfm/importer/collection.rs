@@ -25,7 +25,7 @@ pub(super) async fn album_candidates_with_source<T: retune_spotify::client::Tran
     provider: &retune_spotify::client::SpotifyClient<T>,
     query: &str,
     mode: AlbumDiscovery<'_>,
-    preview: impl FnOnce(&[crate::SearchAlbum]),
+    preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
 ) -> Result<(Vec<AlbumCandidate>, retune_spotify::client::SearchSource), String> {
     let (results, source) =
         crate::spotify_provider::search_albums_with_source(provider, query).await?;
@@ -67,7 +67,7 @@ pub(super) struct AccountBinding {
     pub(super) spotify_account_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewBatchKey {
     pub batch_id: u32,
@@ -824,7 +824,7 @@ pub(super) async fn change_import_album_with_source<T>(
     batch_id: u32,
     id: &str,
     query: &str,
-    preview: impl FnOnce(&[crate::SearchAlbum]),
+    preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
 ) -> Result<(Option<ImportPageView>, retune_spotify::client::SearchSource), String>
 where
     T: retune_spotify::client::Transport,

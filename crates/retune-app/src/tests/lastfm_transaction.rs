@@ -1,4 +1,4 @@
-use retune_app::{
+use crate::{
     lastfm::{
         download::{download, DownloadHost, PageSource},
         history::ParsedRecentTracksPage,
@@ -370,7 +370,7 @@ async fn a_stale_page_cannot_advance_a_replacement_window() {
         ..Default::default()
     };
     assert!(
-        retune_app::lastfm::download::checkpoint_page(&host, "user", &old, 1, parsed)
+        crate::lastfm::download::checkpoint_page(&host, "user", &old, 1, parsed)
             .await
             .is_err()
     );
@@ -471,7 +471,7 @@ async fn switching_back_while_activation_waits_preserves_the_old_cache_and_curso
     let library = LibraryState::<_, Policy>::new(Library::new(), Writes::default());
     let source = Pages::default();
     let gate = host.gate.lock().await;
-    let run = retune_app::lastfm::download::run(&library, &host, &host, &source, "user");
+    let run = crate::lastfm::download::run(&library, &host, &host, &source, "user");
     tokio::pin!(run);
     // Poll once through the initial account check to the contended gate.
     tokio::select! {biased;

@@ -3,8 +3,9 @@ use super::{AppEvent, Services};
 use crate::{
     library::BrowseSnapshot,
     playback::{
-        PendingRetry, PlayOutcome, PlayRequest, PlaybackDurableEffect, PlaybackEffect,
-        PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest, TransportPreference,
+        PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackDurableEffect,
+        PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
+        TransportPreference,
     },
     playlists::{PlaylistCache, PlaylistSnapshot},
     unix_now,
@@ -92,6 +93,15 @@ impl Services {
     pub async fn seek(&self, seconds: u64) -> Result<(), String> {
         let client = self.provider().ok();
         self.playback.seek(client.as_deref(), seconds).await
+    }
+
+    /// A play request that waits until the user allows Spotify playback.
+    pub fn pending_play(&self) -> Option<PlaybackAuthorizationPrompt> {
+        self.playback.pending_prompt()
+    }
+
+    pub fn cancel_pending_play(&self) {
+        self.playback.begin_play_intent();
     }
 
     /// Volume, repeat and shuffle. They apply at once and are saved.

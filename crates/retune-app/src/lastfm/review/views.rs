@@ -3,7 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum QueueSort {
     Plays,
@@ -31,7 +31,7 @@ impl QueueSort {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueRequest {
     Open {
@@ -65,7 +65,7 @@ pub enum QueueRequest {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueWindow {
     pub revision: u64,
@@ -84,16 +84,26 @@ pub struct QueueWindow {
 
 /// Remove all touched pages from the prior order, then insert replacements
 /// at their final ranks in ascending order. The flag carries filter membership.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct QueuePatch {
     pub base: u64,
     pub removed: Vec<u32>,
     pub entries: Vec<(usize, QueueEntry, bool)>,
 }
 
-// Page, total plays, imported plays, remaining plays, status, archived, remaining.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Page, total plays, imported plays, remaining plays, status, archived,
+/// remaining. Only the first two if nothing was imported or decided yet.
+#[derive(Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(with = "QueueEntrySchema")]
 pub struct QueueEntry(pub u32, u64, u64, u64, Option<QueueStatus>, bool, bool);
+
+#[derive(schemars::JsonSchema)]
+#[schemars(untagged)]
+#[allow(dead_code)]
+enum QueueEntrySchema {
+    Untouched(u32, u64),
+    Full(u32, u64, u64, u64, Option<QueueStatus>, bool, bool),
+}
 
 impl From<&ImportQueueItem> for QueueEntry {
     fn from(row: &ImportQueueItem) -> Self {
@@ -244,6 +254,7 @@ impl ReviewSession {
             ..Self::default()
         };
     }
+    #[cfg(test)]
     pub fn open(
         &mut self,
         session: &LastFmImportSessionV2,
@@ -629,7 +640,7 @@ impl ReviewSession {
     }
 }
 impl ImportQueueItem {
-    pub fn apply_cooldown(&mut self, retry_at: Option<u64>) {
+    pub(crate) fn apply_cooldown(&mut self, retry_at: Option<u64>) {
         if matches!(
             self.error_code,
             Some(ApplyFailureCode::SpotifyRateLimited | ApplyFailureCode::SpotifyQuotaExhausted)

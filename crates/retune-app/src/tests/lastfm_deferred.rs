@@ -1,4 +1,4 @@
-use retune_app::{
+use crate::{
     lastfm::{
         deferred::{save_or_postpone, send_waiting, ResendHost, SaveHost, UpstreamHost},
         review::{model::*, snapshot_cache_id},

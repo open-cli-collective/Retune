@@ -2481,7 +2481,7 @@ async fn audit_incremental_transaction() {
         assert!(prior.record_play("spotify:track:500", 5).unwrap());
         drop(prior);
         let start = std::time::Instant::now();
-        let files = crate::startup::load(directory.path(), Library::new).unwrap();
+        let files = crate::startup::load(directory.path(), Default::default()).unwrap();
         let load = start.elapsed().as_nanos();
         let (_, service, mut state) = test_app_state(directory.path(), Library::new(), &[]);
         state.library = crate::store::LibraryState::from_checkpoint(

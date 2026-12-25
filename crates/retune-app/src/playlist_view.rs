@@ -7,7 +7,7 @@ use retune_core::model::SourceId;
 use serde::Serialize;
 use std::collections::HashMap;
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistListView {
     pub id: String,
@@ -29,8 +29,11 @@ pub struct PlaylistTrackView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist_uri: Option<&'a str>,
     pub name: &'a str,
+    #[serde(rename = "artist")]
     pub art: &'a str,
+    #[serde(rename = "album")]
     pub alb: &'a str,
+    #[serde(rename = "genre")]
     pub cat: &'a str,
     pub disc_no: Option<u32>,
     pub track_no: Option<u32>,
@@ -47,6 +50,7 @@ pub struct PlaylistTrackView<'a> {
     pub rating: Option<RatingView>,
 }
 
+#[cfg(test)]
 pub fn playlist_list_views(
     cache: &playlists::PlaylistCache,
     uris: &[String],

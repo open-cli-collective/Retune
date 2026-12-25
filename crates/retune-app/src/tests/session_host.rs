@@ -1,5 +1,5 @@
 //! Exercise the public session API without a desktop runtime.
-use retune_app::{
+use crate::{
     library::{LibrarySession, RowChange},
     playback_resources::{resolve_playlist, PlaylistQueue, PlaylistResolution},
     playlists::{PlaylistCache, PlaylistSession, PlaylistSnapshot},

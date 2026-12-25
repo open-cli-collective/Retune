@@ -1,14 +1,10 @@
-//! The command line. Every player and importer action has a command here;
-//! `coverage.rs` checks that against the desktop.
+//! The command line. Every request of the API has a command here;
+//! `coverage.rs` checks that.
 use clap::{Args, Parser, Subcommand};
-use retune_app::{
-    lastfm::importer::{CountMode, ReviewAction, ReviewBatchKey},
-    library_view::SelectionDto,
-    playback::RepeatMode,
-    services::SpotifyDestination,
-    track_order::SortColumn,
+use retune_app::api::{
+    CountMode, RepeatMode, ReviewAction, ReviewBatchKey, SortColumn, SourceId, SpotifyDestination,
+    TrackFilter,
 };
-use retune_core::model::SourceId;
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
 
@@ -16,15 +12,27 @@ use std::path::PathBuf;
 ///
 /// Results are printed as JSON. What happens meanwhile is printed to the error
 /// output, one JSON object per line. Without a command, Retune reads commands
-/// from the input until it ends.
+/// from the input until it ends. Programs should use `serve` instead.
 #[derive(Parser)]
 #[command(name = "retune", version)]
 pub struct Cli {
     /// The folder with the library, settings and accounts. Created if missing.
+    /// Every command but `schema` needs one.
     #[arg(long, env = "RETUNE_DATA_DIR")]
-    pub data_dir: PathBuf,
+    pub data_dir: Option<PathBuf>,
     #[command(subcommand)]
-    pub command: Option<Command>,
+    pub action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+pub enum Action {
+    #[command(flatten)]
+    Command(Box<Command>),
+    /// Let another program use Retune: requests on the input, and replies and
+    /// events on the output, as JSON-RPC 2.0, one per line. Ends with the input.
+    Serve,
+    /// Describe everything `serve` understands and sends, as JSON Schema.
+    Schema,
 }
 
 /// One line of input.
@@ -39,11 +47,6 @@ pub struct Line {
 pub enum LineAction {
     #[command(flatten)]
     Command(Box<Command>),
-    /// Show what is playing, as last reported. Can be a second behind.
-    Status,
-    /// Wait until playback stops and importer work is done. Paused playback
-    /// has not stopped.
-    Wait,
     /// Save and exit.
     Quit,
 }
@@ -119,6 +122,12 @@ pub enum Command {
     Play(Play),
     /// Pause if playing, otherwise resume.
     Toggle,
+    /// Show what is playing. While playing, the position can be a second
+    /// behind.
+    Status,
+    /// Wait until playback stops and importer work is done. Paused playback
+    /// has not stopped.
+    Wait,
     Pause,
     Resume,
     /// Stop at the current track. `resume` starts it again.
@@ -209,12 +218,23 @@ pub struct Sort {
     pub desc: bool,
 }
 
-impl Filter {
-    pub fn selection(&self) -> SelectionDto {
-        SelectionDto {
-            cat: self.genre.clone(),
-            art: self.artist.clone(),
-            alb: self.album.clone(),
+impl From<Filter> for TrackFilter {
+    fn from(filter: Filter) -> Self {
+        Self {
+            source: filter.source,
+            query: filter.query,
+            genres: filter.genre,
+            artists: filter.artist,
+            albums: filter.album,
+        }
+    }
+}
+
+impl From<Sort> for retune_app::api::Sort {
+    fn from(sort: Sort) -> Self {
+        Self {
+            column: sort.sort,
+            desc: sort.desc,
         }
     }
 }
@@ -254,7 +274,7 @@ pub enum Merge {
         target: String,
         #[arg(long)]
         revision: String,
-        /// JSON with name, art, alb, cat, rating and playCount.
+        /// JSON with name, artist, album, genre, rating and playCount.
         #[arg(long)]
         edit: String,
     },
@@ -475,12 +495,12 @@ pub struct Batch {
     pub album: String,
 }
 
-impl Batch {
-    pub fn key(&self) -> ReviewBatchKey {
-        ReviewBatchKey {
-            batch_id: self.batch,
-            artist: self.artist.clone(),
-            album: self.album.clone(),
+impl From<Batch> for ReviewBatchKey {
+    fn from(batch: Batch) -> Self {
+        Self {
+            batch_id: batch.batch,
+            artist: batch.artist,
+            album: batch.album,
         }
     }
 }

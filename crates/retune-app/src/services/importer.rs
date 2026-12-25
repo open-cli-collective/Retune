@@ -55,6 +55,24 @@ impl Services {
         }
     }
 
+    pub async fn lastfm(&self) -> LastFmState {
+        self.lastfm.state().await
+    }
+
+    pub async fn disconnect_lastfm(&self) -> Result<LastFmState, String> {
+        self.lastfm.disconnect().await
+    }
+
+    /// How far reading new plays from Last.fm has come.
+    pub async fn play_sync_status(&self) -> crate::lastfm::importer::model::SyncStatus {
+        self.lastfm_import.sync_status().await
+    }
+
+    /// While nobody looks at the importer, its session can leave memory.
+    pub fn set_importer_open(&self, open: bool) {
+        self.lastfm_import.set_importer_window_open(open);
+    }
+
     /// Returns the Last.fm page where the user approves access. Open it, then
     /// call `finish_lastfm` once they have.
     pub async fn connect_lastfm(&self) -> Result<LastFmState, String> {

@@ -62,14 +62,7 @@ pub fn requested_collection_batch_with_album(
     Ok((batch, projection.representative_album))
 }
 
-pub fn requested_collection_batch(
-    session: &LastFmImportSessionV2,
-    batch_id: u32,
-    artist: &str,
-) -> Result<ImportBatch, String> {
-    requested_collection_batch_with_album(session, batch_id, artist).map(|(batch, _)| batch)
-}
-
+#[cfg(test)]
 pub fn select_match_in_session(
     session: &mut LastFmImportSessionV2,
     batch_id: u32,

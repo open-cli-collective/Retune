@@ -2,7 +2,9 @@
 //! sessions, so interrupted writes are recovered once and in the same order.
 use crate::{
     playlists::PlaylistCache,
-    restore, spotify_sync_commit,
+    restore,
+    settings::SettingsView,
+    spotify_sync_commit,
     store::{
         Cooldown, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
         FsSpotifyLibraryStore, OverlayStore, Settings, SpotifyLibraryState, StoreError,
@@ -11,7 +13,7 @@ use crate::{
 use retune_core::model::{Library, LibraryFingerprint};
 use std::{
     fs::{File, TryLockError},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Held for as long as a program uses a data folder. Each program keeps the
@@ -45,25 +47,41 @@ impl DataFolderLock {
     }
 }
 
+/// The library of a new install.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FirstLibrary {
+    #[default]
+    Empty,
+    /// A few made-up tracks, for development.
+    Demo,
+}
+
 pub struct StartupFiles {
-    pub lock: DataFolderLock,
-    pub library: Library,
-    pub fingerprints: LibraryFingerprint,
+    pub(crate) app_data_dir: PathBuf,
+    pub(crate) lock: DataFolderLock,
+    pub(crate) library: Library,
+    pub(crate) fingerprints: LibraryFingerprint,
     /// Tell the user when their library was set aside as unreadable.
-    pub recovery_notice: Option<String>,
-    pub spotify_library: SpotifyLibraryState,
-    pub spotify_library_store: FsSpotifyLibraryStore,
-    pub playlists: PlaylistCache,
-    pub settings: Settings,
-    pub startup_cooldown: Option<Cooldown>,
+    pub(crate) recovery_notice: Option<String>,
+    pub(crate) spotify_library: SpotifyLibraryState,
+    pub(crate) spotify_library_store: FsSpotifyLibraryStore,
+    pub(crate) playlists: PlaylistCache,
+    pub(crate) settings: Settings,
+    pub(crate) startup_cooldown: Option<Cooldown>,
+}
+
+impl StartupFiles {
+    /// For a frontend that shows itself before the services are open.
+    pub fn settings(&self) -> SettingsView {
+        SettingsView::new(&self.settings)
+    }
 }
 
 /// Blocks on file I/O and may write: it finishes interrupted transactions and
 /// creates missing files. Fails while another process has the folder open.
-/// `first_library` supplies the library of a new install.
 pub fn load(
     app_data_dir: &Path,
-    first_library: impl FnOnce() -> Library,
+    first_library: FirstLibrary,
 ) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
     let lock = DataFolderLock::acquire(app_data_dir)?;
     spotify_sync_commit::Store::new(app_data_dir)
@@ -79,7 +97,10 @@ pub fn load(
     {
         Ok(Some(library)) => (library, None, false),
         Ok(None) => {
-            let library = first_library();
+            let library = match first_library {
+                FirstLibrary::Empty => Library::new(),
+                FirstLibrary::Demo => crate::fixture::library(),
+            };
             (library, None, true)
         }
         Err(StoreError::Import(error)) => {
@@ -107,6 +128,7 @@ pub fn load(
         .effective_cooldown(crate::unix_now())
         .map_err(std::io::Error::other)?;
     Ok(StartupFiles {
+        app_data_dir: app_data_dir.to_owned(),
         lock,
         library,
         fingerprints,

@@ -1,4 +1,4 @@
-use retune_app::lastfm::{
+use crate::lastfm::{
     download::PageSource,
     history::ParsedRecentTracksPage,
     history_worker::{drive_history, resume_history, HistoryHost, HistoryResume},
@@ -215,7 +215,7 @@ async fn late_window_cannot_write_to_replacement_with_same_cutoff_and_user() {
         gate: Arc::default(),
         clusters: Arc::default(),
     };
-    let job = retune_app::lastfm::history_worker::HistoryDownload::new(&host, &old);
+    let job = crate::lastfm::history_worker::HistoryDownload::new(&host, &old);
     host.session
         .lock()
         .unwrap()

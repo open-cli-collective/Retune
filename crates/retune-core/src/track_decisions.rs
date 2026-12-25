@@ -25,7 +25,7 @@ pub(super) struct TrackMerge {
     pub merged_at: u64,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", tag = "mode", content = "value")]
 pub enum MergePlayCount {
     Highest,

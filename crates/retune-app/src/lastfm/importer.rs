@@ -408,7 +408,8 @@ mod tests {
 
     #[test]
     fn history_cutoff_is_persisted_for_the_account() {
-        use crate::store::{FsSettingsStore, LastFmScrobblingProfile, Settings, SettingsState};
+        use crate::settings::LastFmScrobblingProfile;
+        use crate::store::{FsSettingsStore, Settings, SettingsState};
         let temp = tempfile::tempdir().unwrap();
         let settings = SettingsState::new(Settings::default(), FsSettingsStore::new(temp.path()));
 

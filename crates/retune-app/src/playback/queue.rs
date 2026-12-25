@@ -50,6 +50,7 @@ impl QueueTracks {
         ))
     }
 
+    #[cfg(test)]
     pub fn library_positions(&self) -> Option<&[usize]> {
         match &self.0 {
             Rows::Explicit(_) => None,
@@ -142,10 +143,6 @@ impl PlayingQueue {
 
     pub fn len(&self) -> usize {
         self.snapshot.as_ref().map_or(0, super::Snapshot::len)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     pub fn get(&self, index: usize) -> Option<&SnapshotTrack> {

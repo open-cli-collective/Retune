@@ -42,6 +42,7 @@ pub struct SettingsTransaction<S, P> {
 }
 
 impl<S: SettingsStore, P: WritePolicy> SettingsSession<S, P> {
+    #[cfg(test)]
     pub fn new(current: Settings, store: S) -> Self
     where
         P: Default,

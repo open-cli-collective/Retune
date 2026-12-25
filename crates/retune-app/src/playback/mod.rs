@@ -7,7 +7,7 @@ mod file;
 mod local;
 mod output;
 mod pending;
-pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
+pub use pending::{PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
 mod preferences;
 pub use preferences::TransportPreference;
 mod preload;
@@ -46,7 +46,9 @@ type EffectSink = dyn Fn(PlaybackEffect) + Send + Sync;
 const AUDIOBOOK_ERROR: &str = "Audiobook playback isn't supported yet.";
 const RECONNECT_DELAYS: &[u64] = &[0, 1, 2, 4, 8, 15, 30];
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PlaybackBackend {
     Connect,
@@ -54,7 +56,9 @@ pub enum PlaybackBackend {
     Local,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum RepeatMode {
     #[default]
@@ -72,14 +76,14 @@ impl RepeatMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PlaybackAuthorizationReason {
     Missing,
     Rejected,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackAuthorizationPrompt {
     reason: PlaybackAuthorizationReason,

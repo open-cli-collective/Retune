@@ -31,7 +31,7 @@ impl SnapshotTrack {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     /// Zero-based offset in the active (filtered and possibly shuffled) queue.
@@ -48,7 +48,9 @@ pub struct SessionState {
     pub stopped: bool,
     pub external: bool,
     pub name: Option<String>,
+    #[serde(rename = "artist")]
     pub art: Option<String>,
+    #[serde(rename = "album")]
     pub alb: Option<String>,
     pub duration_secs: Option<u64>,
     pub volume_supported: bool,

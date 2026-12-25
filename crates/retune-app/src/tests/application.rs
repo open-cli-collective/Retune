@@ -1,12 +1,13 @@
 //! A native host exercises navigation and playback without IPC or an async runtime.
-use retune_app::{
+use crate::{
+    application::HistoryMiss,
     library::{LibrarySession, RowChange},
     library_view::{Projection, SelectionDto},
     playback_resources::{LibraryOrder, LibraryQueue},
     playlists::{PlaylistSession, RowPlan},
     track_order::{SortColumn, TrackSort},
     track_selection::TrackSelection,
-    Application, BrowseRequest, HistoryMiss, NavigationTarget,
+    Application, BrowseRequest, NavigationTarget,
 };
 use retune_core::model::{Library, NewTrack, SourceId};
 
@@ -214,7 +215,7 @@ fn complete_rows_bring_their_complete_order() {
 #[test]
 #[ignore = "release comparison of direct and facade navigation"]
 fn measure_navigation() {
-    use retune_app::library_view::{LibraryNavigation, NavigationHistory};
+    use crate::library_view::{LibraryNavigation, NavigationHistory};
     use std::{hint::black_box, sync::Mutex, time::Instant};
     let mut library = Library::new();
     library.add_all((0..50_000).map(|i| NewTrack {
@@ -284,7 +285,7 @@ fn subscribing_after_the_last_reader_leaves_starts_at_the_current_revision() {
 
 #[tokio::test]
 async fn subscribers_can_lag_without_pinning_old_catalogs_or_losing_overlay_updates() {
-    use retune_app::library::{LibraryRevision, RowChange};
+    use crate::library::{LibraryRevision, RowChange};
     use std::sync::Arc;
 
     let mut session = catalog();
@@ -348,7 +349,7 @@ async fn subscribers_can_lag_without_pinning_old_catalogs_or_losing_overlay_upda
 #[test]
 #[ignore = "release measurement of sorting a large library"]
 fn measure_sorting() {
-    use retune_app::library::RowChange;
+    use crate::library::RowChange;
     use retune_core::model::Rating;
     use std::time::Instant;
     let mut library = Library::new();

@@ -1,11 +1,12 @@
 //! A host with no desktop, window or IPC opens app data, recovers an
 //! interrupted sync, edits the library and reopens it.
-use retune_app::{
+use crate::{
+    settings::Theme,
     spotify_sync_commit::{Change, Journal, Store},
     startup,
     store::{
         FsOverlayStore, FsSettingsStore, FsSpotifyLibraryStore, LibraryState, OverlayStore,
-        Settings, SpotifyLibraryState, Theme,
+        Settings, SpotifyLibraryState,
     },
     transaction::JournalStore,
 };
@@ -58,7 +59,7 @@ fn recovers_an_interrupted_sync_then_edits_and_reopens() {
         ))
         .unwrap();
 
-    let files = startup::load(dir.path(), || panic!("not a first run")).unwrap();
+    let files = startup::load(dir.path(), startup::FirstLibrary::Demo).unwrap();
     assert_eq!(files.library, after);
     assert_eq!(files.spotify_library.account_id, "after");
     assert_eq!(files.settings, dark);
@@ -75,21 +76,21 @@ fn recovers_an_interrupted_sync_then_edits_and_reopens() {
     owner.click_track_star(id, Rating::new(4).unwrap()).unwrap();
     let edited = owner.read_snapshot();
     drop((owner, files.lock));
-    let reopened = startup::load(dir.path(), || panic!("not a first run")).unwrap();
+    let reopened = startup::load(dir.path(), startup::FirstLibrary::Demo).unwrap();
     assert_eq!(reopened.library, *edited);
     assert_ne!(reopened.library, after);
 }
 
 #[test]
-fn a_new_install_saves_the_library_its_host_supplies() {
+fn a_new_install_saves_the_library_its_host_chose() {
     let dir = tempfile::tempdir().unwrap();
-    let first = library(&["demo"]);
-    let files = startup::load(dir.path(), || first.clone()).unwrap();
-    assert_eq!(files.library, first);
-    let second = startup::load(dir.path(), || panic!("already open"));
+    let files = startup::load(dir.path(), startup::FirstLibrary::Demo).unwrap();
+    let first = files.library.clone();
+    assert!(!first.tracks().is_empty());
+    let second = startup::load(dir.path(), startup::FirstLibrary::Empty);
     let refused = second.err().expect("one program at a time").to_string();
     assert!(refused.contains("Another Retune is using"), "{refused}");
     drop(files);
-    let again = startup::load(dir.path(), || panic!("already saved")).unwrap();
+    let again = startup::load(dir.path(), startup::FirstLibrary::Empty).unwrap();
     assert_eq!(again.library, first);
 }

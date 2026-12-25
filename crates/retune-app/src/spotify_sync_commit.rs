@@ -47,9 +47,9 @@ pub struct Store {
     membership: FsSpotifyLibraryStore,
     app_data_dir: PathBuf,
     path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fail_after: Option<usize>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pause_before: Option<(usize, std::sync::Arc<crate::store::SaveHook>)>,
 }
 
@@ -59,9 +59,9 @@ impl Store {
             membership: FsSpotifyLibraryStore::new(app_data_dir),
             app_data_dir: app_data_dir.to_owned(),
             path: app_data_dir.join(FILE),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             fail_after: None,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             pause_before: None,
         }
     }
@@ -73,7 +73,7 @@ impl Store {
         store
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn pausing_before(
         app_data_dir: &Path,
         writes: usize,
@@ -125,11 +125,11 @@ impl Store {
         _index: usize,
         write: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if self.fail_after == Some(_index) {
             return Err(format!("injected failure before component {_index}"));
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some((pause_index, hook)) = &self.pause_before {
             if *pause_index == _index {
                 hook.pause().map_err(|error| error.to_string())?;
@@ -219,7 +219,7 @@ fn require_known<T: PartialEq>(current: &T, change: &Change<T>, name: &str) -> R
 pub struct SyncFiles {
     membership: crate::store::FsSpotifyLibraryStore,
     dir: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub hook: Option<(usize, std::sync::Arc<crate::store::SaveHook>)>,
 }
 
@@ -228,7 +228,7 @@ impl SyncFiles {
         Self {
             membership,
             dir: dir.to_owned(),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             hook: None,
         }
     }
@@ -246,13 +246,13 @@ impl crate::spotify_sync::SyncStore<crate::restore_latch::RestoreMutationState> 
         changes: crate::spotify_sync::Changes,
         policy: &crate::restore_latch::RestoreMutationState,
     ) -> Result<(SpotifyLibraryState, Library, Settings), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         let store = if let Some((boundary, hook)) = self.hook {
             Store::pausing_before(&self.dir, boundary, hook)
         } else {
             Store::new(&self.dir)
         };
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(not(test))]
         let store = Store::new(&self.dir);
         store
             .with_membership(self.membership)

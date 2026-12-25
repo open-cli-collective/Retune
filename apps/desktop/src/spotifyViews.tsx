@@ -69,15 +69,15 @@ function albumPlaybackTracks(page: AlbumPageView): PlaybackTrack[] {
     id: track.trackId ?? SYNTHETIC_BASE + index,
     uri: track.uri,
     name: track.name,
-    art: page.artist,
-    alb: page.name,
+    artist: page.artist,
+    album: page.name,
     durationSecs: track.durationSecs,
     enabled: track.enabled,
   }))
 }
 
 function searchTrackPlayback(track: SearchTrack, index: number): PlaybackTrack {
-  return { id: SYNTHETIC_BASE + index, uri: track.uri, name: track.name, art: track.artist, alb: track.alb, durationSecs: track.durationSecs, enabled: true }
+  return { id: SYNTHETIC_BASE + index, uri: track.uri, name: track.name, artist: track.artist, album: track.album, durationSecs: track.durationSecs, enabled: true }
 }
 
 function SpotifySearchSection({ group, state, onMore, onRetry, onDismiss, children }: { group: keyof SpotifyResults; state: SpotifySearchState; onMore: () => void; onRetry: () => void; onDismiss: () => void; children: ReactNode }) {
@@ -531,7 +531,7 @@ export function SpotifySearch({ query, searching, results, searchError, navigati
           const playback = searchTrackPlayback(track, index)
           return <div ref={track.uri === restore?.uri ? restoredRow : undefined} className="spotify-row spotify-search-row playlist-draggable" key={track.uri} onDoubleClick={open} onPointerDown={(event) => beginPlaylistDrag(event, () => ({ kind: 'tracks', label: `Track · ${track.name}`, uris: [track.uri] }))} onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, track }) }}>
             <SpotifyArtwork imageUrl={track.imageUrl} />
-            <span className="spotify-copy"><strong>{track.name}</strong><small>{track.artist} · {track.alb}</small></span>
+            <span className="spotify-copy"><strong>{track.name}</strong><small>{track.artist} · {track.album}</small></span>
             <SpotifyResultActions name={track.name} meta={formatTime(track.durationSecs)} onPlay={() => play(playback.id, [playback])} playing={playingUri === track.uri} adding={adding.has(track.uri)} added={spotifyMembership(track.inLibrary, track.uri, membership)} onAdd={() => { void addTrack(track.uri) }} onRemove={() => { void removeTrack(track.uri) }} onOpen={track.albumUri ? open : undefined} />
           </div>
         })}

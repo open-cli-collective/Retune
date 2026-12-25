@@ -13,7 +13,7 @@ import { completePrefix, prepareCompletion, appliedZoom, beginPendingEntity, bro
 const searchPage = (overrides: Partial<SpotifyResults> = {}): SpotifyResults => ({
   artists: { items: Array.from({ length: 10 }, (_, index) => ({ id: `artist-${index}`, name: `Artist ${index}`, descriptor: '', imageUrl: null })), total: 21, nextOffset: 10 },
   albums: { items: Array.from({ length: 10 }, (_, index) => ({ uri: `spotify:album:${index}`, name: `Album ${index}`, artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false })), total: 21, nextOffset: 10 },
-  tracks: { items: Array.from({ length: 10 }, (_, index) => ({ uri: `spotify:track:${index}`, name: `Track ${index}`, artist: 'Artist', alb: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false })), total: 21, nextOffset: 10 },
+  tracks: { items: Array.from({ length: 10 }, (_, index) => ({ uri: `spotify:track:${index}`, name: `Track ${index}`, artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false })), total: 21, nextOffset: 10 },
   ...overrides,
 })
 
@@ -50,7 +50,7 @@ test('Spotify limit countdown is stable and stops at zero', () => {
 })
 
 test('Last.fm apply result parser accepts only the closed backend contract', () => {
-  const fixture = JSON.parse(readFileSync(new URL('./fixtures/ipc-contracts.json', import.meta.url), 'utf8')) as {
+  const fixture = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/ipc-contracts.json', import.meta.url), 'utf8')) as {
     importApplyFinished: { succeeded: unknown; failed: unknown }
   }
   assert.deepEqual(parseImportApplyResult(fixture.importApplyFinished.succeeded), fixture.importApplyFinished.succeeded)
@@ -566,7 +566,7 @@ test('Spotify search expands one group, merges cached sibling pages, and labels 
   state = receiveSpotifySearchPage(expansion.state, 'artists', 10, searchPage({
     artists: { items: [{ id: 'artist-9', name: 'Duplicate', descriptor: '', imageUrl: null }, { id: 'artist-10', name: 'Artist 10', descriptor: '', imageUrl: null }], total: 21, nextOffset: 20 },
     albums: { items: [{ uri: 'spotify:album:9', name: 'Duplicate', artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false }, { uri: 'spotify:album:10', name: 'Album 10', artist: 'Artist', year: null, imageUrl: null, albumType: null, trackCount: 1, inLibrary: false }], total: 21, nextOffset: 20 },
-    tracks: { items: [{ uri: 'spotify:track:9', name: 'Duplicate', artist: 'Artist', alb: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }, { uri: 'spotify:track:10', name: 'Track 10', artist: 'Artist', alb: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }], total: 21, nextOffset: 20 },
+    tracks: { items: [{ uri: 'spotify:track:9', name: 'Duplicate', artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }, { uri: 'spotify:track:10', name: 'Track 10', artist: 'Artist', album: 'Album', durationSecs: 1, imageUrl: null, albumUri: null, inLibrary: false }], total: 21, nextOffset: 20 },
   }), expansion.request!.generation)
   assert.equal(state.groups.artists.items.length, 11)
   assert.equal(state.groups.albums.items.length, 11)
@@ -636,8 +636,8 @@ test('Spotify search pending pages are not reused after returning to the same qu
 
 test('pending browse retains only compatible rows and facet candidates', () => {
   const broadQueue: PlaybackTrack[] = [
-    { id: 1, uri: 'spotify:track:1', name: 'Welcome', art: 'Artist', alb: 'Broad Album', durationSecs: 180, enabled: true },
-    { id: 2, uri: 'file:///music/americana.mp3', name: 'Americana', art: 'Artist', alb: 'Broad Album', durationSecs: 200, enabled: true },
+    { id: 1, uri: 'spotify:track:1', name: 'Welcome', artist: 'Artist', album: 'Broad Album', durationSecs: 180, enabled: true },
+    { id: 2, uri: 'file:///music/americana.mp3', name: 'Americana', artist: 'Artist', album: 'Broad Album', durationSecs: 200, enabled: true },
   ]
   const baseSelection = {}
   const resolvedKey = browseRequestKey('music', baseSelection, '', 'library')
@@ -650,7 +650,7 @@ test('pending browse retains only compatible rows and facet candidates', () => {
   const queryKey = browseRequestKey('music', baseSelection, 'America', 'library')
   assert.deepEqual(browseViewForRequest(broadQueue, resolvedKey, queryKey), broadQueue)
 
-  const view = { facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] } } as BrowseView
+  const view = { facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] } } as BrowseView
   assert.deepEqual(browseFacetValues(view, resolvedKey, browseRequestKey('music', { cat: ['Rock'] }, '', 'library'), 'cat'), ['Rock'])
   assert.deepEqual(browseFacetValues(view, resolvedKey, browseRequestKey('music', { cat: ['Rock'] }, '', 'library'), 'art'), [])
   assert.deepEqual(browseFacetValues(view, resolvedKey, browseRequestKey('podcasts', {}, '', 'library'), 'cat'), [])
@@ -688,7 +688,7 @@ test('facet selections are remembered independently for each library source', ()
 test('navigation preserves the native session without retaining a track array', () => {
   const origin = { kind: 'playlist', id: 'playlist-a' } as const
   const view: BrowseView = {
-    facets: { cats: [], arts: [], albs: [] },
+    facets: { genres: [], artists: [], albums: [] },
     tracks: [],
     albumRating: null,
     albumRatingArtist: null,
@@ -705,7 +705,7 @@ test('navigation preserves the native session without retaining a track array', 
   ]
   let state = reducer(initialState, {
     type: 'playerState',
-    player: { trackId: 2, uri: 'spotify:track:two', queueIndex: 1, queueLength: 2, elapsed: 0, isPlaying: true, external: false, name: 'Two', art: null, alb: null, durationSecs: 180, shuffle: false },
+    player: { trackId: 2, uri: 'spotify:track:two', queueIndex: 1, queueLength: 2, elapsed: 0, isPlaying: true, external: false, name: 'Two', artist: null, album: null, durationSecs: 180, shuffle: false },
     origin,
   })
 
@@ -723,7 +723,7 @@ test('connection UI stays initializing until the authoritative snapshot arrives'
   assert.equal(initialState.connectionHydrated, false)
   const next = reducer(initialState, {
     type: 'connection',
-    connection: { connected: false, needs_reauth: false, playback_authorized: false },
+    connection: { connected: false, needsReauth: false, playbackAuthorized: false },
   })
   assert.equal(next.connectionHydrated, true)
 })
@@ -971,9 +971,9 @@ test('clearing a track rating reveals its inherited album rating', () => {
 
 test('ordinary queues skip exclusions but an explicit start still plays one', () => {
   const tracks: PlaybackTrack[] = [
-    { id: 1, uri: 'spotify:track:one', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 1, enabled: true },
-    { id: 2, uri: 'fixture:track:two', name: 'Two', art: 'Artist', alb: 'Album', durationSecs: 1, enabled: true },
-    { id: 3, uri: 'file:///three.mp3', name: 'Three', art: 'Artist', alb: 'Album', durationSecs: 1, enabled: false },
+    { id: 1, uri: 'spotify:track:one', name: 'One', artist: 'Artist', album: 'Album', durationSecs: 1, enabled: true },
+    { id: 2, uri: 'fixture:track:two', name: 'Two', artist: 'Artist', album: 'Album', durationSecs: 1, enabled: true },
+    { id: 3, uri: 'file:///three.mp3', name: 'Three', artist: 'Artist', album: 'Album', durationSecs: 1, enabled: false },
   ]
   assert.deepEqual(playbackQueue(tracks).map((track) => track.id), [1])
   assert.deepEqual(playbackQueue(tracks.map((track) => ({ ...track, enabled: false }))).map((track) => track.id), [])

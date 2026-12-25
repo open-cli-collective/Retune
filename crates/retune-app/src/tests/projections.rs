@@ -1,12 +1,12 @@
 #[test]
 #[ignore = "release projection timing"]
 fn audit_projection_paths() {
-    use retune_app::playlist_view::playlist_track_views;
-    use retune_app::{
+    use crate::playlist_view::playlist_track_views;
+    use crate::{
         browse::BrowseIndexes,
         library_view::{browse_view, SelectionDto},
     };
-    use retune_app::{
+    use crate::{
         library::LibrarySession,
         playlists::{CachedTrack, PlaylistCache, PlaylistOrder},
     };

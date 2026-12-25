@@ -1,7 +1,6 @@
 //! Offline native host. No desktop state, credentials or output device required.
-#[path = "headless/playback.rs"]
 mod playback;
-use retune_app::lastfm::storage::ImportSessionStore;
+use crate::lastfm::storage::ImportSessionStore;
 use std::{env, fs, path::Path, time::Instant};
 
 fn sandbox() -> std::io::Result<(tempfile::TempDir, fs::File)> {
@@ -50,10 +49,10 @@ fn checkpoint(path: &Path, query: Option<String>) -> Result<(), String> {
         // Simulate the original owner only inside the disposable offline copy.
         let mut session = session;
         session.resume_history(&session.lastfm_username.clone())?;
-        if !retune_app::lastfm::review::review_phase_allowed(session.phase) {
+        if !crate::lastfm::review::review_phase_allowed(session.phase) {
             return Err("Expected a completed download for review".into());
         }
-        use retune_app::lastfm::review::{QueueRequest, QueueRowHints, QueueSort, ReviewSession};
+        use crate::lastfm::review::{QueueRequest, QueueRowHints, QueueSort, ReviewSession};
         let start = Instant::now();
         let page = QueueRowHints::default().all(&session, &[])?;
         let mut review = ReviewSession::default();
@@ -106,7 +105,7 @@ const APP_DATA: [&str; 9] = [
 /// Opens a real library the way the desktop does and browses it. Startup can
 /// finish interrupted writes, so it only ever sees a private copy.
 fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
-    use retune_app::{
+    use crate::{
         library_view::{BrowseTracks, Projection},
         startup,
         store::{FsOverlayStore, LibraryState},
@@ -125,7 +124,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
         }
     }
     let start = Instant::now();
-    let files = startup::load(dir.path(), Default::default).map_err(|e| e.to_string())?;
+    let files = startup::load(dir.path(), Default::default()).map_err(|e| e.to_string())?;
     println!("startup {:?}", start.elapsed());
     if files.recovery_notice.is_some() {
         return Err("The library copy was unreadable".into());
@@ -179,7 +178,7 @@ fn app_data(source: &Path, query: Option<String>) -> Result<(), String> {
 }
 
 fn player() -> Result<(), String> {
-    use retune_app::{
+    use crate::{
         library::LibrarySession,
         library_view::{BrowseTracks, Projection},
         playback_resources::{LibraryOrder, LibraryQueue},
@@ -265,7 +264,7 @@ fn player() -> Result<(), String> {
         return Err("Queue lost the selected track".into());
     }
     println!("queue {:?}", start.elapsed());
-    let selected = retune_app::playback::SnapshotTrack::from_library(
+    let selected = crate::playback::SnapshotTrack::from_library(
         clicked.0,
         &snapshot.library().tracks()[storage[index]],
     );
@@ -287,22 +286,17 @@ fn player() -> Result<(), String> {
         ))
 }
 
-fn main() -> Result<(), String> {
-    let mut args = env::args_os().skip(1);
-    match args.next() {
-        Some(path) => {
-            let query = args
-                .next()
-                .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 search text"))
-                .transpose()?;
-            let path = Path::new(&path);
-            if path.is_dir() {
-                app_data(path, query)
-            } else {
-                checkpoint(path, query)
-            }
-        }
-        None => player(),
+/// `RETUNE_PERF_DATA` is an app-data directory or a standalone importer
+/// checkpoint. Only a private copy is opened.
+#[test]
+#[ignore = "release timings on real data"]
+fn real_data() {
+    let path = env::var_os("RETUNE_PERF_DATA").expect("a folder or checkpoint");
+    let (path, query) = (Path::new(&path), env::var("RETUNE_PERF_QUERY").ok());
+    if path.is_dir() {
+        app_data(path, query).unwrap();
+    } else {
+        checkpoint(path, query).unwrap();
     }
 }
 

@@ -624,8 +624,9 @@ mod tests {
     #[tokio::test]
     async fn nothing_keeps_the_services_or_their_folder_after_shutdown() {
         let directory = tempfile::tempdir().unwrap();
+        let open = || crate::startup::load(directory.path(), Default::default());
+        let mut files = open().unwrap();
         for _ in 0..2 {
-            let files = crate::startup::load(directory.path(), Library::new).unwrap();
             let host = crate::services::Host {
                 version: "test".into(),
                 development_credentials: true,
@@ -633,20 +634,24 @@ mod tests {
                 events: Arc::new(|_| Ok(())),
                 open_url: Arc::new(|_| Ok(())),
             };
-            let services = Services::open(directory.path(), files, host).unwrap();
+            let services = Services::open(files, host).unwrap();
             services.start(Background::Full);
             services.ready().await;
             services.shutdown().await;
 
             let left = Arc::downgrade(&services);
             drop(services);
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while left.strong_count() > 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+            files = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    // The folder is free only after the last holder is gone.
+                    match (left.strong_count(), open()) {
+                        (0, Ok(files)) => return files,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
                 }
             })
             .await
-            .expect("a task still holds the services");
+            .expect("a task still holds the services, or their folder");
         }
     }
 

@@ -49,6 +49,7 @@ impl ImportStorage {
         }
     }
     /// Recover interrupted writes and load the full session.
+    #[cfg(test)]
     pub fn load(&self) -> Result<LoadedImport, String> {
         self.load_with_summary(false)
     }

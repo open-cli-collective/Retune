@@ -1,4 +1,4 @@
-use retune_app::lastfm::review::{model::*, run_claimed_job, ReviewJobs};
+use crate::lastfm::review::{model::*, run_claimed_job, ReviewJobs};
 use std::future::ready;
 
 fn claimed(rows: usize) -> ReviewApplyJob {
@@ -71,7 +71,7 @@ async fn audit_plan_dispatch() {
 
 #[tokio::test]
 async fn restart_and_retry_keep_completed_effects_checkpointed() -> Result<(), String> {
-    use retune_app::lastfm::review::{
+    use crate::lastfm::review::{
         aggregate_scrobbles, build_review_batches, finish_decision_with_page, prepare_apply,
         retry_plan, PreparedApply,
     };
@@ -205,7 +205,7 @@ async fn failed_checkpoint_stops_before_the_next_effect() {
 
 mod lifecycle {
     use super::*;
-    use retune_app::lastfm::{
+    use crate::lastfm::{
         review::{work_pending, ApplyWork},
         worker::*,
     };

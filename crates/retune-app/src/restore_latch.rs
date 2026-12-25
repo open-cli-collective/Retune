@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::sync::{Arc, Barrier, Mutex};
 
 const RECOVERY_REQUIRED: &str =
@@ -8,11 +8,11 @@ const RECOVERY_REQUIRED: &str =
 #[derive(Default)]
 pub struct RestoreMutationState {
     recovery_required: AtomicBool,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     after_wait: Mutex<Option<Arc<AfterWaitHook>>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub struct AfterWaitHook {
     reached: Barrier,
     release: Barrier,
@@ -31,7 +31,7 @@ impl RestoreMutationState {
         self.recovery_required.store(true, Ordering::Release);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_after_wait(&self) -> Arc<AfterWaitHook> {
         let hook = Arc::new(AfterWaitHook {
             reached: Barrier::new(2),
@@ -41,7 +41,7 @@ impl RestoreMutationState {
         hook
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn after_wait(&self) {
         if let Some(hook) = self.after_wait.lock().unwrap().take() {
             hook.reached.wait();
@@ -50,7 +50,7 @@ impl RestoreMutationState {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl AfterWaitHook {
     pub fn wait_until_reached(&self) {
         self.reached.wait();
@@ -63,7 +63,7 @@ impl AfterWaitHook {
 
 impl crate::persistence::WritePolicy for RestoreMutationState {
     fn ensure_allowed(&self) -> Result<(), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         self.after_wait();
         self.ensure_allowed()
     }

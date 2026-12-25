@@ -85,7 +85,7 @@ pub trait MediaProvider: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, schemars::JsonSchema)]
 pub struct SyncProgressCount {
     pub tracks: u64,
     pub fraction: f64,
@@ -298,6 +298,7 @@ pub async fn snapshot<P: MediaProvider>(
     })
 }
 
+#[cfg(test)]
 pub fn candidate_from_snapshot(
     current: &Library,
     first_sync: bool,

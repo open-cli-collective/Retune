@@ -1,54 +1,61 @@
 //! Retune application services. Hosts supply a runtime, current provider
 //! and effect handlers. No window, IPC or UI framework is required.
+//!
+//! A frontend uses `api` and `tasks`. Everything else is free to change.
+// What the API returns, a frontend must be able to name.
+#![warn(unnameable_types)]
 
 mod application;
-pub use application::{Application, BrowseRequest, HistoryMiss, InitialMusic, NavigationTarget};
+pub(crate) use application::{Application, BrowseRequest, InitialMusic, NavigationTarget};
 
-pub mod artwork;
-pub mod backup;
-pub mod browse;
-pub mod durable_file;
-pub mod fixture;
-pub mod lastfm;
-pub mod library;
-pub mod library_view;
-pub mod local_files;
-pub mod persistence;
-pub mod playback;
-pub mod playback_resources;
-pub mod playlist_lifecycle;
-pub mod playlist_remote;
-pub mod playlist_shadow;
-pub mod playlist_state;
-pub mod playlist_view;
-pub mod playlists;
-pub mod restore;
-pub mod restore_latch;
-pub mod services;
-pub mod settings;
-pub mod settings_session;
-pub mod shadow_playlists;
-pub mod spotify_actions;
-pub mod spotify_browse;
-pub mod spotify_membership;
-pub mod spotify_provider;
-pub mod spotify_session;
-pub mod spotify_sync;
-pub mod spotify_sync_commit;
-pub mod startup;
-pub mod store;
-pub mod suggestions;
+pub mod api;
+mod artwork;
+mod backup;
+mod browse;
+mod durable_file;
+mod fixture;
+mod lastfm;
+mod library;
+mod library_view;
+mod local_files;
+mod persistence;
+mod playback;
+mod playback_resources;
+mod playlist_lifecycle;
+mod playlist_remote;
+mod playlist_shadow;
+mod playlist_state;
+mod playlist_view;
+mod playlists;
+mod request;
+mod restore;
+mod restore_latch;
+mod services;
+mod settings;
+mod settings_session;
+mod shadow_playlists;
+mod spotify_actions;
+mod spotify_browse;
+mod spotify_membership;
+mod spotify_provider;
+mod spotify_session;
+mod spotify_sync;
+mod spotify_sync_commit;
+mod startup;
+mod store;
+mod suggestions;
 pub mod tasks;
-pub mod track_edits;
-pub mod track_order;
-pub mod track_selection;
-pub mod transaction;
+#[cfg(test)]
+mod tests;
+mod track_edits;
+mod track_order;
+mod track_selection;
+mod transaction;
 
-/// Log target for messages that belong in a user's diagnostic report.
-pub const DIAGNOSTICS_LOG_TARGET: &str = "retune::diagnostics";
+pub(crate) use api::DIAGNOSTICS_LOG_TARGET;
 
 /// Wall-clock seconds for persisted deadlines and timestamps.
-pub fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -66,18 +73,4 @@ impl Default for SessionId {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
-}
-
-/// Album search metadata before the provider supplies its tracks.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchAlbum {
-    pub uri: String,
-    pub name: String,
-    pub artist: String,
-    pub year: Option<String>,
-    pub image_url: Option<String>,
-    pub album_type: Option<String>,
-    pub track_count: u32,
-    pub in_library: bool,
 }

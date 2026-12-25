@@ -4,7 +4,7 @@ use playwire::{Event, MediaControls, PlaybackState, PlayerConfig, Track};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
 
-use crate::playback::PlayerStateEvent;
+use retune_app::api::PlayerStateEvent;
 
 pub struct MediaKeys {
     controls: Option<Mutex<MediaControlsState>>,

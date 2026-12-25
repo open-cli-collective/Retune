@@ -46,7 +46,7 @@ export type TrackSort = { column: ColumnKey | null; desc: boolean; ignoreLeading
 export type SettingsPatch = Partial<Omit<Settings, 'repeat' | 'shuffle' | 'volume'>>
 export type Appearance = Pick<Settings, 'theme'>
 
-export type ConnectionState = { connected: boolean; needs_reauth: boolean; playback_authorized: boolean }
+export type ConnectionState = { connected: boolean; needsReauth: boolean; playbackAuthorized: boolean }
 export type SpotifySyncStatus = {
   connected: boolean
   running: boolean
@@ -123,7 +123,7 @@ export type SearchAlbum = {
   inLibrary: boolean
 }
 export type SearchArtist = { id: string; name: string; descriptor: string; imageUrl: string | null }
-export type SearchTrack = { uri: string; name: string; artist: string; alb: string; durationSecs: number; imageUrl: string | null; albumUri: string | null; inLibrary: boolean }
+export type SearchTrack = { uri: string; name: string; artist: string; album: string; durationSecs: number; imageUrl: string | null; albumUri: string | null; inLibrary: boolean }
 export type SpotifyResultGroup<T> = { items: T[]; total: number; nextOffset: number | null }
 export type SpotifyResultGroupKey = 'artists' | 'albums' | 'tracks'
 export type SpotifyResults = {
@@ -171,9 +171,9 @@ export type Track = {
   id: number
   uri: string
   name: string
-  art: string
-  alb: string
-  cat: string
+  artist: string
+  album: string
+  genre: string
   discNo: number | null
   trackNo: number | null
   durationSecs: number
@@ -189,7 +189,7 @@ export type Track = {
   rating: RatingView | null
 }
 
-export type PlaybackTrack = Pick<Track, 'id' | 'uri' | 'name' | 'art' | 'alb' | 'durationSecs' | 'enabled'>
+export type PlaybackTrack = Pick<Track, 'id' | 'uri' | 'name' | 'artist' | 'album' | 'durationSecs' | 'enabled'>
 export type PlaybackOrigin =
   | { kind: 'library'; source: Source; selection?: Selection; query?: string }
   | { kind: 'playlist'; id: string; sortColumn?: ColumnKey | null; sortDesc?: boolean }
@@ -211,8 +211,8 @@ export type PlayerState = {
   stopped?: boolean
   external: boolean
   name: string | null
-  art: string | null
-  alb: string | null
+  artist: string | null
+  album: string | null
   durationSecs: number | null
   shuffle: boolean
 }
@@ -220,7 +220,7 @@ export type PlayerState = {
 export type Playing = PlayerState & { origin?: PlaybackOrigin }
 
 export type BrowseView = {
-  facets: { cats: string[]; arts: string[]; albs: string[] }
+  facets: { genres: string[]; artists: string[]; albums: string[] }
   tracks: Track[]
   albumRating: number | null
   albumRatingArtist: string | null
@@ -239,10 +239,10 @@ export type TrackInfo = {
   localPath: string | null
   source: Source
   name: string
-  art: string
-  alb: string
-  cat: string
-  origCat: string | null
+  artist: string
+  album: string
+  genre: string
+  originalGenre: string | null
   rating: RatingView | null
   inheritedRating: number | null
   enabled: boolean
@@ -267,9 +267,9 @@ export type DecisionTrack = {
   id: number | null
   uri: string
   name: string
-  art: string
-  alb: string
-  cat: string
+  artist: string
+  album: string
+  genre: string
   rating: number | null
   playCount: number
   addedAt: number | null
@@ -280,9 +280,9 @@ export type DecisionTrack = {
 }
 export type MergePlayCount = { mode: 'highest' | 'sum' } | { mode: 'custom'; value: number }
 export type TrackMergePreview = { tracks: DecisionTrack[]; target: DecisionTrack | null; revision: string }
-export type TrackMergeEdit = Pick<DecisionTrack, 'name' | 'art' | 'alb' | 'cat' | 'rating'> & { playCount: MergePlayCount }
+export type TrackMergeEdit = Pick<DecisionTrack, 'name' | 'artist' | 'album' | 'genre' | 'rating'> & { playCount: MergePlayCount }
 
-export type MetadataValues = { arts: string[]; albs: string[]; cats: string[]; sourceGenres?: Partial<Record<Source, string[]>> }
+export type MetadataValues = { artists: string[]; albums: string[]; genres: string[]; sourceGenres?: Partial<Record<Source, string[]>> }
 
 export type InfoDialog =
   | { kind: 'single'; track: TrackInfo }

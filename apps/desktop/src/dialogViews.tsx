@@ -46,8 +46,8 @@ export function AutocompleteInput({ suggestions, value, onValue, placeholder, di
 }
 
 export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInfo; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
-  const [draft, setDraft] = useState({ name: track.name, art: track.art, alb: track.alb, cat: track.cat === 'Uncategorized' ? '' : track.cat })
-  const [suggestions, setSuggestions] = useState<MetadataValues>({ arts: [], albs: [], cats: [] })
+  const [draft, setDraft] = useState({ name: track.name, artist: track.artist, album: track.album, genre: track.genre === 'Uncategorized' ? '' : track.genre })
+  const [suggestions, setSuggestions] = useState<MetadataValues>({ artists: [], albums: [], genres: [] })
   const [rating, setRating] = useState(track.rating)
   const [enabled, setEnabled] = useState(track.enabled)
   const [busy, setBusy] = useState(false)
@@ -56,7 +56,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
   useEffect(() => {
     libraryGateway.metadataValues().then(setSuggestions).catch(() => reportError('Couldn’t load metadata suggestions. Existing values are unchanged. Try again.'))
   }, [])
-  const genres = useMemo(() => [...new Map([...suggestions.cats, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== 'Uncategorized').map((genre) => [genre.toLowerCase(), genre] as const)).values()]
+  const genres = useMemo(() => [...new Map([...suggestions.genres, ...(suggestions.sourceGenres?.[track.source] ?? [])].filter((genre) => genre && genre !== 'Uncategorized').map((genre) => [genre.toLowerCase(), genre] as const)).values()]
     .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase())), [suggestions, track.source])
   const rate = (stars: number) => setRating((current) => current?.explicit && current.stars === stars
     ? track.inheritedRating === null ? null : { stars: track.inheritedRating, explicit: false }
@@ -86,7 +86,7 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
     try { await libraryGateway.undoMerge(track.id); onSaved() }
     catch { setDecisionError('Couldn’t undo this merge. Your library is unchanged. Try again.'); setBusy(false) }
   }
-  const dirty = draft.name !== track.name || draft.art !== track.art || draft.alb !== track.alb || draft.cat !== (track.cat === 'Uncategorized' ? '' : track.cat) || rating?.stars !== track.rating?.stars || rating?.explicit !== track.rating?.explicit
+  const dirty = draft.name !== track.name || draft.artist !== track.artist || draft.album !== track.album || draft.genre !== (track.genre === 'Uncategorized' ? '' : track.genre) || rating?.stars !== track.rating?.stars || rating?.explicit !== track.rating?.explicit
   const field = (key: keyof typeof draft) => ({
     value: draft[key],
     disabled: busy,
@@ -96,16 +96,16 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
       <h2 id="get-info-title">Get Info</h2>
       {track.localPath ? <label>File<input className="file-path" value={track.localPath} title={track.localPath} readOnly /></label> : <label>Spotify ID<input value={track.uri} readOnly /></label>}
       <label>Name<input {...field('name')} /></label>
-      <label>Artist<AutocompleteInput disabled={busy} suggestions={suggestions.arts} value={draft.art} onValue={(art) => setDraft({ ...draft, art })} /></label>
-      <label>Album<AutocompleteInput disabled={busy} suggestions={suggestions.albs} value={draft.alb} onValue={(alb) => setDraft({ ...draft, alb })} /></label>
-      <label>Genre<AutocompleteInput disabled={busy} suggestions={genres} value={draft.cat} onValue={(cat) => setDraft({ ...draft, cat })} placeholder={track.cat === 'Uncategorized' ? 'Uncategorized' : undefined} /></label>
+      <label>Artist<AutocompleteInput disabled={busy} suggestions={suggestions.artists} value={draft.artist} onValue={(artist) => setDraft({ ...draft, artist })} /></label>
+      <label>Album<AutocompleteInput disabled={busy} suggestions={suggestions.albums} value={draft.album} onValue={(album) => setDraft({ ...draft, album })} /></label>
+      <label>Genre<AutocompleteInput disabled={busy} suggestions={genres} value={draft.genre} onValue={(genre) => setDraft({ ...draft, genre })} placeholder={track.genre === 'Uncategorized' ? 'Uncategorized' : undefined} /></label>
       <div className="genre-hint">normalize freely, e.g. “Operatic Rock” → “Rock”</div>
       <div className="info-rating"><span>Track Rating</span><RatingStars rating={rating?.stars ?? null} explicit={rating?.explicit} onRate={busy ? undefined : rate} /><button type="button" disabled={busy || !rating?.explicit} onClick={() => setRating(clearedTrackRating(track.inheritedRating))}>Clear rating</button></div>
-      {track.origCat && draft.cat !== track.origCat && <div className="override-banner">Spotify reports this as “{track.origCat}”. Your overlay wins in Retune.</div>}
+      {track.originalGenre && draft.genre !== track.originalGenre && <div className="override-banner">Spotify reports this as “{track.originalGenre}”. Your overlay wins in Retune.</div>}
       <section className="info-lineage"><h3>Library sources</h3><SourcesList sources={track.sources} />
         <div className="info-history">Play history · {track.playCount.toLocaleString()} plays (including imported history)<br />First added: {track.addedAt === null ? 'Unknown' : new Date(track.addedAt * 1000).toLocaleDateString()}<br />Last played: {track.lastPlayedAt === null ? 'Unknown' : new Date(track.lastPlayedAt * 1000).toLocaleString()}</div>
         <label className="info-enabled"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => void toggleEnabled(event.target.checked)} />Include in sequential playback</label>
-        {track.mergedSources.length > 0 && <details><summary>Merged recordings ({track.mergedSources.length})</summary>{track.mergedSources.map((original) => <div className="decision-track" key={original.uri}><strong>{original.name}</strong><span>{original.art} · {original.alb} · {original.playCount.toLocaleString()} plays before merge</span><small>{original.uri}</small><SourcesList sources={original.sources} /></div>)}</details>}
+        {track.mergedSources.length > 0 && <details><summary>Merged recordings ({track.mergedSources.length})</summary>{track.mergedSources.map((original) => <div className="decision-track" key={original.uri}><strong>{original.name}</strong><span>{original.artist} · {original.album} · {original.playCount.toLocaleString()} plays before merge</span><small>{original.uri}</small><SourcesList sources={original.sources} /></div>)}</details>}
         {track.latestMergeAt !== null && <><p className="info-history">Last merged {new Date(track.latestMergeAt * 1000).toLocaleDateString()}. Undo restores originals and keeps later saved edits and plays.</p><button type="button" disabled={busy || dirty} onClick={() => void undoMerge()}>Undo last merge</button>{dirty && <p className="info-history">Save or revert your field edits before undoing the merge.</p>}</>}
         {decisionError && <p className="decision-error" role="alert">{decisionError}</p>}
       </section>
@@ -114,9 +114,9 @@ export function GetInfo({ track, onCancel, onSaved, onError }: { track: TrackInf
 }
 
 export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: { tracks: PlaylistTrack[]; onCancel: () => void; onSaved: () => void; onError: (error: string) => void }) {
-  type Field = 'art' | 'alb' | 'cat'
+  type Field = 'artist' | 'album' | 'genre'
   const [draft, setDraft] = useState<Partial<Record<Field, string>>>({})
-  const [suggestions, setSuggestions] = useState<MetadataValues>({ arts: [], albs: [], cats: [] })
+  const [suggestions, setSuggestions] = useState<MetadataValues>({ artists: [], albums: [], genres: [] })
   const [rating, setRating] = useState<number | null | undefined>(undefined)
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -161,9 +161,9 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
   </ModalDialog>
   return <ModalDialog key="edit" className="get-info" labelledBy="multiple-item-information-title" onCancel={onCancel} onSubmit={() => missingUris.length ? setConfirming(true) : save(false)}>
       <h2 id="multiple-item-information-title">Editing {tracks.length} items</h2>
-      <label>Artist<AutocompleteInput {...field('art', suggestions.arts)} /></label>
-      <label>Album<AutocompleteInput {...field('alb', suggestions.albs)} /></label>
-      <label>Genre<AutocompleteInput {...field('cat', suggestions.cats)} /></label>
+      <label>Artist<AutocompleteInput {...field('artist', suggestions.artists)} /></label>
+      <label>Album<AutocompleteInput {...field('album', suggestions.albums)} /></label>
+      <label>Genre<AutocompleteInput {...field('genre', suggestions.genres)} /></label>
       <div className="info-rating bulk-rating"><span>Rating</span><RatingStars rating={rating ?? null} explicit={rating !== undefined && rating !== null} onRate={setRating} /><button type="button" className={rating === undefined ? 'active' : ''} onClick={() => setRating(undefined)}>No Change</button><button type="button" className={rating === null ? 'active' : ''} onClick={() => setRating(null)}>Clear</button></div>
       <div className="modal-actions"><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={saving}>Save Overlay</button></div>
   </ModalDialog>

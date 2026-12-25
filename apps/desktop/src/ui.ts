@@ -54,9 +54,9 @@ export function browseFacetValues(view: Pick<BrowseView, 'facets'> | null, resol
   const resolved = browseKeyParts(resolvedKey)
   const requested = browseKeyParts(requestKey)
   if (!resolved || !requested || resolved[0] !== requested[0]) return []
-  if (facet === 'cat') return view.facets.cats
+  if (facet === 'cat') return view.facets.genres
   if (!sameValues(resolved[1], requested[1])) return []
-  return facet === 'art' ? view.facets.arts : sameValues(resolved[2], requested[2]) ? view.facets.albs : []
+  return facet === 'art' ? view.facets.artists : sameValues(resolved[2], requested[2]) ? view.facets.albums : []
 }
 
 export const browseTypeaheadContextKey = (pane: 'track' | keyof Selection, source: Source, selection: Selection, requestKey: string) => pane === 'cat'

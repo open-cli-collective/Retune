@@ -554,7 +554,7 @@ where
         batch_id: u32,
         id: &str,
         query: &str,
-        preview: impl FnOnce(&[crate::SearchAlbum]),
+        preview: impl FnOnce(&[crate::spotify_browse::SearchAlbum]),
     ) -> Result<(Option<ImportPageView>, bool), String> {
         let (page, source) = super::change_import_album_with_source(
             self.service,

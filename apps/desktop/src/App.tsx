@@ -60,8 +60,8 @@ type PlaylistStart = { queue: PlaylistQueue; index: number }
 
 function playlistPlaybackTrack(track: PlaylistTrack, upstreamIndex: number): PlaybackTrack {
   if (track.id !== null) return track as Track
-  const { uri, name, art, alb, durationSecs, enabled } = track
-  return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, art, alb, durationSecs, enabled }
+  const { uri, name, artist, album, durationSecs, enabled } = track
+  return { id: SYNTHETIC_BASE + upstreamIndex, uri, name, artist, album, durationSecs, enabled }
 }
 
 function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.Dispatch<Action>) {
@@ -163,7 +163,7 @@ function usePlayer(connected: boolean, playing: Playing | null, dispatch: React.
     const current = playingRef.current
     if (current?.uri === track.uri && !current.external) toggle()
     else start(SYNTHETIC_BASE, [{
-      id: SYNTHETIC_BASE, uri: track.uri, name: track.name, art: track.artist, alb: track.album, durationSecs: track.durationSecs, enabled: true,
+      id: SYNTHETIC_BASE, uri: track.uri, name: track.name, artist: track.artist, album: track.album, durationSecs: track.durationSecs, enabled: true,
     }])
   }, [start, toggle])
 
@@ -422,12 +422,12 @@ function App() {
   }, [state.playlistRevision, state.connection])
 
   useEffect(() => {
-    if (!state.connection.connected || !state.connection.playback_authorized) return
+    if (!state.connection.connected || !state.connection.playbackAuthorized) return
     const refresh = () => { void spotifyGateway.refreshShadows().catch(() => { /* Refresh errors remain on the shadow. */ }) }
     refresh()
     const timer = window.setInterval(refresh, 15 * 60 * 1000)
     return () => window.clearInterval(timer)
-  }, [state.connection.connected, state.connection.playback_authorized])
+  }, [state.connection.connected, state.connection.playbackAuthorized])
 
   useEffect(() => {
     if (playlists && state.selectedPlaylist && !playlists.some((playlist) => playlist.id === state.selectedPlaylist)) {
@@ -779,7 +779,7 @@ function App() {
         onQuery={(query) => dispatch({ type: 'query', query })}
         onScope={(scope) => dispatch({ type: 'scope', scope })}
         onPlay={player.toggle}
-        onPrepareStep={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadStep : undefined}
+        onPrepareStep={state.settings.playbackBackend === 'local' && state.connection.playbackAuthorized ? playbackGateway.preloadStep : undefined}
         onPrev={() => player.step(-1)}
         onNext={() => player.step(1)}
         onVolume={(volume) => { dispatch({ type: 'settings', settings: { volume } }); player.setVolume(volume) }}
@@ -826,7 +826,7 @@ function App() {
           /> : undefined}
         />
         <section className="content" aria-busy={state.browsePending}>
-          {state.connection.needs_reauth && <div className="startup-notice reauth-notice"><span>Spotify needs to be reconnected to enable playlists.</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t reconnect Spotify. Try again.' }))}>Reconnect</button></div>}
+          {state.connection.needsReauth && <div className="startup-notice reauth-notice"><span>Spotify needs to be reconnected to enable playlists.</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t reconnect Spotify. Try again.' }))}>Reconnect</button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span>Checking Spotify connection…</span></div> : state.connection.connected ? <SpotifySearch
               key={JSON.stringify([state.query.trim(), state.spotifyNavigation ?? null, state.queryReset])}
@@ -865,7 +865,7 @@ function App() {
             columnWidths={playlistLayout.columnWidths}
             hiddenColumns={playlistLayout.hiddenColumns}
             onBack={() => dispatch({ type: 'playlist' })}
-            onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadPlaylistTrack : undefined}
+            onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playbackAuthorized ? playbackGateway.preloadPlaylistTrack : undefined}
             onPlay={(id, tracks, sortColumn, sortDesc, playlist) => player.start(id, tracks, { kind: 'playlist', id: selectedPlaylist.id, sortColumn, sortDesc }, false, playlist)}
             onRate={rateTrack}
             onOpen={(target) => spotifyGateway.openPlaylist(selectedPlaylist.id, target).catch(() => dispatch({ type: 'error', error: 'Couldn’t open this playlist in Spotify. Try again.' }))}
@@ -912,7 +912,7 @@ function App() {
                 empty={libraryEmpty}
                 onActivate={() => setActivePane('track')}
                 onSetup={() => dispatch({ type: 'setup', open: true })}
-                onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playback_authorized ? playbackGateway.preloadLibraryTrack : undefined}
+                onPreparePlay={state.settings.playbackBackend === 'local' && state.connection.playbackAuthorized ? playbackGateway.preloadLibraryTrack : undefined}
                 onPlay={(id) => player.start(id, projection.getSnapshot(), { kind: 'library', source: state.source, selection: state.sel, query: state.scope === 'library' ? state.query : '' })}
                 onEnabled={setTrackEnabled}
                 onRate={rateTrack}
@@ -1038,8 +1038,8 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
   const elapsed = !playing ? 0 : nativeElapsed
   const shown = playing && {
     name: (playing.name ?? 'Unknown Track') + (playing.external ? ' (Spotify)' : ''),
-    art: playing.art ?? '',
-    alb: playing.alb ?? '',
+    artist: playing.artist ?? '',
+    album: playing.album ?? '',
   }
   const duration = playing?.durationSecs ?? 0
   const uri = playing?.uri
@@ -1078,7 +1078,7 @@ export function TransportBar({ playing, progress, query, queryReset, scope, volu
       <button type="button" className="lcd-artwork" aria-label="Show album artwork" disabled={!uri} onClick={(event) => { event.stopPropagation(); onArtwork() }}>{artwork ? <img src={artwork} alt="" /> : <span aria-hidden="true">♪</span>}</button>
       <div className="lcd-copy">
         <Marquee text={shown?.name ?? 'Retune'} strong />
-        <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.art}</span><span className="lcd-album"> · {shown.alb}</span></> : 'Not Playing'}</div>
+        <div className="lcd-meta">{shown ? <><span className="lcd-artist">{shown.artist}</span><span className="lcd-album"> · {shown.album}</span></> : 'Not Playing'}</div>
         <div className="progress-row"><time>{shown ? formatTime(elapsed) : '—:—'}</time><input
           aria-label="Playback position"
           type="range"
@@ -1707,7 +1707,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         aria-posinset={rowIndex + 1}
         aria-setsize={rowCount}
         data-upstream-index={upstreamIndex}
-        aria-label={`${track.name} by ${track.art}`}
+        aria-label={`${track.name} by ${track.artist}`}
         data-keyboard-row
         tabIndex={rovingUpstreamIndex === upstreamIndex ? 0 : -1}
         className={`playlist-track-row track-row ${rowIndex % 2 === 0 ? 'alternate' : ''} ${canReorder && !mutating ? 'reorderable' : ''} ${selected.has(upstreamIndex) ? 'selected' : ''} ${insertBefore === upstreamIndex ? 'insert-before' : ''} ${isCurrentTrack(playing, track) ? 'playing' : ''}`}

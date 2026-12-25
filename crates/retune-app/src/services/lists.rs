@@ -1,14 +1,16 @@
 //! Lists of tracks to show and to play from, the same for every source.
-use super::Services;
+use super::{views::validate_browse_input, Services};
 use crate::{
-    library_view::{BrowseTracks, Projection, SelectionDto},
+    library_view::{BrowseTracks, Projection, RatingView, SelectionDto, TrackView},
     playback::{PlayOutcome, PlayRequest, PlayingQueue, QueueRequest},
     playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue},
     playlist_view::PlaylistRow,
+    track_order::{SortColumn, TrackSort},
     BrowseRequest,
 };
-use retune_core::model::{Library, TrackId};
-use serde::Serialize;
+use retune_core::model::{Library, SourceId, TrackId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -24,14 +26,125 @@ pub enum ListSource {
     Playlist(String),
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+/// Which tracks of the library. The default is all music.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TrackFilter {
+    pub source: SourceId,
+    /// Words to find.
+    pub query: Option<String>,
+    pub genres: Vec<String>,
+    pub artists: Vec<String>,
+    pub albums: Vec<String>,
+}
+
+impl Default for TrackFilter {
+    fn default() -> Self {
+        Self {
+            source: SourceId::Music,
+            query: None,
+            genres: vec![],
+            artists: vec![],
+            albums: vec![],
+        }
+    }
+}
+
+/// How to order tracks. Without a column, a library follows artist, album and
+/// track, and a playlist its own order. Whether a leading "The" counts is a
+/// setting.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Sort {
+    pub column: Option<SortColumn>,
+    /// Highest or last first.
+    pub desc: bool,
+}
+
+/// A library ID, or an address such as `spotify:track:...`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TrackRef {
+    Id(u64),
+    Uri(String),
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPage {
+    pub genres: Vec<String>,
+    pub artists: Vec<String>,
+    pub albums: Vec<String>,
+    /// Only when the filter names one album.
+    pub album_rating: Option<u8>,
+    pub total_secs: u64,
+    pub tracks: Vec<Track>,
+}
+
+/// A track of the library.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: u64,
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
+    pub duration_secs: u64,
+    pub enabled: bool,
+    pub play_count: u32,
+    /// In seconds since 1970, as is `added_at`.
+    pub last_played_at: Option<u64>,
+    pub added_at: Option<u64>,
+    pub release_date: Option<String>,
+    pub kind: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    /// The genre is not the one Spotify or the file gave.
+    pub genre_edited: bool,
+    pub is_local: bool,
+    pub rating: Option<RatingView>,
+}
+
+impl Track {
+    fn new(row: TrackView<'_>) -> Self {
+        let text = |value: Option<&str>| value.unwrap_or_default().to_owned();
+        Self {
+            id: row.id,
+            uri: row.uri.into(),
+            name: row.name.into(),
+            artist: text(row.art),
+            album: text(row.alb),
+            genre: text(row.cat),
+            disc: row.disc_no,
+            track: row.track_no,
+            duration_secs: row.duration_secs,
+            enabled: row.enabled,
+            play_count: row.play_count,
+            last_played_at: row.last_played_at,
+            added_at: row.added_at,
+            release_date: row.release_date.map(Into::into),
+            kind: row.kind.map(Into::into),
+            bitrate_kbps: row.bitrate_kbps,
+            genre_edited: row.overridden,
+            is_local: row.is_local,
+            rating: row.rating,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRow<'a> {
     /// Only for tracks in the library.
     pub id: Option<u64>,
     pub uri: &'a str,
     pub name: &'a str,
+    #[serde(rename = "artist")]
     pub art: &'a str,
+    #[serde(rename = "album")]
     pub alb: &'a str,
     pub duration_secs: u64,
     /// Tracks that are not enabled only play when chosen.
@@ -183,7 +296,224 @@ fn positions(library: &Library) -> HashMap<u64, usize> {
     ids.enumerate().map(|(row, id)| (id, row)).collect()
 }
 
+/// The queue as a reply.
+#[derive(JsonSchema)]
+#[schemars(with = "QueueReply<'static>")]
+pub struct Queue(pub TrackList);
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename = "Queue")]
+struct QueueReply<'a> {
+    /// The position of the current track.
+    index: Option<usize>,
+    /// For `playQueued`.
+    revision: Option<u64>,
+    tracks: Vec<ListRow<'a>>,
+}
+
+impl Serialize for Queue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let list = &self.0;
+        let index = match &list.rows {
+            Rows::Queue(queue) => queue.index(),
+            _ => None,
+        };
+        QueueReply {
+            index,
+            revision: list.queue_revision(),
+            tracks: (0..list.len()).filter_map(|row| list.get(row)).collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// A playlist's rows, in the order asked for.
+#[derive(JsonSchema)]
+#[schemars(with = "Vec<PlaylistTrack<'static>>")]
+pub struct PlaylistTracks {
+    list: TrackList,
+    order: Option<Vec<u32>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PlaylistTrack<'a> {
+    /// The place in the playlist, from 0.
+    position: usize,
+    #[serde(flatten)]
+    row: ListRow<'a>,
+}
+
+impl Serialize for PlaylistTracks {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = |position| {
+            let row = self.list.get(position)?;
+            Some(PlaylistTrack { position, row })
+        };
+        match &self.order {
+            Some(order) => serializer.collect_seq(order.iter().filter_map(|&at| row(at as usize))),
+            None => serializer.collect_seq((0..self.list.len()).filter_map(row)),
+        }
+    }
+}
+
 impl Services {
+    /// Answers at once, for a frontend that draws from this.
+    pub fn track(&self, id: u64) -> Option<Track> {
+        let library = self.library.read_snapshot();
+        let track = library.get(TrackId(id))?;
+        let rating = library.effective_rating(track);
+        Some(Track::new(TrackView::from_track(track, rating)))
+    }
+
+    fn sort(&self, sort: Sort) -> TrackSort {
+        TrackSort {
+            column: sort.column,
+            desc: sort.desc,
+            ignore_leading_the: self.settings.shared().ignore_leading_the,
+        }
+    }
+
+    fn track_lookup(&self, filter: TrackFilter, sort: Sort) -> (BrowseRequest, SelectionDto) {
+        let request = BrowseRequest {
+            source: filter.source,
+            query: filter.query,
+            known_revision: None,
+            known_stats: None,
+            sort: self.sort(sort),
+        };
+        let selection = SelectionDto {
+            cat: filter.genres,
+            art: filter.artists,
+            alb: filter.albums,
+        };
+        (request, selection)
+    }
+
+    /// Tracks of the library, copied, with what they can be narrowed by.
+    pub async fn tracks(
+        self: &Arc<Self>,
+        filter: TrackFilter,
+        sort: Sort,
+    ) -> Result<TrackPage, String> {
+        let services = Arc::clone(self);
+        crate::tasks::spawn_blocking(move || {
+            let (request, selection) = services.track_lookup(filter, sort);
+            validate_browse_input(&selection, request.query.as_deref())?;
+            let snapshot = services.library.browse_snapshot(None);
+            let reply = services.application.inspect(&snapshot, request, selection);
+            let Projection::Browse(view) = reply.view else {
+                return Err("The library view is incomplete.".into());
+            };
+            let BrowseTracks::Tracks(rows) = &view.tracks else {
+                return Err("The library view is incomplete.".into());
+            };
+            Ok(TrackPage {
+                genres: view.facets.cats.unwrap_or_default(),
+                artists: view.facets.arts.unwrap_or_default(),
+                albums: view.facets.albs.unwrap_or_default(),
+                album_rating: view.album_rating,
+                total_secs: view.counts.total_secs,
+                tracks: rows.iter().map(Track::new).collect(),
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Plays what `tracks` lists.
+    pub async fn play_library(
+        self: &Arc<Self>,
+        filter: TrackFilter,
+        sort: Sort,
+        start: Option<usize>,
+    ) -> Result<PlayOutcome, String> {
+        let services = Arc::clone(self);
+        let queue = crate::tasks::spawn_blocking(move || {
+            let (request, selection) = services.track_lookup(filter, sort);
+            validate_browse_input(&selection, request.query.as_deref())?;
+            let snapshot = services.library.browse_snapshot(None);
+            services
+                .application
+                .library_queue(&snapshot, request, selection)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        let queue = QueueRequest::Library(queue);
+        self.play(PlayRequest { queue, start }, None).await
+    }
+
+    /// The sorted positions, or none in the playlist's own order.
+    async fn sorted_positions(
+        &self,
+        queue: &PlaylistQueue,
+        sort: Sort,
+    ) -> Result<Option<Vec<u32>>, String> {
+        if sort.column.is_none() {
+            return Ok(None);
+        }
+        let order = self.playlist_order(queue.clone(), self.sort(sort));
+        order.await.map(Some)
+    }
+
+    pub async fn sorted_playlist(
+        self: &Arc<Self>,
+        id: String,
+        sort: Sort,
+    ) -> Result<PlaylistTracks, String> {
+        let list = self.track_list(ListSource::Playlist(id)).await?;
+        let Rows::Playlist { queue, .. } = &list.rows else {
+            return Err("The playlist could not be read.".into());
+        };
+        let order = self.sorted_positions(queue, sort).await?;
+        Ok(PlaylistTracks { list, order })
+    }
+
+    /// Plays what `sorted_playlist` lists. `start` is a place in that order.
+    pub async fn play_playlist(
+        self: &Arc<Self>,
+        id: &str,
+        sort: Sort,
+        start: Option<usize>,
+    ) -> Result<PlayOutcome, String> {
+        let mut queue = self
+            .playlist_tracks(id.into(), None, None, |_| {}, |reply| Ok(reply.queue))
+            .await?;
+        let order = self.sorted_positions(&queue, sort).await?;
+        queue.positions = order.map(|order| order.into_iter().map(|at| at as usize).collect());
+        let queue = QueueRequest::Playlist(queue);
+        self.play(PlayRequest { queue, start }, None).await
+    }
+
+    /// Plays tracks in this order, whether or not they are in the library.
+    pub async fn play_tracks(
+        self: &Arc<Self>,
+        tracks: &[TrackRef],
+        start: Option<usize>,
+    ) -> Result<PlayOutcome, String> {
+        // Tracks outside the library still need distinct IDs in the queue.
+        const OUTSIDE_LIBRARY: u64 = 1 << 40;
+        let library = self.library.read_snapshot();
+        let resource = |(index, track): (usize, &TrackRef)| match track {
+            TrackRef::Id(id) => library
+                .get(TrackId(*id))
+                .map(|track| PlaybackResource {
+                    id: *id,
+                    uri: track.uri.clone(),
+                })
+                .ok_or_else(|| format!("unknown track id {id}")),
+            TrackRef::Uri(uri) => Ok(PlaybackResource {
+                id: library
+                    .get_by_uri(uri)
+                    .map_or(OUTSIDE_LIBRARY + index as u64, |track| track.id.0),
+                uri: uri.clone(),
+            }),
+        };
+        let rows = tracks.iter().enumerate().map(resource);
+        let queue = QueueRequest::Resources(rows.collect::<Result<_, _>>()?);
+        drop(library);
+        self.play(PlayRequest { queue, start }, None).await
+    }
+
     pub async fn track_list(self: &Arc<Self>, source: ListSource) -> Result<TrackList, String> {
         match source {
             ListSource::Queue => {
@@ -281,18 +611,6 @@ impl Services {
             Rows::Playlist { queue, .. } => QueueRequest::Playlist(queue.clone()),
         };
         self.play(PlayRequest { queue, start }, None).await
-    }
-
-    /// Plays tracks of the library, in this order.
-    pub async fn play_tracks(self: &Arc<Self>, ids: &[u64]) -> Result<PlayOutcome, String> {
-        let library = self.library.read_snapshot();
-        let tracks = ids.iter().filter_map(|&id| library.get(TrackId(id)));
-        let tracks = tracks.map(|track| PlaybackResource {
-            id: track.id.0,
-            uri: track.uri.clone(),
-        });
-        let queue = QueueRequest::Resources(tracks.collect());
-        self.play(PlayRequest { queue, start: None }, None).await
     }
 }
 

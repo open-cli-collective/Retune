@@ -1,5 +1,5 @@
 //! Real controller, empty in-memory credentials and no physical output.
-use retune_app::{
+use crate::{
     library::{BrowseSnapshot, LibrarySession},
     playback::{
         ListeningFact, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackBackend,

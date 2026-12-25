@@ -1,4 +1,4 @@
-use retune_app::lastfm::{
+use crate::lastfm::{
     reconciliation::ImportOwnerPhase,
     review::model::{ImportDefaults, ImportPhase, LastFmImportSessionV2},
     service::{start_history, sync, ImportHost},
@@ -144,7 +144,7 @@ async fn suspended_history_requires_owner_verification_before_spawn() {
 
 #[test]
 fn background_poll_requires_idle_and_unblocked() {
-    use retune_app::lastfm::service::should_poll;
+    use crate::lastfm::service::should_poll;
     assert!(should_poll(false, false));
     assert!(!should_poll(true, false));
     assert!(!should_poll(false, true));

@@ -128,6 +128,7 @@ pub struct MembershipWriter<S, P> {
 }
 
 impl<S: MembershipStore, P: WritePolicy> MembershipSession<S, P> {
+    #[cfg(test)]
     pub fn new(current: SpotifyLibraryState, store: S) -> Self
     where
         P: Default,
@@ -161,7 +162,7 @@ impl<S: MembershipStore, P: WritePolicy> MembershipSession<S, P> {
             gate: Some(self.0.gate.clone().lock_owned().await),
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn set_for_test(&self, next: SpotifyLibraryState) {
         *self
             .0

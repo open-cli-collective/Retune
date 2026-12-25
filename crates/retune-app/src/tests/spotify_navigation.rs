@@ -1,6 +1,6 @@
 //! What each step of Spotify browsing costs, without a frontend. Requests are
 //! exact and time is simulated, so a change here is a real regression.
-use retune_app::spotify_browse::{
+use crate::spotify_browse::{
     ArtistAlbumsPage, ArtistCooldowns, Cooldown, CooldownKind, RecentArtists,
 };
 use retune_spotify::{client::*, tokens::*};

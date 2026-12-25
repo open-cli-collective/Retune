@@ -50,7 +50,7 @@ pub struct PlaylistQueue {
 impl PlaylistQueue {
     /// Whether the rows this came with are still what these snapshots show.
     /// Editing a library track changes its row without changing the playlist.
-    pub fn is_current(
+    pub(crate) fn is_current(
         &self,
         playlists: &PlaylistSnapshot,
         library: &crate::library::BrowseSnapshot,
@@ -128,6 +128,7 @@ pub fn resolve_playlist(
 
 // Positions refer to the complete browse projection, never to raw IDs or
 // filesystem paths. Resolve enabled state from the current library snapshot.
+#[cfg(test)]
 pub fn resolve_library(
     order: LibraryOrder,
     start: Option<usize>,

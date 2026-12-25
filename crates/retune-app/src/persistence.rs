@@ -123,6 +123,7 @@ fn published_library(current: &Mutex<LibrarySession>) -> Arc<Library> {
 }
 
 impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
+    #[cfg(test)]
     pub fn new(current: Library, store: S) -> Self
     where
         P: Default,
@@ -130,6 +131,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
         Self::new_with_restore_state(current, store, Arc::default())
     }
 
+    #[cfg(test)]
     pub fn new_with_restore_state(current: Library, store: S, restore_mutations: Arc<P>) -> Self {
         Self::from_checkpoint(current, store, restore_mutations, Default::default())
     }
@@ -244,6 +246,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryState<S, P> {
 
     // Get Info can submit unchanged text alongside a new rating. Inspect
     // the actual saved differences before deciding whether positions are safe.
+    #[cfg(test)]
     pub fn edit_tracks(
         &self,
         edit: impl FnOnce(&mut Library) -> Result<(), String>,
@@ -539,6 +542,7 @@ impl<S: OverlayStore, P: WritePolicy> LibraryRestore<'_, S, P> {
         self.state.snapshot()
     }
 
+    #[cfg(test)]
     pub fn replace(&self, next: Library) -> Result<(), String> {
         save_library_candidate(
             self.state.store.as_ref(),

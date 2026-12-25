@@ -107,6 +107,7 @@ impl LastFmImportSessionV2 {
             .count()
     }
 
+    #[cfg(test)]
     pub fn options_for(&self, artist: &str, album: &str) -> PageOptions {
         self.page_options
             .get(&format!("{artist}\u{1f}{album}"))
@@ -133,6 +134,7 @@ impl LastFmImportSessionV2 {
             })
     }
 
+    #[cfg(test)]
     pub fn options_for_batch(&self, batch_id: u32, artist: &str, album: &str) -> PageOptions {
         let batches = review_batches_for_read(self);
         let Some(batch) = batches.iter().find(|batch| batch.page == batch_id) else {
@@ -569,6 +571,7 @@ pub fn snapshot_cache_id(username: &str, history_to: u64) -> String {
     )
 }
 
+#[cfg(test)]
 pub fn aggregate_scrobbles(rows: &mut Vec<SourceRow>, scrobbles: &[ParsedScrobble]) {
     let mut row_indices = HashMap::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
@@ -597,6 +600,7 @@ pub fn aggregate_scrobbles(rows: &mut Vec<SourceRow>, scrobbles: &[ParsedScrobbl
     }
 }
 
+#[cfg(test)]
 pub fn add_variant(row: &mut SourceRow, scrobble: &ParsedScrobble) {
     record_variant(
         row,

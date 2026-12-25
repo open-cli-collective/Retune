@@ -20,14 +20,14 @@ mod api;
 mod listening;
 mod store;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub use api::FakeRequestExecutor;
 #[cfg(test)]
 use api::{collect_response_body_with_limit, error_code, signature, RESPONSE_BODY_LIMIT};
 pub use api::{credentials_from, Credentials};
 use api::{response_text, Failure, HttpRequestExecutor, RequestExecutor};
 pub use listening::AcceptedScrobbleReceipt;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub use listening::ScrobbleMetadata;
 use listening::*;
 use store::*;
@@ -47,7 +47,7 @@ const RETRY_DELAYS: &[Duration] = &[
 ];
 pub const LASTFM_PAGE_LIMIT: u32 = 200;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LastFmState {
     pub available: bool,
@@ -303,7 +303,7 @@ impl Service {
         self.hydration.load(Ordering::Acquire) == HYDRATION_READY
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn hydrate_for_test(mut service: Arc<Self>) -> Arc<Self> {
         let (session, pending, queue, accepted, owner, storage_problem) = load_persisted_lastfm(
             service.credentials.is_some(),
@@ -325,7 +325,7 @@ impl Service {
         service
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn new_for_test(
         app_data_dir: impl AsRef<Path>,
         dev_store: bool,
@@ -341,7 +341,7 @@ impl Service {
         ))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn new_with_fake_executor(
         app_data_dir: impl AsRef<Path>,
         dev_store: bool,

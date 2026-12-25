@@ -18,7 +18,7 @@ use crate::unix_now;
 
 const PAGE_SIZE: u32 = 50;
 const ARTIST_LOOKUPS_PER_SYNC: usize = 100;
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(test))]
 const ARTIST_LOOKUP_PACE_MS: u64 = 250;
 
 pub use crate::spotify_browse::*;
@@ -31,7 +31,7 @@ pub struct SpotifySyncProvider<'a, T> {
 }
 
 impl<'a, T: Transport> SpotifySyncProvider<'a, T> {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn new(
         client: &'a SpotifyClient<T>,
         cooldown_store: &'a FsCooldownStore,
@@ -400,14 +400,14 @@ impl<'c, T: Transport> GenreSource<'c, T> {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(test))]
 async fn pace_artist_lookup(lookup: usize) {
     if lookup > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(ARTIST_LOOKUP_PACE_MS)).await;
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 async fn pace_artist_lookup(_lookup: usize) {}
 
 #[derive(Clone)]
@@ -841,7 +841,7 @@ impl<T: Transport> MediaProvider for SpotifySyncProvider<'_, T> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[derive(Default)]
 pub struct FakeProvider {
     pub snapshots: std::collections::HashMap<LibraryKind, Vec<Vec<NewTrack>>>,
@@ -850,7 +850,7 @@ pub struct FakeProvider {
     pub quota_exhausted: bool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl MediaProvider for FakeProvider {
     async fn complete_snapshot(
         &self,
@@ -890,7 +890,7 @@ impl MediaProvider for FakeProvider {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn search<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,
@@ -901,7 +901,7 @@ pub async fn search<T: Transport>(
         .map(|response| response.results)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn search_albums<T: Transport>(
     client: &SpotifyClient<T>,
     query: &str,

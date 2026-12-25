@@ -22,7 +22,8 @@ use retune_spotify::{
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ConnectionState {
     pub connected: bool,
     pub needs_reauth: bool,
@@ -31,7 +32,7 @@ pub struct ConnectionState {
 }
 
 impl ConnectionState {
-    pub fn from_tokens(tokens: Option<Tokens>) -> Self {
+    pub(crate) fn from_tokens(tokens: Option<Tokens>) -> Self {
         let missing_scopes = tokens
             .as_ref()
             .map(Tokens::missing_scopes)
@@ -167,7 +168,7 @@ fn playback_credentials(
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifySyncStatus {
     pub connected: bool,
@@ -183,7 +184,7 @@ struct SyncCompletion {
 }
 
 impl Services {
-    pub fn provider(&self) -> Result<Arc<Provider>, String> {
+    pub(crate) fn provider(&self) -> Result<Arc<Provider>, String> {
         self.spotify_session.provider()
     }
 

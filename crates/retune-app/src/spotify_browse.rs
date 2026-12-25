@@ -13,10 +13,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod artists;
-pub use artists::{RecentArtist, RecentArtists};
+pub use artists::RecentArtists;
 
 const SEARCH_PAGE_SIZE: u32 = 10;
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+/// Album search metadata before the provider supplies its tracks.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAlbum {
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    pub year: Option<String>,
+    pub image_url: Option<String>,
+    pub album_type: Option<String>,
+    pub track_count: u32,
+    pub in_library: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchArtist {
     pub id: String,
@@ -25,9 +39,7 @@ pub struct SearchArtist {
     pub image_url: Option<String>,
 }
 
-pub use crate::SearchAlbum;
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistAlbumsPage {
     pub albums: Vec<SearchAlbum>,
@@ -35,12 +47,13 @@ pub struct ArtistAlbumsPage {
     pub total: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTrack {
     pub uri: String,
     pub name: String,
     pub artist: String,
+    #[serde(rename = "album")]
     pub alb: String,
     pub duration_secs: u64,
     pub image_url: Option<String>,
@@ -48,7 +61,7 @@ pub struct SearchTrack {
     pub in_library: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchGroup<T> {
     pub items: Vec<T>,
@@ -56,7 +69,7 @@ pub struct SearchGroup<T> {
     pub next_offset: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
     pub artists: SearchGroup<SearchArtist>,
@@ -355,14 +368,14 @@ pub async fn album_content<T: Transport>(
     Ok((album, tracks))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CooldownKind {
     Transient,
     Quota,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cooldown {
     pub kind: CooldownKind,
@@ -458,7 +471,7 @@ pub async fn artist_albums_page<T: Transport>(
     })
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumPageTrackView {
     pub uri: String,
@@ -471,7 +484,7 @@ pub struct AlbumPageTrackView {
     pub rating: Option<RatingView>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumPageView {
     pub uri: String,
@@ -489,7 +502,7 @@ pub struct AlbumPageView {
     pub tracks: Vec<AlbumPageTrackView>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistPageView {
     pub id: String,

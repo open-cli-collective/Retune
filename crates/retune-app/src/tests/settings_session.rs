@@ -1,5 +1,5 @@
 //! Exercise the settings port without a filesystem, Tauri or a window.
-use retune_app::{
+use crate::{
     persistence::WritePolicy,
     playback::{Playback, RepeatMode, TransportPreference},
     settings::{Settings, SettingsPatch},

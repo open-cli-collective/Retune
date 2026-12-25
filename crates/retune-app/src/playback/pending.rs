@@ -54,6 +54,8 @@ pub enum PendingRetry {
 
 pub struct AuthorizedRetry {
     tracks: Arc<QueueTracks>,
+    /// Where playback goes on, for tests.
+    #[cfg(test)]
     occurrence: usize,
     intent: u64,
 }
@@ -62,6 +64,7 @@ impl AuthorizedRetry {
     pub fn playlist(&self) -> Option<&PlaylistRevision> {
         self.tracks.playlist_revision()
     }
+    #[cfg(test)]
     pub fn target(&self) -> &SnapshotTrack {
         self.tracks.at(self.occurrence)
     }
@@ -198,6 +201,7 @@ impl Playback {
         };
         let claim = AuthorizedRetry {
             tracks: Arc::clone(&snapshot.tracks),
+            #[cfg(test)]
             occurrence: snapshot.order[snapshot.index],
             intent,
         };

@@ -3,10 +3,8 @@ use std::{collections::VecDeque, sync::Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-use retune_app::{
-    local_files::ImportSummary,
-    playback::{PlaybackAuthorizationPrompt, PlayerStateEvent},
-};
+use crate::spotify_commands::{spotify_item_link, SpotifyOpenTarget};
+use retune_app::api::{ImportSummary, PlaybackAuthorizationPrompt, PlayerStateEvent};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
@@ -121,10 +119,11 @@ impl MainEventSink {
     }
 
     fn request_spotify_play(&self, track: SpotifyPlayRequest) -> Result<(), String> {
-        if !track.uri.starts_with("spotify:track:") {
-            return Err("Invalid Spotify track URI.".into());
-        }
-        crate::provider::spotify_id(&track.uri, "track")?;
+        let id = track
+            .uri
+            .strip_prefix("spotify:track:")
+            .ok_or("Invalid Spotify track URI.")?;
+        spotify_item_link("track", id, SpotifyOpenTarget::App)?;
         self.send(MainEvent::SpotifyPlayRequested(track))
             .map_err(|error| error.to_string())
     }
@@ -241,11 +240,13 @@ mod tests {
         let sink = MainEventSink::default();
         let count = Arc::new(AtomicUsize::new(0));
         sink.subscribe(counting_channel(count.clone())).unwrap();
-        let mut paused = retune_app::playback::empty_event(false, false);
-        paused.name = Some("Paused".into());
-        paused.track_id = Some(42);
-        paused.queue_index = Some(1);
-        paused.queue_length = 3;
+        let mut paused = PlayerStateEvent {
+            name: Some("Paused".into()),
+            track_id: Some(42),
+            queue_index: Some(1),
+            queue_length: 3,
+            ..PlayerStateEvent::default()
+        };
         sink.send(MainEvent::PlayerState(paused.clone())).unwrap();
         paused.queue_index = Some(0);
         paused.queue_length = 2;
@@ -254,7 +255,7 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 3);
         assert_eq!(sink.0.lock().unwrap().last_player, Some(paused));
         sink.unsubscribe(generation);
-        let stopped = retune_app::playback::empty_event(false, false);
+        let stopped = PlayerStateEvent::default();
         sink.send(MainEvent::PlayerState(stopped.clone())).unwrap();
         sink.subscribe(counting_channel(count.clone())).unwrap();
         assert_eq!(count.load(Ordering::Relaxed), 4);
@@ -280,7 +281,7 @@ mod tests {
     #[test]
     fn importer_playback_reports_only_controlled_spotify_track_and_transport_changes() {
         let sink = MainEventSink::default();
-        let mut player = retune_app::playback::empty_event(false, false);
+        let mut player = PlayerStateEvent::default();
         assert_eq!(sink.update_importer_playback(&player), None);
         player.uri = Some("spotify:track:first".into());
         player.is_playing = true;
