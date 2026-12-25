@@ -1,6 +1,7 @@
 //! Everything drawn by hand, in skin pixels.
 use crate::player::SCALE;
 use gpui::{canvas, fill, point, prelude::*, px, rgb, size, Bounds, Canvas, Pixels, Point, Window};
+use std::sync::Arc;
 
 pub const PANEL: u32 = 0x33364a;
 pub const LIGHT: u32 = 0x6f7490;
@@ -12,6 +13,10 @@ pub const FAINT: u32 = 0x2c7a45;
 pub const SELECTED: u32 = 0x24357a;
 pub const BRIGHT: u32 = 0xd5d8e8;
 pub const GOLD: u32 = 0xe5b94f;
+/// What is on Spotify and not in the library, and its unlit light.
+pub const AMBER: u32 = 0xffb347;
+pub const AMBER_DIM: u32 = 0x4a3413;
+pub const WHITE: u32 = 0xffffff;
 
 pub const PREVIOUS: &[&str] = &[
     "#...#", "#..##", "#.###", "#####", "#.###", "#..##", "#...#",
@@ -38,7 +43,7 @@ pub const DOWN: &[&str] = &["#####", ".###.", "..#.."];
 pub const MINIMIZE: &[&str] = &[".....", ".....", ".....", ".....", "#####"];
 pub const CLOSE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
 
-fn dot(window: &mut Window, at: Point<Pixels>, x: f32, y: f32, w: f32, h: f32, color: u32) {
+pub fn dot(window: &mut Window, at: Point<Pixels>, x: f32, y: f32, w: f32, h: f32, color: u32) {
     let origin = point(at.x + px(x * SCALE), at.y + px(y * SCALE));
     window.paint_quad(fill(
         Bounds::new(origin, size(px(w * SCALE), px(h * SCALE))),
@@ -103,6 +108,44 @@ pub fn stripes() -> Canvas<()> {
     .size_full()
 }
 
+/// The colors of a cover, a block each.
+pub struct Picture(Vec<u32>);
+
+pub const PICTURE: u32 = 48;
+
+impl Picture {
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let picture = image::load_from_memory(bytes).ok()?.to_rgb8();
+        let small = image::imageops::thumbnail(&picture, PICTURE, PICTURE);
+        // Few colors, as if the screen had no more.
+        let level = |value: u8| (u32::from(value) * 7 + 127) / 255 * 255 / 7;
+        let color = |pixel: &image::Rgb<u8>| {
+            let [r, g, b] = pixel.0.map(level);
+            r << 16 | g << 8 | b
+        };
+        Some(Self(small.pixels().map(color).collect()))
+    }
+}
+
+/// A picture in the top left corner of its parent.
+pub fn picture(picture: Arc<Picture>) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for (y, row) in picture.0.chunks(PICTURE as usize).enumerate() {
+                let mut x = 0;
+                for run in row.chunk_by(|a, b| a == b) {
+                    let width = run.len() as f32;
+                    dot(window, bounds.origin, x as f32, y as f32, width, 1., run[0]);
+                    x += run.len();
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 /// Which of the seven bars are lit: top, upper left, upper right, middle,
 /// lower left, lower right, bottom.
 fn segments(digit: char) -> [bool; 7] {
@@ -157,4 +200,37 @@ pub fn clock(text: String) -> Canvas<()> {
     )
     .absolute()
     .size_full()
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A PNG file: a bright disc that fades into blue.
+    pub fn cover() -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(300, 300, |x, y| {
+            let far = (x as f32 - 150.).hypot(y as f32 - 150.) / 212.;
+            let shade = |bright: f32, dark: f32| (bright + (dark - bright) * far) as u8;
+            image::Rgb([shade(255., 0.), shade(240., 20.), shade(200., 90.)])
+        });
+        let mut file = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut file, image::ImageFormat::Png)
+            .unwrap();
+        file.into_inner()
+    }
+
+    #[test]
+    fn a_picture_has_few_colors() {
+        let Picture(blocks) = Picture::read(&cover()).unwrap();
+        assert_eq!(blocks.len(), (PICTURE * PICTURE) as usize);
+        let levels = |shift: u32| blocks.iter().map(move |color| color >> shift & 0xff);
+        assert!(levels(0)
+            .chain(levels(8))
+            .all(|level| (0..8).any(|at| at * 255 / 7 == level)));
+        assert!(
+            blocks[0] < blocks[blocks.len() / 2 + 24],
+            "darker at the edge"
+        );
+    }
 }

@@ -2,40 +2,57 @@
 use super::*;
 use crate::lastfm::STRIP_HEIGHT;
 use crate::playlist::{CHOOSE, LIST};
-use gpui::{point, size, HeadlessAppContext, Modifiers, Point, WindowHandle};
+use gpui::{point, size, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
 use std::{path::Path, time::Instant};
 
-struct Rig {
-    cx: HeadlessAppContext,
+pub struct Rig {
+    pub cx: HeadlessAppContext,
     window: WindowHandle<Player>,
-    services: Arc<Services>,
+    /// The one that is clicked, typed in and drawn.
+    pub at: AnyWindowHandle,
+    pub services: Arc<Services>,
     _data: tempfile::TempDir,
 }
 
-/// A silent, untagged WAV file.
-fn silence(path: &Path, seconds: u32) {
+/// A silent WAV file. Tags are pairs like `INAM` and the title.
+pub fn silence(path: &Path, seconds: u32, tags: &[(&str, &str)]) {
+    let mut info = b"INFO".to_vec();
+    for (tag, text) in tags {
+        info.extend(tag.as_bytes());
+        info.extend((text.len() as u32 + 1).to_le_bytes());
+        info.extend(text.as_bytes());
+        // Ends with a zero, and has an even length.
+        info.resize((info.len() + 2) & !1, 0);
+    }
     let rate = 22_050u32;
     let bytes = rate * 2 * seconds;
     let mut file = b"RIFF".to_vec();
-    file.extend((bytes + 36).to_le_bytes());
+    file.extend((bytes + 36 + info.len() as u32 + 8).to_le_bytes());
     file.extend(b"WAVEfmt ");
     file.extend(16u32.to_le_bytes());
     file.extend([1, 0, 1, 0]);
     file.extend(rate.to_le_bytes());
     file.extend((rate * 2).to_le_bytes());
     file.extend([2, 0, 16, 0]);
+    file.extend(b"LIST");
+    file.extend((info.len() as u32).to_le_bytes());
+    file.extend(info);
     file.extend(b"data");
     file.extend(bytes.to_le_bytes());
     file.resize(file.len() + bytes as usize, 0);
     std::fs::write(path, file).unwrap();
 }
 
-fn songs(seconds: impl IntoIterator<Item = u32>) -> tempfile::TempDir {
+pub fn songs(seconds: impl IntoIterator<Item = u32>) -> tempfile::TempDir {
     // Hidden folders, tempfile's default, are not imported.
     let music = tempfile::Builder::new().prefix("music").tempdir().unwrap();
     for (number, seconds) in (1..).zip(seconds) {
-        silence(&music.path().join(format!("song {number:02}.wav")), seconds);
+        silence(
+            &music.path().join(format!("song {number:02}.wav")),
+            seconds,
+            &[],
+        );
     }
     music
 }
@@ -55,11 +72,11 @@ fn draw(window: &mut Window, cx: &mut gpui::App) {
 }
 
 impl Rig {
-    fn open() -> Self {
+    pub fn open() -> Self {
         Self::open_in(tempfile::tempdir().unwrap())
     }
 
-    fn open_in(data: tempfile::TempDir) -> Self {
+    pub fn open_in(data: tempfile::TempDir) -> Self {
         let (services, messages) = crate::open(data.path()).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
@@ -79,12 +96,13 @@ impl Rig {
         Self {
             cx,
             window,
+            at: window.into(),
             services,
             _data: data,
         }
     }
 
-    fn read<T>(&mut self, read: impl FnOnce(&Player) -> T) -> T {
+    pub fn read<T>(&mut self, read: impl FnOnce(&Player) -> T) -> T {
         self.cx
             .update_window(self.window.into(), |root, _, cx| {
                 read(root.downcast::<Player>().unwrap().read(cx))
@@ -93,7 +111,7 @@ impl Rig {
     }
 
     #[track_caller]
-    fn wait(&mut self, what: &str, done: impl Fn(&Player) -> bool) {
+    pub fn wait(&mut self, what: &str, done: impl Fn(&Player) -> bool) {
         let start = Instant::now();
         loop {
             self.cx.run_until_parked();
@@ -108,17 +126,17 @@ impl Rig {
         }
     }
 
-    fn mouse(&mut self, event: impl gpui::InputEvent) {
+    pub fn mouse(&mut self, event: impl gpui::InputEvent) {
         let event = event.to_platform_input();
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
+            .update_window(self.at, |_, window, cx| {
                 draw(window, cx);
                 window.dispatch_event(event, cx);
             })
             .unwrap();
     }
 
-    fn press(&mut self, at: Point<Pixels>) {
+    pub fn press(&mut self, at: Point<Pixels>) {
         self.mouse(MouseDownEvent {
             button: MouseButton::Left,
             position: at,
@@ -135,7 +153,7 @@ impl Rig {
         });
     }
 
-    fn let_go(&mut self, at: Point<Pixels>) {
+    pub fn let_go(&mut self, at: Point<Pixels>) {
         self.mouse(MouseUpEvent {
             button: MouseButton::Left,
             position: at,
@@ -144,7 +162,7 @@ impl Rig {
         });
     }
 
-    fn double_click(&mut self, at: Point<Pixels>) {
+    pub fn double_click(&mut self, at: Point<Pixels>) {
         for click_count in [1, 2] {
             self.mouse(MouseDownEvent {
                 button: MouseButton::Left,
@@ -161,10 +179,10 @@ impl Rig {
         }
     }
 
-    fn key(&mut self, key: &'static str) {
+    pub fn key(&mut self, key: &'static str) {
         let key = gpui::Keystroke::parse(key).unwrap();
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
+            .update_window(self.at, |_, window, cx| {
                 draw(window, cx);
                 window.dispatch_keystroke(key, cx);
             })
@@ -172,7 +190,7 @@ impl Rig {
     }
 
     /// Adds silent files, which also plays them, without a sound.
-    fn add_music(&mut self, music: &Path) {
+    pub fn add_music(&mut self, music: &Path) {
         let paths = vec![music.to_path_buf()];
         self.cx
             .update_window(self.window.into(), |root, _, cx| {
@@ -183,40 +201,39 @@ impl Rig {
     }
 
     /// In skin pixels.
-    fn click(&mut self, x: f32, y: f32) {
+    pub fn click(&mut self, x: f32, y: f32) {
         self.press(skin(x, y));
         self.let_go(skin(x, y));
     }
 
     /// Saves what the window looks like, if asked to.
-    fn picture(&mut self, name: &str) {
+    pub fn picture(&mut self, name: &str) {
         let Some(folder) = std::env::var_os("RETUNE_MINI_PICTURES") else {
             return;
         };
         self.cx
-            .update_window(self.window.into(), |_, window, cx| draw(window, cx))
+            .update_window(self.at, |_, window, cx| draw(window, cx))
             .unwrap();
-        let image = self.cx.capture_screenshot(self.window.into()).unwrap();
+        let image = self.cx.capture_screenshot(self.at).unwrap();
         image.save(Path::new(&folder).join(name)).unwrap();
     }
 }
 
-fn skin(x: f32, y: f32) -> Point<Pixels> {
+pub fn skin(x: f32, y: f32) -> Point<Pixels> {
     point(px(x * SCALE), px(y * SCALE))
 }
 
 const PREVIOUS: f32 = 27.;
-const PLAY: f32 = 50.;
+pub const PLAY: f32 = 50.;
 const PAUSE: f32 = 73.;
-const STOP: f32 = 96.;
+pub const STOP: f32 = 96.;
 const NEXT: f32 = 119.;
-const BUTTONS: f32 = 98.;
+pub const BUTTONS: f32 = 98.;
 
 #[test]
 fn every_control_reaches_the_services() {
     let mut rig = Rig::open();
-    rig.click(PLAY, BUTTONS);
-    rig.wait("nothing to play", |p| p.title().contains("Drop some music"));
+    rig.wait("empty", |p| p.title() == "Connect Spotify to start");
 
     // Quiet before anything plays.
     rig.press(skin(VOLUME.0 + THUMB / 2., 61.));
@@ -302,7 +319,7 @@ fn shown(player: &Player) -> Vec<String> {
 }
 
 fn top(player: &Player) -> usize {
-    player.playlist.top()
+    player.playlist.rows.top(player.playlist.len())
 }
 
 /// The highlighted row is the track that plays.
@@ -346,7 +363,7 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
     };
     assert_eq!(height(&mut rig), px((HEIGHT + 146.) * SCALE));
     assert_eq!(rig.read(|p| p.playlist.name.clone()), "Now playing");
-    assert_eq!(rig.read(|p| p.playlist.selected), Some(0));
+    assert_eq!(rig.read(|p| p.playlist.rows.selected), Some(0));
     assert!(rig.read(follows));
     let order = rig.read(shown);
     assert_eq!(
@@ -358,7 +375,7 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
     // One click only selects.
     rig.press(row(3));
     rig.let_go(row(3));
-    assert_eq!(rig.read(|p| p.playlist.selected), Some(3));
+    assert_eq!(rig.read(|p| p.playlist.rows.selected), Some(3));
     assert_eq!(rig.read(|p| p.state.queue_index), Some(0));
     rig.double_click(row(5));
     rig.wait("row 5", |p| {
@@ -384,7 +401,11 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
         ("end", 19),
     ] {
         rig.key(key);
-        assert_eq!(rig.read(|p| p.playlist.selected), Some(selected), "{key}");
+        assert_eq!(
+            rig.read(|p| p.playlist.rows.selected),
+            Some(selected),
+            "{key}"
+        );
         let top = rig.read(top);
         assert!(
             (top..top + 13).contains(&selected),

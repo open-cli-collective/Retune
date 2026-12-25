@@ -10,14 +10,14 @@ cargo run --release -- <data folder>
 ```
 
 The folder must be named. It holds a library, settings and accounts, and one
-program can use it at a time, so quit Retune before opening its folder. Spotify
-is connected in Retune or the CLI, not here.
+program can use it at a time, so quit Retune before opening its folder.
 
 | Control | Key |
 | --- | --- |
 | Previous, play, pause, stop, next | `z` `x` `c` `v` `b` |
 | Pause or resume | space |
-| Add files and play them (or drop them on the window) | `l` |
+| Library and Spotify | `m` |
+| Add local files and play them | `l` |
 | Shuffle, repeat | `s` `r` |
 | Seek 5 seconds | left, right |
 | Volume | `+` `-`, or up and down while the playlist is closed |
@@ -25,12 +25,32 @@ is connected in Retune or the CLI, not here.
 | Last.fm | `f` |
 | Select a track, play it | up, down, page up, page down, home, end; enter |
 
-Play starts the whole music library when nothing is loaded. Click the stars to
+Play starts the whole music library when nothing is loaded, and opens the
+Spotify tab when there is no music yet. Click the stars to
 rate the track, and the clock to show the time left.
 
 The playlist shows what is playing, in the order it will play. The button under
 it switches to all music or one of the playlists. Double-click a track to play
 from there.
+
+ML opens and closes a window with two tabs. Each searches its own side only:
+
+- **LIBRARY**, in green, is the user's own music and playlists. It filters while
+  you type. Click the name of a column to sort by it, and again to turn the order
+  around.
+- **SPOTIFY**, in amber, is all of Spotify: search, artists with everything they
+  released, albums, and the artists the user follows. What is in the library
+  already is green. The list of searches lasts until the window closes.
+
+The buttons at the bottom name everything that can be done with the selected
+line. Double-click does what the first of them says.
+**+ ADD** puts music after what is already playing.
+
+SPOTIFY starts with connecting: it needs a Client ID from
+[an app of your own](../../docs/INSTALL.md), and says how to get one. Spotify
+asks once more before Retune may play. Lists only offer to save. Taking
+something out of the library again is on the page of the album, because before
+the first sync only that page knows what is saved.
 
 FM opens and closes the Last.fm strip: connect, turn scrobbling on or off, or
 disconnect. Its light shows the account while the strip is closed: green when

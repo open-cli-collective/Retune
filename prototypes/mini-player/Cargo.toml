@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+chrono = "0.4"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = [
     "font-kit",
@@ -17,6 +18,8 @@ gpui_platform = { version = "0.3.0", features = [
     "wayland",
     "x11",
 ] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 retune-app = { path = "../../crates/retune-app" }
 tokio = { version = "1", features = ["sync"] }
 

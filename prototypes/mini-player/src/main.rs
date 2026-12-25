@@ -1,11 +1,14 @@
 //! A small GPUI player on the same services as the desktop app and the CLI.
 mod art;
+mod browser;
+mod field;
 mod lastfm;
 mod player;
 mod playlist;
+mod rows;
 
 use gpui::{
-    point, prelude::*, px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+    point, prelude::*, px, size, App, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions,
 };
 use player::{Player, HEIGHT, SCALE, WIDTH};
 use retune_app::{
@@ -49,6 +52,21 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Messa
     Ok((services, messages))
 }
 
+/// A window that draws its own frame and buttons.
+fn window_options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(-100.), px(-100.))),
+        }),
+        app_owns_titlebar_drag: true,
+        is_resizable: false,
+        ..Default::default()
+    }
+}
+
 fn main() -> ExitCode {
     // Never guess the folder: this is a prototype, and that is a real library.
     let data = std::env::args_os()
@@ -67,7 +85,14 @@ fn main() -> ExitCode {
         }
     };
     gpui_platform::application().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| {
+            // The other window comes and goes.
+            let mut windows = cx.windows().into_iter();
+            if !windows.any(|window| window.downcast::<Player>().is_some()) {
+                cx.quit();
+            }
+        })
+        .detach();
         let closing = Arc::clone(&services);
         cx.on_app_quit(move |_| {
             // GPUI allows 200 ms for the returned future. Saving can take longer.
@@ -76,18 +101,7 @@ fn main() -> ExitCode {
         })
         .detach();
         let area = size(px(WIDTH * SCALE), px(HEIGHT * SCALE));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, area, cx))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Retune Mini".into()),
-                appears_transparent: true,
-                // The window draws its own buttons.
-                traffic_light_position: Some(point(px(-100.), px(-100.))),
-            }),
-            app_owns_titlebar_drag: true,
-            is_resizable: false,
-            ..Default::default()
-        };
+        let options = window_options("Retune Mini", Bounds::centered(None, area, cx));
         let playing = Arc::clone(&services);
         let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| Player::new(playing, messages, window, cx))

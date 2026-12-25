@@ -2,16 +2,15 @@
 //! look through and to play from.
 use crate::{
     art,
-    player::{
-        lettering, minutes, place, started, text, Area, Player, Slider, HEIGHT, SCALE, THUMB, WIDTH,
-    },
+    player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
+    rows::Rows,
 };
 use gpui::{
     div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
-    ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
+    SharedString, Stateful, Task, Window,
 };
 use retune_app::{
-    api::{ListSource, Services, TrackList},
+    api::{ListSource, TrackList},
     tasks,
 };
 use std::{ops::Range, sync::Arc};
@@ -36,10 +35,9 @@ pub struct Playlist {
     source: ListSource,
     pub name: SharedString,
     pub list: Option<Arc<TrackList>>,
-    pub selected: Option<usize>,
     /// Shown instead of the tracks while picking another list.
     choices: Option<Vec<Choice>>,
-    pub scroll: UniformListScrollHandle,
+    pub rows: Rows,
     /// Dropping it forgets the answer.
     loading: Option<Task<()>>,
 }
@@ -51,9 +49,8 @@ impl Default for Playlist {
             source: ListSource::Library,
             name: ALL_MUSIC.into(),
             list: None,
-            selected: None,
             choices: None,
-            scroll: UniformListScrollHandle::new(),
+            rows: Rows::new(ROWS, ROW_HEIGHT),
             loading: None,
         }
     }
@@ -68,37 +65,8 @@ impl Playlist {
         }
     }
 
-    /// The last row that can be at the top.
-    fn last_top(&self) -> usize {
-        self.len().saturating_sub(ROWS)
-    }
-
-    /// The row at the top, also if the window has yet to be drawn that way.
-    pub fn top(&self) -> usize {
-        let scroll = self.scroll.0.borrow();
-        let top = match &scroll.deferred_scroll_to_item {
-            Some(next) => next.item_index,
-            None => {
-                let above = -f32::from(scroll.base_handle.offset().y);
-                (above / (ROW_HEIGHT * SCALE)).round() as usize
-            }
-        };
-        top.min(self.last_top())
-    }
-
-    fn set_top(&self, row: usize) {
-        self.scroll
-            .scroll_to_item_strict(row.min(self.last_top()), ScrollStrategy::Top);
-    }
-
-    /// Moves no further than needed.
-    fn show_row(&self, row: usize) {
-        let top = self.top();
-        self.set_top(top.clamp((row + 1).saturating_sub(ROWS), row));
-    }
-
     pub fn scroll_to(&self, at: f32) {
-        self.set_top((at * self.last_top() as f32).round() as usize);
+        self.rows.scroll_to(at, self.len());
     }
 }
 
@@ -158,17 +126,18 @@ impl Player {
         let current = self.playing_row(&list);
         let playlist = &mut self.playlist;
         if opened {
-            playlist.selected = current;
-        } else if let (Some(old), Some(at)) = (&playlist.list, playlist.selected) {
+            playlist.rows.selected = current;
+        } else if let (Some(old), Some(at)) = (&playlist.list, playlist.rows.selected) {
             // A row stays selected when others were added above it.
             let uri = old.get(at).map(|row| row.uri);
             if list.get(at).map(|row| row.uri) != uri {
-                playlist.selected = uri.and_then(|uri| list.position(uri));
+                playlist.rows.selected = uri.and_then(|uri| list.position(uri));
             }
         }
         playlist.list = Some(Arc::new(list));
         if opened {
-            playlist.set_top(current.unwrap_or(0).saturating_sub(ROWS / 2));
+            let top = current.unwrap_or(0).saturating_sub(ROWS / 2);
+            playlist.rows.set_top(top, playlist.len());
         }
     }
 
@@ -182,10 +151,10 @@ impl Player {
 
     pub fn play_row(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(list) = self.playlist.list.clone() {
-            let play = move |on: Arc<Services>| async move {
-                started(on.play_list(&list, Some(row)).await?)
-            };
-            self.run(play, cx);
+            self.start(
+                move |on| async move { on.play_list(&list, Some(row)).await },
+                cx,
+            );
         }
     }
 
@@ -218,7 +187,7 @@ impl Player {
                     available: list.items_available,
                 }));
                 this.playlist.choices = Some(choices);
-                this.playlist.set_top(0);
+                this.playlist.rows.set_top(0, this.playlist.len());
                 cx.notify();
             });
         }));
@@ -226,7 +195,7 @@ impl Player {
 
     fn click_row(&mut self, row: usize, clicks: usize, cx: &mut Context<Self>) {
         let Some(choices) = &self.playlist.choices else {
-            self.playlist.selected = Some(row);
+            self.playlist.rows.selected = Some(row);
             // The first click selects, so only the second one plays.
             if clicks == 2 {
                 self.play_row(row, cx);
@@ -240,7 +209,7 @@ impl Player {
         self.playlist.name = choice.name.clone();
         self.playlist.choices = None;
         self.playlist.list = None;
-        self.playlist.selected = None;
+        self.playlist.rows.selected = None;
         self.reload_playlist(true, cx);
         cx.notify();
     }
@@ -251,23 +220,16 @@ impl Player {
         if !playlist.open || playlist.choices.is_some() || playlist.len() == 0 {
             return false;
         }
-        let last = playlist.len() - 1;
-        let row = match (key, playlist.selected) {
-            ("enter", Some(row)) => {
-                self.play_row(row, cx);
-                return true;
-            }
-            ("home", _) => 0,
-            ("end", _) => last,
-            ("up" | "down" | "pageup" | "pagedown", None) => 0,
-            ("up", Some(row)) => row.saturating_sub(1),
-            ("down", Some(row)) => (row + 1).min(last),
-            ("pageup", Some(row)) => row.saturating_sub(ROWS),
-            ("pagedown", Some(row)) => (row + ROWS).min(last),
-            _ => return false,
+        let len = playlist.len();
+        if let ("enter", Some(row)) = (key, playlist.rows.selected) {
+            self.play_row(row, cx);
+            return true;
+        }
+        let Some(row) = playlist.rows.key(key, len) else {
+            return false;
         };
-        playlist.selected = Some(row);
-        playlist.show_row(row);
+        playlist.rows.selected = Some(row);
+        playlist.rows.show(row, len);
         cx.notify();
         true
     }
@@ -312,7 +274,7 @@ impl Player {
                 };
                 let label = format!("{}. {artist}{}", row + 1, track.name);
                 line(row, color, label, Some(minutes(track.duration_secs)))
-                    .when(self.playlist.selected == Some(row), |line| {
+                    .when(self.playlist.rows.selected == Some(row), |line| {
                         line.bg(rgb(art::SELECTED))
                     })
                     .on_click(click(row))
@@ -323,8 +285,6 @@ impl Player {
     pub fn playlist_panel(&self, cx: &mut Context<Self>) -> Div {
         let playlist = &self.playlist;
         let (left, top, width, height) = LIST;
-        let last_top = playlist.last_top();
-        let at = playlist.top() as f32 / last_top.max(1) as f32;
         let totals = match (&playlist.choices, &playlist.list) {
             (Some(_), _) => "Choose a list".to_owned(),
             (None, Some(list)) => {
@@ -338,7 +298,7 @@ impl Player {
             playlist.len(),
             cx.processor(|this, shown, _, cx| this.rows(shown, cx)),
         )
-        .track_scroll(&playlist.scroll)
+        .track_scroll(&playlist.rows.scroll)
         .size_full();
         div()
             .child(place((0., HEIGHT, WIDTH, PANEL_HEIGHT)).child(art::bevel(true, art::PANEL)))
@@ -347,22 +307,12 @@ impl Player {
                     .child(art::bevel(false, art::LCD)),
             )
             .child(lettering(LIST, 6., art::GREEN).child(list))
-            .child(
-                place(SCROLLBAR)
-                    .child(place((2., 0., 3., height)).child(art::bevel(false, art::DARK)))
-                    .when(last_top > 0, |bar| {
-                        bar.child(
-                            place((0., at * (height - THUMB), SCROLLBAR.2, THUMB))
-                                .child(art::bevel(true, art::LIGHT)),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.drag_to(Slider::List, event.position, cx)
-                        }),
-                    ),
-            )
+            .child(playlist.rows.bar(SCROLLBAR, playlist.len()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.drag_to(Slider::List, event.position, cx)
+                }),
+            ))
             .child(
                 crate::player::button("lists", CHOOSE)
                     .child(place((5., 5., 7., 5.)).child(art::icon(art::DOWN, art::BRIGHT)))
@@ -396,7 +346,7 @@ fn line(
         .children(time.map(|time| div().flex_none().pl_2().child(time)))
 }
 
-fn hours(seconds: u64) -> String {
+pub fn hours(seconds: u64) -> String {
     match seconds / 3600 {
         0 => minutes(seconds),
         hours => format!("{hours}h {:02}m", seconds / 60 % 60),

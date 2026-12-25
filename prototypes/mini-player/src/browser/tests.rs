@@ -1,0 +1,544 @@
+//! Clicks and types in the window that ML opens.
+use super::{spotify::*, *};
+use crate::player::tests::{silence, Rig, BUTTONS, PLAY};
+use gpui::{ClipboardItem, WindowHandle};
+use retune_app::api::{
+    AlbumPageTrackView, AlbumPageView, ArtistAlbumsPage, ConnectionState, RatingView, SearchAlbum,
+    SearchArtist, SearchGroup, SearchResults, SearchTrack,
+};
+use std::{path::Path, time::Instant};
+
+const ML: (f32, f32) = (190., 61.);
+
+impl Rig {
+    #[track_caller]
+    fn open_library(&mut self) -> WindowHandle<Browser> {
+        self.wait("the other window", |player| player.library.is_some());
+        let window = self.read(|player| player.library).unwrap();
+        self.at = window.into();
+        window
+    }
+
+    fn see<T>(
+        &mut self,
+        window: WindowHandle<Browser>,
+        see: impl FnOnce(&mut Browser, &mut Context<Browser>) -> T,
+    ) -> T {
+        self.cx
+            .update_window(window.into(), |root, _, cx| {
+                root.downcast::<Browser>().unwrap().update(cx, see)
+            })
+            .unwrap()
+    }
+
+    #[track_caller]
+    fn until(
+        &mut self,
+        window: WindowHandle<Browser>,
+        what: &str,
+        done: impl Fn(&Browser, &Context<Browser>) -> bool,
+    ) {
+        let start = Instant::now();
+        loop {
+            self.cx.run_until_parked();
+            if self.see(window, |browser, cx| done(browser, cx)) {
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                let message = self.see(window, |browser, _| browser.message.clone());
+                panic!("{what}: {message:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn click_in(&mut self, (left, top, width, height): Area) {
+        self.click(left + width / 2., top + height / 2.);
+    }
+
+    /// Clicks a button of the bottom row, which must be there.
+    #[track_caller]
+    fn choose(&mut self, window: WindowHandle<Browser>, action: Action) {
+        let buttons = self.see(window, |browser, _| browser.buttons());
+        let button = buttons.iter().find(|(other, _)| *other == action);
+        self.click_in(button.unwrap_or_else(|| panic!("no {action:?}")).1);
+    }
+
+    fn type_in(&mut self, text: &str) {
+        for letter in text.chars() {
+            let key = if letter == ' ' {
+                "space".into()
+            } else {
+                letter.to_string()
+            };
+            self.key(key.leak());
+        }
+    }
+}
+
+/// The middle of a visible row.
+fn line((left, top, _, _): Area, pane: Pane, row: usize) -> (f32, f32) {
+    let height = if pane == Pane::Side { SIDE_ROW } else { ROW };
+    (
+        left + 30.,
+        top + header(pane) + 2. + height * (row as f32 + 0.5),
+    )
+}
+
+fn labels(browser: &Browser) -> Vec<&'static str> {
+    let choices = browser.choices();
+    choices.iter().map(|choice| choice.label).collect()
+}
+
+/// What a list shows, a cell after the other.
+fn list(browser: &Browser, pane: Pane) -> Vec<Vec<String>> {
+    let shown = |cell: Cell| match cell {
+        Cell::Text(text) => text.trim().to_owned(),
+        Cell::Stars(stars) => format!("{stars} stars"),
+    };
+    let rows = (0..browser.len(pane)).filter_map(|row| browser.row(pane, row, None));
+    rows.map(|row| row.cells.into_iter().map(shown).collect())
+        .collect()
+}
+
+fn first(browser: &Browser, pane: Pane) -> Vec<String> {
+    let rows = list(browser, pane).into_iter();
+    rows.map(|mut cells| cells.swap_remove(0)).collect()
+}
+
+fn titles(browser: &Browser) -> Vec<String> {
+    let rows = list(browser, Pane::Tracks).into_iter();
+    rows.map(|mut cells| cells.swap_remove(1)).collect()
+}
+
+fn music(folder: &Path) {
+    for (at, (artist, album, year, name, secs)) in [
+        ("Massive Attack", "Mezzanine", "1998", "Angel", 379),
+        ("Massive Attack", "Mezzanine", "1998", "Teardrop", 330),
+        (
+            "Massive Attack",
+            "Blue Lines",
+            "1991",
+            "Safe From Harm",
+            318,
+        ),
+        ("Lamb", "Lamb", "1996", "Górecki", 390),
+        ("The Beatles", "Help!", "1965", "Yesterday", 125),
+        ("Portishead", "Dummy", "1994", "Roads", 302),
+        ("Portishead", "Dummy", "1994", "Glory Box", 306),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tags = [
+            ("INAM", name),
+            ("IART", artist),
+            ("IPRD", album),
+            ("ICRD", year),
+        ];
+        silence(&folder.join(format!("{at}.wav")), secs, &tags);
+    }
+}
+
+#[test]
+fn the_library_finds_plays_and_adds_music() {
+    let mut rig = Rig::open();
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    music(folder.path());
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| {
+        p.state.is_playing && p.state.queue_length == 7
+    });
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    rig.see(window, |browser, _| {
+        assert_eq!(browser.tab, Tab::Library);
+        assert_eq!(
+            list(browser, Pane::Artists),
+            [
+                ["All (4 artists)", "7"],
+                ["Lamb", "1"],
+                ["Massive Attack", "3"],
+                ["Portishead", "2"],
+                ["The Beatles", "1"],
+            ]
+        );
+        assert_eq!(labels(browser), ["PLAY", "+ ADD"]);
+        assert_eq!(browser.mine.info(), "7 tracks, 35:50");
+    });
+
+    // An artist, in the order the albums came out, then one of them.
+    let artists = mine::area(Pane::Artists);
+    let albums = mine::area(Pane::Albums);
+    let tracks = mine::area(Pane::Tracks);
+    let (x, y) = line(artists, Pane::Artists, 2);
+    rig.click(x, y);
+    rig.see(window, |browser, _| {
+        assert_eq!(
+            list(browser, Pane::Albums),
+            [
+                ["All (2 albums)", ""],
+                ["Blue Lines", "1991"],
+                ["Mezzanine", "1998"]
+            ]
+        );
+    });
+    let (x, y) = line(albums, Pane::Albums, 2);
+    rig.click(x, y);
+    assert_eq!(
+        rig.see(window, |browser, _| titles(browser)),
+        ["Angel", "Teardrop"]
+    );
+    let (x, y) = line(tracks, Pane::Tracks, 1);
+    rig.click(x, y);
+    rig.picture("library.png");
+
+    // It adds the selected line only, and plays from there.
+    rig.choose(window, Action::Add);
+    rig.wait("added", |p| p.state.queue_length == 8 && p.state.is_playing);
+    rig.choose(window, Action::Play);
+    rig.wait("the second of two", |p| {
+        p.state.queue_length == 2 && p.state.name.as_deref() == Some("Teardrop")
+    });
+
+    // It filters while someone types, also with accents, and then clears.
+    rig.click(200., 23.);
+    rig.type_in("górecki");
+    rig.see(window, |browser, cx| {
+        assert_eq!(browser.mine.search.read(cx).text(), "górecki");
+        assert_eq!(titles(browser), ["Górecki"]);
+        assert_eq!(first(browser, Pane::Artists), ["All (1 artist)", "Lamb"]);
+    });
+    rig.key("backspace");
+    rig.key("left");
+    rig.key("delete");
+    assert_eq!(
+        rig.see(window, |browser, cx| browser
+            .mine
+            .search
+            .read(cx)
+            .text()
+            .to_owned()),
+        "górec"
+    );
+    rig.key(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    rig.key("backspace");
+    rig.see(window, |browser, _| {
+        assert_eq!(browser.len(Pane::Tracks), 7)
+    });
+
+    // The names of the columns sort, and again the other way around.
+    for order in [["Angel", "Glory Box"], ["Yesterday", "Teardrop"]] {
+        rig.click(tracks.0 + 60., tracks.1 + 5.);
+        rig.until(window, "sorted", |browser, _| titles(browser)[..2] == order);
+    }
+
+    // The arrow keys belong to the list that was clicked last.
+    let (x, y) = line(tracks, Pane::Tracks, 0);
+    rig.click(x, y);
+    rig.key("down");
+    rig.see(window, |browser, _| {
+        assert_eq!(browser.mine.rows(Pane::Tracks).selected, Some(1));
+    });
+
+    let (x, y) = line(SIDE, Pane::Side, 6);
+    rig.click(x, y);
+    rig.until(window, "never played", |browser, _| {
+        browser.mine.info().starts_with("7 tracks")
+    });
+    let (x, y) = line(SIDE, Pane::Side, 5);
+    rig.click(x, y);
+    rig.until(window, "top rated", |browser, _| {
+        browser.mine.info() == "0 tracks, 0:00"
+    });
+    tasks::block_on(rig.services.shutdown());
+}
+
+#[test]
+fn an_empty_player_leads_to_connecting() {
+    let mut rig = Rig::open();
+    rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+    let player = rig.at;
+    rig.click(PLAY, BUTTONS);
+    let window = rig.open_library();
+    rig.until(window, "connect", |browser, _| {
+        browser.tab == Tab::Spotify && browser.screen() == Screen::Connect
+    });
+
+    let message = |rig: &mut Rig| {
+        let message = rig.see(window, |browser, _| browser.message.clone());
+        message.unwrap_or_default().to_string()
+    };
+    rig.click_in(CONNECT);
+    assert_eq!(message(&mut rig), "Paste the Client ID first");
+    rig.click_in(COPY_ADDRESS);
+    let copied = rig.cx.update(|cx| cx.read_from_clipboard()).unwrap();
+    assert_eq!(copied.text().unwrap(), "http://127.0.0.1:8898/callback");
+    rig.cx
+        .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(" 0123abcd\n".into())));
+    rig.click_in(PASTE);
+    let pasted = rig.see(window, |browser, cx| {
+        browser.message = None;
+        browser.spotify.client_id.read(cx).text().to_owned()
+    });
+    assert_eq!(pasted, "0123abcd");
+    rig.picture("connect.png");
+
+    // Closing it leaves the player, and ML opens it where it was.
+    rig.click(WIDTH - 13., 8.);
+    rig.wait("closed", |p| p.library.is_none());
+    rig.at = player;
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    assert_eq!(rig.see(window, |browser, _| browser.tab), Tab::Spotify);
+    rig.at = player;
+    rig.click(ML.0, ML.1);
+    rig.wait("closed by ML", |p| p.library.is_none());
+    tasks::block_on(rig.services.shutdown());
+}
+
+fn connection(playback_authorized: bool) -> ConnectionState {
+    ConnectionState {
+        connected: true,
+        needs_reauth: false,
+        playback_authorized,
+        missing_scopes: vec![],
+    }
+}
+
+fn artist(name: &str) -> SearchArtist {
+    SearchArtist {
+        id: name.to_lowercase(),
+        name: name.into(),
+        descriptor: "Artist".into(),
+        image_url: None,
+    }
+}
+
+fn album(name: &str, kind: &str, year: &str, track_count: u32, in_library: bool) -> SearchAlbum {
+    SearchAlbum {
+        uri: format!("spotify:album:{name}"),
+        name: name.into(),
+        artist: "Portishead".into(),
+        year: Some(year.into()),
+        image_url: None,
+        album_type: Some(kind.into()),
+        track_count,
+        in_library,
+    }
+}
+
+fn track(name: &str, alb: &str, duration_secs: u64, in_library: bool) -> SearchTrack {
+    SearchTrack {
+        uri: format!("spotify:track:{name}"),
+        name: name.into(),
+        artist: "Portishead".into(),
+        alb: alb.into(),
+        duration_secs,
+        image_url: None,
+        album_uri: Some(format!("spotify:album:{alb}")),
+        in_library,
+    }
+}
+
+fn group<T>(items: Vec<T>, total: u32) -> SearchGroup<T> {
+    SearchGroup {
+        next_offset: (total as usize > items.len()).then_some(items.len() as u32),
+        items,
+        total,
+    }
+}
+
+fn live(saved: bool) -> AlbumPageView {
+    let tracks = [
+        ("Humming", 387),
+        ("Cowboys", 302),
+        ("Over", 253),
+        ("Roads", 351),
+    ];
+    let track = |(at, (name, duration_secs)): (usize, (&str, u64))| {
+        let mine = name == "Roads";
+        AlbumPageTrackView {
+            uri: format!("spotify:track:{name}"),
+            name: name.into(),
+            track_no: Some(at as u32 + 1),
+            duration_secs,
+            enabled: true,
+            track_id: mine.then_some(7),
+            saved_individually: mine,
+            rating: mine.then_some(RatingView {
+                stars: 5,
+                explicit: true,
+            }),
+        }
+    };
+    AlbumPageView {
+        uri: "spotify:album:Roseland NYC Live".into(),
+        name: "Roseland NYC Live".into(),
+        artist: "Portishead".into(),
+        artist_id: "portishead".into(),
+        album_type: "Album".into(),
+        year: Some("1998".into()),
+        image_url: None,
+        total_duration_secs: 1293,
+        saved_album: saved,
+        content_complete: true,
+        added_at: None,
+        album_rating: None,
+        tracks: tracks.into_iter().enumerate().map(track).collect(),
+    }
+}
+
+/// Nobody is signed in here, so this fills the pages by hand.
+#[test]
+fn spotify_pages_say_what_each_line_can_do() {
+    let mut rig = Rig::open();
+    rig.wait("empty", |p| p.title() == "Connect Spotify to start");
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "connect", |browser, _| {
+        browser.tab == Tab::Spotify && browser.screen() == Screen::Connect
+    });
+
+    rig.see(window, |browser, cx| {
+        browser.connection_changed(connection(false), cx)
+    });
+    assert_eq!(
+        rig.see(window, |browser, _| browser.screen()),
+        Screen::Allow
+    );
+    rig.picture("allow.png");
+    rig.click_in(LATER);
+    assert_eq!(
+        rig.see(window, |browser, _| browser.screen()),
+        Screen::Browse
+    );
+    rig.picture("spotify-empty.png");
+
+    let releases = [
+        album("Third", "Album", "2008", 11, true),
+        album("Roseland NYC Live", "Album", "1998", 11, false),
+        album("Dummy", "Album", "1994", 11, true),
+    ];
+    let results = SearchResults {
+        artists: group(vec![artist("Portishead"), artist("Beth Gibbons")], 2),
+        albums: group(releases.to_vec(), 3),
+        tracks: group(
+            vec![
+                track("Glory Box", "Dummy", 306, true),
+                track("Roads - Live", "Roseland NYC Live", 351, false),
+            ],
+            214,
+        ),
+    };
+    rig.see(window, |browser, cx| {
+        browser.spotify.following = ["Beth Gibbons", "Bonobo", "Portishead"].map(artist).into();
+        browser.show_results("portishead".into(), results);
+        cx.notify();
+        assert_eq!(labels(browser), ["OPEN ARTIST", "FOLLOWING"]);
+        assert_eq!(
+            first(browser, Pane::Side),
+            [
+                "▾ SEARCHES",
+                "portishead",
+                "▾ FOLLOWING",
+                "Beth Gibbons",
+                "Bonobo",
+                "Portishead"
+            ]
+        );
+        // Green is in the library.
+        let color = |row| browser.row(Pane::Albums, row, None).unwrap().color;
+        assert_eq!([color(0), color(1)], [art::GREEN, art::AMBER]);
+    });
+    rig.picture("search.png");
+
+    // Only one line is selected, and the buttons are about it.
+    let area = |rig: &mut Rig, pane| rig.see(window, |browser, _| browser.area(pane));
+    let tracks = area(&mut rig, Pane::Tracks);
+    for (row, choices) in [
+        (0, &["PLAY", "+ ADD", "OPEN ALBUM", "MORE"][..]),
+        (1, &["PLAY", "+ ADD", "SAVE TRACK", "OPEN ALBUM", "MORE"]),
+    ] {
+        let (x, y) = line(tracks, Pane::Tracks, row);
+        rig.click(x, y);
+        rig.see(window, |browser, _| {
+            assert_eq!(labels(browser), choices);
+            assert_eq!(browser.spotify.rows(Pane::Artists).unwrap().selected, None);
+            assert_eq!(browser.spotify.info(), "2 of 214 tracks");
+        });
+    }
+    rig.picture("search-track.png");
+    // Without an account it says so, and nothing else changes.
+    rig.choose(window, Action::Save);
+    rig.until(window, "not saved", |browser, _| browser.message.is_some());
+    assert!(rig.see(window, |browser, _| labels(browser).contains(&"SAVE TRACK")));
+
+    let artists = area(&mut rig, Pane::Artists);
+    let (x, y) = line(artists, Pane::Artists, 0);
+    rig.double_click(crate::player::tests::skin(x, y));
+    rig.see(window, |browser, cx| {
+        assert_eq!(browser.spotify.info(), "Loading...");
+        let albums = ArtistAlbumsPage {
+            albums: releases.to_vec(),
+            next_offset: None,
+            total: 3,
+        };
+        let picture = art::Picture::read(&art::tests::cover()).unwrap();
+        browser.show_artist("portishead", albums, picture);
+        browser.message = None;
+        cx.notify();
+        assert_eq!(browser.path(), "portishead ▸ Portishead");
+        assert_eq!(labels(browser), ["OPEN", "PLAY", "+ ADD"]);
+    });
+    let list = area(&mut rig, Pane::Tracks);
+    let (x, y) = line(list, Pane::Tracks, 1);
+    rig.click(x, y);
+    assert_eq!(
+        rig.see(window, |browser, _| labels(browser)),
+        ["OPEN", "PLAY", "+ ADD", "SAVE ALBUM"]
+    );
+    rig.picture("artist.png");
+
+    rig.choose(window, Action::Open);
+    rig.see(window, |browser, cx| {
+        browser.show_album("spotify:album:Roseland NYC Live", live(false));
+        browser.message = None;
+        cx.notify();
+        assert_eq!(
+            browser.path(),
+            "portishead ▸ Portishead ▸ Roseland NYC Live"
+        );
+        assert_eq!(labels(browser), ["PLAY", "+ ADD", "SAVE TRACK"]);
+    });
+    rig.key("end");
+    assert_eq!(
+        rig.see(window, |browser, _| labels(browser)),
+        ["PLAY", "+ ADD", "REMOVE TRACK"]
+    );
+    rig.picture("album.png");
+
+    // Back the way it came.
+    for path in ["portishead ▸ Portishead", "portishead"] {
+        rig.click(110., 44.);
+        assert_eq!(rig.see(window, |browser, _| browser.path()), path);
+    }
+
+    // An account from before Retune asked for the artists.
+    rig.see(window, |browser, cx| {
+        let mut old = connection(true);
+        old.missing_scopes = vec!["user-follow-read".into()];
+        browser.spotify.following = Arc::new([]);
+        browser.connection_changed(old, cx);
+        assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
+    });
+    tasks::block_on(rig.services.shutdown());
+}

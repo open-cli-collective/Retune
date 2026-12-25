@@ -1,23 +1,25 @@
 //! The window: what it shows, and what each control asks the services to do.
 use crate::{
     art,
+    browser::{self, Browser, Tab},
     lastfm::{Lastfm, STRIP_HEIGHT},
     playlist::{Playlist, PANEL_HEIGHT, SCROLLBAR},
+    rows::along,
     Message,
 };
 use gpui::{
-    div, prelude::*, px, rgb, size, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point,
-    Render, SharedString, Stateful, Task, Window,
+    div, point, prelude::*, px, rgb, size, Bounds, Context, Div, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, PlatformDisplay, Point, Render, SharedString, Stateful, Task, Window, WindowHandle,
 };
 use retune_app::{
     api::{
-        AppEvent, ListSource, PlayOutcome, PlayerStateEvent, RepeatMode, Services, SettingsView,
-        TrackRef, TransportPreference,
+        AppEvent, ConnectionState, ListSource, PlayOutcome, PlayerStateEvent, RepeatMode, Services,
+        SettingsView, TrackRef, TransportPreference,
     },
     tasks,
 };
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 /// The window is laid out in skin pixels, each drawn as a block this large.
@@ -28,8 +30,13 @@ pub const HEIGHT: f32 = 116.;
 /// Left edge, top, width and height, in skin pixels.
 pub type Area = (f32, f32, f32, f32);
 pub const SEEK: Area = (16., 72., 243., 10.);
-pub const VOLUME: Area = (110., 56., 93., 11.);
+pub const VOLUME: Area = (110., 56., 62., 11.);
 pub const THUMB: f32 = 14.;
+pub const FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "monospace"
+};
 /// How much of the title fits.
 const TITLE_CHARS: usize = 33;
 
@@ -45,6 +52,16 @@ pub struct Player {
     focus: FocusHandle,
     pub playlist: Playlist,
     pub lastfm: Lastfm,
+    /// The window that ML opens.
+    pub library: Option<WindowHandle<Browser>>,
+    opening: Option<Task<()>>,
+    tab: Option<Tab>,
+    /// Where this window is, to open the other next to it.
+    bounds: Bounds<Pixels>,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    /// Unknown until they have been read.
+    connection: Option<ConnectionState>,
+    has_music: Option<bool>,
     pub state: PlayerStateEvent,
     pub settings: SettingsView,
     pub stars: u8,
@@ -60,6 +77,7 @@ pub struct Player {
     scrolled: usize,
     scrolling: Option<Task<()>>,
     clear_message: Option<Task<()>>,
+    looking: Option<Task<()>>,
 }
 
 impl Player {
@@ -85,12 +103,24 @@ impl Player {
         .detach();
         cx.observe_window_activation(window, Self::finish_lastfm)
             .detach();
-        Self {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.bounds = window.bounds();
+            this.display = window.display(cx);
+        })
+        .detach();
+        let mut this = Self {
             settings: services.settings(),
             services,
             focus,
             playlist: Playlist::default(),
             lastfm: Lastfm::default(),
+            library: None,
+            opening: None,
+            tab: None,
+            bounds: window.bounds(),
+            display: window.display(cx),
+            connection: None,
+            has_music: None,
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -102,10 +132,16 @@ impl Player {
             scrolled: 0,
             scrolling: None,
             clear_message: None,
-        }
+            looking: None,
+        };
+        this.look_for_music(cx);
+        this
     }
 
     fn receive(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        if let Some(library) = self.library {
+            let _ = library.update(cx, |library, _, cx| library.receive(&event, cx));
+        }
         match event {
             AppEvent::Player(state) => {
                 let new_track = state.uri != self.state.uri;
@@ -120,13 +156,16 @@ impl Player {
             AppEvent::LibraryChanged => {
                 self.read_track();
                 self.reload_playlist(false, cx);
+                self.look_for_music(cx);
             }
+            AppEvent::ConnectionChanged(_) => self.look_for_music(cx),
             AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
             AppEvent::LastfmChanged => self.read_lastfm(cx),
             AppEvent::PlaybackAuthorizationRequired(_) => {
-                self.say("Allow playback in Retune first", cx)
+                self.say("Spotify needs one more OK to play", cx);
+                self.show_library(Some(Tab::Spotify), cx);
             }
             AppEvent::LocalImportStarted => self.say("Adding music...", cx),
             // Failures were already reported, and must stay readable.
@@ -138,6 +177,99 @@ impl Player {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Decides what the empty player suggests.
+    fn look_for_music(&mut self, cx: &mut Context<Self>) {
+        let services = Arc::clone(&self.services);
+        let look = tasks::spawn(async move {
+            let music = services.track_list(ListSource::Library).await?;
+            Ok::<_, String>((services.connection().await?, !music.is_empty()))
+        });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            if let Ok(Ok((connection, has_music))) = look.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.connection = Some(connection);
+                    this.has_music = Some(has_music);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn suggestion(&self) -> &'static str {
+        let connected = self.connection.as_ref().map(|to| to.connected);
+        match (self.has_music, connected) {
+            (None, _) | (_, None) => "",
+            (Some(true), _) => "Press play",
+            (Some(false), Some(true)) => "Press ML to find music",
+            (Some(false), Some(false)) => "Connect Spotify to start",
+        }
+    }
+
+    fn toggle_library(&mut self, cx: &mut Context<Self>) {
+        match self.library {
+            Some(library) => {
+                let _ = library.update(cx, |_, window, _| window.remove_window());
+            }
+            None => self.show_library(None, cx),
+        }
+    }
+
+    /// On that tab, or the last one.
+    pub fn show_library(&mut self, tab: Option<Tab>, cx: &mut Context<Self>) {
+        self.tab = tab.or(self.tab);
+        if let Some(library) = self.library {
+            let _ = library.update(cx, |library, window, cx| {
+                if let Some(tab) = tab {
+                    library.show(tab, cx);
+                }
+                window.activate_window();
+            });
+            return;
+        }
+        if self.opening.is_some() {
+            return;
+        }
+        // Spotify comes first for someone who has no music yet.
+        let first = match self.has_music {
+            Some(false) => Tab::Spotify,
+            _ => Tab::Library,
+        };
+        let tab = self.tab.unwrap_or(first);
+        let area = size(px(browser::WIDTH * SCALE), px(browser::HEIGHT * SCALE));
+        let screen = self.display.as_ref().map(|display| display.bounds());
+        let mut options = crate::window_options("Retune", beside(self.bounds, area, screen));
+        options.display_id = self.display.as_ref().map(|display| display.id());
+        let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
+        let opened = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Browser::new(services, player, tab, window, cx))
+        });
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening = None;
+                match opened {
+                    Ok(library) => {
+                        this.library = Some(library);
+                        this.watch_library(library, cx);
+                    }
+                    Err(error) => this.say(error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn watch_library(&mut self, library: WindowHandle<Browser>, cx: &mut Context<Self>) {
+        if let Ok(library) = library.entity(cx) {
+            cx.observe_release(&library, |this, library, cx| {
+                this.library = None;
+                this.tab = Some(library.tab);
+                cx.notify();
+            })
+            .detach();
+        }
     }
 
     /// Makes room for the parts that are open.
@@ -216,12 +348,33 @@ impl Player {
         .detach();
     }
 
+    /// Starts something, or shows what it needs first.
+    pub fn start<F>(&self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
+    where
+        F: Future<Output = Result<PlayOutcome, String>> + Send + 'static,
+    {
+        let work = tasks::spawn(work(Arc::clone(&self.services)));
+        cx.spawn(async move |this, cx| {
+            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(PlayOutcome::Connect) => {
+                    this.say("Connect Spotify to start", cx);
+                    this.show_library(Some(Tab::Spotify), cx);
+                }
+                // An event tells about a missing permission.
+                Ok(_) => {}
+                Err(error) => this.say(error, cx),
+            });
+        })
+        .detach();
+    }
+
     fn play(&mut self, cx: &mut Context<Self>) {
         match (self.state.uri.is_some(), self.state.is_playing) {
             // The chosen list if it is in view, or all music.
-            (false, _) => match (self.playlist.open, self.playlist.selected) {
+            (false, _) => match (self.playlist.open, self.playlist.rows.selected) {
                 (true, Some(row)) => self.play_row(row, cx),
-                _ => self.run(play_library, cx),
+                _ => self.start(play_library, cx),
             },
             (true, false) => self.run(|on| async move { on.set_playing(true).await }, cx),
             (true, true) => self.run(|on| async move { on.seek(0).await }, cx),
@@ -333,11 +486,11 @@ impl Player {
             let tracks = on.import_local_files(paths).await?.tracks;
             let tracks: Vec<_> = tracks.into_iter().map(TrackRef::Id).collect();
             match tracks.is_empty() {
-                true => Ok(()),
-                false => started(on.play_tracks(&tracks, None).await?),
+                true => Ok(PlayOutcome::Started),
+                false => on.play_tracks(&tracks, None).await,
             }
         };
-        self.run(add, cx);
+        self.start(add, cx);
     }
 
     fn choose_files(&mut self, cx: &mut Context<Self>) {
@@ -383,6 +536,7 @@ impl Player {
         }
         match key {
             "p" => self.toggle_playlist(window, cx),
+            "m" => self.toggle_library(cx),
             "f" => self.toggle_lastfm(window, cx),
             "=" | "+" => self.change_volume(2, cx),
             "-" => self.change_volume(-2, cx),
@@ -415,7 +569,7 @@ impl Player {
             return message.to_string();
         }
         let Some(name) = &self.state.name else {
-            return "Press play, or drop music here".into();
+            return self.suggestion().into();
         };
         let artist = self.state.art.as_deref().filter(|art| !art.is_empty());
         let by = artist.map_or(String::new(), |artist| format!("{artist} - "));
@@ -443,26 +597,37 @@ impl Player {
     }
 }
 
-async fn play_library(services: Arc<Services>) -> Result<(), String> {
+async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, String> {
     let music = services.track_list(ListSource::Library).await?;
-    if music.is_empty() {
-        return Err("Drop some music here first".into());
+    if !music.is_empty() {
+        return services.play_list(&music, None).await;
     }
-    started(services.play_list(&music, None).await?)
+    match services.connection().await?.connected {
+        true => Err("Press ML to find music".into()),
+        false => Ok(PlayOutcome::Connect),
+    }
 }
 
-pub fn started(outcome: PlayOutcome) -> Result<(), String> {
-    match outcome {
-        PlayOutcome::Started => Ok(()),
-        _ => Err("Connect Spotify in Retune first".into()),
-    }
+/// To the right of the player, or where there is room.
+fn beside(
+    player: Bounds<Pixels>,
+    area: gpui::Size<Pixels>,
+    screen: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let right = point(player.right(), player.top());
+    let left = point(player.left() - area.width, player.top());
+    let origin = match screen {
+        Some(screen) if right.x + area.width > screen.right() && left.x >= screen.left() => left,
+        Some(screen) if right.x + area.width > screen.right() => {
+            point(player.left(), player.bottom())
+        }
+        _ => right,
+    };
+    Bounds::new(origin, area)
 }
 
 /// Where a click lands on a slider. The middle of the thumb follows the mouse.
 fn position(slider: Slider, x: f32, y: f32) -> f32 {
-    let along = |at: f32, start: f32, length: f32| {
-        ((at - start - THUMB / 2.) / (length - THUMB)).clamp(0., 1.)
-    };
     match slider {
         Slider::Seek => along(x, SEEK.0, SEEK.2),
         Slider::Volume => along(x, VOLUME.0, VOLUME.2),
@@ -509,11 +674,7 @@ pub fn lettering(area: Area, size: f32, color: u32) -> Div {
     place(area)
         .overflow_hidden()
         .whitespace_nowrap()
-        .font_family(if cfg!(target_os = "macos") {
-            "Menlo"
-        } else {
-            "monospace"
-        })
+        .font_family(FONT)
         .text_size(px(size * SCALE))
         .line_height(px(area.3 * SCALE))
         .text_color(rgb(color))
@@ -531,7 +692,7 @@ pub fn switch(id: &'static str, area: Area, label: &'static str, on: bool) -> St
     lit(id, area, label, if on { art::GREEN } else { art::DIM })
 }
 
-fn lit(id: &'static str, area: Area, label: &'static str, light: u32) -> Stateful<Div> {
+pub fn lit(id: &'static str, area: Area, label: &'static str, light: u32) -> Stateful<Div> {
     let (_, _, width, height) = area;
     button(id, area)
         .child(place((4., height / 2. - 2., 4., 4.)).bg(rgb(light)))
@@ -604,7 +765,8 @@ impl Render for Player {
             }))
             .child(place((0., 0., WIDTH, HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(
-                place((0., 0., WIDTH, 15.))
+                // Not behind the buttons, which would move the window too.
+                place((0., 0., 241., 15.))
                     .child(place((7., 5., 98., 6.)).child(art::stripes()))
                     .child(text((108., 1., 58., 13.), 7., 0xe8eaf5, "RETUNE MINI"))
                     .child(place((157., 5., 81., 6.)).child(art::stripes()))
@@ -654,6 +816,15 @@ impl Render for Player {
             ))
             .child(self.slider(Slider::Volume, VOLUME, volume, cx))
             .child(self.slider(Slider::Seek, SEEK, seek.min(1.), cx))
+            .child(
+                switch(
+                    "library",
+                    (176., 55., 28., 13.),
+                    "ML",
+                    self.library.is_some(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_library(cx))),
+            )
             .child(
                 lit("lastfm", (207., 55., 28., 13.), "FM", self.lastfm_light())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_lastfm(window, cx))),
@@ -715,4 +886,4 @@ impl Render for Player {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
