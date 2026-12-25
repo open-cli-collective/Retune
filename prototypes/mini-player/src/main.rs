@@ -1,5 +1,6 @@
 //! A small GPUI player on the same services as the desktop app and the CLI.
 mod art;
+mod lastfm;
 mod player;
 mod playlist;
 
@@ -21,9 +22,18 @@ use tokio::sync::mpsc;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<AppEvent>), Error> {
+/// What the services tell the window.
+pub enum Message {
+    Event(AppEvent),
+    /// Only the window's thread can open a web page.
+    OpenUrl(String),
+}
+
+pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<Message>), Error> {
     let files = startup::load(data, Default::default)?;
-    let (send, events) = mpsc::unbounded_channel();
+    let (send, messages) = mpsc::unbounded_channel();
+    let send = move |message| send.send(message).map_err(|error| error.to_string());
+    let send_url = send.clone();
     let services = Services::open(
         data,
         files,
@@ -34,11 +44,11 @@ pub fn open(data: &Path) -> Result<(Arc<Services>, mpsc::UnboundedReceiver<AppEv
                 option_env!("RETUNE_LASTFM_API_KEY"),
                 option_env!("RETUNE_LASTFM_SHARED_SECRET"),
             ),
-            events: Arc::new(move |event| send.send(event).map_err(|error| error.to_string())),
-            open_url: Arc::new(|_| Err("Connect accounts in Retune first.".into())),
+            events: Arc::new(move |event| send(Message::Event(event))),
+            open_url: Arc::new(move |url| send_url(Message::OpenUrl(url.into()))),
         },
     )?;
-    Ok((services, events))
+    Ok((services, messages))
 }
 
 fn main() -> ExitCode {
@@ -51,7 +61,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: retune-mini <data folder>, or set RETUNE_DATA_DIR");
         return ExitCode::FAILURE;
     };
-    let (services, events) = match open(&data) {
+    let (services, messages) = match open(&data) {
         Ok(opened) => opened,
         Err(error) => {
             eprintln!("{error}");
@@ -82,7 +92,7 @@ fn main() -> ExitCode {
         };
         let playing = Arc::clone(&services);
         let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Player::new(playing, events, window, cx))
+            cx.new(|cx| Player::new(playing, messages, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {

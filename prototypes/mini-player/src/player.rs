@@ -1,12 +1,14 @@
 //! The window: what it shows, and what each control asks the services to do.
 use crate::{
     art,
-    playlist::{Playlist, SCROLLBAR},
+    lastfm::{Lastfm, STRIP_HEIGHT},
+    playlist::{Playlist, PANEL_HEIGHT, SCROLLBAR},
+    Message,
 };
 use gpui::{
-    div, prelude::*, px, rgb, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Render,
-    SharedString, Stateful, Task, Window,
+    div, prelude::*, px, rgb, size, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point,
+    Render, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
     library_view::rating_view,
@@ -27,7 +29,7 @@ pub const HEIGHT: f32 = 116.;
 /// Left edge, top, width and height, in skin pixels.
 pub type Area = (f32, f32, f32, f32);
 pub const SEEK: Area = (16., 72., 243., 10.);
-pub const VOLUME: Area = (110., 56., 124., 11.);
+pub const VOLUME: Area = (110., 56., 93., 11.);
 pub const THUMB: f32 = 14.;
 /// How much of the title fits.
 const TITLE_CHARS: usize = 33;
@@ -43,6 +45,7 @@ pub struct Player {
     pub services: Arc<Services>,
     focus: FocusHandle,
     pub playlist: Playlist,
+    pub lastfm: Lastfm,
     pub state: PlayerStateEvent,
     pub settings: Settings,
     pub stars: u8,
@@ -63,25 +66,32 @@ pub struct Player {
 impl Player {
     pub fn new(
         services: Arc<Services>,
-        mut events: mpsc::UnboundedReceiver<AppEvent>,
+        mut messages: mpsc::UnboundedReceiver<Message>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.spawn(async move |this, cx| {
-            while let Some(event) = events.recv().await {
-                if this.update(cx, |this, cx| this.receive(event, cx)).is_err() {
+            while let Some(message) = messages.recv().await {
+                let received = this.update(cx, |this, cx| match message {
+                    Message::Event(event) => this.receive(event, cx),
+                    Message::OpenUrl(url) => cx.open_url(&url),
+                });
+                if received.is_err() {
                     return;
                 }
             }
         })
         .detach();
+        cx.observe_window_activation(window, Self::finish_lastfm)
+            .detach();
         Self {
             settings: services.settings.snapshot(),
             services,
             focus,
             playlist: Playlist::default(),
+            lastfm: Lastfm::default(),
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -115,6 +125,7 @@ impl Player {
             AppEvent::PlaylistsChanged => self.reload_playlist(false, cx),
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings.snapshot(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
+            AppEvent::LastfmChanged => self.read_lastfm(cx),
             AppEvent::PlaybackAuthorizationRequired(_) => {
                 self.say("Allow playback in Retune first", cx)
             }
@@ -128,6 +139,14 @@ impl Player {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Makes room for the parts that are open.
+    pub fn fit(&self, window: &mut Window) {
+        let playlist = if self.playlist.open { PANEL_HEIGHT } else { 0. };
+        let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
+        let height = HEIGHT + playlist + lastfm;
+        window.resize(size(px(WIDTH * SCALE), px(height * SCALE)));
     }
 
     fn read_track(&mut self) {
@@ -364,6 +383,7 @@ impl Player {
         }
         match key {
             "p" => self.toggle_playlist(window, cx),
+            "f" => self.toggle_lastfm(window, cx),
             "=" | "+" => self.change_volume(2, cx),
             "-" => self.change_volume(-2, cx),
             "z" => self.step(-1, cx),
@@ -507,9 +527,12 @@ pub fn button(id: &'static str, area: Area) -> Stateful<Div> {
 }
 
 /// A button with a light, for something that is on or off.
-fn switch(id: &'static str, area: Area, label: &'static str, on: bool) -> Stateful<Div> {
+pub fn switch(id: &'static str, area: Area, label: &'static str, on: bool) -> Stateful<Div> {
+    lit(id, area, label, if on { art::GREEN } else { art::DIM })
+}
+
+fn lit(id: &'static str, area: Area, label: &'static str, light: u32) -> Stateful<Div> {
     let (_, _, width, height) = area;
-    let light = if on { art::GREEN } else { art::DIM };
     button(id, area)
         .child(place((4., height / 2. - 2., 4., 4.)).bg(rgb(light)))
         .child(text((11., 0., width - 12., height), 6., art::BRIGHT, label))
@@ -632,6 +655,10 @@ impl Render for Player {
             .child(self.slider(Slider::Volume, VOLUME, volume, cx))
             .child(self.slider(Slider::Seek, SEEK, seek.min(1.), cx))
             .child(
+                lit("lastfm", (207., 55., 28., 13.), "FM", self.lastfm_light())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_lastfm(window, cx))),
+            )
+            .child(
                 switch("playlist", (238., 55., 28., 13.), "PL", self.playlist.open)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_playlist(window, cx))),
             )
@@ -680,6 +707,9 @@ impl Render for Player {
             )
             .when(self.playlist.open, |player| {
                 player.child(self.playlist_panel(cx))
+            })
+            .when(self.lastfm.open, |player| {
+                player.child(self.lastfm_strip(cx))
             })
     }
 }

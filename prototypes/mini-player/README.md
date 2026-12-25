@@ -10,8 +10,8 @@ cargo run --release -- <data folder>
 ```
 
 The folder must be named. It holds a library, settings and accounts, and one
-program can use it at a time, so quit Retune before opening its folder. Accounts
-are connected in Retune or the CLI, not here.
+program can use it at a time, so quit Retune before opening its folder. Spotify
+is connected in Retune or the CLI, not here.
 
 | Control | Key |
 | --- | --- |
@@ -22,6 +22,7 @@ are connected in Retune or the CLI, not here.
 | Seek 5 seconds | left, right |
 | Volume | `+` `-`, or up and down while the playlist is closed |
 | Playlist | `p` |
+| Last.fm | `f` |
 | Select a track, play it | up, down, page up, page down, home, end; enter |
 
 Play starts the whole music library when nothing is loaded. Click the stars to
@@ -30,6 +31,13 @@ rate the track, and the clock to show the time left.
 The playlist shows what is playing, in the order it will play. The button under
 it switches to all music or one of the playlists. Double-click a track to play
 from there.
+
+FM opens and closes the Last.fm strip: connect, turn scrobbling on or off, or
+disconnect. Its light shows the account while the strip is closed: green when
+scrobbling, a fainter green when connected but not scrobbling, gold when a
+sign-in needs attention, and dark without an account. After allowing Retune in
+the browser, return to the window to finish. This needs a build with
+`RETUNE_LASTFM_API_KEY` and `RETUNE_LASTFM_SHARED_SECRET` set.
 
 `cargo test` clicks the controls of a window nobody sees, plays silent files
 through the real services, and needs an audio output. With

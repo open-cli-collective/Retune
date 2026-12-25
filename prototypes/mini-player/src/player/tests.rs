@@ -1,7 +1,9 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
+use crate::lastfm::STRIP_HEIGHT;
 use crate::playlist::{CHOOSE, LIST};
 use gpui::{point, size, HeadlessAppContext, Modifiers, Point, WindowHandle};
+use retune_app::lastfm::connection::LastFmState;
 use retune_app::services::Background;
 use std::{path::Path, time::Instant};
 
@@ -47,7 +49,7 @@ fn draw(window: &mut Window, cx: &mut gpui::App) {
 impl Rig {
     fn open() -> Self {
         let data = tempfile::tempdir().unwrap();
-        let (services, events) = crate::open(data.path()).unwrap();
+        let (services, messages) = crate::open(data.path()).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
             Arc::new(()),
@@ -58,7 +60,7 @@ impl Rig {
         let playing = Arc::clone(&services);
         let window = cx
             .open_window(size(px(WIDTH * SCALE), px(HEIGHT * SCALE)), |window, cx| {
-                cx.new(|cx| Player::new(playing, events, window, cx))
+                cx.new(|cx| Player::new(playing, messages, window, cx))
             })
             .unwrap();
         services.start(Background::Full);
@@ -453,4 +455,89 @@ fn a_seek_never_lands_on_the_end() {
     assert_eq!(seconds_at(1., None), 0);
     assert_eq!(position(Slider::Seek, SEEK.0, 0.), 0.);
     assert_eq!(position(Slider::Seek, SEEK.0 + SEEK.2, 0.), 1.);
+}
+
+#[test]
+fn the_lastfm_light_shows_the_account_while_its_strip_is_closed() {
+    const FM: f32 = 221.;
+    let mut rig = Rig::open();
+    let height = |rig: &mut Rig| {
+        rig.cx
+            .update_window(rig.window.into(), |_, window, cx| {
+                draw(window, cx);
+                window.viewport_size().height / px(SCALE)
+            })
+            .unwrap()
+    };
+    rig.wait("read", |p| p.lastfm.state.is_some());
+    assert_eq!(height(&mut rig), HEIGHT);
+    assert_eq!(rig.read(Player::lastfm_light), art::DIM);
+
+    // The strip opens and closes by itself, and under an open playlist.
+    rig.click(FM, 61.);
+    assert_eq!(height(&mut rig), HEIGHT + STRIP_HEIGHT);
+    rig.click(252., 61.);
+    assert_eq!(height(&mut rig), HEIGHT + PANEL_HEIGHT + STRIP_HEIGHT);
+    rig.picture("lastfm-and-playlist.png");
+    rig.click(252., 61.);
+
+    // This build has no keys for Last.fm, and says so.
+    rig.click(230., HEIGHT + 27.);
+    rig.wait("connect", |p| p.title().contains("Last.fm is unavailable"));
+    rig.click(30., HEIGHT + 27.);
+    rig.wait("scrobble", |p| p.title() == "Connect Last.fm first");
+
+    let account = LastFmState {
+        available: true,
+        connected: false,
+        username: None,
+        pending: false,
+        reconnect_required: false,
+        problem: None,
+    };
+    let connected = LastFmState {
+        connected: true,
+        username: Some("someone".into()),
+        ..account.clone()
+    };
+    let pending = LastFmState {
+        pending: true,
+        ..account.clone()
+    };
+    let expired = LastFmState {
+        reconnect_required: true,
+        ..account.clone()
+    };
+    for (state, light, line) in [
+        (account, art::DIM, "Last.fm: not connected"),
+        (pending, art::GOLD, "Last.fm: allow Retune in your browser"),
+        (expired, art::GOLD, "Last.fm: signed out, connect again"),
+        (connected, art::GREEN, "Last.fm: scrobbling as someone"),
+    ] {
+        rig.cx
+            .update_window(rig.window.into(), |root, _, cx| {
+                let player = root.downcast::<Player>().unwrap();
+                player.update(cx, |player, cx| {
+                    player.lastfm.state = Some(state);
+                    player.message = None;
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        assert_eq!(rig.read(Player::lastfm_line), line);
+        assert_eq!(rig.read(Player::lastfm_light), light);
+    }
+    rig.picture("lastfm.png");
+    rig.click(30., HEIGHT + 27.);
+    rig.wait("not scrobbling", |p| !p.settings.lastfm_scrobbling);
+    assert!(!rig.services.settings.snapshot().lastfm_scrobbling, "saved");
+    assert_eq!(rig.read(Player::lastfm_light), art::FAINT);
+    rig.click(30., HEIGHT + 27.);
+    rig.wait("scrobbling", |p| p.lastfm_light() == art::GREEN);
+
+    rig.key("f");
+    assert_eq!(height(&mut rig), HEIGHT);
+    assert_eq!(rig.read(Player::lastfm_light), art::GREEN);
+    rig.picture("lastfm-closed.png");
+    tasks::block_on(rig.services.shutdown());
 }

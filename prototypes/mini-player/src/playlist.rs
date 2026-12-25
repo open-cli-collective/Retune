@@ -7,8 +7,8 @@ use crate::{
     },
 };
 use gpui::{
-    div, prelude::*, px, rgb, size, uniform_list, ClickEvent, Context, Div, MouseButton,
-    MouseDownEvent, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
+    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
+    ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
 };
 use retune_app::{
     services::{ListSource, Services, TrackList},
@@ -16,7 +16,7 @@ use retune_app::{
 };
 use std::{ops::Range, sync::Arc};
 
-const PANEL_HEIGHT: f32 = 146.;
+pub const PANEL_HEIGHT: f32 = 146.;
 const ROW_HEIGHT: f32 = 9.;
 pub const ROWS: usize = 13;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
@@ -105,8 +105,7 @@ impl Playlist {
 impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
-        let panel = if self.playlist.open { PANEL_HEIGHT } else { 0. };
-        window.resize(size(px(WIDTH * SCALE), px((HEIGHT + panel) * SCALE)));
+        self.fit(window);
         if self.playlist.open {
             let playing = self.state.queue_index.is_some();
             if playing || self.playlist.source == ListSource::Queue {
