@@ -25,8 +25,9 @@ use request::{retry_after_header_at, token_expired, unix_now};
 
 pub use models::{
     Album, AlbumSummary, Artist, Audiobook, Author, Chapter, CreatedPlaylist, Device, Episode,
-    Followers, Image, Page, PlayerState, Playlist, PlaylistOwner, PlaylistTrackCount, Profile,
-    SavedAlbum, SavedEpisode, SavedShow, SavedTrack, SearchResults, Show, SimplifiedArtist, Track,
+    FollowedArtists, Followers, Image, Page, PlayerState, Playlist, PlaylistOwner,
+    PlaylistTrackCount, Profile, SavedAlbum, SavedEpisode, SavedShow, SavedTrack, SearchResults,
+    Show, SimplifiedArtist, Track,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1192,6 +1193,34 @@ mod tests {
             url.query_pairs()
                 .any(|pair| pair == ("uris".into(), "spotify:artist:ab".into()))
         }));
+    }
+
+    #[tokio::test]
+    async fn followed_artists_continue_after_the_last_one() {
+        let page = |id: &str, next: Option<&str>| {
+            Response::json(
+                200,
+                serde_json::json!({"artists": {
+                    "items": [{"id": id, "name": id}, null],
+                    "next": next, "cursors": {"after": next.map(|_| id)}, "total": 2,
+                }}),
+            )
+        };
+        let transport = FakeTransport::new([page("one", Some("url")), page("two", None)]);
+        let client = SpotifyClient::new("client", transport, tokens());
+
+        let first = client.followed_artists(None).await.unwrap();
+        assert_eq!((first.artists.len(), &*first.artists[0].id), (1, "one"));
+        let last = client.followed_artists(first.after.as_deref()).await;
+        assert_eq!(last.unwrap().after, None);
+
+        let requests = client.transport().requests();
+        assert!(
+            requests[0]
+                .url
+                .ends_with("/v1/me/following?type=artist&limit=50")
+        );
+        assert!(requests[1].url.ends_with("&limit=50&after=one"));
     }
 
     #[tokio::test]

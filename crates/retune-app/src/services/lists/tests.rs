@@ -111,6 +111,79 @@ async fn every_list_plays_the_row_it_shows() {
 }
 
 #[tokio::test]
+async fn tracks_join_what_plays_in_the_order_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(6));
+    let ids: Vec<_> = services
+        .library
+        .read_snapshot()
+        .tracks()
+        .iter()
+        .map(|track| track.id.0)
+        .collect();
+    let queue = || async { uris(&services.track_list(ListSource::Queue).await.unwrap()) };
+    let file = |i: u64| format!("file:///missing/{i}.mp3");
+
+    services
+        .play_tracks(&[TrackRef::Id(ids[0])], None)
+        .await
+        .unwrap();
+    let more = [
+        TrackRef::Uri(file(5)),
+        TrackRef::Id(ids[0]),
+        TrackRef::Id(ids[2]),
+    ];
+    services.add_to_queue(&more).await.unwrap();
+    assert_eq!(queue().await, [file(0), file(5), file(0), file(2)]);
+    let unknown = [TrackRef::Id(9_999)];
+    assert!(services.add_to_queue(&unknown).await.is_err());
+
+    // Disabled tracks only play when chosen.
+    services.set_track_enabled(ids[3], false).await.unwrap();
+    let album = [TrackRef::Id(ids[3]), TrackRef::Id(ids[4])];
+    services.add_to_queue(&album).await.unwrap();
+    services.add_to_queue(&album[..1]).await.unwrap();
+    assert_eq!(queue().await[4..], [file(4), file(3)]);
+}
+
+#[tokio::test]
+async fn played_and_rated_tracks_can_be_listed_and_played_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(4));
+    let file = |i: u64| format!("file:///missing/{i}.mp3");
+    services.library.record_play(&file(1), 7).unwrap();
+    let id = services.library.read_snapshot().tracks()[2].id.0;
+    services.click_track_star(id, 4).await.unwrap();
+
+    let list = |played, rated| {
+        let filter = TrackFilter {
+            played,
+            rated,
+            ..Default::default()
+        };
+        let services = &services;
+        async move {
+            let page = services.tracks(filter.clone(), Sort::default()).await;
+            let page = page.unwrap();
+            let seconds: u64 = page.tracks.iter().map(|track| track.duration_secs).sum();
+            assert_eq!(page.total_secs, seconds);
+            let listed: Vec<_> = page.tracks.into_iter().map(|track| track.uri).collect();
+            services
+                .play_library(filter, Sort::default(), None)
+                .await
+                .unwrap();
+            let queue = services.track_list(ListSource::Queue).await.unwrap();
+            assert_eq!(uris(&queue), listed);
+            listed
+        }
+    };
+    assert_eq!(list(Some(true), None).await, [file(1)]);
+    assert_eq!(list(Some(false), None).await.len(), 3);
+    assert_eq!(list(None, Some(true)).await, [file(2)]);
+    assert_eq!(list(Some(false), Some(false)).await.len(), 2);
+}
+
+#[tokio::test]
 #[ignore = "release list timings"]
 async fn list_timings_for_50_000_tracks() {
     let dir = tempfile::tempdir().unwrap();

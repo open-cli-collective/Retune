@@ -124,6 +124,25 @@ impl EventReducer {
         changed
     }
 
+    pub(super) fn add(
+        &mut self,
+        tracks: Vec<super::SnapshotTrack>,
+        permute: impl FnOnce(&mut [usize]),
+    ) {
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.add(tracks);
+            self.queue_changed();
+            self.refresh_queue_position();
+            return;
+        }
+        let snapshot = Snapshot::new_with(tracks, None, self.shuffle, permute);
+        self.set_snapshot(Some(snapshot));
+        // Another app may be playing on the device that this one shows.
+        if !self.state.external {
+            self.stop();
+        }
+    }
+
     /// Stops at the current track and keeps the queue. Events of the load
     /// that was playing no longer apply.
     pub(super) fn stop(&mut self) {

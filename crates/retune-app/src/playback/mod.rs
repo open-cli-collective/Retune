@@ -350,6 +350,12 @@ impl Snapshot {
         }
     }
 
+    fn add(&mut self, tracks: Vec<SnapshotTrack>) {
+        let start = self.tracks.len();
+        self.tracks = Arc::new(self.tracks.extended(tracks));
+        self.order.extend(start..self.tracks.len());
+    }
+
     fn has_next(&self) -> bool {
         self.index + 1 < self.len()
     }
@@ -932,6 +938,37 @@ impl Playback {
         }
         // Serialize publication with pending transport events. Read the latest
         // session when the event is handled so a queued tick cannot rewind it.
+        let _ = self.events.send(NeutralEvent::StateChanged {
+            generation: state.generation,
+        });
+        let snapshot = state.reducer.snapshot().cloned();
+        let repeat = state.reducer.repeat();
+        drop(state);
+        backend.set_shuffle_snapshot(snapshot, repeat).await;
+    }
+
+    /// Adds tracks to the end of the queue, also with shuffle on. Without a
+    /// queue they become one that waits at its first track.
+    pub async fn add_tracks(&self, tracks: Vec<SnapshotTrack>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let mut backend = self.backend.lock().await;
+        let mut state = self.state.lock().await;
+        let waiting = {
+            let mut pending = self.pending.lock().unwrap();
+            let snapshot = pending.as_mut().and_then(pending::Pending::snapshot_mut);
+            snapshot
+                .map(|snapshot| snapshot.add(tracks.clone()))
+                .is_some()
+        };
+        // The request that waits brings its own queue.
+        if waiting && state.reducer.snapshot().is_none() {
+            return;
+        }
+        state
+            .reducer
+            .add(tracks, |rows| rows.shuffle(&mut rand::rng()));
         let _ = self.events.send(NeutralEvent::StateChanged {
             generation: state.generation,
         });
@@ -2960,6 +2997,52 @@ mod tests {
         let cleared = playback.clear(None).await.unwrap();
         assert_ne!(cleared.queue_revision, shorter.revision());
         assert_eq!(cleared.queue_revision, playback.queue().await.revision());
+    }
+
+    #[tokio::test]
+    async fn added_tracks_play_last_and_do_not_disturb_what_plays() {
+        let playback = Playback::default();
+        let ids = |queue: &PlayingQueue| {
+            let track = |index| queue.get(index).unwrap().id;
+            (0..queue.len()).map(track).collect::<Vec<_>>()
+        };
+        let track = |id| file_tracks(id).pop().unwrap();
+
+        // Nothing plays yet, so they wait.
+        playback.add_tracks(file_tracks(2)).await;
+        assert_eq!(ids(&playback.queue().await), [1, 2]);
+        let waiting = playback.state.lock().await.reducer.state().clone();
+        assert!(waiting.stopped && !waiting.is_playing);
+        assert_eq!((waiting.track_id, waiting.queue_length), (Some(1), 2));
+
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        let before = playback.queue().await;
+        playback.set_shuffle_with(true, |rest| rest.reverse()).await;
+        playback.add_tracks(vec![track(5), track(4)]).await;
+        let after = playback.queue().await;
+        assert_eq!(ids(&after), [1, 2, 3, 5, 4]);
+        assert_eq!(after.index(), Some(1));
+        assert_eq!(after.duration_secs(), 5 * 60);
+        assert_eq!(ids(&before), [1, 2, 3], "a queue that was read stays");
+        assert_ne!(before.revision(), after.revision());
+
+        // Outside the library, each still has an ID of its own.
+        let outside = |id| SnapshotTrack {
+            id: crate::playback_resources::OUTSIDE_LIBRARY,
+            ..track(id)
+        };
+        playback.add_tracks(vec![outside(6)]).await;
+        playback.add_tracks(vec![outside(7)]).await;
+        let queue = playback.queue().await;
+        assert_ne!(queue.get(5).unwrap().id, queue.get(6).unwrap().id);
+
+        // Shuffle treats them like the others, and they stay when it ends.
+        playback.set_shuffle_with(false, |_| unreachable!()).await;
+        assert_eq!(ids(&playback.queue().await)[..5], [1, 2, 3, 5, 4]);
+        for _ in 0..4 {
+            playback.next(None).await.unwrap();
+        }
+        assert_eq!(playback.queue().await.index(), Some(5));
     }
 
     #[tokio::test]

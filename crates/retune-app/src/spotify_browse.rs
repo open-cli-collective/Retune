@@ -127,6 +127,15 @@ pub fn artist_descriptor(artist: &Artist) -> String {
     }
 }
 
+fn search_artist(artist: Artist) -> SearchArtist {
+    SearchArtist {
+        descriptor: artist_descriptor(&artist),
+        image_url: image_url(&artist.images),
+        id: artist.id,
+        name: artist.name,
+    }
+}
+
 pub fn image_url(images: &[Image]) -> Option<String> {
     image_url_at_least(images, 64)
 }
@@ -227,12 +236,7 @@ pub async fn search_with_source<T: Transport>(
     let results = response.results;
     Ok(SearchResultsWithSource {
         results: SearchResults {
-            artists: search_group(results.artists, offset, |artist| SearchArtist {
-                id: artist.id.clone(),
-                descriptor: artist_descriptor(&artist),
-                image_url: image_url(&artist.images),
-                name: artist.name,
-            }),
+            artists: search_group(results.artists, offset, search_artist),
             albums: search_group(results.albums, offset, search_album),
             tracks: search_group(results.tracks, offset, |track| SearchTrack {
                 uri: track.uri,
@@ -843,6 +847,22 @@ pub async fn artist_following(
     Ok(following)
 }
 
+/// By name.
+pub async fn followed_artists(
+    session: &SpotifySession,
+    now: u64,
+) -> Result<Arc<[SearchArtist]>, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let artists = session
+        .recent_artists()
+        .followed(revision)
+        .artists(provider.as_ref(), now)
+        .await?;
+    let _grant = session.commit_revision(revision).await?;
+    Ok(artists)
+}
+
 /// The caller holds the grant that came with `provider`.
 pub async fn follow_artist(
     session: &SpotifySession,
@@ -852,11 +872,15 @@ pub async fn follow_artist(
     now: u64,
 ) -> Result<(), String> {
     let id = spotify_id(artist_id, "artist")?;
-    session
-        .recent_artists()
-        .visit(session.revision_for(provider)?, id)
+    let revision = session.revision_for(provider)?;
+    let recent = session.recent_artists();
+    let result = recent
+        .visit(revision, id)
         .follow(provider, id, follow, now)
-        .await
+        .await;
+    // Also after a failure, because the write may have reached Spotify.
+    recent.followed(revision).forget().await;
+    result
 }
 
 pub async fn artist_albums(

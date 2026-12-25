@@ -100,7 +100,8 @@ that `listTracks` can have a new answer.
 `Services::track_list` gives a Rust frontend what is playing, all music or a playlist in
 one form, to draw only the rows in view. `listTracks`, `listPlaylistTracks` and
 `getQueue` are the same for other languages, and `playLibrary`, `playPlaylist`
-and `playQueued` play from a row of them.
+and `playQueued` play from a row of them. `addToQueue` puts tracks after what is
+playing.
 
 Playing music from Spotify needs two permissions: `connectSpotify` for the
 library and `allowSpotifyPlayback` for the sound. Playing music from the library

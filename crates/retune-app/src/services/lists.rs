@@ -3,7 +3,9 @@ use super::{views::validate_browse_input, Services};
 use crate::{
     library_view::{BrowseTracks, Projection, RatingView, SelectionDto, TrackView},
     playback::{PlayOutcome, PlayRequest, PlayingQueue, QueueRequest},
-    playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue},
+    playback_resources::{
+        LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue, OUTSIDE_LIBRARY,
+    },
     playlist_view::PlaylistRow,
     track_order::{SortColumn, TrackSort},
     BrowseRequest,
@@ -36,6 +38,39 @@ pub struct TrackFilter {
     pub genres: Vec<String>,
     pub artists: Vec<String>,
     pub albums: Vec<String>,
+    /// Only tracks that were played, or only those that never were.
+    pub played: Option<bool>,
+    /// Only tracks with a rating, or only those without. A track without its
+    /// own has the rating of its album.
+    pub rated: Option<bool>,
+}
+
+impl TrackFilter {
+    fn marks(&self) -> Marks {
+        Marks {
+            played: self.played,
+            rated: self.rated,
+        }
+    }
+}
+
+/// What a lookup of the browser cannot narrow by.
+#[derive(Clone, Copy, PartialEq)]
+struct Marks {
+    played: Option<bool>,
+    rated: Option<bool>,
+}
+
+impl Marks {
+    fn any(self) -> bool {
+        self.played.is_some() || self.rated.is_some()
+    }
+
+    fn keep(self, row: &TrackView<'_>) -> bool {
+        self.played
+            .is_none_or(|played| played == (row.play_count > 0))
+            && self.rated.is_none_or(|rated| rated == row.rating.is_some())
+    }
 }
 
 impl Default for TrackFilter {
@@ -46,6 +81,8 @@ impl Default for TrackFilter {
             genres: vec![],
             artists: vec![],
             albums: vec![],
+            played: None,
+            rated: None,
         }
     }
 }
@@ -397,6 +434,7 @@ impl Services {
     ) -> Result<TrackPage, String> {
         let services = Arc::clone(self);
         crate::tasks::spawn_blocking(move || {
+            let marks = filter.marks();
             let (request, selection) = services.track_lookup(filter, sort);
             validate_browse_input(&selection, request.query.as_deref())?;
             let snapshot = services.library.browse_snapshot(None);
@@ -407,13 +445,18 @@ impl Services {
             let BrowseTracks::Tracks(rows) = &view.tracks else {
                 return Err("The library view is incomplete.".into());
             };
+            let tracks: Vec<_> = rows
+                .iter()
+                .filter(|row| marks.keep(row))
+                .map(Track::new)
+                .collect();
             Ok(TrackPage {
                 genres: view.facets.cats.unwrap_or_default(),
                 artists: view.facets.arts.unwrap_or_default(),
                 albums: view.facets.albs.unwrap_or_default(),
                 album_rating: view.album_rating,
-                total_secs: view.counts.total_secs,
-                tracks: rows.iter().map(Track::new).collect(),
+                total_secs: tracks.iter().map(|track| track.duration_secs).sum(),
+                tracks,
             })
         })
         .await
@@ -429,12 +472,16 @@ impl Services {
     ) -> Result<PlayOutcome, String> {
         let services = Arc::clone(self);
         let queue = crate::tasks::spawn_blocking(move || {
+            let marks = filter.marks();
             let (request, selection) = services.track_lookup(filter, sort);
             validate_browse_input(&selection, request.query.as_deref())?;
             let snapshot = services.library.browse_snapshot(None);
+            let keep = |row: &TrackView<'_>| marks.keep(row);
+            let keep: Option<&dyn Fn(&TrackView<'_>) -> bool> =
+                if marks.any() { Some(&keep) } else { None };
             services
                 .application
-                .library_queue(&snapshot, request, selection)
+                .library_queue(&snapshot, request, selection, keep)
         })
         .await
         .map_err(|error| error.to_string())??;
@@ -490,8 +537,17 @@ impl Services {
         tracks: &[TrackRef],
         start: Option<usize>,
     ) -> Result<PlayOutcome, String> {
-        // Tracks outside the library still need distinct IDs in the queue.
-        const OUTSIDE_LIBRARY: u64 = 1 << 40;
+        let queue = QueueRequest::Resources(self.resources(tracks)?);
+        self.play(PlayRequest { queue, start }, None).await
+    }
+
+    /// Adds tracks to the end of the queue. If there is none, they wait there
+    /// until something plays them.
+    pub async fn add_to_queue(&self, tracks: &[TrackRef]) -> Result<(), String> {
+        self.add_resources(self.resources(tracks)?).await
+    }
+
+    fn resources(&self, tracks: &[TrackRef]) -> Result<Vec<PlaybackResource>, String> {
         let library = self.library.read_snapshot();
         let resource = |(index, track): (usize, &TrackRef)| match track {
             TrackRef::Id(id) => library
@@ -508,10 +564,7 @@ impl Services {
                 uri: uri.clone(),
             }),
         };
-        let rows = tracks.iter().enumerate().map(resource);
-        let queue = QueueRequest::Resources(rows.collect::<Result<_, _>>()?);
-        drop(library);
-        self.play(PlayRequest { queue, start }, None).await
+        tracks.iter().enumerate().map(resource).collect()
     }
 
     pub async fn track_list(self: &Arc<Self>, source: ListSource) -> Result<TrackList, String> {

@@ -125,6 +125,13 @@ impl PlaybackOrder {
         Arc::make_mut(&mut self.positions)
     }
 
+    /// Occurrences added to the original order play after all others.
+    pub fn extend(&mut self, added: Range<usize>) {
+        let positions = self.editable();
+        positions.extend(added);
+        self.range.end = positions.len();
+    }
+
     pub fn permute_from(&mut self, start: usize, permute: impl FnOnce(&mut [usize])) {
         if self.len().saturating_sub(start) > 1 {
             permute(&mut self.editable()[start..]);
@@ -180,6 +187,8 @@ mod tests {
         assert!(run.remove_matching(|i| i % 2 == 0));
         assert_eq!(&*run, [5, 3]);
         assert_eq!(&*saved, [2, 5, 4, 3]);
+        run.extend(8..10);
+        assert_eq!(&*run, [5, 3, 8, 9]);
         assert_eq!(&*original, [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 }

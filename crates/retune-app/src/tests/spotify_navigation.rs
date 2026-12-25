@@ -49,6 +49,16 @@ fn reply(path: &str) -> serde_json::Value {
             "total_tracks": 1, "album_type": "album", "release_date": "2020-01-01"
         })
     };
+    if path.starts_with("/me/following") {
+        let (names, next) = match path.split("after=").nth(1) {
+            None => (["beta", "Zeta"], Some("Zeta")),
+            Some(_) => (["Alpha", "gamma"], None),
+        };
+        let artist = |name| serde_json::json!({"id": name, "name": name});
+        return serde_json::json!({"artists": {
+            "items": names.map(artist), "next": next, "cursors": {"after": next}, "total": 4
+        }});
+    }
     if path.starts_with("/me/library/contains") {
         return serde_json::json!([true]);
     }
@@ -277,6 +287,31 @@ async fn following_an_artist_updates_what_the_next_visit_shows() {
     app.requests();
     assert_eq!(app.following(0).await, Ok(true));
     assert_eq!(app.requests(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn followed_artists_load_once_and_sort_by_name() {
+    let app = App::new();
+    let names = |revision, now| {
+        let followed = app.recent.followed(revision);
+        let client = &app.client;
+        async move {
+            let artists = followed.artists(client, now).await.unwrap();
+            let names = artists.iter().map(|artist| artist.name.clone());
+            names.collect::<Vec<_>>().join(" ")
+        }
+    };
+    assert_eq!(names(1, 0).await, "Alpha beta gamma Zeta");
+    assert_eq!(app.requests(), 2);
+    names(1, 4 * 60).await;
+    assert_eq!(app.requests(), 0);
+    app.recent.followed(1).forget().await;
+    names(1, 4 * 60).await;
+    assert_eq!(app.requests(), 2);
+    names(1, 10 * 60).await;
+    assert_eq!(app.requests(), 2, "another app may have changed it");
+    names(2, 10 * 60).await;
+    assert_eq!(app.requests(), 2, "another account follows others");
 }
 
 #[tokio::test(start_paused = true)]

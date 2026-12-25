@@ -148,6 +148,44 @@ pub struct Artist {
     pub images: Vec<Image>,
 }
 
+/// Continues after an ID and not at an offset. The artists come in no order
+/// that means anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowedArtists {
+    pub artists: Vec<Artist>,
+    /// Where the next page starts, if there is one.
+    pub after: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for FollowedArtists {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Reply {
+            artists: serde_json::Value,
+        }
+        #[derive(Deserialize)]
+        struct Position {
+            #[serde(default)]
+            cursors: Cursors,
+        }
+        #[derive(Default, Deserialize)]
+        struct Cursors {
+            #[serde(default)]
+            after: Option<String>,
+        }
+        use serde::de::Error;
+        let artists = Reply::deserialize(deserializer)?.artists;
+        let Position { cursors } = Position::deserialize(&artists).map_err(D::Error::custom)?;
+        let page: Page<Artist> = serde_json::from_value(artists).map_err(D::Error::custom)?;
+        Ok(Self {
+            artists: page.items,
+            after: cursors.after.filter(|_| page.next.is_some()),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Followers {
     pub total: u64,

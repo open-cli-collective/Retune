@@ -137,16 +137,10 @@ pub fn request(command: Command) -> Result<Request, String> {
                 sort: sort.into(),
                 start,
             },
-            Play::Tracks { tracks, start } => {
-                let track = |text: String| match text.parse() {
-                    Ok(id) => TrackRef::Id(id),
-                    Err(_) => TrackRef::Uri(text),
-                };
-                Request::PlayTracks {
-                    tracks: tracks.into_iter().map(track).collect(),
-                    start,
-                }
-            }
+            Play::Tracks { tracks, start } => Request::PlayTracks {
+                tracks: track_refs(tracks),
+                start,
+            },
         },
         Command::Toggle => Request::TogglePlayback {},
         Command::Status => Request::GetPlayer {},
@@ -157,6 +151,9 @@ pub fn request(command: Command) -> Result<Request, String> {
         Command::Next => Request::Next {},
         Command::Previous => Request::Previous {},
         Command::Queue => Request::GetQueue {},
+        Command::Enqueue { tracks } => Request::AddToQueue {
+            tracks: track_refs(tracks),
+        },
         Command::Jump { position } => Request::PlayQueued {
             position,
             revision: None,
@@ -205,6 +202,14 @@ pub fn request(command: Command) -> Result<Request, String> {
     })
 }
 
+fn track_refs(tracks: Vec<String>) -> Vec<TrackRef> {
+    let track = |text: String| match text.parse() {
+        Ok(id) => TrackRef::Id(id),
+        Err(_) => TrackRef::Uri(text),
+    };
+    tracks.into_iter().map(track).collect()
+}
+
 fn edit_request(edit: Edit) -> Request {
     let rated = edit.clear_rating || edit.rating.is_some();
     Request::EditTracks {
@@ -231,6 +236,7 @@ fn spotify(command: Spotify) -> Request {
         Spotify::Album { uri } => Request::GetSpotifyAlbum { uri },
         Spotify::Artist { id } => Request::GetSpotifyArtist { id },
         Spotify::ArtistAlbums { id, offset } => Request::GetSpotifyArtistAlbums { id, offset },
+        Spotify::Followed => Request::ListFollowedArtists {},
         Spotify::Following { id } => Request::GetFollowing { id },
         Spotify::Follow { id } => Request::FollowArtist { id, follow: true },
         Spotify::Unfollow { id } => Request::FollowArtist { id, follow: false },

@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use retune_core::model::Library;
 
 use super::SnapshotTrack;
+use crate::playback_resources::OUTSIDE_LIBRARY;
 
 #[derive(Debug)]
 pub struct QueueTracks(Rows, Option<super::PlaylistRevision>);
@@ -14,6 +15,11 @@ enum Rows {
         library: Arc<Library>,
         positions: Vec<usize>,
         loaded: Vec<OnceLock<Box<SnapshotTrack>>>,
+    },
+    /// Sharing keeps adding one track cheap, and older snapshots as they are.
+    Extended {
+        first: Arc<QueueTracks>,
+        added: Vec<Arc<SnapshotTrack>>,
     },
 }
 
@@ -29,7 +35,26 @@ impl QueueTracks {
         self
     }
     pub(super) fn playlist_revision(&self) -> Option<&super::PlaylistRevision> {
-        self.1.as_ref()
+        match &self.0 {
+            Rows::Extended { first, .. } => first.playlist_revision(),
+            _ => self.1.as_ref(),
+        }
+    }
+
+    pub(super) fn extended(self: &Arc<Self>, tracks: Vec<SnapshotTrack>) -> Self {
+        // Beyond every ID that the first tracks can have.
+        const ADDED: u64 = OUTSIDE_LIBRARY + (1 << 32);
+        let (first, mut added) = match &self.0 {
+            Rows::Extended { first, added } => (Arc::clone(first), added.clone()),
+            _ => (Arc::clone(self), vec![]),
+        };
+        for mut track in tracks {
+            if track.id >= OUTSIDE_LIBRARY {
+                track.id = ADDED + added.len() as u64;
+            }
+            added.push(Arc::new(track));
+        }
+        Self(Rows::Extended { first, added }, None)
     }
 
     /// Pin the catalog that owns these storage positions. Repeated
@@ -53,7 +78,7 @@ impl QueueTracks {
     #[cfg(test)]
     pub fn library_positions(&self) -> Option<&[usize]> {
         match &self.0 {
-            Rows::Explicit(_) => None,
+            Rows::Explicit(_) | Rows::Extended { .. } => None,
             Rows::Library { positions, .. } => Some(positions),
         }
     }
@@ -78,6 +103,7 @@ impl QueueTracks {
         match &self.0 {
             Rows::Explicit(rows) => rows.len(),
             Rows::Library { positions, .. } => positions.len(),
+            Rows::Extended { first, added } => first.len() + added.len(),
         }
     }
 
@@ -92,6 +118,10 @@ impl QueueTracks {
                 let track = &library.tracks()[positions[i]];
                 Box::new(SnapshotTrack::from_library(track.id.0, track))
             }),
+            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+                Some(i) => &added[i],
+                None => first.at(i),
+            },
         }
     }
 
@@ -101,6 +131,10 @@ impl QueueTracks {
             Rows::Library {
                 library, positions, ..
             } => library.tracks()[positions[i]].duration.as_secs(),
+            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+                Some(i) => added[i].duration_secs,
+                None => first.duration_secs(i),
+            },
         }
     }
 
@@ -114,6 +148,10 @@ impl QueueTracks {
                 let track = &library.tracks()[positions[i]];
                 (track.id.0, &track.uri)
             }
+            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+                Some(i) => (added[i].id, &added[i].uri),
+                None => first.identity(i),
+            },
         }
     }
 }

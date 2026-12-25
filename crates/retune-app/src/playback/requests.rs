@@ -1,11 +1,11 @@
 //! Native playback orchestration shared by desktop and headless hosts.
 use super::{
     LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
-    QueueRequest, QueueTracks,
+    QueueRequest, QueueTracks, SnapshotTrack,
 };
 use crate::{
     library::BrowseSnapshot,
-    playback_resources::{self, finish_resources, resolve_resources},
+    playback_resources::{self, finish_resources, resolve_resources, PlaybackResource},
     playlists::{PlaylistCache, PlaylistSnapshot},
     spotify_session::SpotifySession,
     Application,
@@ -141,6 +141,30 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         Ok(outcome)
     }
 
+    /// Adds tracks to the end of the queue. One that is not enabled is only
+    /// added when it was chosen by itself.
+    pub async fn add(&self, resources: Vec<PlaybackResource>) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        let start = (resources.len() == 1).then_some(0);
+        let (tracks, _) = self
+            .resolve_tracks(resources, start, client.as_deref())
+            .await?;
+        self.player.add_tracks(tracks).await;
+        Ok(())
+    }
+
+    async fn resolve_tracks(
+        &self,
+        resources: Vec<PlaybackResource>,
+        start: Option<usize>,
+        client: Option<&LiveClient>,
+    ) -> Result<(Vec<SnapshotTrack>, usize), String> {
+        let library = self.sources.library();
+        let playlists = self.sources.playlists()?;
+        let catalog = Arc::clone(self.catalog);
+        resolve_resources(resources, start, library, playlists, catalog, client).await
+    }
+
     async fn execute(
         &self,
         request: PlayRequest,
@@ -223,17 +247,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
                 (tracks.with_playlist_revision(revision), start)
             }
             QueueRequest::Resources(resources) => {
-                let library = self.sources.library();
-                let playlists = self.sources.playlists()?;
-                let (tracks, start) = resolve_resources(
-                    resources,
-                    start_index,
-                    library,
-                    playlists,
-                    Arc::clone(self.catalog),
-                    client,
-                )
-                .await?;
+                let (tracks, start) = self.resolve_tracks(resources, start_index, client).await?;
                 (tracks.into(), start)
             }
         };

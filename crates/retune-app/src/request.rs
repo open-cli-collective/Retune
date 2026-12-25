@@ -132,6 +132,9 @@ requests! { |services, progress|
     /// Library IDs, or addresses such as `spotify:track:...`.
     PlayTracks { tracks: Vec<TrackRef>, start: Option<usize> } -> PlayReply
         = services.until_started(services.play_tracks(&tracks, start)).await.map(PlayReply::from);
+    /// Add tracks to the end of the queue, by library ID or address. Without a
+    /// queue they become one, and wait until something plays them.
+    AddToQueue { tracks: Vec<TrackRef> } -> () = services.add_to_queue(&tracks).await;
     /// Play the track at a position of the queue. With the `revision` of the
     /// queue it was read from, this fails if the queue has changed since.
     PlayQueued { position: usize, revision: Option<u64> } -> PlayReply = {
@@ -210,6 +213,8 @@ requests! { |services, progress|
     /// Whether you follow an artist.
     GetFollowing { id: String } -> Following
         = services.follows_artist(&id).await.map(|following| Following { following });
+    /// List the artists you follow, by name.
+    ListFollowedArtists {} -> Arc<[SearchArtist]> = services.followed_artists().await;
     /// Follow an artist, or stop following them.
     FollowArtist { id: String, follow: bool } -> () = services.follow_artist(&id, follow).await;
     /// Save an album to the Spotify library.

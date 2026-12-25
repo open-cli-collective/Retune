@@ -119,6 +119,13 @@ order shares storage across snapshots and represents contiguous runs as
 ranges. Shuffle and exclusions detach on write, leaving earlier snapshots
 and the pinned catalog untouched.
 
+`Playback::add_tracks` appends to the current queue, and to one that waits for
+authorization. It shares the first tracks and keeps the added ones apart, so it
+copies neither. Added tracks play last, in the order given, also with shuffle on;
+turning shuffle on again mixes them in. The current load is not touched, and
+Connect sends the new track when it gets there. Without a queue, the tracks form
+one that is stopped at its first track.
+
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
 publish, count, or advance after a newer intent. A built-in runtime prepared

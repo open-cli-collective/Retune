@@ -178,6 +178,11 @@ request, failures are not remembered, and library membership is marked on every
 read. Reuse comes before the cooldown check, so loaded releases still open while
 Spotify refuses requests.
 
+The list of followed artists has its own entry in the session, also for five
+minutes, and following or unfollowing drops it. It loads every page, 50 artists
+each, because Spotify's order is not by name. An account that connected without
+the follow permissions gets a request to connect again and sends nothing.
+
 Follow state has its own command. The artist page opens without it, and a failed
 lookup affects only the Follow button. Frontends ask for it after the artist,
 because the request gate sends one request at a time. There is no speculative

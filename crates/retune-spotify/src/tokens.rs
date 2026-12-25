@@ -755,6 +755,8 @@ mod tests {
                 "playlist-read-collaborative",
                 "playlist-modify-public",
                 "playlist-modify-private",
+                "user-follow-read",
+                "user-follow-modify",
             ]
         );
     }

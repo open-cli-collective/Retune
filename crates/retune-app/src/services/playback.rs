@@ -7,6 +7,7 @@ use crate::{
         PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
         TransportPreference,
     },
+    playback_resources::PlaybackResource,
     playlists::{PlaylistCache, PlaylistSnapshot},
     unix_now,
 };
@@ -81,6 +82,13 @@ impl Services {
         self.requests()
             .play_queued(revision, index, |effect| self.handle_playback(effect))
             .await
+    }
+
+    pub(super) async fn add_resources(
+        &self,
+        resources: Vec<PlaybackResource>,
+    ) -> Result<(), String> {
+        self.requests().add(resources).await
     }
 
     /// 1 plays the next track, -1 the previous one.

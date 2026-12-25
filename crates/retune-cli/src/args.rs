@@ -136,6 +136,11 @@ pub enum Command {
     Previous,
     /// List what is playing, in the order it plays.
     Queue,
+    /// Add tracks to the end of the queue, by library ID or address.
+    Enqueue {
+        #[arg(required = true)]
+        tracks: Vec<String>,
+    },
     /// Play the track at a position of the queue, from 0.
     Jump {
         position: usize,
@@ -202,6 +207,16 @@ pub struct Filter {
     pub artist: Vec<String>,
     #[arg(long)]
     pub album: Vec<String>,
+    /// Only tracks that were played.
+    #[arg(long, conflicts_with = "never_played")]
+    pub played: bool,
+    #[arg(long)]
+    pub never_played: bool,
+    /// Only tracks with a rating, their own or their album's.
+    #[arg(long, conflicts_with = "not_rated")]
+    pub rated: bool,
+    #[arg(long)]
+    pub not_rated: bool,
     #[command(flatten)]
     pub sort: Sort,
 }
@@ -218,6 +233,10 @@ pub struct Sort {
     pub desc: bool,
 }
 
+fn either(yes: bool, no: bool) -> Option<bool> {
+    (yes || no).then_some(yes)
+}
+
 impl From<Filter> for TrackFilter {
     fn from(filter: Filter) -> Self {
         Self {
@@ -226,6 +245,8 @@ impl From<Filter> for TrackFilter {
             genres: filter.genre,
             artists: filter.artist,
             albums: filter.album,
+            played: either(filter.played, filter.never_played),
+            rated: either(filter.rated, filter.not_rated),
         }
     }
 }
@@ -339,6 +360,8 @@ pub enum Spotify {
         #[arg(long, default_value_t = 0)]
         offset: u32,
     },
+    /// List the artists you follow.
+    Followed,
     /// Show whether you follow an artist.
     Following {
         id: String,

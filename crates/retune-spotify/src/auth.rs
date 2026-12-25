@@ -16,7 +16,7 @@ use url::Url;
 use crate::client::{Method, Request, Transport};
 use crate::{Error, Result};
 
-pub const REQUIRED_SCOPES: [&str; 10] = [
+pub const REQUIRED_SCOPES: [&str; 12] = [
     "user-library-read",
     "user-library-modify",
     "user-read-playback-state",
@@ -27,6 +27,9 @@ pub const REQUIRED_SCOPES: [&str; 10] = [
     "playlist-read-collaborative",
     "playlist-modify-public",
     "playlist-modify-private",
+    // Artists need these, also in the calls that they share with the library.
+    "user-follow-read",
+    "user-follow-modify",
 ];
 pub static SCOPES: LazyLock<String> = LazyLock::new(|| REQUIRED_SCOPES.join(" "));
 pub const PLAYBACK_SCOPE: &str = "streaming";
@@ -482,6 +485,8 @@ mod tests {
                 "playlist-read-collaborative",
                 "playlist-modify-public",
                 "playlist-modify-private",
+                "user-follow-read",
+                "user-follow-modify",
             ]
         );
     }

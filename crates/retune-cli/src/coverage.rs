@@ -8,7 +8,7 @@ use retune_app::api::method_names;
 use std::collections::BTreeSet;
 
 const COMMANDS: &[&str] = &[
-    "tracks words --artist A",
+    "tracks words --artist A --never-played --rated",
     "values",
     "genres",
     "rate-track 1 5",
@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "spotify album u",
     "spotify artist a",
     "spotify following a",
+    "spotify followed",
     "spotify follow a",
     "spotify artist-albums a",
     "spotify save-album u N A",
@@ -106,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "status",
     "wait",
     "queue",
+    "enqueue 1 spotify:track:a",
     "jump 0",
     "play playlist p --sort name",
     "play tracks 1 spotify:track:a",
