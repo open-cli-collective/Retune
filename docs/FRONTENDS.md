@@ -40,7 +40,11 @@ Things to know:
 - Requests start in the order they arrive and run at the same time. A slow one,
   such as `searchSpotify`, does not hold up `pause`. Replies can therefore come
   in another order, so match them by `id`.
-- A request without an `id` gets no reply. Batches are not supported.
+- Retune reads no more requests while 256 are running or have a reply that waits
+  to be read. Not even `pause` gets through then, so keep reading the output
+  while you send requests.
+- Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
+  request without one gets no reply. Batches are not supported.
 - An action that has nothing to tell replies `null`.
 - A failed request has the code `-32000` and a message for the user. The other
   codes are JSON-RPC's own and point to a mistake in the frontend.
