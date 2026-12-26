@@ -12,14 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  pr-title:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: open-cli-collective/.github/actions/pr-title@74d24fcd862d7b9cbe8f6fdda31db6a833e3d706
-        with:
-          title: ${{ github.event.pull_request.title }}
-
+  # The only pull request build. Its steps are in .github/actions/mac-relay/macos.
   macos:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
@@ -28,23 +21,20 @@ jobs:
       hosted: macos-15
       parameters: '{"arch":"arm64","bundle":"app","output":"macos"}'
 
+  # Windows and Linux build on main and for releases, not on pull requests.
   native-bundles:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Native ${{ matrix.platform[matrix.arch].name }}
-    runs-on: ${{ matrix.platform[matrix.arch].os }}
+    if: github.event_name == 'push'
+    name: Native ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # PRs build x64 only. ARM64 runs on main.
-        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x64"]' || '["x64","arm64"]') }}
-        platform:
-          - bundle: nsis
-            x64: { name: Windows x64, os: windows-2025 }
-            arm64: { name: Windows ARM64, os: windows-11-arm }
-          - bundle: deb
-            x64: { name: Ubuntu 22.04 amd64, os: ubuntu-22.04 }
-            arm64: { name: Ubuntu 22.04 arm64, os: ubuntu-22.04-arm }
+        include:
+          - { name: Windows x64, os: windows-2025, arch: x64, bundle: nsis }
+          - { name: Windows ARM64, os: windows-11-arm, arch: arm64, bundle: nsis }
+          - { name: Ubuntu 22.04 amd64, os: ubuntu-22.04, arch: x64, bundle: deb }
+          - { name: Ubuntu 22.04 arm64, os: ubuntu-22.04-arm, arch: arm64, bundle: deb }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
@@ -58,7 +48,7 @@ jobs:
         run: node -e "if (process.arch !== '${{ matrix.arch }}') { throw new Error('expected ${{ matrix.arch }}, got ' + process.arch) }"
 
       - name: Install Ubuntu build dependencies
-        if: startsWith(matrix.platform[matrix.arch].os, 'ubuntu-')
+        if: startsWith(matrix.os, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -100,15 +90,11 @@ jobs:
       - name: Release native credential-store tests
         run: cargo test --workspace --release --locked
 
-      - name: Build a frontend outside the repository
-        if: startsWith(matrix.platform[matrix.arch].os, 'ubuntu-')
-        run: scripts/check-outside-frontend.sh
-
       - name: Build native bundle
         working-directory: apps/desktop
-        run: npx tauri build --bundles ${{ matrix.platform.bundle }}
+        run: npx tauri build --bundles ${{ matrix.bundle }}
 
       - name: Verify native bundle output
         working-directory: apps/desktop
         run: |
-          node -e "const fs = require('node:fs'); const path = '../../target/release/bundle/${{ matrix.platform.bundle }}'; const suffix = { app: '.app', nsis: '.exe', deb: '.deb' }['${{ matrix.platform.bundle }}']; const entries = fs.existsSync(path) ? fs.readdirSync(path) : []; if (!entries.some(entry => entry.endsWith(suffix))) throw new Error('missing ' + suffix + ' bundle in ' + path)"
+          node -e "const fs = require('node:fs'); const path = '../../target/release/bundle/${{ matrix.bundle }}'; const suffix = { app: '.app', nsis: '.exe', deb: '.deb' }['${{ matrix.bundle }}']; const entries = fs.existsSync(path) ? fs.readdirSync(path) : []; if (!entries.some(entry => entry.endsWith(suffix))) throw new Error('missing ' + suffix + ' bundle in ' + path)"

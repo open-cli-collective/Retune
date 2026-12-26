@@ -81,9 +81,14 @@ the supervisor heartbeat is current. Forks and offline builds use hosted
 macOS. The job steps live under `.github/actions/mac-relay`. The VM's disk is
 small, so the job deletes Retroamp's debug build once its tests have run.
 
-Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64 and Windows x64.
-Runs on `main` also build Ubuntu arm64 and Windows ARM64; PRs do not. Draft PRs
-skip all builds. Main CI populates the `native-bundles` Rust dependency cache.
+That Mac job is the only pull request build. It starts when a PR is marked ready
+for review and again on each later push; draft PRs build nothing. It first checks
+that the PR title is a conventional commit, because a squash merge uses it to
+decide whether to release. PR builds upload and publish nothing.
+
+Windows and Linux, each on x64 and arm64, build on every `main` commit and for
+releases. A failure specific to them shows up after merging, not on the PR.
+Main CI populates the `native-bundles` Rust dependency cache.
 Releases restore it by host OS and architecture. A cache miss builds from
 source. Release tags do not write caches that later tags cannot reuse.
 
