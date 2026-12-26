@@ -177,7 +177,7 @@ impl Services {
             playlists,
             settings,
             startup_cooldown,
-            session,
+            handover,
         } = files;
         let app_data_dir = app_data_dir.as_path();
         let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
@@ -242,7 +242,7 @@ impl Services {
             cooldown: startup_cooldown,
             catalog_hydration,
             playback_worker,
-            session,
+            handover,
         };
         let library = LibraryState::from_checkpoint(
             library,

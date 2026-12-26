@@ -1,8 +1,7 @@
 //! Opens an app-data directory. Every host starts here, before it creates
 //! sessions, so interrupted writes are recovered once and in the same order.
 use crate::{
-    handover,
-    playback::PlaybackSession,
+    handover::{self, Handover},
     playlists::PlaylistCache,
     restore,
     settings::SettingsView,
@@ -80,8 +79,8 @@ pub struct StartupFiles {
     pub(crate) playlists: PlaylistCache,
     pub(crate) settings: Settings,
     pub(crate) startup_cooldown: Option<Cooldown>,
-    /// What another frontend was playing a moment ago.
-    pub(crate) session: Option<PlaybackSession>,
+    /// If another frontend had this folder a moment ago.
+    pub(crate) handover: Option<Handover>,
 }
 
 impl StartupFiles {
@@ -152,6 +151,6 @@ pub fn load(
         playlists,
         settings,
         startup_cooldown,
-        session: handover::take(app_data_dir),
+        handover: handover::take(app_data_dir),
     })
 }

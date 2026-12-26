@@ -21,10 +21,12 @@ const LIMIT_SECS: u64 = 30;
 const FRONTEND: &str = "RETUNE_FRONTEND";
 const DATA_DIR: &str = "RETUNE_DATA_DIR";
 
+/// The last program had this folder open until just now.
 #[derive(Deserialize, Serialize)]
-struct Handover {
+pub(crate) struct Handover {
     at: u64,
-    session: Option<PlaybackSession>,
+    /// What was playing.
+    pub session: Option<PlaybackSession>,
 }
 
 pub(crate) fn write(folder: &Path, session: Option<PlaybackSession>) -> io::Result<()> {
@@ -34,7 +36,7 @@ pub(crate) fn write(folder: &Path, session: Option<PlaybackSession>) -> io::Resu
 }
 
 /// It is only good once.
-pub(crate) fn take(folder: &Path) -> Option<PlaybackSession> {
+pub(crate) fn take(folder: &Path) -> Option<Handover> {
     let path = folder.join(FILE);
     let bytes = durable_file::read_limited(&path, MAX_BYTES);
     if let Err(error) = fs::remove_file(&path) {
@@ -43,10 +45,10 @@ pub(crate) fn take(folder: &Path) -> Option<PlaybackSession> {
         }
         return None;
     }
-    let handover: Handover = serde_json::from_slice(&bytes.ok()?)
+    serde_json::from_slice(&bytes.ok()?)
         .inspect_err(|error| log::warn!("Could not read what was playing: {error}"))
-        .ok()?;
-    handover.session.filter(|_| is_recent(handover.at))
+        .ok()
+        .filter(|handover: &Handover| is_recent(handover.at))
 }
 
 /// Whether another program is about to leave this folder to us.
@@ -183,15 +185,16 @@ mod tests {
         assert!(!is_coming(folder.path()));
         write(folder.path(), None).unwrap();
         assert!(is_coming(folder.path()));
-        assert!(take(folder.path()).is_none());
+        assert!(take(folder.path()).is_some_and(|last| last.session.is_none()));
         assert!(!is_coming(folder.path()));
+        assert!(take(folder.path()).is_none());
 
         let session = r#"{"tracks":[],"order":[],"index":0,"stopped":false,"place":
             {"playing":true,"position_ms":0,"counted":false,"played_ms":0,"skipped":false}}"#;
         let leave = |at: u64| {
             let text = format!(r#"{{"at":{at},"session":{session}}}"#);
             fs::write(folder.path().join(FILE), text).unwrap();
-            take(folder.path()).is_some()
+            take(folder.path()).is_some_and(|last| last.session.is_some())
         };
         assert!(leave(unix_now()));
         assert!(!leave(unix_now() - LIMIT_SECS - 5));

@@ -4,8 +4,9 @@ use super::{
     AppEvent, Services,
 };
 use crate::{
+    handover::Handover,
     local_files,
-    playback::{PlaybackBackend, PlaybackSession, PlaybackWorker},
+    playback::{PlaybackBackend, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
     store::{Cooldown, StoreError},
     unix_now,
@@ -27,7 +28,7 @@ pub(super) struct Boot {
     pub(super) cooldown: Option<Cooldown>,
     pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
     pub(super) playback_worker: PlaybackWorker,
-    pub(super) session: Option<PlaybackSession>,
+    pub(super) handover: Option<Handover>,
 }
 
 /// How much a frontend wants running in the background.
@@ -57,7 +58,7 @@ impl Services {
         if background == Background::Full {
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
             tasks.push(crate::tasks::spawn(
-                Arc::clone(self).start_spotify(boot.cooldown, boot.session),
+                Arc::clone(self).start_spotify(boot.cooldown, boot.handover),
             ));
         }
         self.background
@@ -195,7 +196,7 @@ impl Services {
     async fn start_spotify(
         self: Arc<Self>,
         cooldown: Option<Cooldown>,
-        session: Option<PlaybackSession>,
+        handover: Option<Handover>,
     ) {
         let settings = self.settings.shared();
         let services = Arc::clone(&self);
@@ -242,10 +243,15 @@ impl Services {
         }
         // Last.fm ignores what plays before it has read its state.
         self.ready().await;
-        self.take_over(session).await;
+        let handed_over = handover.is_some();
+        self.take_over(handover.and_then(|handover| handover.session))
+            .await;
         let result = match action {
             StartupAction::Sync => self.sync_spotify().await,
             StartupAction::Connect => self.connect_spotify().await,
+            // The last program read the playlists. Asking Spotify again at
+            // every switch would use up what it allows.
+            StartupAction::Nothing if handed_over => Ok(()),
             StartupAction::Nothing => match self.provider() {
                 Ok(client) => self.sync_playlists(client.as_ref()).await,
                 Err(error) => Err(error),

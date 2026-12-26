@@ -139,7 +139,8 @@ and remaining times at minute transitions while visible and catches up when
 shown again. This display timer has no role in scheduling sync.
 Automatic startup and resume failures publish the payload-free `spotifySyncError`
 main event, while a manual sync command returns its local actionable error copy.
-When no sync is due, startup only refreshes playlists; that failure is logged and
+When no sync is due, startup only refreshes playlists, or nothing at all when it
+takes over from another frontend, which has just done so. For the refresh, that failure is logged and
 the cached playlists stay in place without an error banner.
 
 The shared client remembers the deadline Spotify supplied with a refusal, per
