@@ -131,10 +131,17 @@ the Mac cache has no exact match, such as after a dependency or Rust update, the
 Mac job runs the checks too, so that the new cache includes their dependencies.
 
 `release-jobs.yml` holds the Mac build and signing. The Mac Relay runner group
-allows it only at approved commits, so `auto-release.yml` calls it by commit. To
-change it, commit the edit, pin that commit in `auto-release.yml`, and add the
-commit to the runner group before merging. `check-release.mjs` fails while the pin
-is out of date. Keep the file name, which the Mac Relay supervisor also checks.
+allows it only at approved commits, so `auto-release.yml` calls it by commit. That
+commit must be on `main`: a squash merge leaves a pull request's own commits on no
+branch, and GitHub then cannot start the workflow. To change the file:
+
+1. Merge the edit. Releases keep using the old steps.
+2. Add the squash commit to the runner group.
+3. Pin that commit in `auto-release.yml` in a second pull request.
+
+`check-release.mjs` fails when the pin is not on `main`, and warns while the file
+differs from its pin. Keep the file name, which the Mac Relay supervisor also
+checks.
 
 Each release publishes exactly `Retune-<version>-aarch64.zip`,
 `Retune-<version>-windows-x64-setup.exe`,
