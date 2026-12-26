@@ -235,6 +235,10 @@ mod tests {
             Some(MediaControl::Toggle)
         ));
         assert!(matches!(
+            media_control(Event::Stop),
+            Some(MediaControl::Stop)
+        ));
+        assert!(matches!(
             media_control(Event::SeekTo(Duration::from_secs(17))),
             Some(MediaControl::Seek(17))
         ));
