@@ -43,8 +43,8 @@ from there.
 
 ML opens and closes a window with two tabs. On a Mac it sticks to the player and
 moves with it: drag it away by its own title bar, and near an edge of the player
-to attach it again. If a taller player would push it off the screen, it moves to
-another side until there is room.
+to attach it again. If a taller player would hide more than half of it, it moves
+to a side that shows more, and back when there is room again.
 
 Each tab searches its own side only:
 
