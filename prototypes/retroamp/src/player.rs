@@ -2,15 +2,16 @@
 use crate::{
     art,
     browser::{self, Browser, Tab},
+    dock::{native::Native, Dock, Pair},
     lastfm::{Lastfm, STRIP_HEIGHT},
     playlist::{Playlist, PANEL_HEIGHT, SCROLLBAR},
     rows::along,
     Message,
 };
 use gpui::{
-    div, point, prelude::*, px, rgb, size, Bounds, Context, Div, ExternalPaths, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, PlatformDisplay, Point, Render, SharedString, Stateful, Task, Window, WindowHandle,
+    div, prelude::*, px, rgb, size, Bounds, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
+    PlatformDisplay, Point, Render, SharedString, Stateful, Task, Window, WindowHandle,
 };
 use retune_app::{
     api::{
@@ -59,6 +60,8 @@ pub struct Player {
     /// Where this window is, to open the other next to it.
     bounds: Bounds<Pixels>,
     display: Option<Rc<dyn PlatformDisplay>>,
+    /// To move the other window along, where the platform can.
+    native: Option<Native>,
     /// Unknown until they have been read.
     connection: Option<ConnectionState>,
     has_music: Option<bool>,
@@ -104,8 +107,10 @@ impl Player {
         cx.observe_window_activation(window, Self::finish_lastfm)
             .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
-            this.bounds = window.bounds();
+            let before = std::mem::replace(&mut this.bounds, window.bounds());
             this.display = window.display(cx);
+            let resized = before.size != this.bounds.size;
+            this.with_pair(if resized { Pair::fit } else { Pair::settle }, cx);
         })
         .detach();
         let mut this = Self {
@@ -119,6 +124,7 @@ impl Player {
             tab: None,
             bounds: window.bounds(),
             display: window.display(cx),
+            native: Native::of(window),
             connection: None,
             has_music: None,
             state: PlayerStateEvent::default(),
@@ -235,15 +241,30 @@ impl Player {
         };
         let tab = self.tab.unwrap_or(first);
         let area = size(px(browser::WIDTH * SCALE), px(browser::HEIGHT * SCALE));
-        let screen = self.display.as_ref().map(|display| display.bounds());
-        let mut options = crate::window_options("Retune", beside(self.bounds, area, screen));
+        let screen = self
+            .display
+            .as_ref()
+            .map(|display| display.visible_bounds());
+        let dock = Dock::beside(self.bounds, area, screen);
+        let place = Bounds::new(dock.place(self.bounds, area), area);
+        let mut options = crate::window_options("Retune", place);
         options.display_id = self.display.as_ref().map(|display| display.id());
+        // Where it is dragged by us, the system must not drag it as well.
+        options.is_movable = self.native.is_none();
         let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
+        let native = self.native.clone();
         let opened = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Browser::new(services, player, tab, window, cx))
+            cx.new(|cx| Browser::new(services, player, native, tab, window, cx))
         });
         self.opening = Some(cx.spawn(async move |this, cx| {
             let opened = opened.await;
+            let pair = opened.as_ref().ok().and_then(|library| {
+                let pair = library.read_with(cx, |library, _| library.pair.clone());
+                pair.ok().flatten()
+            });
+            if let Some(pair) = pair {
+                pair.attach(dock);
+            }
             let _ = this.update(cx, |this, cx| {
                 this.opening = None;
                 match opened {
@@ -266,6 +287,13 @@ impl Player {
                 cx.notify();
             })
             .detach();
+        }
+    }
+
+    fn with_pair(&self, act: fn(&Pair), cx: &mut Context<Self>) {
+        let library = self.library.and_then(|library| library.entity(cx).ok());
+        if let Some(pair) = library.and_then(|library| library.read(cx).pair.clone()) {
+            cx.spawn(async move |_, _| act(&pair)).detach();
         }
     }
 
@@ -603,24 +631,6 @@ async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, String> {
         true => Err("Press ML to find music".into()),
         false => Ok(PlayOutcome::Connect),
     }
-}
-
-/// To the right of the player, or where there is room.
-fn beside(
-    player: Bounds<Pixels>,
-    area: gpui::Size<Pixels>,
-    screen: Option<Bounds<Pixels>>,
-) -> Bounds<Pixels> {
-    let right = point(player.right(), player.top());
-    let left = point(player.left() - area.width, player.top());
-    let origin = match screen {
-        Some(screen) if right.x + area.width > screen.right() && left.x >= screen.left() => left,
-        Some(screen) if right.x + area.width > screen.right() => {
-            point(player.left(), player.bottom())
-        }
-        _ => right,
-    };
-    Bounds::new(origin, area)
 }
 
 /// Where a click lands on a slider. The middle of the thumb follows the mouse.
