@@ -547,15 +547,29 @@ fn spotify_pages_say_what_each_line_can_do() {
     }
 
     // An account from before Retune asked for the artists still browses.
-    rig.see(window, |browser, cx| {
-        let mut old = connection(true);
-        old.needs_reauth = true;
-        old.missing_scopes = vec!["user-follow-read".into(), "user-follow-modify".into()];
-        browser.spotify.following = Arc::new([]);
-        browser.connection_changed(old, cx);
-        assert_eq!(browser.screen(), Screen::Browse);
-        assert_eq!(browser.path(), "portishead");
-        assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
-    });
+    let artists = area(&mut rig, Pane::Artists);
+    let (x, y) = line(artists, Pane::Artists, 0);
+    for missing in [
+        &["user-follow-read", "user-follow-modify"][..],
+        &["user-follow-modify"],
+    ] {
+        rig.see(window, |browser, cx| {
+            let mut old = connection(true);
+            old.needs_reauth = true;
+            old.missing_scopes = missing.iter().map(|scope| scope.to_string()).collect();
+            browser.spotify.following = Arc::new([]);
+            browser.connection_changed(old, cx);
+            browser.message = None;
+            assert_eq!(browser.screen(), Screen::Browse);
+            assert_eq!(browser.path(), "portishead");
+            assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
+        });
+        rig.click(x, y);
+        rig.choose(window, Action::Follow);
+        rig.see(window, |browser, _| {
+            let said = browser.message.as_ref().unwrap();
+            assert_eq!(said.as_ref(), "Connect again in the list to follow artists");
+        });
+    }
     tasks::block_on(rig.services.shutdown());
 }

@@ -642,7 +642,9 @@ describe('mounted native interaction boundaries', () => {
     [['user-library-read', 'user-follow-read'], 'Some Spotify features need new permissions. Reconnect to allow them.'],
   ])('names what missing permissions %j block, but not during a sync', async (missingScopes, notice) => {
     let running = true
+    const firstStatus = deferred<void>()
     invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_sync_status') await firstStatus.promise
       if (command === 'get_settings') return defaultSettings
       if (command === 'connection_state') return { connected: true, needsReauth: true, playbackAuthorized: true, missingScopes }
       if (command === 'spotify_sync_status') return spotifyStatus({ running })
@@ -652,6 +654,10 @@ describe('mounted native interaction boundaries', () => {
       return null
     })
     const view = await render(<App />)
+    // The connection is known before anything says whether a sync runs.
+    await waitFor(() => expect(view.querySelector('.status-spotify')?.textContent).toContain('Last sync'))
+    expect(view.querySelector('.reauth-notice')).toBeNull()
+    await act(async () => firstStatus.resolve())
     await waitFor(() => expect(view.querySelector('.sync-status')).not.toBeNull())
     expect(view.querySelector('.reauth-notice')).toBeNull()
 

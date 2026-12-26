@@ -237,7 +237,9 @@ impl Spotify {
     /// An account that was connected before Retune asked for this.
     fn needs_follow(&self) -> bool {
         let missing = self.connection.iter().flat_map(|to| &to.missing_scopes);
-        missing.into_iter().any(|scope| scope == "user-follow-read")
+        missing
+            .into_iter()
+            .any(|scope| scope.starts_with("user-follow-"))
     }
 
     fn follows(&self, id: &str) -> bool {
