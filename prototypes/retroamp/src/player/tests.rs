@@ -4,6 +4,7 @@ use crate::lastfm::STRIP_HEIGHT;
 use crate::playlist::{CHOOSE, LIST};
 use gpui::{point, size, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
+use serde_json::json;
 use std::{path::Path, time::Instant};
 
 pub struct Rig {
@@ -229,6 +230,43 @@ const PAUSE: f32 = 73.;
 pub const STOP: f32 = 96.;
 const NEXT: f32 = 119.;
 pub const BUTTONS: f32 = 98.;
+
+#[test]
+fn music_from_the_other_player_goes_on_playing_or_paused() {
+    let music = songs([100, 200]);
+    let track = |number: u32| {
+        let path = music.path().join(format!("song {number:02}.wav"));
+        let uri = format!("file://{}", path.display()).replace(' ', "%20");
+        json!({"id": number, "uri": uri, "name": "Song", "art": "", "alb": "",
+            "durationSecs": number * 100})
+    };
+    for playing in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let (quiet, _messages) = crate::open(data.path()).unwrap();
+        tasks::block_on(quiet.set_transport(TransportPreference::Volume(0))).unwrap();
+        tasks::block_on(quiet.shutdown());
+        drop(quiet);
+        let place = json!({"playing": playing, "position_ms": 120_500, "counted": false,
+            "played_ms": 0, "skipped": true});
+        let session = json!({"tracks": [track(1), track(2)], "order": [0, 1], "index": 1,
+            "stopped": false, "place": place});
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        std::fs::write(
+            data.path().join("handover.json"),
+            json!({"at": now.as_secs(), "session": session}).to_string(),
+        )
+        .unwrap();
+        let mut rig = Rig::open_in(data);
+        rig.wait("the same place", |p| {
+            p.state.queue_index == Some(1)
+                && p.state.is_playing == playing
+                && (120..125).contains(&p.state.elapsed)
+        });
+        assert_eq!(rig.services.settings().volume, 0);
+    }
+}
 
 #[test]
 fn every_control_reaches_the_services() {

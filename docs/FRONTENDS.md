@@ -105,10 +105,12 @@ with Retune and Retroamp, in the menu View > Player.
 - `api::load` waits up to 30 seconds for the last frontend to quit, and
   `Services::start(Background::Full)` goes on with its music.
 - `Services::remember_frontend` makes this the frontend that opens next time.
-  Call it when the window is there, so that one that cannot open is never
-  remembered.
+  Call it when the window is there. One that cannot open is then never
+  remembered, and one that crashes before this is not opened the next time.
 - `api::chosen_frontend` returns the one to open instead, if it is another. The
-  program behind the app's icon asks this first.
+  main program of a Mac app must ask this first, because macOS starts that one
+  even when another is wanted. (A program that macOS did not open itself stays
+  behind other windows.) `RETUNE_FRONTEND` names it during a switch.
 - `api::start_frontend` opens another one without leaving anything to it, for a
   frontend that cannot open its own window.
 

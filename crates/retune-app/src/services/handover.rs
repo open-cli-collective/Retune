@@ -34,6 +34,8 @@ impl Services {
     /// Makes this the frontend that opens next time. Call it once the window
     /// is there, so that one which cannot open is never chosen.
     pub async fn remember_frontend(&self) -> Result<(), String> {
+        let folder = self.app_data_dir.clone();
+        let _ = crate::tasks::spawn_blocking(move || handover::opened(&folder)).await;
         let name = handover::own_name().ok_or("This program has no name.")?;
         if self.settings.shared().frontend == name {
             return Ok(());

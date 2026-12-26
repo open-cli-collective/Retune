@@ -3,19 +3,22 @@
 use crate::{durable_file, playback::PlaybackSession, unix_now};
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const FILE: &str = "handover.json";
+/// Exists from when a chosen frontend starts until its window is there.
+const OPENING: &str = "frontend-opening";
 /// Enough for the queue of a library with a million tracks.
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// How long the next program waits for the last one to save and quit. Later,
 /// nobody expects their music to go on.
 const LIMIT_SECS: u64 = 30;
-/// Tells a frontend that it was chosen, whatever the settings say.
-const CHOSEN: &str = "RETUNE_CHOSEN";
+/// Names the frontend to open, whatever the settings say.
+const FRONTEND: &str = "RETUNE_FRONTEND";
 const DATA_DIR: &str = "RETUNE_DATA_DIR";
 
 #[derive(Deserialize, Serialize)]
@@ -73,43 +76,96 @@ pub fn installed_frontend(program: &str) -> Option<PathBuf> {
     Some(own.with_file_name(name)).filter(|path| path.is_file())
 }
 
-/// Starts another installed frontend on this data folder. It waits up to half
+/// Opens another installed frontend on this data folder. It waits up to half
 /// a minute for this program to quit.
 pub fn start_frontend(program: &str, data_folder: &Path) -> Result<(), String> {
-    let mut command = command(program, data_folder)
+    let path = installed_frontend(program)
         .ok_or_else(|| format!("{program} is not installed next to this program."))?;
+    let failed = |error: String| format!("Could not start {program}: {error}");
+    let mut command = match mac_app(&path) {
+        // macOS keeps the windows of a program that it did not open itself
+        // behind others. The app's main program then becomes the chosen one.
+        Some(app) => {
+            let variable = |name: &str, value: &OsStr| {
+                let mut text = OsString::from(format!("{name}="));
+                text.push(value);
+                text
+            };
+            let mut open = Command::new("/usr/bin/open");
+            open.arg("-n")
+                .arg("--env")
+                .arg(variable(FRONTEND, program.as_ref()))
+                .arg("--env")
+                .arg(variable(DATA_DIR, data_folder.as_ref()))
+                .arg(app);
+            let output = open.output().map_err(|error| failed(error.to_string()))?;
+            if output.status.success() {
+                return Ok(());
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(failed(error.trim().to_owned()));
+        }
+        None => command(&path, data_folder),
+    };
     // Closing a terminal ends its process group.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command
-        .env(CHOSEN, "1")
+        .env(FRONTEND, program)
         .stdin(Stdio::null())
         .spawn()
         .map(drop)
-        .map_err(|error| format!("Could not start {program}: {error}"))
+        .map_err(|error| failed(error.to_string()))
 }
 
-fn command(program: &str, data_folder: &Path) -> Option<Command> {
-    let mut command = Command::new(installed_frontend(program)?);
+/// The Mac app that contains a program.
+fn mac_app(program: &Path) -> Option<&Path> {
+    let folder = program.parent()?;
+    let app = folder.parent()?.parent()?;
+    let inside = folder.ends_with("Contents/MacOS") && app.extension()? == "app";
+    (cfg!(target_os = "macos") && inside).then_some(app)
+}
+
+fn command(path: &Path, data_folder: &Path) -> Command {
+    let mut command = Command::new(path);
     command.env(DATA_DIR, data_folder);
-    Some(command)
+    command
 }
 
-/// The installed frontend that the user last switched to, unless it is this
-/// one. Run it instead of opening a window.
+/// The installed frontend to run instead of this one: the one that is being
+/// switched to, or else the one that the user had last. Ask before opening a
+/// window. An app's main program has to ask, because it is always the first.
+/// One that did not get as far as its window last time is not tried again.
 pub fn chosen_frontend(data_folder: &Path) -> Option<Command> {
     #[derive(Default, Deserialize)]
     struct Choice {
         #[serde(default)]
         frontend: String,
     }
-    if std::env::var_os(CHOSEN).is_some() {
+    let frontend = std::env::var(FRONTEND).ok().or_else(|| {
+        let settings = fs::read(data_folder.join("settings.json")).ok()?;
+        let choice: Choice = serde_json::from_slice(&settings).unwrap_or_default();
+        Some(choice.frontend).filter(|name| !name.is_empty())
+    })?;
+    if own_name()? == frontend {
         return None;
     }
-    let settings = fs::read(data_folder.join("settings.json")).ok()?;
-    let Choice { frontend } = serde_json::from_slice(&settings).unwrap_or_default();
-    let known = !frontend.is_empty() && own_name().is_some_and(|own| own != frontend);
-    known.then(|| command(&frontend, data_folder)).flatten()
+    let path = installed_frontend(&frontend)?;
+    let opening = data_folder.join(OPENING);
+    if opening.exists() {
+        opened(data_folder);
+        return None;
+    }
+    // Without a data folder there is no choice to be stuck with.
+    let _ = fs::write(opening, []);
+    let mut command = command(&path, data_folder);
+    command.env(FRONTEND, frontend);
+    Some(command)
+}
+
+/// The window of this frontend is there.
+pub(crate) fn opened(data_folder: &Path) {
+    let _ = fs::remove_file(data_folder.join(OPENING));
 }
 
 pub(crate) fn own_name() -> Option<String> {
@@ -155,6 +211,29 @@ mod tests {
         assert!(!choose(""));
         assert!(!choose("no-such-frontend"));
         assert!(!choose(&own_name().unwrap()));
+
+        let name = format!("retune-test-frontend-{}", std::process::id());
+        let program = std::env::current_exe()
+            .unwrap()
+            .with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&program, "").unwrap();
+        let tries = [(); 3].map(|()| choose(&name));
+        opened(folder.path());
+        let after_opening = choose(&name);
+        fs::remove_file(program).unwrap();
+        assert_eq!(tries, [true, false, true], "it crashed the first time");
+        assert!(after_opening);
         assert!(start_frontend("no-such-frontend", folder.path()).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_in_a_mac_app_is_opened_through_the_app() {
+        let app = |path: &'static str| mac_app(Path::new(path));
+        let retune = Path::new("/Applications/My Retune.app");
+        let program = "/Applications/My Retune.app/Contents/MacOS/retroamp";
+        assert_eq!(app(program), Some(retune));
+        assert_eq!(app("/usr/local/bin/retroamp"), None);
+        assert_eq!(app("/target/release/retroamp"), None);
     }
 }
