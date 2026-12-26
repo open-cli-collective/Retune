@@ -285,6 +285,9 @@ for (const secret of [
 ]) required(workflow, secret)
 required(stableSigningRequirementStep, 'expected_leaf=42e1afd02aae8666c09c15f171e1639550f301c2', 'pinned stable macOS certificate fingerprint')
 required(stableSignStep, 'certificate leaf = H"42e1afd02aae8666c09c15f171e1639550f301c2"', 'stable macOS designated requirement')
+for (const step of [stableSignStep, macVerifyStep]) {
+  required(step, 'for target in "$retroamp" "$main" "$app"; do', 'both macOS executables are signed alike')
+}
 required(macVerifyStep, 'codesign --verify --deep --strict "$app"')
 required(macVerifyStep, 'codesign --verify --strict "$target"')
 required(macVerifyStep, 'macOS designated requirement contains cdhash')
