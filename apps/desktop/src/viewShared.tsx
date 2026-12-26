@@ -21,6 +21,21 @@ export function ModalDialog({ className, labelledBy, dialogRef, onCancel, onSubm
     if (element && !element.contains(document.activeElement)) (element.querySelector<HTMLElement>('[autofocus]') ?? element.querySelector<HTMLElement>(FOCUSABLE) ?? element).focus()
     return () => previous?.focus()
   }, [dialog])
+  // A control that is disabled while it works loses the focus, which would let
+  // the keyboard reach what is behind the dialog.
+  const working = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const element = dialog.current
+    const active = document.activeElement as HTMLElement | null
+    if (!element) return
+    if (active && element.contains(active) && active.matches(':disabled')) {
+      working.current = active
+      element.focus()
+    } else if (working.current && !working.current.matches(':disabled')) {
+      if (active === element) working.current.focus()
+      working.current = null
+    }
+  })
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
     if (closeOnBackdrop && event.target === event.currentTarget) onCancel?.()
   }}><form ref={dialog} className={className} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onSubmit={(event) => {

@@ -8,7 +8,10 @@ impl Services {
     /// with what is playing. Quit after this, with `shutdown`: the other one
     /// waits for that. If this fails, playback goes on here.
     pub async fn switch_to(self: &Arc<Self>, program: &str) -> Result<(), String> {
-        if handover::installed_frontend(program).is_none() {
+        let name = program.to_owned();
+        let installed =
+            crate::tasks::spawn_blocking(move || handover::installed_frontend(&name).is_some());
+        if !installed.await.map_err(|error| error.to_string())? {
             return Err(format!("{program} is not installed next to this program."));
         }
         let client = self.provider().ok();
@@ -21,6 +24,7 @@ impl Services {
                 .map_err(|error| error.to_string())
                 .and_then(|started| started);
         if started.is_err() {
+            self.playback.keep();
             self.take_over().await;
         }
         started

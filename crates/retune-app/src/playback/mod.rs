@@ -1014,8 +1014,8 @@ impl Playback {
         {
             snapshot.exclude_matching(&excluded);
         }
-        self.edit_incoming(|snapshot| {
-            snapshot.exclude_matching(&excluded);
+        self.edit_incoming(|left| {
+            left.snapshot.exclude_matching(&excluded);
         });
         if !state.reducer.exclude_matching(&excluded) {
             return;
@@ -1046,7 +1046,7 @@ impl Playback {
                 .map(|snapshot| snapshot.add(tracks.clone()))
                 .is_some()
         };
-        if self.edit_incoming(|snapshot| snapshot.add(tracks.clone())) {
+        if self.edit_incoming(|left| left.snapshot.add(tracks.clone())) {
             return;
         }
         // The request that waits brings its own queue.
@@ -1195,6 +1195,9 @@ impl Playback {
     }
 
     pub async fn toggle(&self, client: Option<&LiveClient>) -> Result<(), String> {
+        if self.edit_incoming(|left| left.set_playing(None)) {
+            return Ok(());
+        }
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
         if state.file.is_active() {
@@ -1214,6 +1217,9 @@ impl Playback {
         client: Option<&LiveClient>,
         playing: bool,
     ) -> Result<(), String> {
+        if self.edit_incoming(|left| left.set_playing(Some(playing))) {
+            return Ok(());
+        }
         let mut backend = self.backend.lock().await;
         self.set_playing_locked(&mut backend, client, playing).await
     }
@@ -1238,16 +1244,24 @@ impl Playback {
     }
 
     pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
-        let intent = self.begin_play_intent();
-        self.step_for_intent(client, 1, LoadCause::Manual, intent)
-            .await
-            .map(|_| PlayOutcome::Started)
-            .or_else(|error| play_outcome_from_error(error, intent))
+        self.step_by_hand(client, 1).await
     }
 
     pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+        self.step_by_hand(client, -1).await
+    }
+
+    async fn step_by_hand(
+        &self,
+        client: Option<Arc<LiveClient>>,
+        direction: i8,
+    ) -> Result<PlayOutcome, String> {
+        let wrap = direction > 0 && self.state.lock().await.reducer.repeat().wraps();
+        if self.edit_incoming(|left| left.step(direction, wrap)) {
+            return Ok(PlayOutcome::Started);
+        }
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, -1, LoadCause::Manual, intent)
+        self.step_for_intent(client, direction, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -1351,8 +1365,9 @@ impl Playback {
             {
                 snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
             }
-            self.edit_incoming(|snapshot| {
-                snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
+            self.edit_incoming(|left| {
+                left.snapshot
+                    .set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
             });
         }
         state.reducer.set_shuffle_with(shuffle, permute);
@@ -1444,6 +1459,10 @@ impl Playback {
         revision: u64,
         index: usize,
     ) -> Result<PlayOutcome, String> {
+        // Nobody can have seen the queue that is still to be loaded.
+        if self.edit_incoming(|_| ()) {
+            return Err("The queue has changed. Try again.".into());
+        }
         let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
         let queue = self.queue().await;
@@ -3193,6 +3212,10 @@ mod tests {
         let queue = next.queue().await;
         let rows: std::collections::HashSet<_> = ids(&queue).into_iter().collect();
         assert_eq!(rows.len(), 8);
+
+        // The other one could not start, so this one goes on.
+        playback.keep();
+        let _ = playback.take_over(None).await;
 
         // Shuffle treats them like the others, and they stay when it ends.
         playback.set_shuffle_with(false, |_| unreachable!()).await;

@@ -14,6 +14,8 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
+const UNREAD: &str = "Nobody reads the replies.";
+
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
 const UNKNOWN_METHOD: i32 = -32601;
@@ -23,6 +25,9 @@ const FAILED: i32 = -32000;
 
 /// For requests that are still running when the input ends.
 const LAST_REPLIES: Duration = Duration::from_secs(10);
+/// How long `MAX_REQUESTS` may be there without any progress. Only reading on
+/// would tell whether the program is still there, and it has sent too much.
+const STALLED: Duration = Duration::from_secs(60);
 
 /// Requests without a written reply. Every reply can be as large as the
 /// library, so a program that does not read them must not get more of them.
@@ -185,21 +190,20 @@ pub async fn serve(
     let mut running: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
     loop {
         let next = async {
-            // After the input has ended, nobody may read the replies that hold
-            // the places.
-            let stuck = async {
+            let ended = async {
                 while input_open.changed().await.is_ok() {}
                 tokio::time::sleep(LAST_REPLIES).await;
             };
             let place = tokio::select! {
-                place = Arc::clone(&places).acquire_owned() => place.ok()?,
-                () = stuck => return None,
+                place = Arc::clone(&places).acquire_owned() => place.expect("never closed"),
+                () = ended => return Err(UNREAD),
+                () = tokio::time::sleep(STALLED) => return Err(UNREAD),
             };
-            lines.recv().await.map(|line| (place, line))
+            Ok(lines.recv().await.map(|line| (place, line)))
         };
         tokio::select! {
             next = next => {
-                let Some((place, line)) = next else { break };
+                let Some((place, line)) = next? else { break };
                 let line = line.map_err(|error| error.to_string())?;
                 if line.trim().is_empty() {
                     continue;
@@ -408,26 +412,29 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_the_input_counts_even_if_nobody_reads_the_replies() {
-        let (ended, end) = std_mpsc::channel();
-        std::thread::spawn(move || {
-            let (_data, services) = open();
-            let (_allow, allowed) = std_mpsc::channel();
-            let (send, _written) = std_mpsc::channel();
-            let output = Output::new(Slow(allowed, send));
-            let input = (0..MAX_REQUESTS + 8).map(|id| line(id, "getPlayer"));
-            let input = std::io::Cursor::new(input.collect::<String>());
-            // Its time only passes while `serve` waits for it.
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .start_paused(true)
-                .build()
-                .unwrap();
-            let served = runtime.block_on(serve(&services, input, &output));
-            ended.send(served).unwrap();
-        });
-        let served = end.recv_timeout(Duration::from_secs(20));
-        served.expect("ends by itself").unwrap();
+    fn it_ends_if_nobody_reads_the_replies() {
+        // Whether the end of the input can be seen or not.
+        for requests in [MAX_REQUESTS + 8, MAX_REQUESTS * 2] {
+            let (ended, end) = std_mpsc::channel();
+            std::thread::spawn(move || {
+                let (_data, services) = open();
+                let (_allow, allowed) = std_mpsc::channel();
+                let (send, _written) = std_mpsc::channel();
+                let output = Output::new(Slow(allowed, send));
+                let input = (0..requests).map(|id| line(id, "getPlayer"));
+                let input = std::io::Cursor::new(input.collect::<String>());
+                // Its time only passes while `serve` waits for it.
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(true)
+                    .build()
+                    .unwrap();
+                let served = runtime.block_on(serve(&services, input, &output));
+                ended.send(served).unwrap();
+            });
+            let served = end.recv_timeout(Duration::from_secs(20));
+            assert_eq!(served.expect("ends by itself").unwrap_err(), UNREAD);
+        }
     }
 
     #[test]
