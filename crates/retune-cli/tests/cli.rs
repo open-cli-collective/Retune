@@ -96,6 +96,9 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     assert_eq!(ask("status")["shuffle"], true);
     assert_eq!(ask("queue")["tracks"], json!([]));
     assert_eq!(ask("stop"), json!({ "ok": true }));
+    // Nothing found is not the same as done.
+    assert_eq!(ask("pending-play"), Value::Null);
+    assert_eq!(ask("pending-play --cancel"), json!({ "ok": true }));
     assert_eq!(ask("jump 0")["error"], "Choose a track to play");
     // Mistakes are answers too, and the next line still works.
     assert!(ask("unknown")["error"].is_string());
