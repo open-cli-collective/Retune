@@ -48,6 +48,8 @@ pub const GRIP: &[&str] = &[
 pub const GRIP_LEFT: &[&str] = &[
     "#......", ".#.....", "..#....", "#..#...", ".#..#..", "..#..#.", "#..#..#",
 ];
+/// Smaller, to fit next to the title bar.
+pub const GRIP_ABOVE: &[&str] = &["#..#.", ".#..#", "..#..", "...#.", "....#"];
 pub const CLOSE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
 
 pub fn dot(window: &mut Window, at: Point<Pixels>, x: f32, y: f32, w: f32, h: f32, color: u32) {

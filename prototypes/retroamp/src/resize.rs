@@ -81,16 +81,25 @@ impl Stretch {
     }
 }
 
-/// The edges and corners of a window that large, and a grip in the lower corner
-/// that is free. Goes on top of everything else in the window.
+/// The corner with the grip: the lower right one, unless only another pulls both
+/// ways.
+fn grip(fixed: &[Pull]) -> Pull {
+    let free = |x, y| Pull { x, y }.except(fixed) != NONE;
+    let end = |last: bool, first: bool| if !last && first { -1. } else { 1. };
+    Pull {
+        x: end(free(1., 0.), free(-1., 0.)),
+        y: end(free(0., 1.), free(0., -1.)),
+    }
+}
+
+/// The edges and corners of a window that large, one of them with a grip. Goes
+/// on top of everything else in the window.
 pub fn edges(
     (width, height): (f32, f32),
     fixed: &[Pull],
     pressed: impl Fn(Pull, &MouseDownEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> Vec<Stateful<Div>> {
-    let right = Pull { x: 1., y: 0. }.except(fixed) != NONE;
-    let left = Pull { x: -1., y: 0. }.except(fixed) != NONE;
-    let grip = if left && !right { -1. } else { 1. };
+    let grip = grip(fixed);
     let along = |pull: f32, length: f32, corner: f32| match pull {
         -1. => (0., corner),
         1. => (length - corner, corner),
@@ -100,7 +109,7 @@ pub fn edges(
         let corner = pull.x != 0. && pull.y != 0.;
         let deep = match corner {
             false => EDGE,
-            true if pull.y == 1. && pull.x == grip => GRIP,
+            true if pull == grip && pull.y == 1. => GRIP,
             true => CORNER,
         };
         let (x, w) = along(pull.x, width, deep);
@@ -119,12 +128,14 @@ pub fn edges(
             place(area(edge))
                 .id(("edge", at))
                 .cursor(pull.cursor())
-                .when(edge == Pull { x: grip, y: 1. }, |corner| {
-                    let lines = if grip < 0. { art::GRIP_LEFT } else { art::GRIP };
+                .when(edge == grip, |corner| {
                     // Off the frame of the window.
-                    let left = if grip < 0. { 1. } else { 0. };
-                    let inside = place((left, 0., GRIP - 1., GRIP - 1.));
-                    corner.child(inside.child(art::icon(lines, art::BRIGHT)))
+                    let (lines, inside) = match (grip.x, grip.y) {
+                        (_, -1.) => (art::GRIP_ABOVE, (-1., 1., 5., 5.)),
+                        (-1., _) => (art::GRIP_LEFT, (1., 0., GRIP - 1., GRIP - 1.)),
+                        _ => (art::GRIP, (0., 0., GRIP - 1., GRIP - 1.)),
+                    };
+                    corner.child(place(inside).child(art::icon(lines, art::BRIGHT)))
                 })
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     // Not for the title bar or a list below it.
@@ -209,5 +220,23 @@ mod tests {
         );
         assert_eq!(right.except(&[right]), NONE);
         assert_eq!(right.except(&[Pull { x: -1., y: 0. }]), right);
+    }
+
+    #[test]
+    fn the_grip_can_pull_both_ways_wherever_the_library_is_attached() {
+        // Not attached, then to the left and the right of the player, below and above.
+        let corner = |x, y| {
+            let grip = grip(&[Pull { x, y }]);
+            assert_eq!(grip.except(&[Pull { x, y }]), grip);
+            (grip.x, grip.y)
+        };
+        assert_eq!(corner(0., 0.), (1., 1.));
+        assert_eq!(corner(1., 0.), (-1., 1.));
+        assert_eq!(corner(-1., 0.), (1., 1.));
+        assert_eq!(corner(0., -1.), (1., 1.));
+        assert_eq!(corner(0., 1.), (1., -1.));
+        // The player only gets higher, and its grip is where everyone looks for it.
+        let player = [(-1., 0.), (1., 0.), (0., -1.)].map(|(x, y)| Pull { x, y });
+        assert_eq!(grip(&player), Pull { x: 1., y: 1. });
     }
 }
