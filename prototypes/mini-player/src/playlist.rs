@@ -38,6 +38,8 @@ pub struct Playlist {
     /// Shown instead of the tracks while picking another list.
     choices: Option<Vec<Choice>>,
     pub rows: Rows,
+    /// Point at what plays, once the player and the list agree on it.
+    point: bool,
     /// Dropping it forgets the answer.
     loading: Option<Task<()>>,
 }
@@ -51,6 +53,7 @@ impl Default for Playlist {
             list: None,
             choices: None,
             rows: Rows::new(ROWS, ROW_HEIGHT),
+            point: false,
             loading: None,
         }
     }
@@ -97,8 +100,16 @@ impl Player {
             .list
             .as_ref()
             .and_then(|list| list.queue_revision());
-        if playlist.source == ListSource::Queue && shown != Some(self.state.queue_revision) {
+        let changed = playlist.point || shown != Some(self.state.queue_revision);
+        if playlist.source == ListSource::Queue && changed {
             self.reload_playlist(false, cx);
+        }
+    }
+
+    /// Points at what plays, after another window started a new list.
+    pub fn show_playing(&mut self, cx: &mut Context<Self>) {
+        if self.playlist.source == ListSource::Queue && self.playlist.choices.is_none() {
+            self.reload_playlist(true, cx);
         }
     }
 
@@ -107,6 +118,7 @@ impl Player {
         if !self.playlist.open {
             return;
         }
+        self.playlist.point |= opened;
         let services = Arc::clone(&self.services);
         let source = self.playlist.source.clone();
         let work = tasks::spawn(async move { services.track_list(source).await });
@@ -114,7 +126,7 @@ impl Player {
             let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(list) => this.show_list(list, opened),
+                    Ok(list) => this.show_list(list),
                     Err(error) => this.say(error, cx),
                 }
                 cx.notify();
@@ -122,10 +134,15 @@ impl Player {
         }));
     }
 
-    fn show_list(&mut self, list: TrackList, opened: bool) {
+    fn show_list(&mut self, list: TrackList) {
         let current = self.playing_row(&list);
+        let agree = list
+            .queue_revision()
+            .is_none_or(|revision| revision == self.state.queue_revision);
         let playlist = &mut self.playlist;
-        if opened {
+        let point = playlist.point;
+        playlist.point &= !agree;
+        if point {
             playlist.rows.selected = current;
         } else if let (Some(old), Some(at)) = (&playlist.list, playlist.rows.selected) {
             // A row stays selected when others were added above it.
@@ -135,7 +152,7 @@ impl Player {
             }
         }
         playlist.list = Some(Arc::new(list));
-        if opened {
+        if point {
             let top = current.unwrap_or(0).saturating_sub(ROWS / 2);
             playlist.rows.set_top(top, playlist.len());
         }

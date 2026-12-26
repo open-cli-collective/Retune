@@ -313,7 +313,11 @@ impl Render for Field {
                 if focus.is_focused(window) {
                     window.paint_quad(match caret > from {
                         true => mark(from, caret - from, art::SELECTED),
-                        false => mark(caret, px(3. * SCALE), this.color),
+                        // A block, or a line that hides no letter.
+                        false if this.selected.end == this.text.len() => {
+                            mark(caret, px(3. * SCALE), this.color)
+                        }
+                        false => mark(caret, px(0.5 * SCALE), this.color),
                     });
                 }
                 let start = point(bounds.left() - shift, bounds.top());

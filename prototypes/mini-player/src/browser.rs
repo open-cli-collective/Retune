@@ -231,7 +231,9 @@ impl Browser {
                 this.say("Connect Spotify to play this", cx);
             }
             // The player hears of a missing permission by itself.
-            Ok(_) => {}
+            Ok(_) => {
+                let _ = this.player.update(cx, |player, cx| player.show_playing(cx));
+            }
             Err(error) => this.say(error, cx),
         };
         self.ask(work, then, cx).detach();

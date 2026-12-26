@@ -152,6 +152,7 @@ fn the_library_finds_plays_and_adds_music() {
     rig.wait("playing", |p| {
         p.state.is_playing && p.state.queue_length == 7
     });
+    let player = rig.at;
     rig.click(ML.0, ML.1);
     let window = rig.open_library();
     rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
@@ -200,9 +201,17 @@ fn the_library_finds_plays_and_adds_music() {
     // It adds the selected line only, and plays from there.
     rig.choose(window, Action::Add);
     rig.wait("added", |p| p.state.queue_length == 8 && p.state.is_playing);
+    // The list under the player then points at what plays.
+    let library = std::mem::replace(&mut rig.at, player);
+    rig.click(252., 61.);
+    rig.at = library;
+    rig.wait("opened", |p| p.playlist.rows.selected == Some(0));
     rig.choose(window, Action::Play);
     rig.wait("the second of two", |p| {
         p.state.queue_length == 2 && p.state.name.as_deref() == Some("Teardrop")
+    });
+    rig.wait("the second row", |p| {
+        p.playlist.len() == 2 && p.playlist.rows.selected == Some(1)
     });
 
     // It filters while someone types, also with accents, and then clears.
