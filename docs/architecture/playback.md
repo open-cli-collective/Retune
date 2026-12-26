@@ -72,6 +72,18 @@ beginning. The queue stays. Events of the stopped load are ignored, seeking does
 nothing, and playing or toggling loads the track again. A queue that plays to
 its end is cleared, as is everything on `clear`, which disconnecting uses.
 
+When the user switches to another frontend, `hand_over` pauses, waits for the
+exact position and returns a `PlaybackSession`: the tracks, the order they play
+in, and the `Place` in the current one. `take_over` in the next program loads the
+track there, playing or paused. The place includes whether this play is counted
+and how much of it was heard, so a play that two programs share is counted and
+scrobbled once. The next program takes over after Last.fm has read its state,
+which ignores playback before that. If the track cannot be loaded, the queue
+stays and is stopped. On another device the music plays on, and the next program
+starts the track there again at the same second. A track that was paused on
+another device starts from its beginning, because Spotify cannot load a track
+without playing it.
+
 A complete indexed library browse offers a queue revision. The main window
 can send that revision and the source order, or an ordered list of source
 positions for filtered, reordered or partially disabled views. Only identical

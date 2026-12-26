@@ -1447,6 +1447,7 @@ mod tests {
         let settings = Settings {
             theme: Theme::Dark,
             zoom: 1.3,
+            frontend: "retune-desktop".into(),
             zebra: false,
             pl_collapsed: true,
             browser_visible: false,

@@ -73,6 +73,9 @@ pub struct Settings {
     pub lastfm_scrobbling: bool,
     #[serde(default)]
     pub lastfm_scrobbling_profile: Option<LastFmScrobblingProfile>,
+    /// The program that opens, when several frontends are installed.
+    #[serde(default)]
+    pub frontend: String,
 }
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
@@ -348,6 +351,7 @@ impl Default for Settings {
             play_threshold_percent: default_play_threshold_percent(),
             lastfm_scrobbling: true,
             lastfm_scrobbling_profile: None,
+            frontend: String::new(),
         }
     }
 }

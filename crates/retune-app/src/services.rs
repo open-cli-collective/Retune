@@ -4,6 +4,7 @@
 //! callback and a way to open URLs; it adds windows, prompts or output.
 mod backup;
 mod browse;
+mod handover;
 mod importer;
 mod library;
 mod lists;
@@ -176,6 +177,7 @@ impl Services {
             playlists,
             settings,
             startup_cooldown,
+            session,
         } = files;
         let app_data_dir = app_data_dir.as_path();
         let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
@@ -240,6 +242,7 @@ impl Services {
             cooldown: startup_cooldown,
             catalog_hydration,
             playback_worker,
+            session,
         };
         let library = LibraryState::from_checkpoint(
             library,

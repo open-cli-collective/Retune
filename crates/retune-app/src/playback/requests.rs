@@ -1,7 +1,7 @@
 //! Native playback orchestration shared by desktop and headless hosts.
 use super::{
-    LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
-    QueueRequest, QueueTracks, SnapshotTrack,
+    LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaybackSession,
+    PlaylistRevision, QueueRequest, QueueTracks, SnapshotTrack,
 };
 use crate::{
     library::BrowseSnapshot,
@@ -85,6 +85,19 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
             }
             None => {}
         }
+        Ok(())
+    }
+
+    pub async fn take_over(
+        &self,
+        session: PlaybackSession,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        let outcome = self.player.take_over(client, session).await?;
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
         Ok(())
     }
 

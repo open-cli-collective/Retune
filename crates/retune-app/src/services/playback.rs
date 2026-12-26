@@ -28,7 +28,7 @@ impl PlaybackSources for Services {
 }
 
 impl Services {
-    fn requests(&self) -> PlaybackRequests<'_, Self> {
+    pub(super) fn requests(&self) -> PlaybackRequests<'_, Self> {
         PlaybackRequests {
             application: &self.application,
             player: &self.playback,

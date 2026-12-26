@@ -1,7 +1,7 @@
 # Building a frontend
 
 Everything Retune does is in the `retune-app` crate, behind one API. The desktop
-app, the `retune` command and the Retroamp prototype have no other access,
+app, the `retune` command and Retroamp have no other access,
 so any of them could live in a repository of its own, and so can yours. There
 are two ways in, with the same requests, replies and events:
 
@@ -90,6 +90,30 @@ retune-app = { git = "https://github.com/open-cli-collective/Retune", rev = "<co
 
 Start with a copy of this repository's `Cargo.lock`. The librespot fork does not
 build with the newest version of all of its dependencies.
+
+## Several frontends in one app
+
+Frontends that are installed in one folder can take turns. Each is a program of
+its own, so the one that is not in use costs no memory. The Mac app does this
+with Retune and Retroamp, in the menu View > Player.
+
+- `api::installed_frontend` tells whether another one is there, by the name of
+  its program. Offer the switch only then.
+- `Services::switch_to` pauses the music, leaves the queue and the place in it
+  for the other program, and starts that. Then quit, with `shutdown`. If it
+  fails, the music goes on where it was.
+- `api::load` waits up to 30 seconds for the last frontend to quit, and
+  `Services::start(Background::Full)` goes on with its music.
+- `Services::remember_frontend` makes this the frontend that opens next time.
+  Call it when the window is there, so that one that cannot open is never
+  remembered.
+- `api::chosen_frontend` returns the one to open instead, if it is another. The
+  program behind the app's icon asks this first.
+- `api::start_frontend` opens another one without leaving anything to it, for a
+  frontend that cannot open its own window.
+
+The other program gets the data folder in `RETUNE_DATA_DIR`. `api::data_folder`
+reads that, or finds the folder of an app by its identifier.
 
 ## State and events
 

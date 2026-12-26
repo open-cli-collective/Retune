@@ -16,10 +16,13 @@ mod queue;
 mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};
 mod reducer;
+mod session;
 pub use audio_cache::AudioCacheUsage;
 pub use queue::{PlayingQueue, QueueTracks};
 use retune_core::playback::PlaybackOrder;
 pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
+use session::Place;
+pub use session::PlaybackSession;
 
 use std::{
     path::PathBuf,
@@ -235,6 +238,13 @@ pub enum ListeningFact {
     Started {
         generation: u64,
         track: SnapshotTrack,
+    },
+    /// Another program played the beginning.
+    Resumed {
+        generation: u64,
+        track: SnapshotTrack,
+        played_ms: u64,
+        skipped: bool,
     },
     Forward {
         generation: u64,
@@ -560,10 +570,17 @@ impl PlayerBackend {
         snapshot: Snapshot,
         repeat: RepeatMode,
         cause: LoadCause,
+        place: Place,
     ) -> Result<(), String> {
         match self {
-            Self::Connect(backend) => backend.play(client, snapshot, repeat).await,
-            Self::Local(backend) => backend.play(snapshot, true, 0, cause),
+            Self::Connect(backend) => {
+                backend.play(Arc::clone(&client), snapshot, repeat).await?;
+                match place.position_ms / 1000 {
+                    0 => Ok(()),
+                    seconds => backend.seek(&client, seconds.into()).await,
+                }
+            }
+            Self::Local(backend) => backend.play(snapshot, place.playing, place.position_ms, cause),
         }
     }
 
@@ -1796,6 +1813,18 @@ impl Playback {
         cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
+        self.load_current_at(backend, client, cause, intent, Place::START)
+            .await
+    }
+
+    async fn load_current_at(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<Arc<LiveClient>>,
+        cause: LoadCause,
+        intent: u64,
+        place: Place,
+    ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
             return Ok(());
         }
@@ -1819,12 +1848,12 @@ impl Playback {
             {
                 return Ok(());
             }
-            state.reducer.queue_load(&uri, true);
+            state.reducer.queue_place(&uri, place);
             state.load_intent = intent;
             // Volume may have changed while Spotify was playing.
             let volume = state.volume;
             state.file.set_volume(volume);
-            return Ok(state.file.load(&uri, true, 0)?);
+            return Ok(state.file.load(&uri, place.playing, place.position_ms)?);
         }
 
         let snapshot = snapshot.clone();
@@ -1851,12 +1880,12 @@ impl Playback {
         {
             return Ok(());
         }
-        state.reducer.queue_load(&uri, true);
+        state.reducer.queue_place(&uri, place);
         state.load_intent = intent;
         let repeat = state.reducer.repeat();
         drop(state);
         backend
-            .play(client, snapshot, repeat, cause)
+            .play(client, snapshot, repeat, cause, place)
             .await
             .map_err(PlaybackError::from)
             .map_err(|error| error.with_target(target_track_id, &uri))

@@ -94,3 +94,20 @@ fn a_new_install_saves_the_library_its_host_chose() {
     let again = startup::load(dir.path(), startup::FirstLibrary::Empty).unwrap();
     assert_eq!(again.library, first);
 }
+
+#[test]
+fn the_next_program_waits_until_the_last_one_has_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || startup::load(dir.path(), startup::FirstLibrary::Empty);
+    let last = open().unwrap();
+    crate::handover::write(dir.path(), None).unwrap();
+    std::thread::scope(|threads| {
+        let next = threads.spawn(|| open().map(drop).map_err(|error| error.to_string()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!next.is_finished());
+        drop(last);
+        assert_eq!(next.join().unwrap(), Ok(()));
+    });
+    let _open = open().unwrap();
+    assert!(open().is_err(), "a handover is only good once");
+}

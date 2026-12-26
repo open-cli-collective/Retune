@@ -1,6 +1,8 @@
 //! Opens an app-data directory. Every host starts here, before it creates
 //! sessions, so interrupted writes are recovered once and in the same order.
 use crate::{
+    handover,
+    playback::PlaybackSession,
     playlists::PlaylistCache,
     restore,
     settings::SettingsView,
@@ -14,6 +16,7 @@ use retune_core::model::{Library, LibraryFingerprint};
 use std::{
     fs::{File, TryLockError},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// Held for as long as a program uses a data folder. Each program keeps the
@@ -24,6 +27,7 @@ pub struct DataFolderLock {
 }
 
 impl DataFolderLock {
+    /// Waits for a frontend that is quitting to leave the folder to this one.
     fn acquire(app_data_dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
         let file = File::options()
@@ -32,7 +36,15 @@ impl DataFolderLock {
             .write(true)
             .open(app_data_dir.join("retune.lock"))
             .map_err(|error| error.to_string())?;
-        match file.try_lock() {
+        let lock = loop {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) if handover::is_coming(app_data_dir) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                lock => break lock,
+            }
+        };
+        match lock {
             Ok(()) => Ok(Self { _file: Some(file) }),
             Err(TryLockError::WouldBlock) => Err(format!(
                 "Another Retune is using {}. Close it and try again.",
@@ -68,6 +80,8 @@ pub struct StartupFiles {
     pub(crate) playlists: PlaylistCache,
     pub(crate) settings: Settings,
     pub(crate) startup_cooldown: Option<Cooldown>,
+    /// What another frontend was playing a moment ago.
+    pub(crate) session: Option<PlaybackSession>,
 }
 
 impl StartupFiles {
@@ -138,5 +152,6 @@ pub fn load(
         playlists,
         settings,
         startup_cooldown,
+        session: handover::take(app_data_dir),
     })
 }

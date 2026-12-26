@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 
 use super::{
-    empty_event, ListeningFact, NeutralEvent, NeutralState, PlayerStateEvent, RepeatMode, Snapshot,
+    empty_event, ListeningFact, NeutralEvent, NeutralState, Place, PlayerStateEvent, RepeatMode,
+    Snapshot,
 };
 
 fn duration_secs_ceil(duration_ms: Option<u32>) -> u64 {
@@ -49,6 +50,10 @@ pub(super) struct EventReducer {
     listening_generation: u64,
     played_ms: u64,
     last_progress_ms: u32,
+    /// Whether this play skipped a part.
+    skipped: bool,
+    /// What another program played of the track that loads.
+    resumed: Option<Place>,
     listening_facts: VecDeque<ListeningFact>,
     shuffle: bool,
 }
@@ -74,6 +79,8 @@ impl Default for EventReducer {
             listening_generation: 0,
             played_ms: 0,
             last_progress_ms: 0,
+            skipped: false,
+            resumed: None,
             listening_facts: VecDeque::new(),
             shuffle: false,
         }
@@ -282,6 +289,40 @@ impl EventReducer {
         self.counted = counted;
     }
 
+    pub(super) fn queue_place(&mut self, uri: &str, place: Place) {
+        self.queue_resume(uri, place.playing, place.position_ms, place.counted);
+        self.resumed = (place != Place::START).then_some(place);
+    }
+
+    /// Whether it plays, or will as soon as it has loaded.
+    pub(super) fn will_play(&self) -> bool {
+        let loading = self.pending.back();
+        loading.map_or(self.state.is_playing, |load| load.playing)
+    }
+
+    /// Where the current track is.
+    pub(super) fn place(&self) -> Place {
+        let loading = !self.pending.is_empty();
+        // Other devices only report seconds.
+        let position_ms = match self.previous_position_ms {
+            exact if loading || u64::from(exact) / 1000 == self.state.elapsed => exact,
+            _ => u32::try_from(self.state.elapsed * 1000).unwrap_or(u32::MAX),
+        };
+        // It may not have played since the last program handed it over.
+        let (played_ms, skipped) = self
+            .resumed
+            .map_or((self.played_ms, self.skipped), |place| {
+                (place.played_ms, place.skipped)
+            });
+        Place {
+            playing: self.will_play(),
+            position_ms,
+            counted: self.counted,
+            played_ms,
+            skipped,
+        }
+    }
+
     pub(super) fn counted(&self) -> bool {
         self.counted
     }
@@ -310,7 +351,9 @@ impl EventReducer {
         event: &NeutralEvent,
     ) -> Option<(String, bool, u32)> {
         let retry = self.session_retry(event)?;
+        let resumed = self.resumed;
         self.queue_resume(&retry.0, retry.1, retry.2, self.counted);
+        self.resumed = resumed;
         self.pending.back_mut()?.session_retried = true;
         Some(retry)
     }
@@ -443,6 +486,7 @@ impl EventReducer {
                 self.last_progress_ms = position_ms;
                 self.state.elapsed = u64::from(position_ms) / 1000;
                 if let Some(track) = self.listening_track_for(&uri) {
+                    self.skipped = true;
                     self.listening_facts
                         .push_back(ListeningFact::Discontinuity {
                             generation: self.listening_generation,
@@ -599,15 +643,28 @@ impl EventReducer {
             self.listening_generation = self.listening_generation.wrapping_add(1);
             self.played_ms = 0;
             self.last_progress_ms = position_ms;
-            self.listening_facts.push_back(ListeningFact::Started {
-                generation: self.listening_generation,
-                track: track.clone(),
+            let generation = self.listening_generation;
+            let track = track.clone();
+            self.listening_facts.push_back(match self.resumed.take() {
+                None => ListeningFact::Started { generation, track },
+                Some(Place {
+                    played_ms, skipped, ..
+                }) => {
+                    (self.played_ms, self.skipped) = (played_ms, skipped);
+                    ListeningFact::Resumed {
+                        generation,
+                        track,
+                        played_ms,
+                        skipped,
+                    }
+                }
             });
         }
         self.listening_track = Some(track.clone());
         let delta = position_ms.saturating_sub(self.last_progress_ms);
         if position_ms < self.last_progress_ms || delta > 30_000 {
             self.last_progress_ms = position_ms;
+            self.skipped = true;
             self.listening_facts
                 .push_back(ListeningFact::Discontinuity {
                     generation: self.listening_generation,
@@ -673,6 +730,7 @@ impl EventReducer {
     fn reset_playthrough(&mut self) {
         self.previous_position_ms = 0;
         self.counted = false;
+        self.resumed = None;
         self.reset_listening();
     }
 
@@ -681,6 +739,7 @@ impl EventReducer {
         self.listening_track = None;
         self.played_ms = 0;
         self.last_progress_ms = 0;
+        self.skipped = false;
     }
 
     fn finish_listening(&mut self) {
@@ -847,6 +906,57 @@ mod tests {
         reducer.queue_load("spotify:track:2", true);
         assert!(!reducer.accepts_hint("spotify:track:2"));
         assert!(reducer.accepts_hint("spotify:track:3"));
+    }
+
+    #[test]
+    fn the_next_program_continues_the_same_play() {
+        let event = |position_ms: u32| NeutralEvent::PositionChanged {
+            generation: 7,
+            request_id: 1,
+            uri: "spotify:track:1".into(),
+            position_ms,
+        };
+        let playing = |position_ms: u32| NeutralEvent::Playing {
+            generation: 7,
+            request_id: 1,
+            uri: "spotify:track:1".into(),
+            position_ms,
+        };
+        let mut first = reducer();
+        bind(&mut first, "spotify:track:1", true, 1);
+        first.handle(playing(0));
+        first.handle(event(12_345));
+        let place = first.place();
+        let expected = Place {
+            position_ms: 12_345,
+            played_ms: 12_345,
+            ..Place::START
+        };
+        assert_eq!(place, expected);
+
+        let mut next = reducer();
+        next.queue_place("spotify:track:1", place);
+        assert_eq!(next.place(), place, "handed over again before it loaded");
+        next.handle(NeutralEvent::RequestIdChanged {
+            generation: 7,
+            request_id: 1,
+        });
+        next.handle(playing(12_345));
+        next.handle(event(13_345));
+        assert!(matches!(
+            next.take_listening_facts().as_slice(),
+            [
+                ListeningFact::Resumed {
+                    played_ms: 12_345,
+                    skipped: false,
+                    ..
+                },
+                ListeningFact::Forward {
+                    played_ms: 13_345,
+                    ..
+                },
+            ]
+        ));
     }
 
     #[test]

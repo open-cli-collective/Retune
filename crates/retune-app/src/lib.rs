@@ -14,6 +14,7 @@ mod backup;
 mod browse;
 mod durable_file;
 mod fixture;
+mod handover;
 mod lastfm;
 mod library;
 mod library_view;

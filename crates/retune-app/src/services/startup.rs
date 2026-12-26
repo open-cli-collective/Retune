@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     local_files,
-    playback::{PlaybackBackend, PlaybackWorker},
+    playback::{PlaybackBackend, PlaybackSession, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
     store::{Cooldown, StoreError},
     unix_now,
@@ -27,6 +27,7 @@ pub(super) struct Boot {
     pub(super) cooldown: Option<Cooldown>,
     pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
     pub(super) playback_worker: PlaybackWorker,
+    pub(super) session: Option<PlaybackSession>,
 }
 
 /// How much a frontend wants running in the background.
@@ -56,7 +57,7 @@ impl Services {
         if background == Background::Full {
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
             tasks.push(crate::tasks::spawn(
-                Arc::clone(self).start_spotify(boot.cooldown),
+                Arc::clone(self).start_spotify(boot.cooldown, boot.session),
             ));
         }
         self.background
@@ -191,7 +192,11 @@ impl Services {
         }
     }
 
-    async fn start_spotify(self: Arc<Self>, cooldown: Option<Cooldown>) {
+    async fn start_spotify(
+        self: Arc<Self>,
+        cooldown: Option<Cooldown>,
+        session: Option<PlaybackSession>,
+    ) {
         let settings = self.settings.shared();
         let services = Arc::clone(&self);
         let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
@@ -235,6 +240,9 @@ impl Services {
                 self.notify_error(error);
             }
         }
+        // Last.fm ignores what plays before it has read its state.
+        self.ready().await;
+        self.take_over(session).await;
         let result = match action {
             StartupAction::Sync => self.sync_spotify().await,
             StartupAction::Connect => self.connect_spotify().await,

@@ -2391,6 +2391,41 @@ mod tests {
     }
 
     #[test]
+    fn a_play_that_two_programs_share_is_scrobbled_once() {
+        let track = SnapshotTrack {
+            duration_secs: 200,
+            ..track("Artist", "Album")
+        };
+        let scrobbles = |played_ms, skipped| {
+            let mut state = ListeningState::default();
+            state.apply(
+                crate::playback::ListeningFact::Resumed {
+                    generation: 1,
+                    track: track.clone(),
+                    played_ms,
+                    skipped,
+                },
+                1_000,
+            );
+            let forward = crate::playback::ListeningFact::Forward {
+                generation: 1,
+                track: track.clone(),
+                played_ms: 100_000,
+            };
+            let mut found = Vec::new();
+            for action in state.apply(forward, 2_000) {
+                if let ListeningAction::Enqueue(scrobble) = action {
+                    found.push(scrobble.timestamp);
+                }
+            }
+            found
+        };
+        assert_eq!(scrobbles(60_000, false), [940], "it began in the first");
+        assert!(scrobbles(100_000, false).is_empty(), "the first did it");
+        assert!(scrobbles(60_000, true).is_empty(), "part was skipped");
+    }
+
+    #[test]
     fn listening_provider_rejects_stale_and_discontinuous_progress() {
         let track = track("Artist", "Album");
         let mut state = ListeningState::default();

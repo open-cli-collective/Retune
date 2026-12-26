@@ -111,6 +111,19 @@ impl PlaybackOrder {
         }
     }
 
+    /// An order that was saved. Each occurrence may be in it once.
+    pub fn from_positions(positions: Vec<usize>, original_len: usize) -> Option<Self> {
+        let mut seen = vec![false; original_len];
+        let valid = positions
+            .iter()
+            .all(|&at| at < original_len && !std::mem::replace(&mut seen[at], true));
+        let range = 0..positions.len();
+        valid.then(|| Self {
+            positions: Arc::new(positions),
+            range,
+        })
+    }
+
     /// Narrow to a run relative to the current order, without copying it.
     pub fn restrict(&mut self, range: Range<usize>) {
         assert!(range.start <= range.end && range.end <= self.len());

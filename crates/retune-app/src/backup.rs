@@ -545,6 +545,7 @@ mod tests {
                 .to_vec(),
         };
         let exported = Settings {
+            frontend: "retune-desktop".into(),
             theme: Theme::Dark,
             zoom: 1.4,
             zebra: false,
