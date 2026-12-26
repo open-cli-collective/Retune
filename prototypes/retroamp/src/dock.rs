@@ -261,8 +261,11 @@ impl Pair {
     /// Resizes the library. While attached it still touches the player.
     pub fn stretch(&self, mut to: Bounds<Pixels>) {
         let top = native::top_of_screen(native::mouse());
-        if to.top() < self.library().top() && top.is_some_and(|top| to.top() < top) {
-            return;
+        let now = self.library();
+        if to.top() < now.top() && top.is_some_and(|top| to.top() < top) {
+            // Under the menu bar. It can still get wider.
+            to.origin.y = now.top();
+            to.size.height = now.size.height;
         }
         if let Some(dock) = self.dock.get() {
             let player = self.player.frame();
