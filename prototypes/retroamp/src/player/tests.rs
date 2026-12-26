@@ -208,7 +208,7 @@ impl Rig {
 
     /// Saves what the window looks like, if asked to.
     pub fn picture(&mut self, name: &str) {
-        let Some(folder) = std::env::var_os("RETUNE_MINI_PICTURES") else {
+        let Some(folder) = std::env::var_os("RETROAMP_PICTURES") else {
             return;
         };
         self.cx

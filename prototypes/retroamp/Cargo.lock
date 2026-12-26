@@ -5997,6 +5997,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroamp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_apple",
+ "image",
+ "reqwest",
+ "retune-app",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "retune-app"
 version = "0.1.0"
 dependencies = [
@@ -6055,22 +6071,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.19",
-]
-
-[[package]]
-name = "retune-mini"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "gpui",
- "gpui_platform",
- "gpui_platform_apple",
- "image",
- "reqwest",
- "retune-app",
- "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]

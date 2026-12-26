@@ -89,7 +89,7 @@ translate IPC arguments into `Services` calls.
 | `crates/retune-app` | The `Services` composition root, app-data stores and startup recovery, the Spotify sync provider, settings, the Last.fm connection and scrobble queue, Last.fm review and recovery, library sessions and local track decisions, Spotify browsing, library edits and sync orchestration, playlist sync and mutations, the shadow playlist reader, backups, local-file imports, write coordination, playback controller, event reduction, pinned queues, Spotify and local-file backends |
 | `crates/retune-cli` | Every request of the API as a command or a line of input, with JSON results, and `retune serve`, the API for other languages |
 | `examples` | The smallest frontends in Rust and Go. CI builds the Rust one outside the repository |
-| `prototypes/mini-player` | A small GPUI player on the same API. A separate workspace, not shipped or built by CI |
+| `prototypes/retroamp` | Retroamp, a small Winamp-style GPUI player on the same API. A separate workspace, not shipped or built by CI |
 | `apps/desktop/src-tauri` | Commands, windows, menus, file dialogs, media keys, app lifecycle |
 | `apps/desktop/src` | React views and ephemeral interaction state |
 

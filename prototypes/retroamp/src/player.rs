@@ -767,9 +767,9 @@ impl Render for Player {
             .child(
                 // Not behind the buttons, which would move the window too.
                 place((0., 0., 241., 15.))
-                    .child(place((7., 5., 98., 6.)).child(art::stripes()))
-                    .child(text((108., 1., 58., 13.), 7., 0xe8eaf5, "RETUNE MINI"))
-                    .child(place((157., 5., 81., 6.)).child(art::stripes()))
+                    .child(place((7., 5., 104., 6.)).child(art::stripes()))
+                    .child(text((114., 1., 37., 13.), 7., 0xe8eaf5, "RETROAMP"))
+                    .child(place((151., 5., 87., 6.)).child(art::stripes()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(

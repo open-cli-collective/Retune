@@ -74,7 +74,7 @@ fn main() -> ExitCode {
         .or_else(|| std::env::var_os("RETUNE_DATA_DIR"))
         .map(PathBuf::from);
     let Some(data) = data else {
-        eprintln!("Usage: retune-mini <data folder>, or set RETUNE_DATA_DIR");
+        eprintln!("Usage: retroamp <data folder>, or set RETUNE_DATA_DIR");
         return ExitCode::FAILURE;
     };
     let (services, messages) = match open(&data) {
@@ -101,7 +101,7 @@ fn main() -> ExitCode {
         })
         .detach();
         let area = size(px(WIDTH * SCALE), px(HEIGHT * SCALE));
-        let options = window_options("Retune Mini", Bounds::centered(None, area, cx));
+        let options = window_options("Retroamp", Bounds::centered(None, area, cx));
         let playing = Arc::clone(&services);
         let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| Player::new(playing, messages, window, cx))

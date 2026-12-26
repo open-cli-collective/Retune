@@ -1,6 +1,6 @@
-# Mini player prototype
+# Retroamp
 
-A small player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
+A prototype of a small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
 It has no Tauri, web view or React. It uses the same API as the desktop
 app and the CLI, and nothing else of Retune, to test whether another native frontend can be
 built on them. It is not shipped, and CI does not build it.
@@ -61,7 +61,7 @@ the browser, return to the window to finish. This needs a build with
 
 `cargo test` clicks the controls of a window nobody sees, plays silent files
 through the real services, and needs an audio output. With
-`RETUNE_MINI_PICTURES=<folder>` it also saves pictures of the window.
+`RETROAMP_PICTURES=<folder>` it also saves pictures of the window.
 
 ## What it showed
 

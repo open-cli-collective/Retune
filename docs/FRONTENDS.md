@@ -1,7 +1,7 @@
 # Building a frontend
 
 Everything Retune does is in the `retune-app` crate, behind one API. The desktop
-app, the `retune` command and the mini player prototype have no other access,
+app, the `retune` command and the Retroamp prototype have no other access,
 so any of them could live in a repository of its own, and so can yours. There
 are two ways in, with the same requests, replies and events:
 
@@ -80,7 +80,7 @@ use retune_app::{
 
 `retune_app::tasks` runs futures, so a frontend needs no async runtime of its
 own. [`examples/rust`](../examples/rust/src/main.rs) is the smallest frontend, and
-the [mini player](../prototypes/mini-player) is one with a window.
+[Retroamp](../prototypes/retroamp) is one with a window.
 
 A frontend outside this repository needs one dependency:
 
