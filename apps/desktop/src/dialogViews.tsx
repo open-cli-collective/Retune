@@ -501,7 +501,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
           <PreferenceSection>
             <PreferenceLine label="Spotify client ID" labelled>
               <input className="preference-text" aria-label="Spotify client ID" value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="From developer.spotify.com" />
-              <small>From your Spotify Developer dashboard. Stored on this Mac only.</small>
+              <small>{clientId.trim() && clientId.trim() !== settings.spotifyClientId ? 'OK opens Spotify in your browser, so you can sign in.' : 'From your Spotify Developer dashboard. Stored on this Mac only.'}</small>
             </PreferenceLine>
             <PreferenceLine label="Syncing">
               <label className="preference-choice"><input type="checkbox" checked={autoAdd} onChange={(event) => setAutoAdd(event.target.checked)} /><span>Automatically add my entire Spotify library</span></label>

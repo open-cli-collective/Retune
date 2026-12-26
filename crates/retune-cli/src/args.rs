@@ -335,10 +335,10 @@ pub enum Play {
 pub enum Spotify {
     /// Show whether the account is connected.
     State,
-    /// Print the page to approve, and wait for approval in a browser on this
-    /// computer.
+    /// Print the page to approve, wait for approval in a browser on this
+    /// computer, and read the library. A second page may ask to allow playback.
     Connect,
-    /// Allow playback on this computer. Works like `connect`.
+    /// Allow playback on this computer, if that was skipped in `connect`.
     AuthorizePlayback,
     Disconnect,
     /// Read saved music and playlists from Spotify.

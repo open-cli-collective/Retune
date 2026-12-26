@@ -153,11 +153,7 @@ impl Spotify {
         match &self.connection {
             None => Screen::Loading,
             Some(to) if !to.connected || to.needs_reauth => Screen::Connect,
-            Some(to)
-                if !to.playback_authorized && !self.later && backend == PlaybackBackend::Local =>
-            {
-                Screen::Allow
-            }
+            Some(to) if to.needs_playback_permission(backend) && !self.later => Screen::Allow,
             Some(_) => Screen::Browse,
         }
     }

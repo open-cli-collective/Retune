@@ -494,14 +494,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
                     }
                 });
             }
-            "connect_spotify" => {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = spotify_commands::connect_spotify(handle.clone()).await {
-                        notify_error(&handle, error);
-                    }
-                });
-            }
+            "connect_spotify" => spotify_commands::start_spotify_sign_in(app.clone()),
             "disconnect_spotify" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -747,6 +740,7 @@ pub fn run() {
             settings_commands::update_settings,
             spotify_commands::connection_state,
             spotify_commands::connect_spotify,
+            spotify_commands::start_spotify_sign_in,
             spotify_commands::authorize_spotify_playback,
             spotify_commands::disconnect_spotify,
             spotify_commands::sync_from_spotify,

@@ -4555,6 +4555,25 @@ describe('native Preferences window', () => {
     expect(view.textContent).not.toContain('Couldn’t measure')
   })
 
+  it('signs in to Spotify after a new Client ID, and only then', async () => {
+    preferencesFixture()
+    const view = await render(<PreferencesWindow />)
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-library-tab')!.click())
+    const save = async (clientId: string) => {
+      const input = view.querySelector<HTMLInputElement>('[aria-label="Spotify client ID"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, clientId)
+      await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
+      invokeMock.mockClear()
+      await clickText(view, 'OK')
+      return invokeMock.mock.calls.map(([command]) => command).filter((command) => command === 'update_settings' || command === 'start_spotify_sign_in')
+    }
+    expect(await save('')).toEqual(['update_settings'])
+    expect(view.textContent).not.toContain('OK opens Spotify')
+    expect(await save(' new-client ')).toEqual(['update_settings', 'start_spotify_sign_in'])
+    expect(view.textContent).toContain('OK opens Spotify')
+    expect(closeWindowMock).toHaveBeenCalledTimes(2)
+  })
+
   it('saves the alphabetizing preference and only closes after a successful save', async () => {
     preferencesFixture()
     const view = await render(<PreferencesWindow />)

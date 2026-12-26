@@ -27,7 +27,9 @@ redirect, state validation, and a bounded callback wait. Its grant covers the
 library, playlist, and follow scopes needed by sync and browsing; `streaming` is
 not a Web API requirement.
 
-Built-in playback has a separate OAuth flow. It uses the current librespot
+Built-in playback has a separate OAuth flow. Connecting an account starts it
+right after the Web API grant, while the library syncs, unless a connected
+device plays. A refusal keeps the account connected. The flow uses the current librespot
 `SessionConfig` client ID, requests only `streaming`, and returns through the
 same loopback listener at `/login`. The one-time access token is used to create
 and verify a reusable librespot AP credential through login5, then only the

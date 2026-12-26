@@ -947,7 +947,8 @@ function App() {
         .catch(() => dispatch({ type: 'error', error: 'Couldn’t connect to Spotify. Try again.' }))} onSync={(clientId) => saveSetupClientId(clientId)
         .then(() => {
           dispatch({ type: 'setup', open: false })
-          return spotifyGateway.sync()
+          // A new Client ID ended the old connection. Connecting also syncs.
+          return clientId === state.settings.spotifyClientId ? spotifyGateway.sync() : spotifyGateway.connect()
         })
         .catch(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }))} />}
       {state.playbackAuthorization && <PlaybackAuthorization prompt={state.playbackAuthorization} onCancel={player.cancelPending} onAuthorize={spotifyGateway.authorizePlayback} />}

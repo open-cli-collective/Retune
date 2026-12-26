@@ -61,6 +61,7 @@ const REQUESTS: &[(&str, &str)] = &[
     ("update_settings", "updateSettings"),
     ("connection_state", "getConnection"),
     ("connect_spotify", "connectSpotify"),
+    ("start_spotify_sign_in", "connectSpotify"),
     ("authorize_spotify_playback", "allowSpotifyPlayback"),
     ("disconnect_spotify", "disconnectSpotify"),
     ("sync_from_spotify", "syncSpotify"),

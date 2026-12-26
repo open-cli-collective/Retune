@@ -51,6 +51,17 @@ pub(super) async fn connect_spotify(app: tauri::AppHandle) -> Result<(), String>
     app.state::<AppState>().services.connect_spotify().await
 }
 
+/// For windows that close before the user is done in the browser. The main
+/// window shows what goes wrong.
+#[tauri::command]
+pub(super) fn start_spotify_sign_in(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = connect_spotify(app.clone()).await {
+            super::notify_error(&app, error);
+        }
+    });
+}
+
 #[tauri::command]
 pub(super) async fn authorize_spotify_playback(app: tauri::AppHandle) -> Result<(), String> {
     app.state::<AppState>()

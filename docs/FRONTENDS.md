@@ -132,11 +132,13 @@ playing.
 Users bring their own Spotify app. They create it on
 <https://developer.spotify.com/dashboard> with the redirect URI
 `http://127.0.0.1:8898/callback`, and its Client ID goes into the
-`spotifyClientId` setting. In Rust, both addresses are constants of
+`spotifyClientId` setting. Saving it signs nobody in, so call `connectSpotify`
+right after. In Rust, both addresses are constants of
 `retune_app::api`.
 
 Playing music from Spotify needs two permissions: `connectSpotify` for the
-library and `allowSpotifyPlayback` for the sound. Playing music from the library
+library and `allowSpotifyPlayback` for the sound. `connectSpotify` asks for both,
+one page after the other. Playing music from the library
 without them does not fail. The reply has `started: false` and names what it
 `needs`, and playback starts by itself once the user has agreed. A track that is
 not in the library cannot be looked up without the first permission, so that

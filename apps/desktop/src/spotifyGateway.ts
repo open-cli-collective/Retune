@@ -74,6 +74,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
   return {
     connectionState: () => invoke<ConnectionState>('connection_state'),
     connect: () => invoke<void>('connect_spotify'),
+    startSignIn: () => invoke<void>('start_spotify_sign_in'),
     authorizePlayback: () => invoke<void>('authorize_spotify_playback'),
     sync: () => invoke<void>('sync_from_spotify'),
     syncStatus: () => invoke<SpotifySyncStatus>('spotify_sync_status'),

@@ -144,11 +144,11 @@ developer application:
 3. Copy the app's Client ID. Retune uses Authorization Code with PKCE, so it
    does not need or store the client secret.
 4. In Retune's setup window, enter the Client ID, leave **Web API enabled**
-   selected, choose **Connect…**, approve access in the browser, then choose
-   **Sync**.
-5. The first time built-in playback starts, approve the separate one-time
-   **Authorize Spotify playback** prompt. This does not replace or disconnect
-   the Web API grant.
+   selected and choose **Connect…**. Or enter it in Preferences and choose
+   **OK**. Approve access in the browser, and Retune reads your library.
+5. Approve the second page, which allows built-in playback once. If you skip
+   it, Retune asks again when you play something. This does not replace or
+   disconnect the Web API grant.
 
 Spotify Development Mode currently requires the application owner to have
 Premium and limits each app to five authenticated users. Anyone other than the

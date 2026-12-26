@@ -186,8 +186,9 @@ requests! { |services, progress|
 
     /// Whether the account is connected.
     GetConnection {} -> ConnectionState = services.connection().await;
-    /// Send a page to open, and reply once the user approved it in a browser
-    /// on this computer.
+    /// Send a page to open, wait until the user approved it in a browser on
+    /// this computer, and read the library. If playback here is not allowed
+    /// yet, a second page asks for that.
     ConnectSpotify {} -> () = services.connect_spotify().await;
     /// Allow playback on this computer. Works like `connectSpotify`.
     AllowSpotifyPlayback {} -> () = services.authorize_spotify_playback().await;

@@ -24,6 +24,7 @@ const APP_COMMANDS: &[&str] = &[
     "update_settings",
     "connection_state",
     "connect_spotify",
+    "start_spotify_sign_in",
     "authorize_spotify_playback",
     "disconnect_spotify",
     "sync_from_spotify",

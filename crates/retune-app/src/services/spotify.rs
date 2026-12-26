@@ -1,6 +1,7 @@
 //! Spotify connection, playback authorization and library sync.
 use super::{AppEvent, Services, SharedTokenStore};
 use crate::{
+    playback::PlaybackBackend,
     playlist_lifecycle::PlaylistLifecycle,
     restore_latch::RestoreMutationState,
     spotify_provider::SpotifySyncProvider,
@@ -51,6 +52,12 @@ impl ConnectionState {
                 }),
             missing_scopes,
         }
+    }
+
+    /// Built-in playback needs the user's permission in a browser. Connected
+    /// Spotify devices play without it.
+    pub fn needs_playback_permission(&self, backend: PlaybackBackend) -> bool {
+        self.connected && !self.playback_authorized && backend == PlaybackBackend::Local
     }
 }
 
@@ -483,7 +490,9 @@ impl Services {
         })
     }
 
-    /// Opens the browser, waits for the user, then syncs the library.
+    /// Opens the browser, waits for the user, then syncs the library. If
+    /// built-in playback still needs permission, the browser asks for that
+    /// next. Without it the account stays connected, and playing asks again.
     pub async fn connect_spotify(self: &Arc<Self>) -> Result<(), String> {
         let client_id = self.settings.shared().spotify_client_id.trim().to_owned();
         if client_id.is_empty() {
@@ -501,8 +510,21 @@ impl Services {
 
         self.finish_connection(&attempt, client_id).await?;
         let claim = attempt.finish_login();
-        self.resume_pending(claim).await;
-        self.sync_spotify().await
+        let allow_playback = async {
+            let backend = self.settings.shared().playback_backend;
+            match self.connection().await {
+                Ok(connection) if connection.needs_playback_permission(backend) => {
+                    if let Err(error) = self.authorize_spotify_playback().await {
+                        log::warn!("Spotify playback was not allowed yet: {error}");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("Could not read the Spotify connection: {error}"),
+            }
+            // After the permission, so that waiting music does not ask for it.
+            self.resume_pending(claim).await;
+        };
+        tokio::join!(self.sync_spotify(), allow_playback).0
     }
 
     async fn finish_connection(
@@ -716,6 +738,17 @@ mod tests {
         Arc::new(CachedTokenStore::new(
             Box::new(InMemoryTokenStore::new(tokens)) as Box<dyn TokenStore>,
         ))
+    }
+
+    #[test]
+    fn only_playback_on_this_computer_asks_for_a_second_permission() {
+        let mut connection = ConnectionState::default();
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Local));
+        connection.connected = true;
+        assert!(connection.needs_playback_permission(PlaybackBackend::Local));
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Connect));
+        connection.playback_authorized = true;
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Local));
     }
 
     #[test]
