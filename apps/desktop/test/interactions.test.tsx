@@ -1702,6 +1702,39 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
+  it('saves a new Client ID before it syncs, also after a failed save', async () => {
+    const calls: string[] = []
+    let save = Promise.withResolvers<null>()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return { ...defaultSettings, spotifyClientId: 'old' }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'connect_spotify' || command === 'sync_from_spotify') calls.push(command)
+      if (command === 'update_settings') {
+        calls.push((args as { patch: Partial<Settings> }).patch.spotifyClientId!)
+        return save.promise
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await emitNativeEvent('open-setup', null)
+    await typeInput(view.querySelector<HTMLInputElement>('.setup-library input')!, 'new')
+    const sync = () => view.querySelector<HTMLButtonElement>('.setup-library button.primary')!
+    await act(async () => sync().click())
+    expect(sync().disabled).toBe(true)
+    await act(async () => save.reject(new Error('disk full')))
+    expect(calls).toEqual(['new'])
+    save = Promise.withResolvers<null>()
+    await act(async () => sync().click())
+    expect(calls).toEqual(['new', 'new'])
+    await act(async () => save.resolve(null))
+    expect(calls).toEqual(['new', 'new', 'connect_spotify'])
+    expect(view.querySelector('.setup-library')).toBeNull()
+  })
+
   it('asks for each playlist sort once when a newer click overtakes it', async () => {
     const sorts: string[] = []
     const replies = [deferred<number[]>(), deferred<number[]>()]
