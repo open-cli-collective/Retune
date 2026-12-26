@@ -59,8 +59,12 @@ required(vite, "'safari13'", 'Linux Vite target')
 // The workflows verify their own output. These are the mistakes that they cannot
 // catch, or would catch only after a release had started.
 const workflowDirectory = '.github/workflows'
-const macChecksPath = '.github/actions/mac-relay/macos/action.yml'
-for (const path of [...readdirSync(resolve(root, workflowDirectory)).map(name => `${workflowDirectory}/${name}`), macChecksPath]) {
+const actionDirectory = '.github/actions'
+const actionFiles = readdirSync(resolve(root, actionDirectory), { recursive: true }).filter(name => name.endsWith('action.yml'))
+for (const path of [
+  ...readdirSync(resolve(root, workflowDirectory)).map(name => `${workflowDirectory}/${name}`),
+  ...actionFiles.map(name => `${actionDirectory}/${name}`),
+]) {
   for (const [, action] of read(path).matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)) {
     if (action.startsWith('./')) continue
     assert.match(action, /^[^@]+@[0-9a-f]{40}$/, `${path}: action is not pinned to a full commit: ${action}`)

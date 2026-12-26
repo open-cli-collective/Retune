@@ -82,9 +82,13 @@ credentials.
 
 The job checks the PR title, the workflows, the repository, the frontend and the
 Rust code, then runs the release tests and builds the app. Its steps are in
-`.github/actions/mac-relay/macos`. Same-repository PRs prefer a fresh Mac Relay VM
+`.github/actions/mac-relay`. Same-repository PRs prefer a fresh Mac Relay VM
 while the supervisor heartbeat is current. Forks and offline builds use hosted
 macOS. The VM's disk is small, so the job deletes build output it no longer needs.
+
+`main` accepts only squash merges of pull requests that pass this job. A branch
+need not be up to date with `main`, so two PRs that pass separately can still
+break a Mac test together.
 
 Windows and Linux build only for releases. A failure specific to them stops the
 release after merging, before anything is tagged.
@@ -95,10 +99,12 @@ release after merging, before anything is tagged.
 
 1. **Plan** decides whether to release, chooses the version and picks the Mac.
    A merge that releases nothing stops here.
-2. **Build** runs once per platform. Each job tests the release workspace, builds
-   and verifies its packages, and uploads them. The Mac job runs the pull request
-   checks again. The Windows jobs also install and uninstall their package.
-   Both ARM64 platforms build on ARM64 machines.
+2. **Build** runs once per platform. Each job builds its packages, verifies them
+   and uploads them. Windows and Linux run the release tests first, and Windows
+   also installs and uninstalls its package. The Mac job skips the tests, because
+   the pull request ran them. It still builds the app again: the version and
+   Last.fm credentials are compiled into it, and PR builds have neither. Both
+   ARM64 platforms build on ARM64 machines.
 3. **Publish** waits for every build. It checks the packages, tags the commit,
    creates the GitHub release, updates Homebrew and notifies the Linux package
    repository. A separate job submits to Winget, because it installs Python
@@ -120,7 +126,9 @@ build fails, nothing is tagged: rerun its failed jobs, or merge a fix.
 To build and verify every package without publishing, run the Release workflow by
 hand on `main`. It does nothing on other branches.
 
-Releases also fill the `native-bundles` Rust caches that pull requests read.
+Releases also fill the `native-bundles` Rust caches that pull requests read. When
+the Mac cache has no exact match, such as after a dependency or Rust update, the
+Mac job runs the checks too, so that the new cache includes their dependencies.
 
 `release-jobs.yml` holds the Mac build and signing. The Mac Relay runner group
 allows it only at approved commits, so `auto-release.yml` calls it by commit. To

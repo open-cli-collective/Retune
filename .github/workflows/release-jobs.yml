@@ -35,8 +35,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The same checks and build as a pull request, with the release version.
-      - name: Check and build
+      # The pull request's build with the release version. main requires its checks.
+      - name: Build
         uses: ./.github/actions/mac-relay/macos
         with:
           parameters: '{"arch":"arm64","bundle":"app","output":"macos"}'
