@@ -462,6 +462,12 @@ impl SpotifySink {
 }
 
 impl Sink for SpotifySink {
+    fn drain_interval(&self) -> Duration {
+        // Check again after a tenth of our queued audio. Commands wake the
+        // player independently, including a seek that discards this queue.
+        Duration::from_millis(50)
+    }
+
     fn is_full(&self) -> bool {
         self.output.is_full()
     }
@@ -758,6 +764,7 @@ mod tests {
             packets += 1;
         }
         assert_eq!(packets, 28);
+        assert!(sink.drain_interval() <= sink.output.queued() / 10);
 
         control.hold();
         let start = std::time::Instant::now();

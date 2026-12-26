@@ -418,7 +418,8 @@ storage. After queuing the audio it returns the original float64 allocation
 to the active decoder. The device queue owns its samples independently.
 The pinned librespot fork asks the sink whether it is full before decoding.
 While half a second is queued the player can still receive commands as a
-reusable timer waits for space. Retune's sink is never full while its device is
+reusable timer waits 50 ms between capacity checks. Commands wake the player
+immediately, independently of that timer. Retune's sink is never full while its device is
 stopped or lost, because the player starts a sink, and writes to it, only when
 it has room. Ordinary gapless transitions keep the same queue limit. librespot
 stops its sink both to pause and at the end of the last track. Retune holds the
