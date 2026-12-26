@@ -1,97 +1,368 @@
-name: Automatic release
+name: Release
 
+# Plan, build, publish. A merge that releases nothing stops after the plan.
+# Run by hand, it builds every package from main and publishes nothing.
+#
+# Keep this file's name. The patch version is this workflow's run number, which
+# GitHub counts per file, so a renamed file would release lower versions.
 on:
   push:
     branches: ["main"]
   workflow_dispatch:
-    inputs:
-      commit_message:
-        description: Conventional commit subject to evaluate during a dry run
-        required: false
-        type: string
-        default: "fix: manual automatic-release dry run"
 
 permissions:
   contents: read
 
 jobs:
-  auto-release:
-    runs-on: ubuntu-22.04
+  plan:
+    if: github.repository == 'open-cli-collective/Retune' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
     outputs:
-      should-release: ${{ steps.gate.outputs.should-release }}
-      tag: ${{ steps.gate.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+      relay: ${{ steps.plan.outputs.relay }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
-          fetch-tags: true
+          persist-credentials: false
+
+      - name: Read release line
+        id: line
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tauri version must be strict MAJOR.MINOR.PATCH (got $version)"
+            exit 1
+          fi
+          echo "baseline=$version" >> "$GITHUB_OUTPUT"
+          echo "line=${version%.*}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to release
+        id: gate
+        if: github.event_name == 'push'
+        uses: open-cli-collective/.github/actions/auto-release@034e3b7c7caec40549bd742efef2112bf21010e0
+        with:
+          release-perf: "true"
+          release-paths: apps/**,crates/**,prototypes/retroamp/**,Cargo.toml,Cargo.lock,packaging/**,scripts/**,.github/workflows/auto-release.yml,.github/workflows/release-jobs.yml
+          version-file: apps/desktop/src-tauri/tauri.conf.json
+          tag-prefix: v
+          version: ${{ steps.line.outputs.line }}
+          run-number: ${{ github.run_number }}
+          before-sha: ${{ github.event.before }}
+          after-sha: ${{ github.sha }}
+          commit-message: ${{ github.event.head_commit.message }}
+
+      - name: Plan builds
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SHOULD_RELEASE: ${{ steps.gate.outputs.should-release }}
+          TAG: ${{ steps.gate.outputs.tag }}
+          BASELINE: ${{ steps.line.outputs.baseline }}
+          HEARTBEAT: ${{ vars.MAC_RELAY_ONLINE_AT }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = push ]; then
+            build="$SHOULD_RELEASE"
+            version="${TAG#v}"
+          else
+            build=true
+            version="$BASELINE"
+          fi
+          relay=false
+          now=$(date +%s)
+          if [[ $HEARTBEAT =~ ^[0-9]{10}$ ]] &&
+             (( 10#$HEARTBEAT <= now && now - 10#$HEARTBEAT < 90 )); then
+            relay=true
+          fi
+          printf '%s\n' "build=$build" "version=$version" "relay=$relay" | tee -a "$GITHUB_OUTPUT"
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: open-cli-collective/Retune/.github/workflows/release-jobs.yml@PIN
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      relay: ${{ needs.plan.outputs.relay == 'true' }}
+    secrets:
+      LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_CERT_CN: ${{ secrets.MACOS_CERT_CN }}
+      MACOS_CERT_LEAF_SHA: ${{ secrets.MACOS_CERT_LEAF_SHA }}
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    name: ${{ matrix.name }}
+    environment: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-2022, arch: x64, bundle: nsis, pe-machine: 34404 }
+          - { name: Windows ARM64, os: windows-11-arm, arch: arm64, bundle: nsis, pe-machine: 43620 }
+          - { name: Linux amd64, os: ubuntu-22.04, arch: amd64, bundle: deb }
+          - { name: Linux arm64, os: ubuntu-22.04-arm, arch: arm64, bundle: deb }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: '22.23.4'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
 
-      - name: Check release contract
-        run: node scripts/check-release.mjs
-
-      - id: version
-        name: Resolve release line
-        shell: bash
+      - name: Install Ubuntu build dependencies
+        if: matrix.bundle == 'deb'
         run: |
-          set -euo pipefail
-          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tauri version must be strict MAJOR.MINOR.PATCH (got $version)"
-            exit 1
-          fi
-          echo "version=${version%.*}" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            file \
+            libasound2-dev \
+            libarchive-tools \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            librsvg2-dev \
+            patchelf \
+            wget
 
-      - id: gate
-        uses: open-cli-collective/.github/actions/auto-release@034e3b7c7caec40549bd742efef2112bf21010e0
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
-          release-perf: "true"
-          release-paths: apps/**,crates/**,prototypes/retroamp/**,Cargo.toml,Cargo.lock,packaging/**,scripts/**,.github/workflows/release.yml,.github/workflows/auto-release.yml
-          version-file: apps/desktop/src-tauri/tauri.conf.json
-          tag-prefix: v
-          version: ${{ steps.version.outputs.version }}
-          run-number: ${{ github.run_number }}
-          before-sha: ${{ github.event.before }}
-          after-sha: ${{ github.sha }}
-          commit-message: ${{ github.event.head_commit.message || inputs.commit_message }}
+          toolchain: stable
 
-      - name: Report dry-run tag
-        if: github.event_name == 'workflow_dispatch' && steps.gate.outputs.should-release == 'true'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          shared-key: native-bundles
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Test release workspace
+        run: cargo test --workspace --release --locked
+
+      - name: Build release bundle
         shell: bash
         env:
-          TAG: ${{ steps.gate.outputs.tag }}
-          SHA: ${{ github.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          RETUNE_LASTFM_API_KEY: ${{ vars.LASTFM_API_KEY }}
+          RETUNE_LASTFM_SHARED_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+          RETUNE_SUPPORT_EMAIL: ${{ vars.RETUNE_SUPPORT_EMAIL }}
+        run: scripts/build-release.sh ${{ matrix.bundle }}
+
+      - name: Verify and rename Windows NSIS installer
+        if: matrix.bundle == 'nsis'
+        shell: pwsh
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $bundle = Resolve-Path "../../target/release/bundle/nsis"
+          $files = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
+          if ($files.Count -ne 1) { throw "expected one NSIS setup.exe, found $($files.Count)" }
+          if ($files[0].BaseName -notmatch [regex]::Escape($env:VERSION)) { throw "NSIS source filename does not contain version $env:VERSION: $($files[0].Name)" }
+          $productVersion = (Get-Item -LiteralPath $files[0].FullName).VersionInfo.ProductVersion
+          if ($productVersion -ne $env:VERSION) { throw "NSIS ProductVersion $productVersion does not match $env:VERSION" }
+          New-Item -ItemType Directory -Force -Path ../../dist | Out-Null
+          $destination = "../../dist/Retune-$env:VERSION-windows-$env:ARCH-setup.exe"
+          Move-Item -LiteralPath $files[0].FullName -Destination $destination
+
+      - name: Verify installed Windows payload
+        if: matrix.bundle == 'nsis'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          EXPECTED_PE_MACHINE: ${{ matrix.pe-machine }}
+        run: |
+          $installer = Resolve-Path "dist/Retune-$env:VERSION-windows-$env:ARCH-setup.exe"
+          $installRoot = Join-Path $env:RUNNER_TEMP "retune-install-$env:GITHUB_RUN_ID-$env:ARCH"
+          New-Item -ItemType Directory -Path $installRoot | Out-Null
+
+          $installedPayload = $null
+          try {
+            $install = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installRoot") -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "silent install exited $($install.ExitCode)" }
+            $payloads = @(Get-ChildItem -LiteralPath $installRoot -Filter '*.exe' -File -Recurse | Where-Object { $_.Name -notmatch '^(?i:uninstall|unins)' })
+            if ($payloads.Count -ne 1) { throw "expected one installed application executable, found $($payloads.Count)" }
+            $installedPayload = $payloads[0].FullName
+
+            $bytes = [IO.File]::ReadAllBytes($installedPayload)
+            if ($bytes.Length -lt 64) { throw 'installed payload is too small to be a PE file' }
+            $peOffset = [BitConverter]::ToInt32($bytes, 60)
+            if ($peOffset -lt 0 -or $peOffset + 6 -gt $bytes.Length) { throw 'installed payload has an invalid PE header offset' }
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne [int]$env:EXPECTED_PE_MACHINE) { throw "installed payload PE machine $machine does not match expected $env:EXPECTED_PE_MACHINE" }
+          } finally {
+            $uninstallers = @(Get-ChildItem -LiteralPath $installRoot -Filter '*.exe' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?i:uninstall|unins)' })
+            if ($uninstallers.Count -ne 1) { throw "expected one uninstaller, found $($uninstallers.Count)" }
+            $uninstallerCopy = Join-Path $env:RUNNER_TEMP "retune-uninstall-$env:GITHUB_RUN_ID-$env:ARCH.exe"
+            Copy-Item -LiteralPath $uninstallers[0].FullName -Destination $uninstallerCopy
+            try {
+              $uninstall = Start-Process -FilePath $uninstallerCopy -ArgumentList @('/S', "_?=$installRoot") -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0) { throw "silent uninstall exited $($uninstall.ExitCode)" }
+            } finally {
+              Remove-Item -LiteralPath $uninstallerCopy -Force -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $installedPayload -and (Test-Path -LiteralPath $installedPayload)) { throw 'silent uninstall left the installed payload behind' }
+            if (Test-Path -LiteralPath $installRoot) { throw 'silent uninstall left the installation root behind' }
+          }
+
+      - name: Rename Debian package
+        if: matrix.bundle == 'deb'
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          echo "::notice::dry-run: would create tag $TAG at $SHA"
+          bundle=../../target/release/bundle/deb
+          files=("$bundle"/*.deb)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one Debian package, found ${#files[@]}"; exit 1; }
+          package_version="$(dpkg-deb -f "${files[0]}" Version)"
+          [ "$package_version" = "$VERSION" ] || { echo "::error::Debian package version $package_version does not match $VERSION"; exit 1; }
+          mkdir -p ../../dist
+          mv "${files[0]}" "../../dist/retune_${VERSION}_${ARCH}.deb"
 
-  tag:
-    if: github.event_name == 'push' && needs.auto-release.outputs.should-release == 'true'
-    needs: auto-release
+      - name: Package Arch Linux payload
+        if: matrix.bundle == 'deb'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          tool_dir="$(mktemp -d)"
+          tool_arch=x86_64
+          if [ "$ARCH" = arm64 ]; then tool_arch=arm64; fi
+          gh release download v2.47.0 --repo goreleaser/nfpm \
+            --pattern "nfpm_2.47.0_Linux_${tool_arch}.tar.gz" --pattern checksums.txt --dir "$tool_dir"
+          (cd "$tool_dir"; sha256sum -c checksums.txt --ignore-missing)
+          tar -xzf "$tool_dir/nfpm_2.47.0_Linux_${tool_arch}.tar.gz" -C "$tool_dir" nfpm
+          python3 scripts/package-arch.py \
+            "dist/retune_${VERSION}_${ARCH}.deb" \
+            "$VERSION" "$ARCH" dist --nfpm "$tool_dir/nfpm"
+          # The packager must refuse a payload that is not this version and architecture.
+          other=arm64
+          if [ "$ARCH" = arm64 ]; then other=amd64; fi
+          for wrong in "0.0.1 $ARCH" "$VERSION $other"; do
+            read -r wrong_version wrong_arch <<< "$wrong"
+            if python3 scripts/package-arch.py "dist/retune_${VERSION}_${ARCH}.deb" \
+              "$wrong_version" "$wrong_arch" "$tool_dir/rejected" --nfpm "$tool_dir/nfpm"; then
+              echo "::error::packaged a payload as $wrong"
+              exit 1
+            fi
+          done
+
+      - name: Install the Arch package in Arch Linux
+        if: matrix.arch == 'amd64'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run --rm -e VERSION -v "$PWD/dist:/packages:ro" archlinux:base bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm
+            pacman -U --noconfirm /packages/retune_${VERSION}_linux_amd64.pkg.tar.zst
+            pacman -Qkk retune
+            pacman -Qo /usr/bin/retune-desktop
+            test -x /usr/bin/retune-desktop
+            test -f /usr/share/applications/Retune.desktop
+            test -f /usr/share/icons/hicolor/128x128/apps/retune-desktop.png
+            ldd /usr/bin/retune-desktop > /tmp/retune-libraries
+            if grep -q "not found" /tmp/retune-libraries; then
+              cat /tmp/retune-libraries
+              exit 1
+            fi
+            pacman -R --noconfirm retune
+            test ! -e /usr/bin/retune-desktop
+            pacman -U --noconfirm /packages/retune_${VERSION}_linux_amd64.pkg.tar.zst
+            pacman -Qkk retune
+          '
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ matrix.bundle }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs nothing the builds produced. Nothing is tagged unless every build passed.
+  publish:
+    needs: [plan, mac, build]
     environment: release
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.release.outcome == 'success' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
 
-      - name: Check for a newer cumulative release
-        id: freshness
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-*
+          path: dist/assets
+          merge-multiple: true
+
+      - name: Verify release assets
         env:
-          TAG: ${{ needs.auto-release.outputs.tag }}
-        run: bash scripts/release-current.sh "$TAG" "$GITHUB_SHA"
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected=(
+            "Retune-${VERSION}-aarch64.zip"
+            "Retune-${VERSION}-windows-x64-setup.exe"
+            "Retune-${VERSION}-windows-arm64-setup.exe"
+            "retune_${VERSION}_amd64.deb"
+            "retune_${VERSION}_arm64.deb"
+            "retune_${VERSION}_linux_amd64.pkg.tar.zst"
+            "retune_${VERSION}_linux_arm64.pkg.tar.zst"
+          )
+          for asset in "${expected[@]}"; do
+            test -f "dist/assets/$asset" || { echo "::error::missing release asset $asset"; exit 1; }
+          done
+          actual="$(find dist/assets -maxdepth 1 -type f -printf '%f\n' | sort)"
+          expected_names="$(printf '%s\n' "${expected[@]}" | sort)"
+          test "$actual" = "$expected_names" || { echo "::error::unexpected release asset set"; printf '%s\n' "$actual"; exit 1; }
+
+          (
+            cd dist/assets
+            sha256sum "${expected[@]}" > checksums.txt
+            sha256sum -c checksums.txt
+          )
+
+      - name: Skip a version that a newer release already includes
+        id: freshness
+        if: github.event_name == 'push'
+        env:
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          git fetch --tags origin main
+          bash scripts/release-current.sh "$TAG" "$GITHUB_SHA"
 
       - name: Tag
         if: steps.freshness.outputs.current == 'true'
-        shell: bash
         env:
-          TAG: ${{ needs.auto-release.outputs.tag }}
+          TAG: v${{ needs.plan.outputs.version }}
           TAG_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
@@ -110,16 +381,137 @@ jobs:
             exit 1
           fi
           if [ -z "$TAG_TOKEN" ]; then
-            echo "::error::TAP_GITHUB_TOKEN is required for a non-dry-run release"
+            echo "::error::TAP_GITHUB_TOKEN is required to tag a release"
             exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag "$TAG" "$SHA"
-          # Use the dedicated token so this tag retriggers Release; never use GITHUB_TOKEN.
+          # GITHUB_TOKEN may not tag a commit whose workflow files differ from main.
           git remote set-url origin "https://github.com/${REPO}.git"
           # shellcheck disable=SC2016
           git -c credential.helper= \
             -c 'credential.helper=!f() { echo username=x-access-token; echo "password=${TAG_TOKEN}"; }; f' \
             push origin "refs/tags/$TAG"
           echo "::notice::pushed tag $TAG"
+
+      - name: Create GitHub release
+        id: release
+        if: steps.freshness.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > dist/release-notes.md <<EOF
+          Retune $VERSION for macOS Apple Silicon, Windows x64/ARM64, and Ubuntu/Arch Linux amd64/arm64.
+
+          macOS is stable-signed with the Open CLI Collective self-signed certificate but is not Apple-notarized.
+          Windows application payloads and NSIS installers are unsigned.
+          EOF
+          assets=(
+            "dist/assets/Retune-${VERSION}-aarch64.zip"
+            "dist/assets/Retune-${VERSION}-windows-x64-setup.exe"
+            "dist/assets/Retune-${VERSION}-windows-arm64-setup.exe"
+            "dist/assets/retune_${VERSION}_amd64.deb"
+            "dist/assets/retune_${VERSION}_arm64.deb"
+            "dist/assets/retune_${VERSION}_linux_amd64.pkg.tar.zst"
+            "dist/assets/retune_${VERSION}_linux_arm64.pkg.tar.zst"
+            dist/assets/checksums.txt
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Retune $TAG" \
+              --notes-file dist/release-notes.md
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --verify-tag \
+              --title "Retune $TAG" \
+              --notes-file dist/release-notes.md
+          fi
+
+      - name: Dispatch Linux package update
+        if: steps.release.outcome == 'success'
+        continue-on-error: true
+        env:
+          DISPATCH_TOKEN: ${{ secrets.LINUX_PACKAGES_DISPATCH_TOKEN }}
+          VERSION_TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DISPATCH_TOKEN:-}" ]; then
+            echo "::warning::LINUX_PACKAGES_DISPATCH_TOKEN is not configured; Linux package dispatch skipped"
+            echo "⚠️ Linux package dispatch skipped for $VERSION_TAG: token is not configured" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          payload="$(jq -cn \
+            --arg package retune \
+            --arg version "$VERSION_TAG" \
+            --arg repo open-cli-collective/Retune \
+            '{event_type:"package-release",client_payload:{package:$package,version:$version,repo:$repo}}')"
+          if ! curl --fail-with-body --silent --show-error \
+            --request POST \
+            --url https://api.github.com/repos/open-cli-collective/linux-packages/dispatches \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer $DISPATCH_TOKEN" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --data "$payload"; then
+            echo "::warning::Linux package dispatch failed for $VERSION_TAG; release assets remain available"
+            echo "⚠️ Linux package dispatch failed for $VERSION_TAG; release assets remain available" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Render Homebrew cask
+        if: steps.release.outcome == 'success'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          checksum="$(awk -v name="Retune-${VERSION}-aarch64.zip" '$2 == name { print $1 }' dist/assets/checksums.txt)"
+          test "${#checksum}" -eq 64
+          mkdir -p dist/homebrew
+          sed \
+            -e "s/__VERSION__/${VERSION}/g" \
+            -e "s/__SHA256__/${checksum}/g" \
+            packaging/homebrew/retune.rb.template > dist/homebrew/retune.rb
+
+      - name: Publish Homebrew cask
+        if: steps.release.outcome == 'success'
+        uses: open-cli-collective/.github/actions/homebrew-alias@74d24fcd862d7b9cbe8f6fdda31db6a833e3d706
+        with:
+          canonical-cask-file: dist/homebrew/retune.rb
+          canonical-token: retune
+          alias-tokens: ""
+          tap-repo: open-cli-collective/homebrew-tap
+          tap-token: ${{ secrets.TAP_GITHUB_TOKEN }}
+
+  winget:
+    needs: [plan, publish]
+    # Homebrew publishing can fail after the release exists.
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    environment: release
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Submit Winget package
+        uses: open-cli-collective/.github/actions/winget-submit@84addf021fd562bc94733aa852551ffe45b77627
+        with:
+          package-id: OpenCLICollective.Retune
+          version: ${{ needs.plan.outputs.version }}
+          final-tag: v${{ needs.plan.outputs.version }}
+          repo: open-cli-collective/Retune
+          working-directory: .
+          bootstrap: true
+          x64-marker: Retune-${{ needs.plan.outputs.version }}-windows-x64-setup.exe
+          arm64-marker: Retune-${{ needs.plan.outputs.version }}-windows-arm64-setup.exe
+          github-token: ${{ github.token }}
+          winget-token: ${{ secrets.WINGET_GITHUB_TOKEN }}
+
+      - name: Note Winget failure
+        if: failure()
+        run: echo "⚠️ Winget submission failed for OpenCLICollective.Retune ${{ needs.plan.outputs.version }}; see this job's logs" >> "$GITHUB_STEP_SUMMARY"

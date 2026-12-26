@@ -4,6 +4,18 @@ inputs:
   parameters:
     description: Matrix values
     default: '{}'
+  version:
+    description: Release version. Empty for a build that is not released.
+    default: ''
+  lastfm-api-key:
+    description: Built into a release
+    default: ''
+  lastfm-shared-secret:
+    description: Built into a release
+    default: ''
+  support-email:
+    description: Built into a release
+    default: ''
 runs:
   using: composite
   steps:
@@ -53,6 +65,16 @@ runs:
 
       shell: bash
     # Cheapest checks first, so an ordinary mistake fails before the release build.
+    - name: Check workflows
+      run: |
+        archive="$RUNNER_TEMP/actionlint.tar.gz"
+        curl --fail --silent --show-error --location --output "$archive" \
+          https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+        echo "aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  $archive" | shasum -a 256 -c -
+        tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+        "$RUNNER_TEMP/actionlint" -shellcheck=
+      shell: bash
+
     - name: Repository contracts
       run: |
         node scripts/check-release.mjs
@@ -102,10 +124,21 @@ runs:
 
       shell: bash
     - name: Build native bundle
+      if: inputs.version == ''
       working-directory: apps/desktop
       run: npx tauri build --bundles ${{ fromJSON(inputs.parameters).bundle }}
-
       shell: bash
+
+    - name: Build release bundle
+      if: inputs.version != ''
+      env:
+        VERSION: ${{ inputs.version }}
+        RETUNE_LASTFM_API_KEY: ${{ inputs.lastfm-api-key }}
+        RETUNE_LASTFM_SHARED_SECRET: ${{ inputs.lastfm-shared-secret }}
+        RETUNE_SUPPORT_EMAIL: ${{ inputs.support-email }}
+      run: scripts/build-release.sh ${{ fromJSON(inputs.parameters).bundle }}
+      shell: bash
+
     - name: Verify native bundle output
       working-directory: apps/desktop
       run: |
