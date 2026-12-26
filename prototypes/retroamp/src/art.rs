@@ -41,6 +41,13 @@ pub const STAR: &[&str] = &[
 ];
 pub const DOWN: &[&str] = &["#####", ".###.", "..#.."];
 pub const MINIMIZE: &[&str] = &[".....", ".....", ".....", ".....", "#####"];
+/// Where a window is held to resize it.
+pub const GRIP: &[&str] = &[
+    "......#", ".....#.", "....#..", "...#..#", "..#..#.", ".#..#..", "#..#..#",
+];
+pub const GRIP_LEFT: &[&str] = &[
+    "#......", ".#.....", "..#....", "#..#...", ".#..#..", "..#..#.", "#..#..#",
+];
 pub const CLOSE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
 
 pub fn dot(window: &mut Window, at: Point<Pixels>, x: f32, y: f32, w: f32, h: f32, color: u32) {
