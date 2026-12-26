@@ -5,14 +5,15 @@ mod spotify;
 
 use crate::{
     art,
+    dock::{native::Native, Pair},
     field::FieldEvent,
     player::{button, lettering, lit, place, text, Area, Player, SCALE},
     rows::{along, Rows},
 };
 use gpui::{
-    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful,
-    Task, WeakEntity, Window,
+    canvas, div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, DispatchPhase, Div,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
+    SharedString, Stateful, Task, WeakEntity, Window,
 };
 use mine::Mine;
 use retune_app::{
@@ -20,7 +21,7 @@ use retune_app::{
     tasks,
 };
 use spotify::Spotify;
-use std::{future::Future, ops::Range, sync::Arc, time::Duration};
+use std::{future::Future, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 pub const WIDTH: f32 = 400.;
 pub const HEIGHT: f32 = 262.;
@@ -100,6 +101,8 @@ pub struct Browser {
     mine: Mine,
     pub spotify: Spotify,
     scrolling: Option<Pane>,
+    /// This window and the player, where they can stick together.
+    pub pair: Option<Rc<Pair>>,
     /// Shown at the bottom for a few seconds.
     message: Option<SharedString>,
     clear_message: Option<Task<()>>,
@@ -114,6 +117,7 @@ impl Browser {
     pub fn new(
         services: Arc<Services>,
         player: WeakEntity<Player>,
+        player_window: Option<Native>,
         tab: Tab,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -140,6 +144,16 @@ impl Browser {
             // It shows which track plays.
             cx.observe(&player, |_, _, cx| cx.notify()).detach();
         }
+        let pair = player_window
+            .zip(Native::of(window))
+            .map(|(player, library)| Rc::new(Pair::new(player, library)));
+        // The system moves it onto the screen when the windows come back from the Dock.
+        cx.observe_window_bounds(window, |this, _, cx| {
+            if let Some(pair) = this.pair.clone() {
+                cx.spawn(async move |_, _| pair.settle()).detach();
+            }
+        })
+        .detach();
         let mut this = Self {
             services,
             player,
@@ -148,6 +162,7 @@ impl Browser {
             mine,
             spotify,
             scrolling: None,
+            pair,
             message: None,
             clear_message: None,
         };
@@ -590,6 +605,27 @@ fn labelled(id: &'static str, area: Area, label: &'static str) -> Stateful<Div> 
     )
 }
 
+/// Drags the window by its title bar, also while the mouse is outside of it.
+fn follow_mouse(pair: Rc<Pair>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let dragged = Rc::clone(&pair);
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return dragged.release();
+                }
+                let pair = Rc::clone(&dragged);
+                cx.spawn(async move |_| pair.drag()).detach();
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| pair.release());
+        },
+    )
+}
+
 impl Render for Browser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -617,8 +653,15 @@ impl Render for Browser {
                     .child(place((7., 5., 172., 6.)).child(art::stripes()))
                     .child(text((183., 1., 34., 13.), 7., 0xe8eaf5, "RETUNE"))
                     .child(place((215., 5., 161., 6.)).child(art::stripes()))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, _| match &this.pair {
+                            Some(pair) => pair.grab(),
+                            None => window.start_window_move(),
+                        }),
+                    ),
             )
+            .children(self.pair.clone().map(follow_mouse))
             .child(
                 button("close", (WIDTH - 18., 3., 11., 10.))
                     .child(art::icon(art::CLOSE, art::BRIGHT))

@@ -41,7 +41,12 @@ The playlist shows what is playing, in the order it will play. The button under
 it switches to all music or one of the playlists. Double-click a track to play
 from there.
 
-ML opens and closes a window with two tabs. Each searches its own side only:
+ML opens and closes a window with two tabs. On a Mac it sticks to the player and
+moves with it: drag it away by its own title bar, and near an edge of the player
+to attach it again. If a taller player would hide more than half of it, it moves
+to a side that shows more, and back when there is room again.
+
+Each tab searches its own side only:
 
 - **LIBRARY**, in green, is the user's own music and playlists. It filters while
   you type. Click the name of a column to sort by it, and again to turn the order
