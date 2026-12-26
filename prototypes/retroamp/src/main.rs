@@ -8,7 +8,8 @@ mod playlist;
 mod rows;
 
 use gpui::{
-    point, prelude::*, px, size, App, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions,
+    actions, point, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, Pixels,
+    TitlebarOptions, WindowBounds, WindowOptions,
 };
 use player::{Player, HEIGHT, SCALE, WIDTH};
 use retune_app::{
@@ -21,6 +22,11 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::mpsc;
+
+/// The other player. It is there when both are in one app.
+const RETUNE: &str = "retune-desktop";
+
+actions!(retroamp, [Quit, ShowRetune, ShowRetroamp]);
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -67,8 +73,50 @@ fn window_options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions 
     }
 }
 
+fn install_menus(services: &Arc<Services>, cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &ShowRetroamp, _| {});
+    let services = Arc::clone(services);
+    cx.on_action(move |_: &ShowRetune, cx| {
+        let services = Arc::clone(&services);
+        cx.spawn(async move |cx| {
+            let leaving = Arc::clone(&services);
+            // The switch needs the services' own runtime.
+            let left = tasks::spawn(async move { leaving.switch_to(RETUNE).await }).await;
+            match left
+                .map_err(|error| error.to_string())
+                .and_then(|left| left)
+            {
+                Ok(()) => cx.update(|cx| cx.quit()),
+                Err(error) => services.notify_error(error),
+            }
+        })
+        .detach();
+    });
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let mut menus = vec![Menu::new("Retroamp").items([MenuItem::action("Quit Retroamp", Quit)])];
+    if api::installed_frontend(RETUNE).is_some() {
+        let player = Menu::new("Player").items([
+            MenuItem::action("Retune", ShowRetune),
+            MenuItem::action("Retroamp", ShowRetroamp).checked(true),
+        ]);
+        menus.push(Menu::new("View").items([MenuItem::submenu(player)]));
+    }
+    cx.set_menus(menus);
+}
+
+/// Nobody is left without a player because this one cannot open.
+fn open_retune_instead(error: impl std::fmt::Display, data: &Path) {
+    eprintln!("{error}");
+    if api::installed_frontend(RETUNE).is_some() {
+        if let Err(error) = api::start_frontend(RETUNE, data) {
+            eprintln!("{error}");
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    // Never guess the folder: this is a prototype, and that is a real library.
+    // Never guess the folder: that is a real library. Retune says which it is.
     let data = std::env::args_os()
         .nth(1)
         .or_else(|| std::env::var_os("RETUNE_DATA_DIR"))
@@ -80,7 +128,7 @@ fn main() -> ExitCode {
     let (services, messages) = match open(&data) {
         Ok(opened) => opened,
         Err(error) => {
-            eprintln!("{error}");
+            open_retune_instead(error, &data);
             return ExitCode::FAILURE;
         }
     };
@@ -106,9 +154,17 @@ fn main() -> ExitCode {
         let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| Player::new(playing, messages, window, cx))
         });
-        cx.spawn(async move |cx| {
-            if let Err(error) = opened.await {
-                eprintln!("{error}");
+        install_menus(&services, cx);
+        let opening = Arc::clone(&services);
+        cx.spawn(async move |cx| match opened.await {
+            Ok(_) => {
+                let remember = async move { opening.remember_frontend().await };
+                if let Ok(Err(error)) = tasks::spawn(remember).await {
+                    eprintln!("{error}");
+                }
+            }
+            Err(error) => {
+                open_retune_instead(error, &data);
                 cx.update(|cx| cx.quit());
             }
         })

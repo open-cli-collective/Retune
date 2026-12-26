@@ -1,9 +1,17 @@
 # Retroamp
 
-A prototype of a small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
+A small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
 It has no Tauri, web view or React. It uses the same API as the desktop
-app and the CLI, and nothing else of Retune, to test whether another native frontend can be
-built on them. It is not shipped, and CI does not build it.
+app and the CLI, and nothing else of Retune.
+
+The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
+Player > Retune to go back. The music goes on where it was after a short gap,
+and the player that is not in use is not running. Retune opens the one that was
+used last. If Retroamp cannot open, Retune opens instead. The Last.fm importer
+is only in Retune. Nobody has tried it on Windows or Linux yet, so those
+installers do not contain it.
+
+To run it by itself:
 
 ```bash
 cargo run --release -- <data folder>
@@ -79,4 +87,4 @@ that the librespot fork does not build with. Repeat changes to
 GPUI's Metal shaders are compiled when the window first opens
 (`runtime_shaders`), because compiling them during the build needs Apple's
 separate Metal toolchain. That took 0.2 to 0.4 seconds on the development Mac,
-and macOS caches the result. A shipped app should compile them in the build.
+and macOS caches the result.

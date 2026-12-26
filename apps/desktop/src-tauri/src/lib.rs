@@ -22,9 +22,12 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+#[cfg(unix)]
+use retune_app::api::chosen_frontend;
 use retune_app::api::{
-    credentials_from, load, AppEvent, Background, BackupImport, ConnectionState, Cover, CoverImage,
-    FirstLibrary, Host, PlayerStateEvent, Services, SettingsView, StartupFiles, Theme,
+    credentials_from, data_folder, installed_frontend, load, AppEvent, Background, BackupImport,
+    ConnectionState, Cover, CoverImage, FirstLibrary, Host, PlayerStateEvent, Services,
+    SettingsView, StartupFiles, Theme,
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -56,6 +59,9 @@ fn exit_action(state: &AtomicU8) -> ExitAction {
         }
     }
 }
+
+/// The other player. Only the Mac app contains it.
+const RETROAMP: &str = "retroamp";
 
 /// The shared services plus what only a windowed app has.
 struct AppState {
@@ -131,6 +137,8 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
 }
 
 struct MenuChecks {
+    /// Retune, then Retroamp, if it is installed.
+    players: Option<[CheckMenuItem<tauri::Wry>; 2]>,
     zebra: CheckMenuItem<tauri::Wry>,
     theme_system: CheckMenuItem<tauri::Wry>,
     theme_light: CheckMenuItem<tauri::Wry>,
@@ -417,8 +425,21 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         .separator()
         .item(&theme)
         .item(&browser)
-        .item(&zebra)
-        .build()?;
+        .item(&zebra);
+    let (view, players) = if installed_frontend(RETROAMP).is_some() {
+        let retune = CheckMenuItemBuilder::with_id("player_retune", "Retune")
+            .checked(true)
+            .build(app)?;
+        let retroamp = CheckMenuItemBuilder::with_id("player_retroamp", "Retroamp").build(app)?;
+        let player = SubmenuBuilder::new(app, "Player")
+            .items(&[&retune, &retroamp])
+            .build()?;
+        let view = view.separator().item(&player);
+        (view, Some([retune, retroamp]))
+    } else {
+        (view, None)
+    };
+    let view = view.build()?;
     let controls = SubmenuBuilder::new(app, "Controls")
         .text("play_pause", "Play/Pause\tSpace")
         .text("previous", "Previous")
@@ -489,6 +510,19 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
                     }
                 });
             }
+            "player_retune" => show_player(app),
+            "player_retroamp" => {
+                // Choosing an item checks it, but this is still Retune.
+                show_player(app);
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let services = Arc::clone(&handle.state::<AppState>().services);
+                    match services.switch_to(RETROAMP).await {
+                        Ok(()) => handle.exit(0),
+                        Err(error) => notify_error(&handle, error),
+                    }
+                });
+            }
             "about_retune" => {
                 app.dialog()
                     .message(format!(
@@ -517,6 +551,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         }
     });
     Ok(MenuChecks {
+        players,
         zebra,
         theme_system,
         theme_light,
@@ -525,6 +560,18 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         connect,
         disconnect,
     })
+}
+
+fn show_player(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let players = state
+        .menu_checks
+        .as_ref()
+        .and_then(|menu| menu.players.as_ref());
+    if let Some([retune, retroamp]) = players {
+        let _ = retune.set_checked(true);
+        let _ = retroamp.set_checked(false);
+    }
 }
 
 fn notify_error(app: &tauri::AppHandle, error: String) {
@@ -617,11 +664,32 @@ fn finish_startup(
     });
     // Events reach the windows from here on.
     services.start(Background::Full);
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = services.remember_frontend().await {
+            log::warn!("Could not remember this player: {error}");
+        }
+    });
     Ok(())
+}
+
+/// Becomes the player that was used last, before this one costs any memory.
+/// Returns if that is this one.
+#[cfg(unix)]
+fn open_chosen_player(data: &std::path::Path) {
+    use std::os::unix::process::CommandExt;
+    if let Some(mut player) = chosen_frontend(data) {
+        eprintln!("Could not open the other player: {}", player.exec());
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    let data = data_folder(&context.config().identifier);
+    #[cfg(unix)]
+    if let Some(data) = &data {
+        open_chosen_player(data);
+    }
     retune_app::tasks::use_runtime(tauri::async_runtime::handle().inner().clone());
     let builder = tauri::Builder::default();
     // Retune installs its own menu as soon as settings are available. Avoid
@@ -804,7 +872,7 @@ pub fn run() {
                 "{}",
                 diagnostics::SESSION_START_MARKER
             );
-            let app_data_dir = app.path().app_data_dir()?;
+            let app_data_dir = data.ok_or("This system has no folder for app data.")?;
             let handle = app.handle().clone();
             let completion = startup_completion.clone();
             tauri::async_runtime::spawn(async move {
@@ -827,7 +895,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application");
     #[cfg(target_os = "macos")]
     {
