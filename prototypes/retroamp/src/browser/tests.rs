@@ -546,12 +546,15 @@ fn spotify_pages_say_what_each_line_can_do() {
         assert_eq!(rig.see(window, |browser, _| browser.path()), path);
     }
 
-    // An account from before Retune asked for the artists.
+    // An account from before Retune asked for the artists still browses.
     rig.see(window, |browser, cx| {
         let mut old = connection(true);
-        old.missing_scopes = vec!["user-follow-read".into()];
+        old.needs_reauth = true;
+        old.missing_scopes = vec!["user-follow-read".into(), "user-follow-modify".into()];
         browser.spotify.following = Arc::new([]);
         browser.connection_changed(old, cx);
+        assert_eq!(browser.screen(), Screen::Browse);
+        assert_eq!(browser.path(), "portishead");
         assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
     });
     tasks::block_on(rig.services.shutdown());

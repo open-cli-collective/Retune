@@ -27,6 +27,13 @@ redirect, state validation, and a bounded callback wait. Its grant covers the
 library, playlist, and follow scopes needed by sync and browsing; `streaming` is
 not a Web API requirement.
 
+A version that asks for more scopes leaves older grants connected.
+`ConnectionState::needs_reauth` then means that `missing_scopes` is not empty,
+not that the connection is broken: whatever the granted scopes cover, such as
+library sync, still works. The desktop notice names the features that need the
+new permission and stays hidden while a sync runs. Retroamp keeps its Spotify
+tab open and offers to connect again in place of the followed artists.
+
 Built-in playback has a separate OAuth flow. Connecting an account starts it
 right after the Web API grant, while the library syncs, unless a connected
 device plays. A refusal keeps the account connected. The flow uses the current librespot

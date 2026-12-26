@@ -152,7 +152,7 @@ impl Spotify {
     pub fn screen(&self, backend: PlaybackBackend) -> Screen {
         match &self.connection {
             None => Screen::Loading,
-            Some(to) if !to.connected || to.needs_reauth => Screen::Connect,
+            Some(to) if !to.connected => Screen::Connect,
             Some(to) if to.needs_playback_permission(backend) && !self.later => Screen::Allow,
             Some(_) => Screen::Browse,
         }
@@ -551,7 +551,7 @@ impl Browser {
         let spotify = &mut self.spotify;
         // An older answer must not replace this.
         spotify.reading_connection = None;
-        let connected = connection.connected && !connection.needs_reauth;
+        let connected = connection.connected;
         spotify.connection = Some(connection);
         spotify.waiting = false;
         if connected {
@@ -1005,6 +1005,9 @@ impl Browser {
         let Some((id, name)) = self.spotify.artist() else {
             return;
         };
+        if self.spotify.needs_follow() {
+            return self.say("Connect again in the list to follow artists", cx);
+        }
         let follow = !self.spotify.follows(&id);
         let work = move |on: Arc<Services>| async move { on.follow_artist(&id, follow).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
@@ -1042,13 +1045,16 @@ impl Browser {
 
     fn connect_panel(&self, cx: &mut Context<Self>) -> Div {
         let step = |y, line: String| text((62., y, 326., 10.), 6.5, art::AMBER, line);
-        let again = self.spotify.connection.as_ref();
-        let title = match again.is_some_and(|to| to.needs_reauth) {
-            true => "CONNECT SPOTIFY AGAIN",
-            false => "CONNECT SPOTIFY TO START",
-        };
         panel()
-            .child(text((7., 52., 386., 14.), 9., art::AMBER, title).text_center())
+            .child(
+                text(
+                    (7., 52., 386., 14.),
+                    9.,
+                    art::AMBER,
+                    "CONNECT SPOTIFY TO START",
+                )
+                .text_center(),
+            )
             .child(step(
                 76.,
                 "1. Create your own free app on Spotify's site.".into(),

@@ -30,6 +30,17 @@ import { RemoveTrackDialog, TrackMergeDialog } from './trackDecisionDialogs.tsx'
 
 const SHADOW_PLAYLIST_HINT = 'Shadowing keeps a read-only copy of a Spotify playlist’s track list in Retune, so you can browse and play it here. It refreshes automatically as the original changes. The Spotify playlist is never changed, and music still streams from Spotify.'
 const LOCAL_PLAYLIST_HINT = "Selection includes local files — Spotify playlists can't contain them."
+// The account still works without the permissions that a newer version asks for.
+function reauthNotice(missing: string[] = []) {
+  const playlists = missing.filter((scope) => scope.startsWith('playlist-'))
+  const following = missing.filter((scope) => scope.startsWith('user-follow-'))
+  if (!missing.length || playlists.length + following.length < missing.length) {
+    return 'Some Spotify features need new permissions. Reconnect to allow them.'
+  }
+  const features = [playlists.length && 'playlists', following.length && 'following artists'].filter(Boolean).join(' and ')
+  return `Spotify is connected and your library still syncs. Reconnect to allow ${features}.`
+}
+
 const SPOTIFY_SYNC_ERROR = 'Retune couldn’t sync Spotify; your cached library is unchanged. The network may be blocking Spotify. Try another network or VPN, then sync again.'
 const SPOTIFY_SEARCH_ERROR = 'Couldn’t search Spotify. Existing results are unchanged. Try another network or VPN, then search again.'
 const OPERATION_ERROR = 'Retune couldn’t finish something it was doing. Try again. If it keeps happening, check the Bug tab in Preferences.'
@@ -835,7 +846,7 @@ function App() {
           /> : undefined}
         />
         <section className="content" aria-busy={state.browsePending}>
-          {state.connection.needsReauth && <div className="startup-notice reauth-notice"><span>Spotify needs to be reconnected to allow playlists and following artists.</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t reconnect Spotify. Try again.' }))}>Reconnect</button></div>}
+          {state.connection.needsReauth && !state.spotifySyncStatus.running && <div className="startup-notice reauth-notice"><span>{reauthNotice(state.connection.missingScopes)}</span><button onClick={() => spotifyGateway.connect().catch(() => dispatch({ type: 'error', error: 'Couldn’t reconnect Spotify. Try again.' }))}>Reconnect</button></div>}
           {spotifySearchActive ? (
             !state.connectionHydrated ? <div className="spotify-stub"><span>Checking Spotify connection…</span></div> : state.connection.connected ? <SpotifySearch
               key={JSON.stringify([state.query.trim(), state.spotifyNavigation ?? null, state.queryReset])}

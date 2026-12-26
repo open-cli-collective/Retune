@@ -160,7 +160,7 @@ impl MenuChecks {
 
     fn sync_connection(&self, connection: &ConnectionState) -> tauri::Result<()> {
         self.account_status.set_text(if connection.needs_reauth {
-            "Reconnect required"
+            "Connected, new permissions needed"
         } else if connection.connected {
             "Connected"
         } else {
