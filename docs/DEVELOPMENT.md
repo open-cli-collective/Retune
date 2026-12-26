@@ -78,7 +78,8 @@ tests and app bundle. It uses the pinned Mac Relay workflow. A new push to a PR
 cancels that PR's earlier CI run; runs on `main` are never cancelled.
 Same-repository PRs and pushes prefer a fresh disposable macOS VM when
 the supervisor heartbeat is current. Forks and offline builds use hosted
-macOS. The job steps live under `.github/actions/mac-relay`.
+macOS. The job steps live under `.github/actions/mac-relay`. The VM's disk is
+small, so the job deletes Retroamp's debug build once its tests have run.
 
 Native CI builds Retune on macOS arm64, Ubuntu 22.04 amd64 and Windows x64.
 Runs on `main` also build Ubuntu arm64 and Windows ARM64; PRs do not. Draft PRs
