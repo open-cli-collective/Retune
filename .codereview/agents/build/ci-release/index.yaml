@@ -17,6 +17,6 @@ file_globs:
   - "apps/desktop/src-tauri/icons/**"
   - "prototypes/retroamp/*"
 applies_when:
-  - A change touches a workflow, composite action, script, package recipe, lockfile, build or lint configuration, example project, bundled icon, or benchmark harness.
+  - A change touches a workflow, composite action, script, package recipe, npm or Retroamp manifest or lockfile, frontend build or lint configuration, example project, bundled icon, or benchmark harness.
 required_on_match: true
 needs_full_file_content: true

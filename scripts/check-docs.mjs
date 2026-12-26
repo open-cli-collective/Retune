@@ -81,7 +81,7 @@ if (/Retune v\d+\.\d+\.\d+|Retune-\d+\.\d+\.\d+|retune_\d+\.\d+\.\d+/.test(insta
 // its rules: `*` stays within a folder, and only a leading `**/` can match none.
 const reviewers = path.join(root, ".codereview/agents");
 const patterns = fs.globSync("*/*/index.yaml", { cwd: reviewers }).flatMap((file) => {
-  const block = fs.readFileSync(path.join(reviewers, file), "utf8").match(/^file_globs:\n((?:  - .*\n)+)/m);
+  const block = fs.readFileSync(path.join(reviewers, file), "utf8").match(/^file_globs:\r?\n((?:  - .*\r?\n)+)/m);
   return [...(block?.[1] ?? "").matchAll(/- "(.+)"/g)].map((match) => match[1]);
 }).map((glob) => new RegExp(`^${glob
   .replace(/[.+^${}()|[\]\\]/g, "\\$&")

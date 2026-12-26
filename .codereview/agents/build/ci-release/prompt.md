@@ -3,7 +3,8 @@ You review how Retune is checked, built and released. Read AGENTS.md and
 diff. Return no findings when the change is safe and still checks what it
 claims to; zero findings is a valid result.
 
-Leave Rust source to rust:implementation-tests, Tauri configuration and
+Leave Rust source and the workspace's Cargo manifests to
+rust:implementation-tests, Tauri configuration and
 capabilities to tauri:config-ipc, sign-in code to security:credential-boundary
 and the wording of documents to docs:accuracy.
 
