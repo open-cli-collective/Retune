@@ -202,7 +202,17 @@ owns queue advancement and visible playback state.
 - OAuth loopback servers, menu resources, global media controls, playback
   subscriptions, and importer tasks have explicit owners and shutdown paths.
 
+- On macOS the bundle also contains Retroamp, a GPUI program with the same
+  services. `scripts/build-retroamp.sh` builds it before Tauri packs the bundle.
+  View > Player appears only when that program is there. Choosing it hands over
+  what is playing, starts it, and exits through the normal drain. See
+  `docs/FRONTENDS.md`.
+
 ## Runtime and lifecycle
+
+Before Tauri starts, `run` asks which player was used last. If that was
+Retroamp, the process becomes Retroamp (`exec`), so no webview is created.
+`RETUNE_DATA_DIR` replaces the data folder.
 
 Startup performs crash recovery and reads the overlay, membership, playlists,
 settings, and cooldown on an owned blocking task before publishing authoritative
@@ -276,8 +286,8 @@ enforces platform target and packaging parity.
 Local release-mode bundles are development artifacts. Only the release
 workflow produces distributable artifacts.
 
-On macOS, CI builds before importing the release certificate, then signs the
-executable and app with the pinned Open CLI Collective self-signed identity.
+On macOS, CI builds before importing the release certificate, then signs both
+executables (`retune-desktop` and `retroamp`) and the app alike with the pinned Open CLI Collective self-signed identity.
 The designated requirement binds the application identifier to the exact
 certificate fingerprint and rejects a `cdhash` binding. The artifact is not
 timestamped, hardened, or Apple-notarized. CI creates the ZIP with Apple's

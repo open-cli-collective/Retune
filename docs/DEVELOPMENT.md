@@ -97,7 +97,7 @@ before publication.
 Merging a pull request to `main` releases automatically only when the squash
 commit's title passes the pinned conventional-commit check, uses `feat`, `fix`,
 or `perf` (including scoped forms such as `perf(playback):`), and
-changes a release-worthy path (`apps/**`, `crates/**`, root Cargo files,
+changes a release-worthy path (`apps/**`, `crates/**`, `prototypes/retroamp/**`, root Cargo files,
 `packaging/**`, `scripts/**`, or a release workflow). Other conventional types
 and unrelated paths skip the release gate. The automatic
 workflow derives `MAJOR.MINOR` from `apps/desktop/src-tauri/tauri.conf.json`

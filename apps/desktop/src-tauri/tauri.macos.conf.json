@@ -1,8 +1,14 @@
 {
+  "build": {
+    "beforeBundleCommand": "../../scripts/build-retroamp.sh"
+  },
   "bundle": {
     "targets": ["app"],
     "macOS": {
-      "minimumSystemVersion": "15.0"
+      "minimumSystemVersion": "15.0",
+      "files": {
+        "MacOS/retroamp": "../../../prototypes/retroamp/target/release/retroamp"
+      }
     }
   }
 }

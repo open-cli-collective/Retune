@@ -246,11 +246,14 @@ jobs:
         run: |
           set -euo pipefail
           app="../../target/release/bundle/macos/Retune.app"
-          executable="$(find "$app/Contents/MacOS" -type f -perm +111 -print)"
-          [ "$(printf '%s\n' "$executable" | grep -c .)" -eq 1 ] || { echo "::error::expected one macOS process executable"; exit 1; }
+          main="$app/Contents/MacOS/retune-desktop"
+          retroamp="$app/Contents/MacOS/retroamp"
+          [ "$(find "$app/Contents/MacOS" -type f -perm +111 | sort)" = "$(printf '%s\n' "$retroamp" "$main" | sort)" ] || { echo "::error::expected Retune and Retroamp as the only macOS executables"; exit 1; }
           requirements='=designated => identifier "com.rianjs.retune" and certificate leaf = H"42e1afd02aae8666c09c15f171e1639550f301c2"'
-          codesign --force --sign "$MACOS_CERT_CN" --identifier com.rianjs.retune --requirements "$requirements" "$executable"
-          codesign --force --sign "$MACOS_CERT_CN" --identifier com.rianjs.retune --requirements "$requirements" "$app"
+          # One identity, so that both may read the same keychain items.
+          for target in "$retroamp" "$main" "$app"; do
+            codesign --force --sign "$MACOS_CERT_CN" --identifier com.rianjs.retune --requirements "$requirements" "$target"
+          done
 
       - name: Verify macOS app signature
         if: matrix.os == 'macos-15'
@@ -258,10 +261,11 @@ jobs:
         run: |
           set -euo pipefail
           app="../../target/release/bundle/macos/Retune.app"
-          executable="$(find "$app/Contents/MacOS" -type f -perm +111 -print)"
-          [ "$(printf '%s\n' "$executable" | grep -c .)" -eq 1 ] || { echo "::error::expected one macOS process executable"; exit 1; }
+          main="$app/Contents/MacOS/retune-desktop"
+          retroamp="$app/Contents/MacOS/retroamp"
+          [ "$(find "$app/Contents/MacOS" -type f -perm +111 | sort)" = "$(printf '%s\n' "$retroamp" "$main" | sort)" ] || { echo "::error::expected Retune and Retroamp as the only macOS executables"; exit 1; }
           codesign --verify --deep --strict "$app"
-          for target in "$executable" "$app"; do
+          for target in "$retroamp" "$main" "$app"; do
             codesign --verify --strict "$target"
             requirement="$(codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')"
             case "$requirement" in

@@ -24,7 +24,8 @@ if [ -f "$lastfm_env" ]; then
 else
   echo "::warning::.env.lastfm.local is missing; this local build will not include Last.fm." >&2
 fi
-npx tauri build --bundles app --features dev-token-store
+RETROAMP_FEATURES=dev-token-store \
+  npx tauri build --bundles app --features dev-token-store
 unset RETUNE_LASTFM_API_KEY RETUNE_LASTFM_SHARED_SECRET
 
 # Seal this local-only bundle without using production signing credentials.
