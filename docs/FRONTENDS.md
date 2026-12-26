@@ -42,7 +42,7 @@ Things to know:
   in another order, so match them by `id`.
 - Retune reads no more requests while 256 are running or have a reply that waits
   to be read. Not even `pause` gets through then, so keep reading the output
-  while you send requests.
+  while you send requests. Of these, 64 can be `waitUntilIdle`. More of them fail.
 - Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
   request without one gets no reply. Batches are not supported.
 - An action that has nothing to tell replies `null`.

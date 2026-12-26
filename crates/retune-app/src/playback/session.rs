@@ -2,7 +2,7 @@
 use super::LiveClient;
 use super::{
     is_file_uri, play_outcome_from_error, LoadCause, NeutralEvent, PlayOutcome, Playback,
-    PlaybackError, QueueTracks, Snapshot, SnapshotTrack,
+    PlaybackError, PlayerBackend, QueueTracks, Snapshot, SnapshotTrack,
 };
 use retune_core::playback::PlaybackOrder;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,13 @@ pub struct PlaybackSession {
     /// Positions in `tracks`, in the order they play.
     order: Vec<usize>,
     index: usize,
+    stopped: bool,
+    place: Place,
+}
+
+/// What another program left, until it is loaded here.
+pub(super) struct Incoming {
+    snapshot: Snapshot,
     stopped: bool,
     place: Place,
 }
@@ -56,33 +63,57 @@ impl PlaybackSession {
         }
     }
 
-    fn snapshot(self) -> Option<Snapshot> {
+    /// None if it is damaged.
+    fn incoming(self) -> Option<Incoming> {
         let order = PlaybackOrder::from_positions(self.order, self.tracks.len())?;
-        (self.index < order.len()).then(|| Snapshot {
-            tracks: Arc::new(QueueTracks::from(self.tracks)),
-            order,
-            index: self.index,
+        (self.index < order.len()).then(|| Incoming {
+            snapshot: Snapshot {
+                tracks: Arc::new(QueueTracks::from(self.tracks)),
+                order,
+                index: self.index,
+            },
+            stopped: self.stopped,
+            place: self.place,
         })
     }
 }
 
 impl Playback {
     /// Falls silent and returns what was playing. Another device keeps
-    /// playing: only this program gives it up.
+    /// playing: only this program gives it up. `take_over` goes on with it here.
     pub async fn hand_over(
         &self,
         client: Option<&LiveClient>,
     ) -> Result<Option<PlaybackSession>, String> {
-        let playing = {
+        // Until the end, so that nothing else loads or takes over meanwhile.
+        let mut backend = self.backend.lock().await;
+        if let Some(left) = self.incoming.lock().unwrap().as_ref() {
+            let session = PlaybackSession::new(&left.snapshot, left.stopped, left.place);
+            return Ok(Some(session));
+        }
+        let session = self.give_up(&mut backend, client).await?;
+        let mut pending = self.pending.lock().unwrap();
+        // What waits for its turn must not play after this.
+        self.next_play_intent(&mut pending);
+        *self.incoming.lock().unwrap() = session.clone().and_then(PlaybackSession::incoming);
+        Ok(session)
+    }
+
+    async fn give_up(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+    ) -> Result<Option<PlaybackSession>, String> {
+        let (playing, here) = {
             let state = self.state.lock().await;
             if state.reducer.snapshot().is_none() || state.reducer.state().external {
                 return Ok(None);
             }
-            state.reducer.will_play()
+            let here = backend.is_local() || state.file.is_active();
+            (state.reducer.will_play(), here)
         };
-        let here = self.plays_here().await;
         if here && playing {
-            if let Err(error) = self.set_playing(client, false).await {
+            if let Err(error) = self.set_playing_locked(backend, client, false).await {
                 log::warn!("Could not pause before the handover: {error}");
             }
             // The exact position arrives as an event.
@@ -105,21 +136,29 @@ impl Playback {
             PlaybackSession::new(snapshot, state.reducer.state().stopped, place)
         };
         if here {
-            self.stop(client).await?;
+            self.stop_locked(backend, client).await?;
         }
         Ok(Some(session))
     }
 
-    async fn plays_here(&self) -> bool {
-        let backend = self.backend.lock().await;
-        backend.is_local() || self.state.lock().await.file.is_active()
+    /// Keeps what another program left for `take_over`. Whatever is played
+    /// before that replaces it.
+    pub fn expect_session(&self, session: PlaybackSession) -> Result<(), String> {
+        let incoming = session.incoming().ok_or("The queue is damaged.")?;
+        let _pending = self.pending.lock().unwrap();
+        *self.incoming.lock().unwrap() = Some(incoming);
+        Ok(())
     }
 
-    /// Keeps a session from `hand_over` for `take_over`. Whatever is played
-    /// before that replaces it.
-    pub fn expect_session(&self, session: Option<PlaybackSession>) {
+    /// Returns whether there is one. Needs the backend locked, so that it is
+    /// not being taken over.
+    pub(super) fn edit_incoming(&self, edit: impl FnOnce(&mut Snapshot)) -> bool {
         let _pending = self.pending.lock().unwrap();
-        *self.incoming.lock().unwrap() = session;
+        let mut incoming = self.incoming.lock().unwrap();
+        incoming
+            .as_mut()
+            .map(|left| edit(&mut left.snapshot))
+            .is_some()
     }
 
     /// Stopping before the queue is here must not lose it.
@@ -129,23 +168,23 @@ impl Playback {
         incoming.as_mut().map(|left| left.stopped = true).is_some()
     }
 
-    fn claim_session(&self) -> Option<(PlaybackSession, u64)> {
+    fn claim_incoming(&self) -> Option<(Incoming, u64)> {
         let mut pending = self.pending.lock().unwrap();
-        let session = self.incoming.lock().unwrap().take()?;
-        Some((session, self.next_play_intent(&mut pending)))
+        let left = self.incoming.lock().unwrap().take()?;
+        Some((left, self.next_play_intent(&mut pending)))
     }
 
     /// Goes on with the expected session, if nothing newer was played.
     pub async fn take_over(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
-        let Some((session, intent)) = self.claim_session() else {
+        let mut backend = self.backend.lock().await;
+        let Some((left, intent)) = self.claim_incoming() else {
             return Ok(PlayOutcome::Started);
         };
-        let (stopped, place) = (session.stopped, session.place);
-        let snapshot = session.snapshot().ok_or("The queue is damaged.")?;
-        let mut backend = self.backend.lock().await;
-        if !self.is_current_play_intent(intent) {
-            return Ok(PlayOutcome::Started);
-        }
+        let Incoming {
+            snapshot,
+            stopped,
+            place,
+        } = left;
         let on_device =
             !self.local_requested() && !is_file_uri(&snapshot.current().uri) && !place.playing;
         let mut state = self.state.lock().await;
@@ -209,7 +248,10 @@ mod tests {
             let left: PlaybackSession =
                 serde_json::from_value(saved(&session(stopped, place))).unwrap();
             let player = Playback::default();
-            player.expect_session(Some(left));
+            player.expect_session(left).unwrap();
+            // Switching again at once leaves it to the next one as it is.
+            let next = player.hand_over(None).await.unwrap().unwrap();
+            assert_eq!(saved(&next), saved(&session(stopped, place)));
             // Changing where Spotify plays is not something newer to play.
             player.set_requested_backend(PlaybackBackend::Local);
             // There is no Spotify session to play with.
@@ -232,8 +274,7 @@ mod tests {
             let mut left = session(true, Place::START);
             (left.order, left.index) = (order, index);
             let player = Playback::default();
-            player.expect_session(Some(left));
-            assert!(player.take_over(None).await.is_err());
+            assert!(player.expect_session(left).is_err());
             assert!(player.hand_over(None).await.unwrap().is_none());
         }
     }
@@ -241,15 +282,32 @@ mod tests {
     #[tokio::test]
     async fn what_the_user_does_before_the_queue_is_here_wins() {
         let player = Playback::default();
-        player.expect_session(Some(session(false, Place::START)));
+        let left = session(false, Place::START);
+        player.expect_session(left).unwrap();
         player.begin_play_intent();
         player.take_over(None).await.unwrap();
         assert!(player.hand_over(None).await.unwrap().is_none(), "played");
 
-        player.expect_session(Some(session(false, Place::START)));
+        let left = session(false, Place::START);
+        player.expect_session(left).unwrap();
         player.stop(None).await.unwrap();
         player.take_over(None).await.unwrap();
         let kept = player.hand_over(None).await.unwrap().unwrap();
         assert!(kept.stopped && kept.tracks.len() == 4, "stopped");
+    }
+
+    #[tokio::test]
+    async fn changes_before_the_queue_is_here_reach_it() {
+        let player = Playback::default();
+        let left = session(true, Place::START);
+        let added = SnapshotTrack {
+            id: 9,
+            ..left.tracks[0].clone()
+        };
+        player.expect_session(left).unwrap();
+        player.add_tracks(vec![added]).await;
+        player.exclude_track(3).await;
+        player.take_over(None).await.unwrap();
+        assert_eq!(player.test_queue_ids().await, [2, 0, 9]);
     }
 }

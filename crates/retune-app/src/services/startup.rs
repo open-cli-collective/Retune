@@ -53,7 +53,9 @@ impl Services {
         let handed_over = boot.handover.is_some();
         if background == Background::Full {
             let session = boot.handover.and_then(|handover| handover.session);
-            self.playback.expect_session(session);
+            if let Some(Err(error)) = session.map(|left| self.playback.expect_session(left)) {
+                self.notify_error(format!("Could not go on with what was playing: {error}"));
+            }
         }
         let mut tasks = vec![
             crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration)),

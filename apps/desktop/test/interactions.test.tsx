@@ -1725,6 +1725,11 @@ describe('mounted native interaction boundaries', () => {
     const sync = () => view.querySelector<HTMLButtonElement>('.setup-library button.primary')!
     await act(async () => sync().click())
     expect(sync().disabled).toBe(true)
+    // Closed now, the save would still sign in, or close the dialog opened next.
+    const dialog = view.querySelector<HTMLFormElement>('.setup-library')!
+    expect([...dialog.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')].every((control) => control.disabled)).toBe(true)
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(view.querySelector('.setup-library')).toBe(dialog)
     await act(async () => save.reject(new Error('disk full')))
     expect(calls).toEqual(['new'])
     save = Promise.withResolvers<null>()

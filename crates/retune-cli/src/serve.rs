@@ -12,7 +12,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -27,6 +27,9 @@ const LAST_REPLIES: Duration = Duration::from_secs(10);
 /// Requests without a written reply. Every reply can be as large as the
 /// library, so a program that does not read them must not get more of them.
 const MAX_REQUESTS: usize = 256;
+/// Of these, how many may wait for playback to end. Paused playback never does,
+/// so they must leave room for others, such as `stop`.
+const MAX_WAITS: usize = 64;
 
 enum Line {
     /// A reply holds its place among the `MAX_REQUESTS` until it is written.
@@ -167,8 +170,10 @@ pub async fn serve(
     output: &Output,
 ) -> Result<(), String> {
     let (send, mut lines) = mpsc::channel(16);
+    let (reading, mut input_open) = watch::channel(());
     // Reading blocks and cannot be cancelled. The thread ends with the process.
     std::thread::spawn(move || {
+        let _reading = reading;
         for line in input.lines() {
             if send.blocking_send(line).is_err() {
                 return;
@@ -176,20 +181,30 @@ pub async fn serve(
         }
     });
     let places = Arc::new(Semaphore::new(MAX_REQUESTS));
+    let waits = Semaphore::new(MAX_WAITS);
     let mut running: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
     loop {
         let next = async {
-            let place = Arc::clone(&places).acquire_owned().await;
-            (place.expect("never closed"), lines.recv().await)
+            // After the input has ended, nobody may read the replies that hold
+            // the places.
+            let stuck = async {
+                while input_open.changed().await.is_ok() {}
+                tokio::time::sleep(LAST_REPLIES).await;
+            };
+            let place = tokio::select! {
+                place = Arc::clone(&places).acquire_owned() => place.ok()?,
+                () = stuck => return None,
+            };
+            lines.recv().await.map(|line| (place, line))
         };
         tokio::select! {
-            (place, line) = next => {
-                let Some(line) = line else { break };
+            next = next => {
+                let Some((place, line)) = next else { break };
                 let line = line.map_err(|error| error.to_string())?;
                 if line.trim().is_empty() {
                     continue;
                 }
-                let mut work = answer(services, output, line, place).boxed();
+                let mut work = answer(services, output, line, place, &waits).boxed();
                 // Requests start in the order they arrive, but a slow one does
                 // not hold up the next.
                 if poll!(work.as_mut()).is_pending() {
@@ -213,6 +228,7 @@ async fn answer(
     output: &Output,
     line: String,
     place: OwnedSemaphorePermit,
+    waits: &Semaphore,
 ) {
     let reply = match read(&line) {
         Err(reply) => reply,
@@ -220,7 +236,11 @@ async fn answer(
             let progress = |progress| {
                 output.notify("progress", json!({ "id": id, "progress": progress }));
             };
-            let result = services.request(request, &progress).await;
+            let is_wait = matches!(request, Request::WaitUntilIdle {});
+            let result = match is_wait.then(|| waits.try_acquire()) {
+                Some(Err(_)) => Err("Too many requests wait for playback to end.".into()),
+                _wait => services.request(request, &progress).await,
+            };
             id.as_ref().map(|id| match result {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
                 Err(error) => failure(id, FAILED, &error),
@@ -340,25 +360,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn requests_wait_while_nobody_reads_the_replies() {
-        const REQUESTS: usize = MAX_REQUESTS * 2;
+    fn open() -> (tempfile::TempDir, Arc<Services>) {
         let data = tempfile::tempdir().unwrap();
         let host = crate::host(None, Default::default());
         let loaded = retune_app::api::load(data.path(), Default::default()).unwrap();
         let services = Services::open(loaded, host).unwrap();
+        (data, services)
+    }
+
+    fn line(id: usize, method: &str) -> String {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method }).to_string() + "\n"
+    }
+
+    #[test]
+    fn waiting_for_the_end_leaves_room_to_stop() {
+        const WAITS: usize = MAX_REQUESTS * 2;
+        let (_data, services) = open();
         let (allow, allowed) = std_mpsc::channel();
         let (send, written) = std_mpsc::channel();
         let output = Output::new(Slow(allowed, send));
-        let line = |id| {
-            format!(
-                "{}\n",
-                json!({ "jsonrpc": "2.0", "id": id, "method": "getPlayer" })
-            )
-        };
+        for _ in 0..=WAITS {
+            allow.send(()).unwrap();
+        }
+        let mut input: String = (0..WAITS).map(|id| line(id, "waitUntilIdle")).collect();
+        input += &line(WAITS, "stop");
+        let (stopped, seen) = oneshot::channel();
+        let reader = std::thread::spawn(move || {
+            let is_stop = |text: &str| text.contains(&format!("\"id\":{WAITS},"));
+            let early: Vec<_> = written.iter().take_while(|text| !is_stop(text)).collect();
+            stopped.send(()).unwrap();
+            (early, written.iter().take(MAX_WAITS).count())
+        });
+        // Something is about to play until the reply to `stop` was read.
+        let playing = services.until_started(async {
+            seen.await.unwrap();
+            Err("stopped".into())
+        });
+        let input = std::io::Cursor::new(input);
+        let (_, served) = retune_app::tasks::block_on(async {
+            tokio::join!(playing, serve(&services, input, &output))
+        });
+        served.unwrap();
+        let (early, late) = reader.join().unwrap();
+        assert_eq!(early.len(), WAITS - MAX_WAITS);
+        assert!(early.iter().all(|text| text.contains("Too many")));
+        assert_eq!(late, MAX_WAITS);
+    }
+
+    #[test]
+    fn the_end_of_the_input_counts_even_if_nobody_reads_the_replies() {
+        let (ended, end) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let (_data, services) = open();
+            let (_allow, allowed) = std_mpsc::channel();
+            let (send, _written) = std_mpsc::channel();
+            let output = Output::new(Slow(allowed, send));
+            let input = (0..MAX_REQUESTS + 8).map(|id| line(id, "getPlayer"));
+            let input = std::io::Cursor::new(input.collect::<String>());
+            // Its time only passes while `serve` waits for it.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            let served = runtime.block_on(serve(&services, input, &output));
+            ended.send(served).unwrap();
+        });
+        let served = end.recv_timeout(Duration::from_secs(20));
+        served.expect("ends by itself").unwrap();
+    }
+
+    #[test]
+    fn requests_wait_while_nobody_reads_the_replies() {
+        const REQUESTS: usize = MAX_REQUESTS * 2;
+        let (_data, services) = open();
+        let (allow, allowed) = std_mpsc::channel();
+        let (send, written) = std_mpsc::channel();
+        let output = Output::new(Slow(allowed, send));
         let (read_all, all_read) = std_mpsc::channel();
         let input = Lines(
-            std::io::Cursor::new((0..REQUESTS).map(line).collect()),
+            std::io::Cursor::new((0..REQUESTS).map(|id| line(id, "getPlayer")).collect()),
             read_all,
         );
         let reader = std::thread::spawn(move || {

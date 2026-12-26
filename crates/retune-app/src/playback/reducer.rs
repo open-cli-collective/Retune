@@ -38,6 +38,11 @@ pub(super) struct EventReducer {
     state: PlayerStateEvent,
     next_intent: u64,
     latest_intent: Option<u64>,
+    /// The play intent that chose what is loaded, also after the queue has
+    /// advanced by itself.
+    play: u64,
+    /// The last one of these that was heard.
+    started: u64,
     preload_reserved: bool,
     pending: VecDeque<LoadIntent>,
     current: Option<(u64, LoadIntent)>,
@@ -67,6 +72,8 @@ impl Default for EventReducer {
             state: empty_event(false, false),
             next_intent: 0,
             latest_intent: None,
+            play: 0,
+            started: 0,
             preload_reserved: false,
             pending: VecDeque::new(),
             current: None,
@@ -289,6 +296,18 @@ impl EventReducer {
         self.counted = counted;
     }
 
+    pub(super) fn set_play(&mut self, intent: u64) {
+        self.play = intent;
+    }
+
+    pub(super) fn play(&self) -> u64 {
+        self.play
+    }
+
+    pub(super) fn started(&self) -> u64 {
+        self.started
+    }
+
     pub(super) fn queue_place(&mut self, uri: &str, place: Place) {
         self.queue_resume(uri, place.playing, place.position_ms, place.counted);
         self.resumed = (place != Place::START).then_some(place);
@@ -384,7 +403,9 @@ impl EventReducer {
             // The device may still report the track it was playing.
             NeutralEvent::ConnectState { .. } if self.state.stopped => vec![],
             NeutralEvent::ConnectState { state, .. } => self.connect_state(state),
-            NeutralEvent::Error { message, .. } => vec![ReducerAction::Error(message)],
+            NeutralEvent::Error { message, .. } | NeutralEvent::Refused { message, .. } => {
+                vec![ReducerAction::Error(message)]
+            }
             // Disconnected means the local player/event channel died, not that
             // the Spotify control session dropped. Rebuild active playback now;
             // leave idle playback invalid until it is used again.
@@ -619,6 +640,7 @@ impl EventReducer {
         if !playing {
             return actions;
         }
+        self.started = self.play;
         actions.extend(self.start_and_progress(uri, position_ms));
         actions
     }
@@ -813,6 +835,7 @@ impl EventReducer {
         };
         self.state = current;
         if let Some(uri) = self.state.uri.clone().filter(|_| self.state.is_playing) {
+            self.started = self.play;
             actions.extend(self.start_and_progress(&uri, position_ms));
         }
         actions.insert(0, ReducerAction::Emit(self.state.clone()));

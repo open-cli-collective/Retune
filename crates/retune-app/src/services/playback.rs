@@ -80,8 +80,8 @@ impl Services {
     /// Stops at the current track and keeps the queue.
     pub async fn stop(&self) -> Result<(), String> {
         let client = self.provider().ok();
-        self.playback.stop(client.as_deref()).await?;
-        self.abandon_start("Playback was stopped.");
+        let intent = self.playback.stop(client.as_deref()).await?;
+        self.abandon_start(intent, "Playback was stopped.");
         Ok(())
     }
 
@@ -149,12 +149,13 @@ impl Services {
 
     pub(super) fn handle_playback(self: &Arc<Self>, effect: PlaybackEffect) {
         match effect {
-            PlaybackEffect::PlayerState(event) => {
-                let _ = self.emit(AppEvent::Player(event));
+            PlaybackEffect::PlayerState { state, started } => {
+                let _ = self.emit(AppEvent::Player(state));
+                self.playback_started(started);
             }
-            PlaybackEffect::OperationError(error) => {
-                self.playback_failed(&error);
-                self.notify_error(error);
+            PlaybackEffect::OperationError { message, play } => {
+                self.playback_failed(play, &message);
+                self.notify_error(message);
             }
             PlaybackEffect::OperationRecovered => {
                 let _ = self.emit(AppEvent::OperationRecovered);

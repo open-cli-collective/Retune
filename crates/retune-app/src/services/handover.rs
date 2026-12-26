@@ -13,7 +13,6 @@ impl Services {
         }
         let client = self.provider().ok();
         let session = self.playback.hand_over(client.as_deref()).await?;
-        self.playback.expect_session(session.clone());
         let folder = self.app_data_dir.clone();
         let name = program.to_owned();
         let started =

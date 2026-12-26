@@ -65,7 +65,7 @@ async fn a_host_receives_reduced_file_errors_for_catalog_queues() {
     let task = tokio::spawn(player.listen(
         || Err("offline".into()),
         move |effect| {
-            if let PlaybackEffect::OperationError(message) = effect {
+            if let PlaybackEffect::OperationError { message, .. } = effect {
                 send.send(message).unwrap();
             }
         },

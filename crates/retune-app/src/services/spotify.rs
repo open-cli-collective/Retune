@@ -711,10 +711,10 @@ impl Services {
         self.spotify_session.invalidate().await;
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
-        let stopped = self.playback.clear(client.as_deref()).await?;
+        let (stopped, intent) = self.playback.clear(client.as_deref()).await?;
         // Now, because something else can play before the rest is done.
         let told = self.emit(AppEvent::Player(stopped));
-        self.abandon_start("Spotify was disconnected.");
+        self.abandon_start(intent, "Spotify was disconnected.");
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
         let mut membership = self.spotify_membership.lock().await;

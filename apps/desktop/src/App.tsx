@@ -658,7 +658,7 @@ function App() {
     if (event.key === 'Escape' && modalOpen) {
       event.preventDefault()
       if (state.info) closeInfo()
-      else if (state.setup) dispatch({ type: 'setup', open: false })
+      else if (state.setup) { if (!setupSaving) dispatch({ type: 'setup', open: false }) }
       else if (state.playbackAuthorization) player.cancelPending()
       else setPlaylistSubject(undefined)
       return

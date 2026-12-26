@@ -20,6 +20,8 @@ enum Rows {
     Extended {
         first: Arc<QueueTracks>,
         added: Vec<Arc<SnapshotTrack>>,
+        /// For the next track from outside the library.
+        next_id: u64,
     },
 }
 
@@ -44,23 +46,32 @@ impl QueueTracks {
     pub(super) fn extended(self: &Arc<Self>, tracks: Vec<SnapshotTrack>) -> Self {
         // Beyond every ID that the first tracks can have.
         const ADDED: u64 = OUTSIDE_LIBRARY + (1 << 32);
-        let (first, mut added) = match &self.0 {
-            Rows::Extended { first, added } => (Arc::clone(first), added.clone()),
-            _ => (Arc::clone(self), vec![]),
+        let (first, mut added, mut next_id) = match &self.0 {
+            Rows::Extended {
+                first,
+                added,
+                next_id,
+            } => (Arc::clone(first), added.clone(), *next_id),
+            // A queue from another frontend has its added tracks among these.
+            Rows::Explicit(rows) => {
+                let taken = rows.iter().map(|track| track.id).max().unwrap_or(0);
+                (Arc::clone(self), vec![], ADDED.max(taken + 1))
+            }
+            Rows::Library { .. } => (Arc::clone(self), vec![], ADDED),
         };
-        // A queue from another frontend has its added tracks among the first.
-        let taken = match &first.0 {
-            Rows::Explicit(rows) => rows.iter().map(|track| track.id).max(),
-            _ => None,
-        };
-        let next = taken.map_or(ADDED, |id| ADDED.max(id + 1));
         for mut track in tracks {
             if track.id >= OUTSIDE_LIBRARY {
-                track.id = next + added.len() as u64;
+                track.id = next_id;
+                next_id += 1;
             }
             added.push(Arc::new(track));
         }
-        Self(Rows::Extended { first, added }, None)
+        let rows = Rows::Extended {
+            first,
+            added,
+            next_id,
+        };
+        Self(rows, None)
     }
 
     /// Pin the catalog that owns these storage positions. Repeated
@@ -109,7 +120,7 @@ impl QueueTracks {
         match &self.0 {
             Rows::Explicit(rows) => rows.len(),
             Rows::Library { positions, .. } => positions.len(),
-            Rows::Extended { first, added } => first.len() + added.len(),
+            Rows::Extended { first, added, .. } => first.len() + added.len(),
         }
     }
 
@@ -124,7 +135,7 @@ impl QueueTracks {
                 let track = &library.tracks()[positions[i]];
                 Box::new(SnapshotTrack::from_library(track.id.0, track))
             }),
-            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+            Rows::Extended { first, added, .. } => match i.checked_sub(first.len()) {
                 Some(i) => &added[i],
                 None => first.at(i),
             },
@@ -137,7 +148,7 @@ impl QueueTracks {
             Rows::Library {
                 library, positions, ..
             } => library.tracks()[positions[i]].duration.as_secs(),
-            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+            Rows::Extended { first, added, .. } => match i.checked_sub(first.len()) {
                 Some(i) => added[i].duration_secs,
                 None => first.duration_secs(i),
             },
@@ -154,7 +165,7 @@ impl QueueTracks {
                 let track = &library.tracks()[positions[i]];
                 (track.id.0, &track.uri)
             }
-            Rows::Extended { first, added } => match i.checked_sub(first.len()) {
+            Rows::Extended { first, added, .. } => match i.checked_sub(first.len()) {
                 Some(i) => (added[i].id, &added[i].uri),
                 None => first.identity(i),
             },
@@ -215,6 +226,25 @@ mod tests {
     use super::super::Snapshot;
     use super::*;
     use retune_core::model::NewTrack;
+
+    #[test]
+    fn added_tracks_keep_ids_of_their_own_without_another_scan() {
+        let track = |id| SnapshotTrack {
+            id,
+            uri: String::new(),
+            name: String::new(),
+            art: String::new(),
+            alb: String::new(),
+            duration_secs: 0,
+        };
+        let taken = OUTSIDE_LIBRARY + (1 << 40);
+        let mut queue = Arc::new(QueueTracks::from(vec![track(taken), track(1)]));
+        for id in [OUTSIDE_LIBRARY, 2, OUTSIDE_LIBRARY] {
+            queue = Arc::new(queue.extended(vec![track(id)]));
+        }
+        let ids: Vec<_> = (0..queue.len()).map(|at| queue.identity(at).0).collect();
+        assert_eq!(ids, [taken, 1, taken + 1, 2, taken + 2]);
+    }
 
     #[test]
     fn scans_and_snapshot_clones_share_only_requested_metadata() {

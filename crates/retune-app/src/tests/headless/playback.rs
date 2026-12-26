@@ -119,7 +119,7 @@ pub async fn exercise(
             let _ = tx.send(effect);
         })
         .await;
-    if !matches!(rx.try_recv(),Ok(PlaybackEffect::PlayerState(state)) if state.uri.is_none())
+    if !matches!(rx.try_recv(),Ok(PlaybackEffect::PlayerState { state, .. }) if state.uri.is_none())
         || !matches!(rx.try_recv(), Ok(PlaybackEffect::ConnectionRefresh))
         || !matches!(rx.try_recv(), Ok(PlaybackEffect::AuthorizationRequired(_)))
     {
@@ -169,7 +169,7 @@ pub async fn exercise(
         .await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(event) = rx.recv().await {
-            if let PlaybackEffect::OperationError(error) = event {
+            if let PlaybackEffect::OperationError { message: error, .. } = event {
                 return if error.contains("unavailable") {
                     Ok(())
                 } else {

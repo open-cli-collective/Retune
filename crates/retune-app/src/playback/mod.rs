@@ -107,8 +107,16 @@ pub enum PlayOutcome {
 
 #[derive(Clone, Debug)]
 pub enum PlaybackEffect {
-    PlayerState(PlayerStateEvent),
-    OperationError(String),
+    PlayerState {
+        state: PlayerStateEvent,
+        /// The last play intent whose music was heard.
+        started: u64,
+    },
+    OperationError {
+        message: String,
+        /// The play intent that chose what is loaded.
+        play: u64,
+    },
     OperationRecovered,
     ConnectionRefresh,
     AuthorizationRequired(PlaybackAuthorizationPrompt),
@@ -490,6 +498,12 @@ pub(super) enum NeutralEvent {
         generation: u64,
         message: String,
     },
+    /// Nothing was loaded for this play intent. What plays goes on.
+    Refused {
+        generation: u64,
+        play: u64,
+        message: String,
+    },
     Disconnected {
         generation: u64,
     },
@@ -514,6 +528,7 @@ impl NeutralEvent {
             | Self::EndOfTrack { generation, .. }
             | Self::ConnectBoundary { generation, .. }
             | Self::Error { generation, .. }
+            | Self::Refused { generation, .. }
             | Self::Disconnected { generation } => *generation,
         }
     }
@@ -668,6 +683,14 @@ struct ControllerState {
 }
 
 impl ControllerState {
+    fn begin_load(&mut self, cause: LoadCause, intent: u64) {
+        self.load_intent = intent;
+        // A queue that advances may do so while a newer play is prepared.
+        if matches!(cause, LoadCause::Manual) {
+            self.reducer.set_play(intent);
+        }
+    }
+
     /// Whether transport commands have a track to act on.
     fn is_loaded(&self) -> bool {
         self.reducer.snapshot().is_some() && !self.reducer.state().stopped
@@ -689,6 +712,37 @@ impl ControllerState {
     }
 }
 
+tokio::task_local! {
+    static TICKET: PlayTicket;
+}
+
+/// Learns which play intent the work of a request begins.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlayTicket(Arc<AtomicU64>);
+
+impl PlayTicket {
+    pub(crate) async fn follow<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        TICKET.scope(self.clone(), work).await
+    }
+
+    /// None until the work has got that far.
+    pub(crate) fn intent(&self) -> Option<u64> {
+        match self.0.load(Ordering::Acquire) {
+            0 => None,
+            intent => Some(intent),
+        }
+    }
+
+    fn begin(&self, intent: u64) {
+        self.0.store(intent, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_play_intent(intent: u64) {
+    TICKET.with(|ticket| ticket.begin(intent));
+}
+
 pub struct Playback {
     state: tokio::sync::Mutex<ControllerState>,
     backend: tokio::sync::Mutex<PlayerBackend>,
@@ -706,7 +760,7 @@ pub struct Playback {
     pending: Mutex<Option<pending::Pending>>,
     /// What another frontend left, until it is loaded or something newer plays.
     /// Only changes with `pending` locked.
-    incoming: Mutex<Option<PlaybackSession>>,
+    incoming: Mutex<Option<session::Incoming>>,
 }
 
 impl Default for Playback {
@@ -795,6 +849,7 @@ impl Playback {
         let mut pending = self.pending.lock().unwrap();
         let left = self.incoming.lock().unwrap().take();
         let intent = self.next_play_intent(&mut pending);
+        let _ = TICKET.try_with(|ticket| ticket.begin(intent));
         drop(pending);
         drop(left);
         intent
@@ -959,6 +1014,9 @@ impl Playback {
         {
             snapshot.exclude_matching(&excluded);
         }
+        self.edit_incoming(|snapshot| {
+            snapshot.exclude_matching(&excluded);
+        });
         if !state.reducer.exclude_matching(&excluded) {
             return;
         }
@@ -988,6 +1046,9 @@ impl Playback {
                 .map(|snapshot| snapshot.add(tracks.clone()))
                 .is_some()
         };
+        if self.edit_incoming(|snapshot| snapshot.add(tracks.clone())) {
+            return;
+        }
         // The request that waits brings its own queue.
         if waiting && state.reducer.snapshot().is_none() {
             return;
@@ -1107,9 +1168,9 @@ impl Playback {
             return Ok(PlayOutcome::Started);
         }
         if reject_chapter(&snapshot.current().uri) {
-            let generation = self.state.lock().await.generation;
-            let _ = self.events.send(NeutralEvent::Error {
-                generation,
+            let _ = self.events.send(NeutralEvent::Refused {
+                generation: self.state.lock().await.generation,
+                play: intent,
                 message: AUDIOBOOK_ERROR.into(),
             });
             return Ok(PlayOutcome::Started);
@@ -1154,6 +1215,15 @@ impl Playback {
         playing: bool,
     ) -> Result<(), String> {
         let mut backend = self.backend.lock().await;
+        self.set_playing_locked(&mut backend, client, playing).await
+    }
+
+    async fn set_playing_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+        playing: bool,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().await;
         if state.file.is_active() {
             return state.file.set_playing(playing);
@@ -1163,7 +1233,7 @@ impl Playback {
         }
         let client = require_spotify(client)?;
         drop(state);
-        self.ensure_player(&mut backend, client).await?;
+        self.ensure_player(backend, client).await?;
         backend.set_playing(client, playing).await
     }
 
@@ -1281,6 +1351,9 @@ impl Playback {
             {
                 snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
             }
+            self.edit_incoming(|snapshot| {
+                snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
+            });
         }
         state.reducer.set_shuffle_with(shuffle, permute);
         let snapshot = state.reducer.snapshot().cloned();
@@ -1292,13 +1365,23 @@ impl Playback {
     }
 
     /// Stops at the current track. The queue stays, and `restart` plays on.
-    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<(), String> {
+    /// Returns the intent that ends the plays before it.
+    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<u64, String> {
         if self.stop_incoming() {
-            return Ok(());
+            return Ok(self.current_play_intent());
         }
-        self.begin_play_intent();
+        let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
-        self.silence(&mut backend, client).await?;
+        self.stop_locked(&mut backend, client).await?;
+        Ok(intent)
+    }
+
+    async fn stop_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+    ) -> Result<(), String> {
+        self.silence(backend, client).await?;
         let mut state = self.state.lock().await;
         state.reducer.stop();
         let _ = self.events.send(NeutralEvent::StateChanged {
@@ -1307,12 +1390,16 @@ impl Playback {
         Ok(())
     }
 
-    /// Stops and forgets the queue. Returns the state to publish.
-    pub async fn clear(&self, client: Option<&LiveClient>) -> Result<PlayerStateEvent, String> {
-        self.begin_play_intent();
+    /// Stops and forgets the queue. Returns the state to publish, and the
+    /// intent that ends the plays before it.
+    pub async fn clear(
+        &self,
+        client: Option<&LiveClient>,
+    ) -> Result<(PlayerStateEvent, u64), String> {
+        let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
         self.silence(&mut backend, client).await?;
-        Ok(self.state.lock().await.reducer.clear())
+        Ok((self.state.lock().await.reducer.clear(), intent))
     }
 
     async fn silence(
@@ -1861,7 +1948,7 @@ impl Playback {
                 return Ok(());
             }
             state.reducer.queue_place(&uri, place);
-            state.load_intent = intent;
+            state.begin_load(cause, intent);
             // Volume may have changed while Spotify was playing.
             let volume = state.volume;
             state.file.set_volume(volume);
@@ -1893,7 +1980,7 @@ impl Playback {
             return Ok(());
         }
         state.reducer.queue_place(&uri, place);
-        state.load_intent = intent;
+        state.begin_load(cause, intent);
         let repeat = state.reducer.repeat();
         drop(state);
         backend
@@ -1927,7 +2014,10 @@ impl Playback {
         }
         self.confirm_retry(&prompt, state.reducer.snapshot());
         vec![
-            PlaybackEffect::PlayerState(state.reducer.clear()),
+            PlaybackEffect::PlayerState {
+                state: state.reducer.clear(),
+                started: state.reducer.started(),
+            },
             PlaybackEffect::ConnectionRefresh,
             PlaybackEffect::AuthorizationRequired(prompt),
         ]
@@ -1993,7 +2083,11 @@ impl Playback {
         if self.retry_interrupted_load(&event, resolve_provider).await {
             return;
         }
-        let (actions, facts) = {
+        let refused = match event {
+            NeutralEvent::Refused { play, .. } => Some(play),
+            _ => None,
+        };
+        let (actions, facts, started, play) = {
             let mut state = self.state.lock().await;
             if matches!(event, NeutralEvent::Disconnected { .. }) && state.file.is_active() {
                 log::info!(
@@ -2003,7 +2097,9 @@ impl Playback {
             }
             let actions = state.reducer.handle(event);
             let facts = state.reducer.take_listening_facts();
-            (actions, facts)
+            let reducer = &state.reducer;
+            let play = refused.unwrap_or(reducer.play());
+            (actions, facts, reducer.started(), play)
         };
         for fact in facts {
             on_effect(PlaybackEffect::Persist(PlaybackDurableEffect::Listening(
@@ -2011,7 +2107,7 @@ impl Playback {
             )));
         }
         for action in actions {
-            let action = match immediate_effect(action) {
+            let action = match immediate_effect(action, started, play) {
                 ImmediateAction::Effect(effect) => {
                     on_effect(effect);
                     continue;
@@ -2091,7 +2187,10 @@ impl Playback {
                                 }
                             }
                             error => {
-                                on_effect(PlaybackEffect::OperationError(error.into_string()));
+                                on_effect(PlaybackEffect::OperationError {
+                                    message: error.into_string(),
+                                    play,
+                                });
                             }
                         }
                     }
@@ -2118,7 +2217,10 @@ impl Playback {
                                 }
                             }
                             error => {
-                                on_effect(PlaybackEffect::OperationError(error.into_string()));
+                                on_effect(PlaybackEffect::OperationError {
+                                    message: error.into_string(),
+                                    play,
+                                });
                             }
                         }
                     }
@@ -2190,16 +2292,18 @@ impl Playback {
                                         attempt + 1
                                     );
                                     if attempt == 0 {
-                                        on_effect(PlaybackEffect::OperationError(
-                                            "Restarting built-in playback…".into(),
-                                        ));
+                                        on_effect(PlaybackEffect::OperationError {
+                                            message: "Restarting built-in playback…".into(),
+                                            play,
+                                        });
                                     }
                                 }
                             }
                         }
-                        on_effect(PlaybackEffect::OperationError(
-                            "Built-in playback stopped unexpectedly.".into(),
-                        ));
+                        on_effect(PlaybackEffect::OperationError {
+                            message: "Built-in playback stopped unexpectedly.".into(),
+                            play,
+                        });
                     });
                 }
                 ReducerAction::Emit(_)
@@ -2217,11 +2321,13 @@ enum ImmediateAction {
     Deferred(ReducerAction),
 }
 
-fn immediate_effect(action: ReducerAction) -> ImmediateAction {
+fn immediate_effect(action: ReducerAction, started: u64, play: u64) -> ImmediateAction {
     match action {
-        ReducerAction::Emit(event) => ImmediateAction::Effect(PlaybackEffect::PlayerState(event)),
-        ReducerAction::Error(error) => {
-            ImmediateAction::Effect(PlaybackEffect::OperationError(error))
+        ReducerAction::Emit(state) => {
+            ImmediateAction::Effect(PlaybackEffect::PlayerState { state, started })
+        }
+        ReducerAction::Error(message) => {
+            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play })
         }
         ReducerAction::TrackCompleted(uri) => ImmediateAction::Effect(PlaybackEffect::Persist(
             PlaybackDurableEffect::RecordPlay(uri),
@@ -2377,19 +2483,19 @@ mod tests {
         let event = empty_event(false, true);
 
         assert!(matches!(
-            immediate_effect(ReducerAction::Emit(event.clone())),
-            ImmediateAction::Effect(PlaybackEffect::PlayerState(mapped)) if mapped == event
+            immediate_effect(ReducerAction::Emit(event.clone()), 1, 2),
+            ImmediateAction::Effect(PlaybackEffect::PlayerState { state, started: 1 }) if state == event
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::Error("offline".into())),
-            ImmediateAction::Effect(PlaybackEffect::OperationError(error)) if error == "offline"
+            immediate_effect(ReducerAction::Error("offline".into()), 1, 2),
+            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play: 2 }) if message == "offline"
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into())),
+            immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into()), 1, 2),
             ImmediateAction::Effect(PlaybackEffect::Persist(PlaybackDurableEffect::RecordPlay(uri))) if uri == "spotify:track:one"
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::Advance),
+            immediate_effect(ReducerAction::Advance, 1, 2),
             ImmediateAction::Deferred(ReducerAction::Advance)
         ));
     }
@@ -2565,7 +2671,7 @@ mod tests {
         let resolver: Arc<ProviderResolver> = Arc::new(move || Ok(client.clone()));
         let effects: Arc<EffectSink> = Arc::new(|effect| {
             assert!(
-                !matches!(effect, PlaybackEffect::OperationError(_)),
+                !matches!(effect, PlaybackEffect::OperationError { .. }),
                 "{effect:?}"
             );
         });
@@ -2736,7 +2842,7 @@ mod tests {
         playback
             .handle_event(receiver.try_recv().unwrap(), &resolver, &effects)
             .await;
-        let PlaybackEffect::PlayerState(player) = updates.try_recv().unwrap() else {
+        let PlaybackEffect::PlayerState { state: player, .. } = updates.try_recv().unwrap() else {
             panic!("expected a session update");
         };
         assert_eq!((player.queue_index, player.queue_length), (Some(0), 2));
@@ -3035,7 +3141,7 @@ mod tests {
         let shorter = playback.queue().await;
         assert_eq!(ids(&shorter), [1, 5, 3, 2]);
         assert_ne!(shorter.revision(), shuffled.revision());
-        let cleared = playback.clear(None).await.unwrap();
+        let (cleared, _) = playback.clear(None).await.unwrap();
         assert_ne!(cleared.queue_revision, shorter.revision());
         assert_eq!(cleared.queue_revision, playback.queue().await.revision());
     }
@@ -3080,7 +3186,7 @@ mod tests {
         // Also after another frontend has taken the queue over.
         let left = playback.hand_over(None).await.unwrap();
         let next = Playback::default();
-        next.expect_session(left);
+        next.expect_session(left.unwrap()).unwrap();
         // The files are missing, so playing them fails.
         let _ = next.take_over(None).await;
         next.add_tracks(vec![outside(8)]).await;
@@ -3095,6 +3201,86 @@ mod tests {
             playback.next(None).await.unwrap();
         }
         assert_eq!(playback.queue().await.index(), Some(5));
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_advances_is_not_the_play_that_is_prepared() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 0).await.unwrap();
+        let playing = playback.state.lock().await.reducer.play();
+        let newer = playback.begin_play_intent();
+        playback
+            .step_for_intent(None, 1, LoadCause::Automatic, newer)
+            .await
+            .unwrap();
+        assert_eq!(playback.queue().await.index(), Some(1));
+        assert_eq!(playback.state.lock().await.reducer.play(), playing);
+        playback.next(None).await.unwrap();
+        let chosen = playback.state.lock().await.reducer.play();
+        assert_eq!(chosen, playback.current_play_intent());
+    }
+
+    #[tokio::test]
+    async fn a_refused_track_fails_its_own_play_and_not_what_plays() {
+        let playback = Arc::new(Playback::default());
+        playback.play(None, file_tracks(1), 0).await.unwrap();
+        let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
+        let mut chapter = file_tracks(1);
+        chapter[0].uri = "spotify:chapter:one".into();
+        playback.play(None, chapter, 0).await.unwrap();
+        let refused = loop {
+            let event = receiver.recv().await.unwrap();
+            if matches!(event, NeutralEvent::Refused { .. }) {
+                break event;
+            }
+        };
+        let resolver: Arc<ProviderResolver> = Arc::new(|| Err("offline".into()));
+        let (send, mut effects) = mpsc::unbounded_channel();
+        let sink: Arc<EffectSink> = Arc::new(move |effect| send.send(effect).unwrap());
+        playback.handle_event(refused, &resolver, &sink).await;
+        let PlaybackEffect::OperationError { message, play } = effects.try_recv().unwrap() else {
+            panic!("expected an error");
+        };
+        assert_eq!(message, AUDIOBOOK_ERROR);
+        assert_eq!(play, playback.current_play_intent());
+        assert_ne!(play, playback.state.lock().await.reducer.play());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_else_plays_during_a_handover() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        {
+            // Its pause is never reported, so the handover waits for that.
+            let mut state = playback.state.lock().await;
+            let generation = state.generation;
+            let uri = state.reducer.snapshot().unwrap().current().uri.clone();
+            state.reducer.handle(NeutralEvent::RequestIdChanged {
+                generation,
+                request_id: 7,
+            });
+            state.reducer.handle(NeutralEvent::Playing {
+                generation,
+                request_id: 7,
+                uri,
+                position_ms: 9_000,
+            });
+            assert!(state.reducer.state().is_playing);
+        }
+        let (left, late) = tokio::join!(
+            playback.hand_over(None),
+            playback.play(None, file_tracks(1), 0)
+        );
+        late.unwrap();
+        let left = serde_json::to_value(left.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (&left["index"], left["tracks"].as_array().unwrap().len()),
+            (&1.into(), 3)
+        );
+        assert_eq!(left["place"]["playing"], true);
+        assert_eq!(left["place"]["position_ms"], 9_000);
+        assert_eq!(playback.queue().await.len(), 3);
+        assert!(playback.state.lock().await.reducer.state().stopped);
     }
 
     #[tokio::test]
