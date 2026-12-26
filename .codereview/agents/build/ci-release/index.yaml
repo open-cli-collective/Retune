@@ -1,0 +1,22 @@
+name: ci-release
+description: Reviews Retune workflows, actions, scripts, packaging and build configuration for release safety, credential exposure, and checks that stop checking.
+model_tier: medium
+effort: high
+file_globs:
+  - ".github/**"
+  - "scripts/**"
+  - "packaging/**"
+  - "examples/**"
+  - "assets/**"
+  - ".gitignore"
+  - "**/.gitignore"
+  - ".cargo/**"
+  - "apps/desktop/*"
+  - "apps/desktop/performance/**"
+  - "apps/desktop/public/**"
+  - "apps/desktop/src-tauri/icons/**"
+  - "prototypes/retroamp/*"
+applies_when:
+  - A change touches a workflow, composite action, script, package recipe, npm or Retroamp manifest or lockfile, frontend build or lint configuration, example project, bundled icon, or benchmark harness.
+required_on_match: true
+needs_full_file_content: true
