@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{Arc, OnceLock},
 };
 
@@ -333,6 +334,40 @@ fn positions(library: &Library) -> HashMap<u64, usize> {
     ids.enumerate().map(|(row, id)| (id, row)).collect()
 }
 
+fn resources(library: &Library, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {
+    // One track is found soonest by looking for it. Many need an index.
+    let many = tracks.len() > 1;
+    let any = |uri: bool| {
+        many && tracks
+            .iter()
+            .any(|track| matches!(track, TrackRef::Uri(_)) == uri)
+    };
+    let by_uri = any(true).then(|| library.tracks_by_uri());
+    let by_id = any(false).then(|| positions(library));
+    let resource = |(index, track): (usize, TrackRef)| match track {
+        TrackRef::Id(id) => {
+            let row = by_id.as_ref().and_then(|rows| rows.get(&id));
+            // The library also knows the IDs that tracks had before a merge.
+            row.and_then(|&row| library.tracks().get(row))
+                .or_else(|| library.get(TrackId(id)))
+                .map(|track| PlaybackResource {
+                    id,
+                    uri: track.uri.clone(),
+                })
+                .ok_or_else(|| format!("unknown track id {id}"))
+        }
+        TrackRef::Uri(uri) => {
+            let track = match &by_uri {
+                Some(tracks) => tracks.get(uri.as_str()).copied(),
+                None => library.get_by_uri(&uri),
+            };
+            let id = track.map_or(OUTSIDE_LIBRARY + index as u64, |track| track.id.0);
+            Ok(PlaybackResource { id, uri })
+        }
+    };
+    tracks.into_iter().enumerate().map(resource).collect()
+}
+
 /// The queue as a reply.
 #[derive(JsonSchema)]
 #[schemars(with = "QueueReply<'static>")]
@@ -476,7 +511,7 @@ impl Services {
         start: Option<usize>,
     ) -> Result<PlayOutcome, String> {
         let services = Arc::clone(self);
-        let queue = crate::tasks::spawn_blocking(move || {
+        let find = crate::tasks::spawn_blocking(move || {
             let marks = filter.marks();
             let (request, selection) = services.track_lookup(filter, sort);
             validate_browse_input(&selection, request.query.as_deref())?;
@@ -487,11 +522,13 @@ impl Services {
             services
                 .application
                 .library_queue(&snapshot, request, selection, keep)
+        });
+        self.play_found(async {
+            let queue = find.await.map_err(|error| error.to_string())??;
+            let queue = QueueRequest::Library(queue);
+            Ok(PlayRequest { queue, start })
         })
         .await
-        .map_err(|error| error.to_string())??;
-        let queue = QueueRequest::Library(queue);
-        self.play(PlayRequest { queue, start }, None).await
     }
 
     /// The sorted positions, or none in the playlist's own order.
@@ -527,13 +564,16 @@ impl Services {
         sort: Sort,
         start: Option<usize>,
     ) -> Result<PlayOutcome, String> {
-        let mut queue = self
-            .playlist_tracks(id.into(), None, None, |_| {}, |reply| Ok(reply.queue))
-            .await?;
-        let order = self.sorted_positions(&queue, sort).await?;
-        queue.positions = order.map(|order| order.into_iter().map(|at| at as usize).collect());
-        let queue = QueueRequest::Playlist(queue);
-        self.play(PlayRequest { queue, start }, None).await
+        self.play_found(async {
+            let mut queue = self
+                .playlist_tracks(id.into(), None, None, |_| {}, |reply| Ok(reply.queue))
+                .await?;
+            let order = self.sorted_positions(&queue, sort).await?;
+            queue.positions = order.map(|order| order.into_iter().map(|at| at as usize).collect());
+            let queue = QueueRequest::Playlist(queue);
+            Ok(PlayRequest { queue, start })
+        })
+        .await
     }
 
     /// Plays tracks in this order, whether or not they are in the library.
@@ -542,34 +582,43 @@ impl Services {
         tracks: &[TrackRef],
         start: Option<usize>,
     ) -> Result<PlayOutcome, String> {
-        let queue = QueueRequest::Resources(self.resources(tracks)?);
-        self.play(PlayRequest { queue, start }, None).await
+        self.play_tracks_from(async { Ok(tracks.to_vec()) }, start)
+            .await
+    }
+
+    /// Plays the tracks that `find` returns, such as those of an album on
+    /// Spotify. Whatever is played or stopped while it looks wins.
+    pub async fn play_tracks_from(
+        self: &Arc<Self>,
+        find: impl Future<Output = Result<Vec<TrackRef>, String>>,
+        start: Option<usize>,
+    ) -> Result<PlayOutcome, String> {
+        self.play_found(async {
+            let queue = QueueRequest::Resources(self.resources(find.await?).await?);
+            Ok(PlayRequest { queue, start })
+        })
+        .await
+    }
+
+    /// Whether the library has any music, without listing it.
+    pub fn has_music(&self) -> bool {
+        let library = self.library.read_snapshot();
+        let mut tracks = library.tracks().iter();
+        tracks.any(|track| track.source == SourceId::Music)
     }
 
     /// Adds tracks to the end of the queue. If there is none, they wait there
     /// until something plays them.
     pub async fn add_to_queue(&self, tracks: &[TrackRef]) -> Result<(), String> {
-        self.add_resources(self.resources(tracks)?).await
+        self.add_resources(self.resources(tracks.to_vec()).await?)
+            .await
     }
 
-    fn resources(&self, tracks: &[TrackRef]) -> Result<Vec<PlaybackResource>, String> {
+    async fn resources(&self, tracks: Vec<TrackRef>) -> Result<Vec<PlaybackResource>, String> {
         let library = self.library.read_snapshot();
-        let resource = |(index, track): (usize, &TrackRef)| match track {
-            TrackRef::Id(id) => library
-                .get(TrackId(*id))
-                .map(|track| PlaybackResource {
-                    id: *id,
-                    uri: track.uri.clone(),
-                })
-                .ok_or_else(|| format!("unknown track id {id}")),
-            TrackRef::Uri(uri) => Ok(PlaybackResource {
-                id: library
-                    .get_by_uri(uri)
-                    .map_or(OUTSIDE_LIBRARY + index as u64, |track| track.id.0),
-                uri: uri.clone(),
-            }),
-        };
-        tracks.iter().enumerate().map(resource).collect()
+        crate::tasks::spawn_blocking(move || resources(&library, tracks))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     pub async fn track_list(self: &Arc<Self>, source: ListSource) -> Result<TrackList, String> {

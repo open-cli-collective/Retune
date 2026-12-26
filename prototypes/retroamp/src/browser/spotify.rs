@@ -506,7 +506,7 @@ fn extend<T>(all: &mut SearchGroup<T>, more: SearchGroup<T>, offset: u32) {
 }
 
 async fn cover(url: String) -> Result<Option<art::Picture>, String> {
-    let read = async {
+    let load = async {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(20));
         let mut answer = client.build()?.get(url).send().await?.error_for_status()?;
         let mut bytes = Vec::new();
@@ -516,9 +516,14 @@ async fn cover(url: String) -> Result<Option<art::Picture>, String> {
                 return Ok(None);
             }
         }
-        Ok::<_, reqwest::Error>(art::Picture::read(&bytes))
+        Ok::<_, reqwest::Error>(Some(bytes))
     };
-    read.await.map_err(|error| error.to_string())
+    let Some(bytes) = load.await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    retune_app::tasks::spawn_blocking(move || art::Picture::read(&bytes))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn album_tracks(on: Arc<Services>, uri: String) -> Result<Vec<TrackRef>, String> {

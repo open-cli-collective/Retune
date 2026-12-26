@@ -50,6 +50,11 @@ impl Services {
         if let Some(notice) = boot.recovery_notice {
             let _ = self.emit(AppEvent::Notice(notice));
         }
+        let handed_over = boot.handover.is_some();
+        if background == Background::Full {
+            let session = boot.handover.and_then(|handover| handover.session);
+            self.playback.expect_session(session);
+        }
         let mut tasks = vec![
             crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration)),
             crate::tasks::spawn(Arc::clone(self).start_lastfm(background)),
@@ -58,7 +63,7 @@ impl Services {
         if background == Background::Full {
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
             tasks.push(crate::tasks::spawn(
-                Arc::clone(self).start_spotify(boot.cooldown, boot.handover),
+                Arc::clone(self).start_spotify(boot.cooldown, handed_over),
             ));
         }
         self.background
@@ -193,11 +198,7 @@ impl Services {
         }
     }
 
-    async fn start_spotify(
-        self: Arc<Self>,
-        cooldown: Option<Cooldown>,
-        handover: Option<Handover>,
-    ) {
+    async fn start_spotify(self: Arc<Self>, cooldown: Option<Cooldown>, handed_over: bool) {
         let settings = self.settings.shared();
         let services = Arc::clone(&self);
         let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
@@ -243,9 +244,7 @@ impl Services {
         }
         // Last.fm ignores what plays before it has read its state.
         self.ready().await;
-        let handed_over = handover.is_some();
-        self.take_over(handover.and_then(|handover| handover.session))
-            .await;
+        self.take_over().await;
         let result = match action {
             StartupAction::Sync => self.sync_spotify().await,
             StartupAction::Connect => self.connect_spotify().await,

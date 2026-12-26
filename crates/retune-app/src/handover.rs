@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -33,6 +33,33 @@ pub(crate) fn write(folder: &Path, session: Option<PlaybackSession>) -> io::Resu
     let at = unix_now();
     let bytes = serde_json::to_vec(&Handover { at, session })?;
     durable_file::atomic_write(&folder.join(FILE), &bytes, Some(0o600))
+}
+
+/// Leaves the folder and what was playing to another installed frontend, and
+/// starts that.
+pub(crate) fn leave(
+    folder: &Path,
+    program: &str,
+    session: Option<PlaybackSession>,
+) -> Result<(), String> {
+    start_after(write(folder, session), folder, program)
+}
+
+fn start_after(written: io::Result<()>, folder: &Path, program: &str) -> Result<(), String> {
+    let started = written
+        .map_err(|error| error.to_string())
+        .and_then(|()| start_frontend(program, folder));
+    if started.is_err() {
+        // A write that failed can have left the file as well.
+        let _ = fs::remove_file(folder.join(FILE));
+    }
+    started
+}
+
+/// Whether this program was started to be the frontend. What the last one
+/// left is only for that one, not for a command that runs in between.
+pub(crate) fn is_successor() -> bool {
+    std::env::var(FRONTEND).is_ok_and(|name| own_name() == Some(name))
 }
 
 /// It is only good once.
@@ -73,9 +100,15 @@ pub fn data_folder(identifier: &str) -> Option<PathBuf> {
 
 /// The program of a frontend in the same folder as this one, if it is there.
 pub fn installed_frontend(program: &str) -> Option<PathBuf> {
-    let own = std::env::current_exe().ok()?;
+    let mut parts = Path::new(program).components();
+    let (Some(Component::Normal(_)), None) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    let own = std::env::current_exe().ok()?.canonicalize().ok()?;
     let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-    Some(own.with_file_name(name)).filter(|path| path.is_file())
+    // A link could lead out of the folder.
+    let path = own.with_file_name(name).canonicalize().ok()?;
+    (path.is_file() && path.parent() == own.parent()).then_some(path)
 }
 
 /// Opens another installed frontend on this data folder. It waits up to half
@@ -138,7 +171,9 @@ fn command(path: &Path, data_folder: &Path) -> Command {
 /// switched to, or else the one that the user had last. Ask before opening a
 /// window. An app's main program has to ask, because it is always the first.
 /// One that did not get as far as its window last time is not tried again.
-pub fn chosen_frontend(data_folder: &Path) -> Option<Command> {
+/// `known` names the ones that belong to this app. The folder can have other
+/// programs, and the settings are a file that anything can change.
+pub fn chosen_frontend(data_folder: &Path, known: &[&str]) -> Option<Command> {
     #[derive(Default, Deserialize)]
     struct Choice {
         #[serde(default)]
@@ -149,7 +184,7 @@ pub fn chosen_frontend(data_folder: &Path) -> Option<Command> {
         let choice: Choice = serde_json::from_slice(&settings).unwrap_or_default();
         Some(choice.frontend).filter(|name| !name.is_empty())
     })?;
-    if own_name()? == frontend {
+    if own_name()? == frontend || !known.contains(&frontend.as_str()) {
         return None;
     }
     let path = installed_frontend(&frontend)?;
@@ -203,14 +238,44 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_left_for_a_program_that_did_not_start() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(leave(folder.path(), "no-such-frontend", None).is_err());
+        assert!(!is_coming(folder.path()));
+
+        // The file is there, but the write says that it failed.
+        let written = durable_file::atomic_write_with_failure(
+            &folder.path().join(FILE),
+            b"{}",
+            None,
+            durable_file::FailureStage::ParentSync,
+        );
+        assert!(written.is_err() && is_coming(folder.path()));
+        assert!(start_after(written, folder.path(), "any").is_err());
+        assert!(!is_coming(folder.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_folder_is_not_a_frontend() {
+        let own = std::env::current_exe().unwrap();
+        let name = format!("retune-test-link-{}", std::process::id());
+        let link = own.with_file_name(&name);
+        std::os::unix::fs::symlink("/bin/ls", &link).unwrap();
+        let found = installed_frontend(&name);
+        fs::remove_file(link).unwrap();
+        assert_eq!(found, None);
+    }
+
+    #[test]
     fn only_an_installed_frontend_is_chosen() {
         let folder = tempfile::tempdir().unwrap();
         let choose = |name: &str| {
             let text = format!(r#"{{"frontend":"{name}","theme":"system"}}"#);
             fs::write(folder.path().join("settings.json"), text).unwrap();
-            chosen_frontend(folder.path()).is_some()
+            chosen_frontend(folder.path(), &[name]).is_some()
         };
-        assert!(chosen_frontend(folder.path()).is_none(), "no settings");
+        assert!(chosen_frontend(folder.path(), &[]).is_none(), "no settings");
         assert!(!choose(""));
         assert!(!choose("no-such-frontend"));
         assert!(!choose(&own_name().unwrap()));
@@ -220,6 +285,10 @@ mod tests {
             .unwrap()
             .with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         fs::write(&program, "").unwrap();
+        assert!(!choose(&format!("./{name}")));
+        assert!(!choose(program.with_extension("").to_str().unwrap()));
+        let unknown = chosen_frontend(folder.path(), &["another"]);
+        assert!(unknown.is_none(), "not one of this app's");
         let tries = [(); 3].map(|()| choose(&name));
         opened(folder.path());
         let after_opening = choose(&name);

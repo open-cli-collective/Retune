@@ -181,16 +181,13 @@ impl Player {
 
     /// Decides what the empty player suggests.
     fn look_for_music(&mut self, cx: &mut Context<Self>) {
+        self.has_music = Some(self.services.has_music());
         let services = Arc::clone(&self.services);
-        let look = tasks::spawn(async move {
-            let music = services.track_list(ListSource::Library).await?;
-            Ok::<_, String>((services.connection().await?, !music.is_empty()))
-        });
+        let look = tasks::spawn(async move { services.connection().await });
         self.looking = Some(cx.spawn(async move |this, cx| {
-            if let Ok(Ok((connection, has_music))) = look.await {
+            if let Ok(Ok(connection)) = look.await {
                 let _ = this.update(cx, |this, cx| {
                     this.connection = Some(connection);
-                    this.has_music = Some(has_music);
                     cx.notify();
                 });
             }

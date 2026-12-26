@@ -265,6 +265,11 @@ fn the_library_finds_plays_and_adds_music() {
     });
     let (x, y) = line(SIDE, Pane::Side, 5);
     rig.click(x, y);
+    // Until it is read, PLAY must not play the songs of the last view.
+    rig.see(window, |browser, _| {
+        assert_eq!(browser.mine.info(), "Loading...");
+        assert!(titles(browser).is_empty());
+    });
     rig.until(window, "top rated", |browser, _| {
         browser.mine.info() == "0 tracks, 0:00"
     });

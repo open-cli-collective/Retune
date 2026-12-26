@@ -1,6 +1,6 @@
 //! Leaving to another frontend, and going on where one left off.
 use super::Services;
-use crate::{handover, playback::PlaybackSession};
+use crate::handover;
 use std::sync::Arc;
 
 impl Services {
@@ -13,20 +13,16 @@ impl Services {
         }
         let client = self.provider().ok();
         let session = self.playback.hand_over(client.as_deref()).await?;
+        self.playback.expect_session(session.clone());
         let folder = self.app_data_dir.clone();
         let name = program.to_owned();
-        let left = session.clone();
-        let started = crate::tasks::spawn_blocking(move || {
-            handover::write(&folder, left).map_err(|error| error.to_string())?;
-            handover::start_frontend(&name, &folder).inspect_err(|_| {
-                handover::take(&folder);
-            })
-        })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|started| started);
+        let started =
+            crate::tasks::spawn_blocking(move || handover::leave(&folder, &name, session))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|started| started);
         if started.is_err() {
-            self.take_over(session).await;
+            self.take_over().await;
         }
         started
     }
@@ -52,11 +48,10 @@ impl Services {
         Ok(())
     }
 
-    pub(super) async fn take_over(self: &Arc<Self>, session: Option<PlaybackSession>) {
-        let Some(session) = session else { return };
+    pub(super) async fn take_over(self: &Arc<Self>) {
         let done = self
             .requests()
-            .take_over(session, |effect| self.handle_playback(effect))
+            .take_over(|effect| self.handle_playback(effect))
             .await;
         if let Err(error) = done {
             self.notify_error(format!("Could not go on with what was playing: {error}"));

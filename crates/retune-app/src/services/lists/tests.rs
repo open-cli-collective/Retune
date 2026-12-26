@@ -111,6 +111,56 @@ async fn every_list_plays_the_row_it_shows() {
 }
 
 #[tokio::test]
+async fn a_slow_search_does_not_replace_what_was_chosen_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(3));
+    assert!(services.has_music());
+    let file = |i: u64| TrackRef::Uri(format!("file:///missing/{i}.mp3"));
+    for stops in [false, true] {
+        let (found, album) = tokio::sync::oneshot::channel();
+        let album = async { album.await.map_err(|error| error.to_string()) };
+        let (slow, ()) = tokio::join!(services.play_tracks_from(album, None), async {
+            services.play_tracks(&[file(1)], None).await.unwrap();
+            if stops {
+                services.stop().await.unwrap();
+            }
+            found.send(vec![file(2)]).unwrap();
+        });
+        slow.unwrap();
+        let queue = services.track_list(ListSource::Queue).await.unwrap();
+        assert_eq!(uris(&queue), ["file:///missing/1.mp3"]);
+    }
+}
+
+#[test]
+fn many_tracks_are_found_like_one() {
+    let library = library(4);
+    let track = &library.tracks()[2];
+    let (id, uri) = (track.id.0, track.uri.clone());
+    let far = "spotify:track:far".to_owned();
+    let found = |tracks| resources(&library, tracks).unwrap();
+    let rows = found(vec![
+        TrackRef::Uri(far.clone()),
+        TrackRef::Uri(uri.clone()),
+        TrackRef::Id(id),
+        TrackRef::Uri(far.clone()),
+    ]);
+    let rows: Vec<_> = rows.into_iter().map(|row| (row.id, row.uri)).collect();
+    let expected = [
+        (OUTSIDE_LIBRARY, far.clone()),
+        (id, uri.clone()),
+        (id, uri.clone()),
+        (OUTSIDE_LIBRARY + 3, far),
+    ];
+    assert_eq!(rows, expected);
+    for one in [TrackRef::Uri(uri), TrackRef::Id(id)] {
+        assert_eq!(found(vec![one])[0].id, id);
+    }
+    let unknown = vec![TrackRef::Id(id), TrackRef::Id(9_999)];
+    assert!(resources(&library, unknown).is_err());
+}
+
+#[tokio::test]
 async fn tracks_join_what_plays_in_the_order_given() {
     let dir = tempfile::tempdir().unwrap();
     let services = services(dir.path(), library(6));

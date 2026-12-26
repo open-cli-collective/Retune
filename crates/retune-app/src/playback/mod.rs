@@ -704,6 +704,9 @@ pub struct Playback {
     backend_intent: AtomicU64,
     play_intent: AtomicU64,
     pending: Mutex<Option<pending::Pending>>,
+    /// What another frontend left, until it is loaded or something newer plays.
+    /// Only changes with `pending` locked.
+    incoming: Mutex<Option<PlaybackSession>>,
 }
 
 impl Default for Playback {
@@ -771,11 +774,13 @@ impl Playback {
             backend_intent: AtomicU64::new(0),
             play_intent: AtomicU64::new(0),
             pending: Mutex::default(),
+            incoming: Mutex::default(),
         }
     }
 
     pub fn set_requested_backend(&self, backend: PlaybackBackend) -> u64 {
-        self.begin_play_intent();
+        // What another frontend left can play on either.
+        self.next_play_intent(&mut self.pending.lock().unwrap());
         let local = match backend {
             PlaybackBackend::Connect => false,
             PlaybackBackend::Local => true,
@@ -788,14 +793,18 @@ impl Playback {
 
     pub fn begin_play_intent(&self) -> u64 {
         let mut pending = self.pending.lock().unwrap();
-        let old = pending.take();
-        let intent = self
-            .play_intent
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
+        let left = self.incoming.lock().unwrap().take();
+        let intent = self.next_play_intent(&mut pending);
         drop(pending);
-        drop(old);
+        drop(left);
         intent
+    }
+
+    fn next_play_intent(&self, pending: &mut Option<pending::Pending>) -> u64 {
+        *pending = None;
+        self.play_intent
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     fn current_play_intent(&self) -> u64 {
@@ -1284,6 +1293,9 @@ impl Playback {
 
     /// Stops at the current track. The queue stays, and `restart` plays on.
     pub async fn stop(&self, client: Option<&LiveClient>) -> Result<(), String> {
+        if self.stop_incoming() {
+            return Ok(());
+        }
         self.begin_play_intent();
         let mut backend = self.backend.lock().await;
         self.silence(&mut backend, client).await?;
@@ -3064,6 +3076,17 @@ mod tests {
         playback.add_tracks(vec![outside(7)]).await;
         let queue = playback.queue().await;
         assert_ne!(queue.get(5).unwrap().id, queue.get(6).unwrap().id);
+
+        // Also after another frontend has taken the queue over.
+        let left = playback.hand_over(None).await.unwrap();
+        let next = Playback::default();
+        next.expect_session(left);
+        // The files are missing, so playing them fails.
+        let _ = next.take_over(None).await;
+        next.add_tracks(vec![outside(8)]).await;
+        let queue = next.queue().await;
+        let rows: std::collections::HashSet<_> = ids(&queue).into_iter().collect();
+        assert_eq!(rows.len(), 8);
 
         // Shuffle treats them like the others, and they stay when it ends.
         playback.set_shuffle_with(false, |_| unreachable!()).await;

@@ -98,9 +98,11 @@ fn a_new_install_saves_the_library_its_host_chose() {
 #[test]
 fn the_next_program_waits_until_the_last_one_has_quit() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || startup::load(dir.path(), startup::FirstLibrary::Empty);
+    let open_as = |successor| startup::load_as(dir.path(), startup::FirstLibrary::Empty, successor);
+    let open = || open_as(true);
     let last = open().unwrap();
     crate::handover::write(dir.path(), None).unwrap();
+    assert!(open_as(false).is_err(), "a command does not wait");
     std::thread::scope(|threads| {
         let next = threads.spawn(|| open().map(drop).map_err(|error| error.to_string()));
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -108,6 +110,9 @@ fn the_next_program_waits_until_the_last_one_has_quit() {
         drop(last);
         assert_eq!(next.join().unwrap(), Ok(()));
     });
+    crate::handover::write(dir.path(), None).unwrap();
+    assert!(open_as(false).unwrap().handover.is_none());
+    assert!(open().unwrap().handover.is_some(), "still there");
     let _open = open().unwrap();
     assert!(open().is_err(), "a handover is only good once");
 }

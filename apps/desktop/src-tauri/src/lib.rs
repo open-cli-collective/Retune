@@ -670,7 +670,7 @@ fn finish_startup(
 #[cfg(unix)]
 fn open_chosen_player(data: &std::path::Path) {
     use std::os::unix::process::CommandExt;
-    if let Some(mut player) = chosen_frontend(data) {
+    if let Some(mut player) = chosen_frontend(data, &[RETROAMP]) {
         eprintln!("Could not open the other player: {}", player.exec());
     }
 }

@@ -59,7 +59,7 @@ desktop invalidates the main window. The caller receives the original error.
 | `library-state-{0,1}.json` | Active generation's ordered library edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
-| `handover.json` | What was playing, for the frontend that the user switches to; mode 0600 on Unix, read once, ignored after 30 seconds, excluded from backup |
+| `handover.json` | What was playing, for the frontend that the user switches to and no other program; mode 0600 on Unix, read once, ignored after 30 seconds, excluded from backup |
 | `frontend-opening` | Empty; exists while the frontend that was used last starts. If it is still there at the next start, that one crashed and the main one opens |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |
 | `artist-genres.json` | Persistent Spotify artist-genre cache |

@@ -514,8 +514,9 @@ impl Services {
             let backend = self.settings.shared().playback_backend;
             match self.connection().await {
                 Ok(connection) if connection.needs_playback_permission(backend) => {
-                    if let Err(error) = self.authorize_spotify_playback().await {
-                        log::warn!("Spotify playback was not allowed yet: {error}");
+                    // The error can quote what Spotify answered to the sign-in.
+                    if self.authorize_spotify_playback().await.is_err() {
+                        log::warn!("Spotify playback was not allowed yet");
                     }
                 }
                 Ok(_) => {}
@@ -711,6 +712,9 @@ impl Services {
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
         let stopped = self.playback.clear(client.as_deref()).await?;
+        // Now, because something else can play before the rest is done.
+        let told = self.emit(AppEvent::Player(stopped));
+        self.abandon_start("Spotify was disconnected.");
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
         let mut membership = self.spotify_membership.lock().await;
@@ -725,7 +729,7 @@ impl Services {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         self.publish_connection().await?;
-        self.emit(AppEvent::Player(stopped))
+        told
     }
 }
 

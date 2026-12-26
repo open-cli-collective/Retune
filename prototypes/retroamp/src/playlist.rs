@@ -42,6 +42,7 @@ pub struct Playlist {
     point: bool,
     /// Dropping it forgets the answer.
     loading: Option<Task<()>>,
+    choosing: Option<Task<()>>,
 }
 
 impl Default for Playlist {
@@ -55,6 +56,7 @@ impl Default for Playlist {
             rows: Rows::new(ROWS, ROW_HEIGHT),
             point: false,
             loading: None,
+            choosing: None,
         }
     }
 }
@@ -89,6 +91,7 @@ impl Player {
             self.reload_playlist(true, cx);
         } else {
             self.playlist.choices = None;
+            self.playlist.choosing = None;
         }
         cx.notify();
     }
@@ -126,6 +129,9 @@ impl Player {
             let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 match result {
+                    // The rows belong to the choices now. Closing those reads
+                    // the list again.
+                    Ok(_) if this.playlist.choices.is_some() => {}
                     Ok(list) => this.show_list(list),
                     Err(error) => this.say(error, cx),
                 }
@@ -177,11 +183,12 @@ impl Player {
 
     fn choose_list(&mut self, cx: &mut Context<Self>) {
         if self.playlist.choices.take().is_some() {
+            self.reload_playlist(true, cx);
             return cx.notify();
         }
         let services = Arc::clone(&self.services);
         let work = tasks::spawn(async move { services.list_playlists(&[]).await });
-        self.playlist.loading = Some(cx.spawn(async move |this, cx| {
+        self.playlist.choosing = Some(cx.spawn(async move |this, cx| {
             let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 let lists = result.unwrap_or_else(|error| {

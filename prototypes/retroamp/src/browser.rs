@@ -222,8 +222,7 @@ impl Browser {
         F: Future<Output = Result<Vec<TrackRef>, String>> + Send,
     {
         let work = move |on: Arc<Services>| async move {
-            let tracks = tracks(Arc::clone(&on)).await?;
-            on.play_tracks(&tracks, start).await
+            on.play_tracks_from(tracks(Arc::clone(&on)), start).await
         };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(PlayOutcome::Connect) => {

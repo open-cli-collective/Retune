@@ -27,7 +27,7 @@ pub struct DataFolderLock {
 
 impl DataFolderLock {
     /// Waits for a frontend that is quitting to leave the folder to this one.
-    fn acquire(app_data_dir: &Path) -> Result<Self, String> {
+    fn acquire(app_data_dir: &Path, successor: bool) -> Result<Self, String> {
         std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
         let file = File::options()
             .create(true)
@@ -37,7 +37,7 @@ impl DataFolderLock {
             .map_err(|error| error.to_string())?;
         let lock = loop {
             match file.try_lock() {
-                Err(TryLockError::WouldBlock) if handover::is_coming(app_data_dir) => {
+                Err(TryLockError::WouldBlock) if successor && handover::is_coming(app_data_dir) => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 lock => break lock,
@@ -96,7 +96,16 @@ pub fn load(
     app_data_dir: &Path,
     first_library: FirstLibrary,
 ) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
-    let lock = DataFolderLock::acquire(app_data_dir)?;
+    load_as(app_data_dir, first_library, handover::is_successor())
+}
+
+/// A successor waits for the last frontend, and takes what that left.
+pub(crate) fn load_as(
+    app_data_dir: &Path,
+    first_library: FirstLibrary,
+    successor: bool,
+) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+    let lock = DataFolderLock::acquire(app_data_dir, successor)?;
     spotify_sync_commit::Store::new(app_data_dir)
         .recover()
         .map_err(std::io::Error::other)?;
@@ -151,6 +160,6 @@ pub fn load(
         playlists,
         settings,
         startup_cooldown,
-        handover: handover::take(app_data_dir),
+        handover: successor.then(|| handover::take(app_data_dir)).flatten(),
     })
 }

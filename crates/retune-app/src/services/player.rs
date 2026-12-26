@@ -6,7 +6,7 @@ use crate::{
     playback::{PlayOutcome, PlayerStateEvent},
 };
 use std::{future::Future, sync::Arc, time::Duration};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 /// Spotify can need several seconds to connect and load a track.
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -16,33 +16,48 @@ pub(crate) struct Player {
     state: PlayerStateEvent,
     /// The last problem since work began.
     problem: Option<String>,
-    starting: Starting,
+    /// The newest play request that has not started yet.
+    starting: Option<Starting>,
+    requests: u64,
 }
 
 /// A play request reports nothing until its first track plays.
-#[derive(Default)]
-enum Starting {
-    #[default]
-    No,
-    /// Reports can still be about what played before, which is this.
-    Asked(PlayerStateEvent),
-    /// The new queue has replaced the old one.
-    Accepted,
+struct Starting {
+    request: u64,
+    /// Until the new queue has replaced the old one, reports can still be
+    /// about what played before, which is this.
+    before: Option<PlayerStateEvent>,
+    done: oneshot::Sender<Result<(), String>>,
 }
 
 impl Starting {
     fn is_over(&self, now: &PlayerStateEvent) -> bool {
         let place = |state: &PlayerStateEvent| (state.queue_revision, state.queue_index);
         now.is_playing
-            && match self {
-                Self::No | Self::Accepted => true,
-                Self::Asked(before) => {
-                    !before.is_playing
-                        || before.uri != now.uri
-                        || place(before) != place(now)
-                        || now.elapsed < before.elapsed
-                }
+            && self.before.as_ref().is_none_or(|before| {
+                !before.is_playing
+                    || before.uri != now.uri
+                    || place(before) != place(now)
+                    || now.elapsed < before.elapsed
+            })
+    }
+}
+
+/// Nothing may wait for a request whose caller has gone.
+struct Waiting<'a> {
+    player: &'a watch::Sender<Player>,
+    request: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.player.send_if_modified(|player| {
+            let mine = player.is_starting(self.request);
+            if mine {
+                player.starting = None;
             }
+            mine
+        });
     }
 }
 
@@ -57,8 +72,9 @@ impl Player {
             AppEvent::ImportApplyFinished(ImportApplyFinished::Failed { message, .. }) => message,
             AppEvent::Player(state) => {
                 player.send_modify(|player| {
-                    if player.starting.is_over(state) {
-                        player.starting = Starting::No;
+                    let starting = player.starting.as_ref();
+                    if starting.is_some_and(|starting| starting.is_over(state)) {
+                        player.settle(Ok(()));
                     }
                     player.state = state.clone();
                 });
@@ -69,12 +85,58 @@ impl Player {
         player.send_modify(|player| player.problem = Some(problem.clone()));
     }
 
+    fn is_starting(&self, request: u64) -> bool {
+        let starting = self.starting.as_ref();
+        starting.is_some_and(|starting| starting.request == request)
+    }
+
+    fn settle(&mut self, result: Result<(), String>) {
+        if let Some(starting) = self.starting.take() {
+            let _ = starting.done.send(result);
+        }
+    }
+
     /// A problem leaves the failed track selected but not playing.
     fn is_finished(&self) -> bool {
-        if self.problem.is_some() {
-            return !self.state.is_playing;
+        self.starting.is_none()
+            && match self.problem {
+                Some(_) => !self.state.is_playing,
+                None => self.state.uri.is_none() || self.state.stopped,
+            }
+    }
+
+    async fn until_started(
+        player: &watch::Sender<Self>,
+        play: impl Future<Output = Result<PlayOutcome, String>>,
+    ) -> Result<PlayOutcome, String> {
+        let (done, started) = oneshot::channel();
+        let mut request = 0;
+        player.send_modify(|player| {
+            player.settle(Err("Something else was played instead.".into()));
+            player.problem = None;
+            player.requests += 1;
+            request = player.requests;
+            player.starting = Some(Starting {
+                request,
+                before: Some(player.state.clone()),
+                done,
+            });
+        });
+        let _waiting = Waiting { player, request };
+        let outcome = play.await?;
+        if !matches!(outcome, PlayOutcome::Started) {
+            return Ok(outcome);
         }
-        matches!(self.starting, Starting::No) && (self.state.uri.is_none() || self.state.stopped)
+        player.send_modify(|player| {
+            let starting = player.starting.as_mut();
+            if let Some(mine) = starting.filter(|starting| starting.request == request) {
+                mine.before = None;
+            }
+        });
+        match tokio::time::timeout(START_LIMIT, started).await {
+            Ok(Ok(result)) => result.map(|()| outcome),
+            _ => Err("Playback has not started.".into()),
+        }
     }
 }
 
@@ -105,41 +167,28 @@ impl Services {
         self.player.send_modify(|player| player.problem = None);
     }
 
+    /// The request that is starting has failed. Other problems, such as those
+    /// of an import, say nothing about it.
+    pub(super) fn playback_failed(&self, error: &str) {
+        self.player.send_modify(|player| {
+            player.problem = Some(error.to_owned());
+            player.settle(Err(error.to_owned()));
+        });
+    }
+
+    /// Nothing will play for the request that is starting.
+    pub(super) fn abandon_start(&self, reason: &str) {
+        self.player
+            .send_modify(|player| player.settle(Err(reason.to_owned())));
+    }
+
     /// Playback starts in the background. This returns once it has, or fails
     /// with the reason it did not.
     pub async fn until_started(
         &self,
         play: impl Future<Output = Result<PlayOutcome, String>>,
     ) -> Result<PlayOutcome, String> {
-        let set = |starting| {
-            self.player.send_modify(|player| player.starting = starting);
-        };
-        self.player.send_modify(|player| {
-            player.problem = None;
-            player.starting = Starting::Asked(player.state.clone());
-        });
-        let outcome = play.await;
-        if !matches!(outcome, Ok(PlayOutcome::Started)) {
-            set(Starting::No);
-            return outcome;
-        }
-        self.player.send_modify(|player| {
-            if matches!(player.starting, Starting::Asked(_)) {
-                player.starting = Starting::Accepted;
-            }
-        });
-        let mut player = self.player.subscribe();
-        let started =
-            player.wait_for(|now| matches!(now.starting, Starting::No) || now.problem.is_some());
-        let started = tokio::time::timeout(START_LIMIT, started)
-            .await
-            .map(|now| now.map(|now| now.problem.clone()));
-        set(Starting::No);
-        match started {
-            Ok(Ok(None)) => outcome,
-            Ok(Ok(Some(problem))) => Err(problem),
-            _ => Err("Playback has not started.".into()),
-        }
+        Player::until_started(&self.player, play).await
     }
 }
 
@@ -155,34 +204,74 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_track_that_is_still_starting_is_not_finished() {
+    /// A request that gets as far as this, and what has become of it.
+    async fn begin(
+        player: &watch::Sender<Player>,
+        outcome: Result<PlayOutcome, String>,
+    ) -> std::pin::Pin<Box<impl Future<Output = Result<PlayOutcome, String>> + '_>> {
+        let mut request = Box::pin(Player::until_started(player, async { outcome }));
+        let soon = std::time::Duration::ZERO;
+        let _ = tokio::time::timeout(soon, &mut request).await;
+        request
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_that_is_still_starting_is_not_finished() {
         let player = Player::watch();
         let finished = || player.borrow().is_finished();
         assert!(finished(), "nothing was played");
 
-        player.send_modify(|player| player.starting = Starting::Accepted);
+        let request = begin(&player, Ok(PlayOutcome::Started)).await;
         Player::observe(&player, &report(None, false));
         assert!(!finished(), "still starting");
+        Player::observe(&player, &AppEvent::OperationError("an import".into()));
+        assert!(!finished(), "that was about something else");
         Player::observe(&player, &report(Some("a"), true));
         assert!(!finished(), "playing");
+        assert!(request.await.is_ok());
         Player::observe(&player, &report(None, false));
         assert!(finished(), "played to the end");
 
-        player.send_modify(|player| player.starting = Starting::Accepted);
-        Player::observe(&player, &AppEvent::OperationError("no device".into()));
-        assert!(finished(), "never started");
+        let request = begin(&player, Ok(PlayOutcome::Started)).await;
+        assert!(!finished());
+        drop(request);
+        assert!(finished(), "nobody waits for it");
     }
 
-    #[test]
-    fn the_track_before_does_not_count_as_started() {
+    #[tokio::test(start_paused = true)]
+    async fn the_track_before_does_not_count_as_started() {
         let player = Player::watch();
-        let waiting = || !matches!(player.borrow().starting, Starting::No);
+        let waiting = || player.borrow().starting.is_some();
         Player::observe(&player, &report(Some("a"), true));
-        player.send_modify(|player| player.starting = Starting::Asked(player.state.clone()));
+        let play = std::future::pending::<Result<PlayOutcome, String>>();
+        let mut request = Box::pin(Player::until_started(&player, play));
+        let soon = std::time::Duration::ZERO;
+        assert!(tokio::time::timeout(soon, &mut request).await.is_err());
         Player::observe(&player, &report(Some("a"), true));
         assert!(waiting(), "the position of the track before");
         Player::observe(&player, &report(Some("b"), true));
         assert!(!waiting());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_is_replaced_has_not_started() {
+        let player = Player::watch();
+        let first = begin(&player, Ok(PlayOutcome::Started)).await;
+        let second = begin(&player, Err("no such track".into())).await;
+        assert!(first.await.unwrap_err().contains("instead"));
+        drop(second);
+
+        // What becomes of the first one must not end the second one.
+        let first = begin(&player, Ok(PlayOutcome::Started)).await;
+        let second = begin(&player, Ok(PlayOutcome::Started)).await;
+        drop(first);
+        assert!(player.borrow().starting.is_some());
+        Player::observe(&player, &report(Some("b"), true));
+        assert!(second.await.is_ok());
+        assert!(begin(&player, Ok(PlayOutcome::Started))
+            .await
+            .await
+            .unwrap_err()
+            .contains("has not started"));
     }
 }

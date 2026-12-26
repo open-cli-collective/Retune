@@ -498,6 +498,10 @@ impl Browser {
         mine.view = view;
         (mine.artist, mine.album) = (None, None);
         mine.loaded = false;
+        // Nothing of the last view may play as if it were this one.
+        mine.shown.clear();
+        mine.songs.clear();
+        mine.arrange("", false);
         mine.active = Pane::Tracks;
         mine.track_rows.selected = None;
         for pane in [Pane::Artists, Pane::Albums, Pane::Tracks] {

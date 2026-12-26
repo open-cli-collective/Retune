@@ -48,9 +48,15 @@ impl QueueTracks {
             Rows::Extended { first, added } => (Arc::clone(first), added.clone()),
             _ => (Arc::clone(self), vec![]),
         };
+        // A queue from another frontend has its added tracks among the first.
+        let taken = match &first.0 {
+            Rows::Explicit(rows) => rows.iter().map(|track| track.id).max(),
+            _ => None,
+        };
+        let next = taken.map_or(ADDED, |id| ADDED.max(id + 1));
         for mut track in tracks {
             if track.id >= OUTSIDE_LIBRARY {
-                track.id = ADDED + added.len() as u64;
+                track.id = next + added.len() as u64;
             }
             added.push(Arc::new(track));
         }

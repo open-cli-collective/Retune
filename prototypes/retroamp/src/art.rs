@@ -112,10 +112,21 @@ pub fn stripes() -> Canvas<()> {
 pub struct Picture(Vec<u32>);
 
 pub const PICTURE: u32 = 48;
+/// Covers from Spotify are 640 wide.
+const LARGEST: u32 = 3_000;
 
 impl Picture {
+    /// Slow for a large picture, so not for a thread that must answer.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let picture = image::load_from_memory(bytes).ok()?.to_rgb8();
+        let bytes = std::io::Cursor::new(bytes);
+        let mut file = image::ImageReader::new(bytes).with_guessed_format().ok()?;
+        // A small file can hold a huge picture.
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(LARGEST);
+        limits.max_image_height = Some(LARGEST);
+        limits.max_alloc = Some(u64::from(LARGEST * LARGEST * 4));
+        file.limits(limits);
+        let picture = file.decode().ok()?.to_rgb8();
         let small = image::imageops::thumbnail(&picture, PICTURE, PICTURE);
         // Few colors, as if the screen had no more.
         let level = |value: u8| (u32::from(value) * 7 + 127) / 255 * 255 / 7;
@@ -232,5 +243,14 @@ pub mod tests {
             blocks[0] < blocks[blocks.len() / 2 + 24],
             "darker at the edge"
         );
+    }
+
+    #[test]
+    fn a_huge_picture_in_a_small_file_is_not_read() {
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::GrayImage::new(LARGEST + 1, 10)
+            .write_to(&mut file, image::ImageFormat::Png)
+            .unwrap();
+        assert!(Picture::read(file.get_ref()).is_none());
     }
 }

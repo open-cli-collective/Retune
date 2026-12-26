@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["sync"] }
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
 gpui_platform = { version = "0.3.0", features = ["test-support"] }
+retune-app = { path = "../../crates/retune-app", features = ["silent-output"] }
 serde_json = "1"
 tempfile = "3"
 

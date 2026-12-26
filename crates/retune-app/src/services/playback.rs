@@ -11,7 +11,7 @@ use crate::{
     playlists::{PlaylistCache, PlaylistSnapshot},
     unix_now,
 };
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 impl PlaybackSources for Services {
     fn library(&self) -> BrowseSnapshot {
@@ -50,6 +50,16 @@ impl Services {
             .await
     }
 
+    /// Plays what `find` returns, unless something newer plays by then.
+    pub(super) async fn play_found(
+        self: &Arc<Self>,
+        find: impl Future<Output = Result<PlayRequest, String>>,
+    ) -> Result<PlayOutcome, String> {
+        self.requests()
+            .start_found(find, |effect| self.handle_playback(effect))
+            .await
+    }
+
     pub async fn preload(&self, request: PreloadRequest<'_>) {
         self.playback.preload(self, request).await;
     }
@@ -70,7 +80,9 @@ impl Services {
     /// Stops at the current track and keeps the queue.
     pub async fn stop(&self) -> Result<(), String> {
         let client = self.provider().ok();
-        self.playback.stop(client.as_deref()).await
+        self.playback.stop(client.as_deref()).await?;
+        self.abandon_start("Playback was stopped.");
+        Ok(())
     }
 
     /// Plays the track at a position of `playback.queue()`.
@@ -140,7 +152,10 @@ impl Services {
             PlaybackEffect::PlayerState(event) => {
                 let _ = self.emit(AppEvent::Player(event));
             }
-            PlaybackEffect::OperationError(error) => self.notify_error(error),
+            PlaybackEffect::OperationError(error) => {
+                self.playback_failed(&error);
+                self.notify_error(error);
+            }
             PlaybackEffect::OperationRecovered => {
                 let _ = self.emit(AppEvent::OperationRecovered);
             }

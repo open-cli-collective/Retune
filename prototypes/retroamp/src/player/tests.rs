@@ -240,6 +240,9 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
         json!({"id": number, "uri": uri, "name": "Song", "art": "", "alb": "",
             "durationSecs": number * 100})
     };
+    // This program has to be the one that the last player started.
+    let own = std::env::current_exe().unwrap();
+    std::env::set_var("RETUNE_FRONTEND", own.file_stem().unwrap());
     for playing in [false, true] {
         let data = tempfile::tempdir().unwrap();
         let (quiet, _messages) = crate::open(data.path()).unwrap();
@@ -480,6 +483,16 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
     rig.click(PLAY, BUTTONS);
     rig.wait("started again", |p| p.state.is_playing);
     assert_eq!(rig.read(|p| p.state.queue_index), stopped_at);
+
+    // Looking at the choices does not lose the list that was being read.
+    rig.click(252., 61.);
+    rig.click(252., 61.);
+    rig.click(30., CHOOSE.1 + 7.);
+    rig.wait("choices of a new list", |p| p.playlist.len() == 3);
+    rig.click(30., CHOOSE.1 + 7.);
+    rig.wait("the list again", |p| {
+        p.playlist.list.is_some() && p.playlist.len() == 20 && follows(p)
+    });
 
     rig.click(30., CHOOSE.1 + 7.);
     rig.wait("choices", |p| p.playlist.len() == 3);

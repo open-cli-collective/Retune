@@ -102,12 +102,15 @@ with Retune and Retroamp, in the menu View > Player.
 - `Services::switch_to` pauses the music, leaves the queue and the place in it
   for the other program, and starts that. Then quit, with `shutdown`. If it
   fails, the music goes on where it was.
-- `api::load` waits up to 30 seconds for the last frontend to quit, and
-  `Services::start(Background::Full)` goes on with its music.
+- In the program that was started this way, `api::load` waits up to 30 seconds
+  for the last frontend to quit, and `Services::start(Background::Full)` goes on
+  with its music, unless the user plays something else first. Any other program
+  that opens the folder meanwhile, such as the CLI, neither waits nor takes it.
 - `Services::remember_frontend` makes this the frontend that opens next time.
   Call it when the window is there. One that cannot open is then never
   remembered, and one that crashes before this is not opened the next time.
-- `api::chosen_frontend` returns the one to open instead, if it is another. The
+- `api::chosen_frontend` returns the one to open instead, if it is another of
+  the names that you pass. The folder can have programs of other apps. The
   main program of a Mac app must ask this first, because macOS starts that one
   even when another is wanted. (A program that macOS did not open itself stays
   behind other windows.) `RETUNE_FRONTEND` names it during a switch.

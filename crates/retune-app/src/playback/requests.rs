@@ -1,7 +1,7 @@
 //! Native playback orchestration shared by desktop and headless hosts.
 use super::{
-    LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaybackSession,
-    PlaylistRevision, QueueRequest, QueueTracks, SnapshotTrack,
+    LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
+    QueueRequest, QueueTracks, SnapshotTrack,
 };
 use crate::{
     library::BrowseSnapshot,
@@ -48,6 +48,21 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         self.execute(request, intent, emit).await
     }
 
+    /// Finding the tracks can take a while. This takes its place first, so that
+    /// whatever the user plays or stops meanwhile wins.
+    pub async fn start_found(
+        &self,
+        find: impl Future<Output = Result<PlayRequest, String>>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        let intent = self.player.begin_play_intent();
+        let request = find.await;
+        if !self.player.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
+        self.execute(request?, intent, emit).await
+    }
+
     pub async fn resume(
         &self,
         claim: Option<PendingRetry>,
@@ -88,13 +103,9 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         Ok(())
     }
 
-    pub async fn take_over(
-        &self,
-        session: PlaybackSession,
-        emit: impl FnMut(PlaybackEffect),
-    ) -> Result<(), String> {
+    pub async fn take_over(&self, emit: impl FnMut(PlaybackEffect)) -> Result<(), String> {
         let client = self.session.provider().ok();
-        let outcome = self.player.take_over(client, session).await?;
+        let outcome = self.player.take_over(client).await?;
         self.player
             .publish_outcome(&outcome, self.session, emit)
             .await;

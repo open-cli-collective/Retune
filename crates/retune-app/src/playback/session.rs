@@ -115,16 +115,37 @@ impl Playback {
         backend.is_local() || self.state.lock().await.file.is_active()
     }
 
-    /// Goes on with a session from `hand_over`.
-    pub async fn take_over(
-        &self,
-        client: Option<Arc<LiveClient>>,
-        session: PlaybackSession,
-    ) -> Result<PlayOutcome, String> {
+    /// Keeps a session from `hand_over` for `take_over`. Whatever is played
+    /// before that replaces it.
+    pub fn expect_session(&self, session: Option<PlaybackSession>) {
+        let _pending = self.pending.lock().unwrap();
+        *self.incoming.lock().unwrap() = session;
+    }
+
+    /// Stopping before the queue is here must not lose it.
+    pub(super) fn stop_incoming(&self) -> bool {
+        let _pending = self.pending.lock().unwrap();
+        let mut incoming = self.incoming.lock().unwrap();
+        incoming.as_mut().map(|left| left.stopped = true).is_some()
+    }
+
+    fn claim_session(&self) -> Option<(PlaybackSession, u64)> {
+        let mut pending = self.pending.lock().unwrap();
+        let session = self.incoming.lock().unwrap().take()?;
+        Some((session, self.next_play_intent(&mut pending)))
+    }
+
+    /// Goes on with the expected session, if nothing newer was played.
+    pub async fn take_over(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+        let Some((session, intent)) = self.claim_session() else {
+            return Ok(PlayOutcome::Started);
+        };
         let (stopped, place) = (session.stopped, session.place);
         let snapshot = session.snapshot().ok_or("The queue is damaged.")?;
-        let intent = self.begin_play_intent();
         let mut backend = self.backend.lock().await;
+        if !self.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
         let on_device =
             !self.local_requested() && !is_file_uri(&snapshot.current().uri) && !place.playing;
         let mut state = self.state.lock().await;
@@ -154,6 +175,7 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playback::PlaybackBackend;
 
     fn session(stopped: bool, place: Place) -> PlaybackSession {
         let track = |id: u64| SnapshotTrack {
@@ -187,8 +209,11 @@ mod tests {
             let left: PlaybackSession =
                 serde_json::from_value(saved(&session(stopped, place))).unwrap();
             let player = Playback::default();
+            player.expect_session(Some(left));
+            // Changing where Spotify plays is not something newer to play.
+            player.set_requested_backend(PlaybackBackend::Local);
             // There is no Spotify session to play with.
-            assert_eq!(player.take_over(None, left).await.is_ok(), stopped);
+            assert_eq!(player.take_over(None).await.is_ok(), stopped);
             let again = player.hand_over(None).await.unwrap().unwrap();
             let expected = session(
                 true,
@@ -207,8 +232,24 @@ mod tests {
             let mut left = session(true, Place::START);
             (left.order, left.index) = (order, index);
             let player = Playback::default();
-            assert!(player.take_over(None, left).await.is_err());
+            player.expect_session(Some(left));
+            assert!(player.take_over(None).await.is_err());
             assert!(player.hand_over(None).await.unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn what_the_user_does_before_the_queue_is_here_wins() {
+        let player = Playback::default();
+        player.expect_session(Some(session(false, Place::START)));
+        player.begin_play_intent();
+        player.take_over(None).await.unwrap();
+        assert!(player.hand_over(None).await.unwrap().is_none(), "played");
+
+        player.expect_session(Some(session(false, Place::START)));
+        player.stop(None).await.unwrap();
+        player.take_over(None).await.unwrap();
+        let kept = player.hand_over(None).await.unwrap().unwrap();
+        assert!(kept.stopped && kept.tracks.len() == 4, "stopped");
     }
 }
