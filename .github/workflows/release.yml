@@ -11,5 +11,5 @@ permissions:
 
 jobs:
   release:
-    uses: open-cli-collective/Retune/.github/workflows/release-jobs.yml@89ead48bc950f40f5119344b255e332c1ed2b9d0
+    uses: open-cli-collective/Retune/.github/workflows/release-jobs.yml@91efedab13e8900720144aa9c4c01540c8e3eb99
     secrets: inherit
