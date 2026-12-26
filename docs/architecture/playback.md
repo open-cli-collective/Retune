@@ -413,6 +413,9 @@ old track as it processes that command, reusing the output stream. Automatic
 advance, repeat, session retry and backend restoration use ordinary loads so
 the previous track can finish playing through a gapless boundary.
 
+The built-in Spotify sink converts decoded PCM to float32 in reusable
+storage. After queuing the audio it returns the original float64 allocation
+to the active decoder. The device queue owns its samples independently.
 The pinned librespot fork asks the sink whether it is full before decoding.
 While half a second is queued the player can still receive commands as a
 reusable timer waits for space. Retune's sink is never full while its device is

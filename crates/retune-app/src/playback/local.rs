@@ -484,7 +484,15 @@ impl Sink for SpotifySink {
         Ok(())
     }
 
-    fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+    fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
+        self.write_reusable(packet, converter).map(drop)
+    }
+
+    fn write_reusable(
+        &mut self,
+        packet: AudioPacket,
+        _: &mut Converter,
+    ) -> SinkResult<Option<Vec<f64>>> {
         if let Some(error) = self.failure.take() {
             return Err(SinkError::NotConnected(error));
         }
@@ -497,7 +505,11 @@ impl Sink for SpotifySink {
         self.output.recover().map_err(SinkError::NotConnected)?;
         self.output
             .write(&self.samples, (NUM_CHANNELS.into(), SAMPLE_RATE))
-            .map_err(SinkError::OnWrite)
+            .map_err(SinkError::OnWrite)?;
+        Ok(match packet {
+            AudioPacket::Samples(data) => Some(data),
+            AudioPacket::Raw(_) => None,
+        })
     }
 }
 
@@ -706,6 +718,28 @@ mod tests {
         session_error(&client, &attempted("user", &[1]), error).await;
 
         assert_eq!(store.load().unwrap(), Some(stored));
+    }
+
+    #[test]
+    fn spotify_returns_the_decoder_allocation_after_copying_to_output() {
+        let mut sink = SpotifySink {
+            output: Output::for_test(Control::default(), Duration::from_millis(500), (2, 44_100)),
+            samples: Vec::new(),
+            failure: None,
+        };
+        let mut converter = Converter::new(None);
+        let samples = vec![0.25, -0.5, 0.75, 0.0];
+        let ptr = samples.as_ptr();
+        let mut returned = sink
+            .write_reusable(AudioPacket::Samples(samples), &mut converter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(returned.as_ptr(), ptr);
+        returned.fill(0.0);
+        assert_eq!(sink.output.take_for_test(4), [0.25, -0.5, 0.75, 0.0]);
+        assert!(sink
+            .write_reusable(AudioPacket::Raw(vec![1]), &mut converter)
+            .is_err());
     }
 
     #[test]
