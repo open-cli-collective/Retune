@@ -208,9 +208,11 @@ pub async fn serve(
                 if line.trim().is_empty() {
                     continue;
                 }
-                let mut work = answer(services, output, line, place, &waits).boxed();
                 // Requests start in the order they arrive, but a slow one does
-                // not hold up the next.
+                // not hold up the next. Without `unconstrained`, Tokio at times
+                // interrupts one that is not slow, and the next overtakes it.
+                let work = answer(services, output, line, place, &waits);
+                let mut work = tokio::task::unconstrained(work).boxed();
                 if poll!(work.as_mut()).is_pending() {
                     running.push(work);
                 }
@@ -409,6 +411,25 @@ mod tests {
         assert_eq!(early.len(), WAITS - MAX_WAITS);
         assert!(early.iter().all(|text| text.contains("Too many")));
         assert_eq!(late, MAX_WAITS);
+    }
+
+    #[test]
+    fn what_is_answered_at_once_is_answered_in_order() {
+        const REQUESTS: usize = 4_096;
+        let (_data, services) = open();
+        let (allow, allowed) = std_mpsc::channel();
+        let (send, written) = std_mpsc::channel();
+        let output = Output::new(Slow(allowed, send));
+        for _ in 0..REQUESTS {
+            allow.send(()).unwrap();
+        }
+        let input: String = (0..REQUESTS).map(|id| line(id, "getPlayer")).collect();
+        let input = std::io::Cursor::new(input);
+        retune_app::tasks::block_on(serve(&services, input, &output)).unwrap();
+        for (id, reply) in written.iter().take(REQUESTS).enumerate() {
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["id"], id);
+        }
     }
 
     #[test]
