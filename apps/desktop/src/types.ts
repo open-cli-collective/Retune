@@ -100,7 +100,7 @@ export type PlaybackAuthorizationPrompt = {
   targetTrackUri: string
 }
 export type PlayOutcome = 'connect' | 'started' | { playbackAuthorizationRequired: PlaybackAuthorizationPrompt }
-export type ImportSummary = { tracks: number[]; added: number[]; duplicates: number; failed: { path: string; reason: string }[]; failureCount: number }
+export type ImportSummary = { added: number; duplicates: number; failureCount: number }
 export type PlaylistListView = {
   id: string
   name: string

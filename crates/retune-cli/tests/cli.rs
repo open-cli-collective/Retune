@@ -96,6 +96,9 @@ fn one_program_drives_another_line_by_line_and_owns_the_folder() {
     assert_eq!(ask("status")["shuffle"], true);
     assert_eq!(ask("queue")["tracks"], json!([]));
     assert_eq!(ask("stop"), json!({ "ok": true }));
+    // Nothing found is not the same as done.
+    assert_eq!(ask("pending-play"), Value::Null);
+    assert_eq!(ask("pending-play --cancel"), json!({ "ok": true }));
     assert_eq!(ask("jump 0")["error"], "Choose a track to play");
     // Mistakes are answers too, and the next line still works.
     assert!(ask("unknown")["error"].is_string());
@@ -182,7 +185,8 @@ impl Client {
         self.messages.recv_timeout(Duration::from_secs(20)).unwrap()
     }
 
-    fn send(&mut self, message: Value) {
+    fn send(&mut self, mut message: Value) {
+        message["jsonrpc"] = "2.0".into();
         writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
     }
 
@@ -213,7 +217,6 @@ fn a_program_sends_requests_and_receives_events() {
     assert_eq!(added["result"]["added"], json!([0]));
     assert!(events.contains(&json!("libraryChanged")), "{events:?}");
 
-    // One that waits for playback does not hold up the others.
     client.send(json!({ "id": 1, "method": "waitUntilIdle" }));
     client.send(
         json!({ "id": 2, "method": "listTracks", "params": { "sort": { "column": "name" } } }),
@@ -240,6 +243,29 @@ fn a_program_sends_requests_and_receives_events() {
     drop(client.input.take());
     assert_eq!(client.wait_for("id", json!(6))["result"]["volume"], 30);
     assert!(client.process.wait().unwrap().success());
+}
+
+/// Opening a pipe to read waits until something opens it to write.
+#[cfg(unix)]
+#[test]
+fn a_slow_request_does_not_hold_up_the_next() {
+    let data = tempfile::tempdir().unwrap();
+    let pipe = data.path().join("pipe");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let mut client = Client::start(&data.path().join("library"));
+    client.send(json!({ "id": 1, "method": "importBackup", "params": { "file": pipe } }));
+    client.send(json!({ "id": 2, "method": "pause" }));
+    let reply = std::iter::repeat_with(|| client.next())
+        .find(|message| message.get("id").is_some())
+        .unwrap();
+    assert_eq!(reply["id"], 2);
+
+    std::fs::write(&pipe, "not a backup").unwrap();
+    assert!(client.wait_for("id", json!(1))["error"].is_object());
 }
 
 #[test]

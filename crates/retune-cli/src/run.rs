@@ -5,11 +5,14 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use retune_app::api::{
-    GetInfoEdit, ImportMatchSelection, RatingChange, Request, Services, TrackRef,
+    self, GetInfoEdit, ImportMatchSelection, RatingChange, Request, Services, TrackRef,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 type Answer = Result<Value, String>;
 
@@ -50,12 +53,20 @@ pub async fn run(services: &Arc<Services>, command: Command) -> Answer {
         Command::Artwork { output, .. } => Some(output.clone()),
         _ => None,
     };
-    let reply = ask(services, request(command)?).await?;
+    let request = request(command)?;
+    let method = request.method();
+    let reply = ask(services, request).await?;
     match output {
         Some(output) => save_cover(reply, output.as_deref()),
-        None if reply.is_null() => Ok(json!({ "ok": true })),
+        None if reply.is_null() && has_no_result(&method) => Ok(json!({ "ok": true })),
         None => Ok(reply),
     }
+}
+
+/// Tells an action that is done from a question whose answer is `null`.
+fn has_no_result(method: &str) -> bool {
+    static SCHEMA: LazyLock<Value> = LazyLock::new(api::schema);
+    SCHEMA["methods"][method]["result"]["type"] == "null"
 }
 
 async fn ask(services: &Arc<Services>, request: Request) -> Answer {

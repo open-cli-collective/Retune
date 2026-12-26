@@ -169,8 +169,9 @@ export function MultipleItemInformation({ tracks, onCancel, onSaved, onError }: 
   </ModalDialog>
 }
 
-export function SetupLibrary({ settings, connected, connectionHydrated, onCancel, onConnect, onSync }: {
+export function SetupLibrary({ settings, saving, connected, connectionHydrated, onCancel, onConnect, onSync }: {
   settings: Settings
+  saving: boolean
   connected: boolean
   connectionHydrated: boolean
   onCancel: () => void
@@ -180,14 +181,14 @@ export function SetupLibrary({ settings, connected, connectionHydrated, onCancel
   const [clientId, setClientId] = useState(settings.spotifyClientId)
   const [webApi, setWebApi] = useState(true)
   const trimmedClientId = clientId.trim()
-  const canSync = Boolean(trimmedClientId && webApi && connected)
+  const canSync = Boolean(trimmedClientId && webApi && connected && !saving)
   return <ModalDialog className="get-info preferences setup-library" labelledBy="setup-library-title" onCancel={onCancel} onSubmit={canSync ? () => onSync(trimmedClientId) : undefined}>
       <h2 id="setup-library-title">Set Up Your Library</h2>
       <div className="setup-content">
         <p>Retune reads your Spotify library through the Web API and builds a local overlay. Confirm three things, then sync.</p>
         <div className="setup-step"><span className="step-number">1</span><label><strong>Spotify app Client ID</strong><input value={clientId} onChange={(event) => setClientId(event.target.value)} /><small>Create one at developer.spotify.com → Dashboard → your app.</small></label></div>
         <div className="setup-step"><span className="step-number">2</span><div><label className="setup-check"><input type="checkbox" checked={webApi} onChange={(event) => setWebApi(event.target.checked)} /><strong>Web API enabled</strong></label><small>The app must have the Web API scope turned on in its dashboard settings.</small></div></div>
-        <div className="setup-step"><span className="step-number">3</span><div><strong>Spotify connection</strong><div className={`setup-status ${connected ? 'connected' : ''}`}><span className="connection-dot" /><span>{!connectionHydrated ? 'Checking connection…' : connected ? 'Connected' : 'Not connected'}</span>{connected ? <span className="detected">✓ auto-detected</span> : connectionHydrated ? <button type="button" onClick={() => onConnect(trimmedClientId)}>Connect…</button> : null}</div></div></div>
+        <div className="setup-step"><span className="step-number">3</span><div><strong>Spotify connection</strong><div className={`setup-status ${connected ? 'connected' : ''}`}><span className="connection-dot" /><span>{!connectionHydrated ? 'Checking connection…' : connected ? 'Connected' : 'Not connected'}</span>{connected ? <span className="detected">✓ auto-detected</span> : connectionHydrated ? <button type="button" disabled={saving} onClick={() => onConnect(trimmedClientId)}>Connect…</button> : null}</div></div></div>
       </div>
       <div className="modal-actions"><button type="button" onClick={onCancel}>Cancel</button><button type="submit" className="primary" disabled={!canSync}>Sync</button></div>
   </ModalDialog>

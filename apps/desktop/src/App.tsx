@@ -222,6 +222,7 @@ function App() {
   const browseInFlight = useRef(false)
   const browsePendingRequest = useRef<{ token: number; sort?: TrackSort; selection?: typeof trackSelection; target?: LibraryData; fromFacet?: boolean; key: string; source: Source; sel: Selection; query?: string } | undefined>(undefined)
   const browseMounted = useRef(true)
+  const [setupSaving, setSetupSaving] = useState(false)
   const infoGeneration = useRef(0)
   const ratingGenerations = useRef(new Map<string, { current: number }>())
   const browseKey = browseRequestKey(state.source, state.sel, state.query, state.scope)
@@ -569,10 +570,18 @@ function App() {
     dispatch({ type: 'clear-error' })
     spotifyGateway.sync().catch(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }))
   }, [])
+  // Returns whether the Client ID is new. Until it is saved the old one counts,
+  // so that a retry after a failure saves it again.
   const saveSetupClientId = async (spotifyClientId: string) => {
-    if (spotifyClientId === state.settings.spotifyClientId) return
+    if (spotifyClientId === state.settings.spotifyClientId) return false
+    setSetupSaving(true)
+    try {
+      await appGateway.updateSettings({ spotifyClientId })
+    } finally {
+      setSetupSaving(false)
+    }
     dispatch({ type: 'settings', settings: { spotifyClientId } })
-    await appGateway.updateSettings({ spotifyClientId })
+    return true
   }
   const selectedAlbum = state.sel.alb?.length === 1 ? state.sel.alb[0] : undefined
   const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
@@ -942,13 +951,13 @@ function App() {
         trackSelection.reset(id)
       }} />}
       {trackDecision?.kind === 'remove' && <RemoveTrackDialog tracks={trackDecision.tracks} spotify={trackDecision.spotify} onClose={() => setTrackDecision(undefined)} onChanged={() => { dispatch({ type: 'refresh' }); trackSelection.reset() }} />}
-      {state.setup && <SetupLibrary settings={state.settings} connected={state.connection.connected} connectionHydrated={state.connectionHydrated} onCancel={() => dispatch({ type: 'setup', open: false })} onConnect={(clientId) => saveSetupClientId(clientId)
+      {state.setup && <SetupLibrary settings={state.settings} saving={setupSaving} connected={state.connection.connected} connectionHydrated={state.connectionHydrated} onCancel={() => dispatch({ type: 'setup', open: false })} onConnect={(clientId) => saveSetupClientId(clientId)
         .then(spotifyGateway.connect)
         .catch(() => dispatch({ type: 'error', error: 'Couldn’t connect to Spotify. Try again.' }))} onSync={(clientId) => saveSetupClientId(clientId)
-        .then(() => {
+        .then((changed) => {
           dispatch({ type: 'setup', open: false })
           // A new Client ID ended the old connection. Connecting also syncs.
-          return clientId === state.settings.spotifyClientId ? spotifyGateway.sync() : spotifyGateway.connect()
+          return changed ? spotifyGateway.connect() : spotifyGateway.sync()
         })
         .catch(() => dispatch({ type: 'error', error: SPOTIFY_SYNC_ERROR }))} />}
       {state.playbackAuthorization && <PlaybackAuthorization prompt={state.playbackAuthorization} onCancel={player.cancelPending} onAuthorize={spotifyGateway.authorizePlayback} />}

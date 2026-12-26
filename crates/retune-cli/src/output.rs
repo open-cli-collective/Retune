@@ -1,6 +1,6 @@
 //! Results for a person or a script go to the output, and everything else to
 //! the error output, as JSON.
-use retune_app::api::AppEvent;
+use retune_app::api::{AppEvent, PlayerStateEvent};
 use serde_json::Value;
 use std::{
     io::{IsTerminal, Write},
@@ -68,15 +68,51 @@ pub fn flush() {
 
 /// Reports an event, unless only the position in the track has changed.
 pub fn report_event(event: &AppEvent) {
-    static LAST: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+    static LAST: Mutex<Option<PlayerStateEvent>> = Mutex::new(None);
     if let AppEvent::Player(state) = event {
-        let now = (state.uri.clone(), state.is_playing);
-        let last = std::mem::replace(&mut *LAST.lock().unwrap(), now.clone());
-        if last == now {
+        if !is_news(&mut LAST.lock().unwrap(), state) {
             return;
         }
     }
     if let Ok(event) = serde_json::to_value(event) {
         report(event);
+    }
+}
+
+fn is_news(last: &mut Option<PlayerStateEvent>, state: &PlayerStateEvent) -> bool {
+    let now = Some(PlayerStateEvent {
+        elapsed: 0,
+        ..state.clone()
+    });
+    let news = *last != now;
+    *last = now;
+    news
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_position_is_not_news() {
+        let mut last = None;
+        let mut state = PlayerStateEvent {
+            uri: Some("a".into()),
+            is_playing: true,
+            queue_index: Some(0),
+            queue_length: 2,
+            ..Default::default()
+        };
+        assert!(is_news(&mut last, &state));
+        let mut after = |change: fn(&mut PlayerStateEvent)| {
+            change(&mut state);
+            is_news(&mut last, &state)
+        };
+        assert!(!after(|state| state.elapsed = 1));
+        assert!(after(|state| state.queue_index = Some(1)), "same track");
+        assert!(after(|state| state.queue_revision += 1), "longer queue");
+        assert!(after(|state| state.is_playing = false), "paused");
+        assert!(!after(|state| state.elapsed = 2));
+        assert!(after(|state| state.stopped = true), "stopped");
     }
 }

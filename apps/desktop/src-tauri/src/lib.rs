@@ -128,7 +128,7 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
         AppEvent::LocalImportStarted => emit_main(app, "local-import-started", ()).map_err(text),
         AppEvent::LocalImportFailed => emit_main(app, "local-import-failed", ()).map_err(text),
         AppEvent::LocalImportComplete(summary) => {
-            send(main_events::MainEvent::LocalImportComplete(summary))
+            send(main_events::MainEvent::LocalImportComplete(summary.into()))
         }
         AppEvent::Notice(notice) => send(main_events::MainEvent::StartupNotice(notice)),
         AppEvent::OperationError(error) => send(main_events::MainEvent::OperationError(error)),

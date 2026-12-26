@@ -45,7 +45,8 @@ cargo run -p retune-cli -- --data-dir /tmp/retune play library --artist Björk -
 ```
 
 Without a command it reads one command per line and answers each with one line
-of JSON. Events go to the error output. Reading them is optional: a program that
+of JSON. An action that has nothing to tell answers `{"ok":true}`, and a question
+without an answer, such as `pending-play` when no play waits, `null`. Events go to the error output. Reading them is optional: a program that
 does not misses events, and `status` has the current state. `queue` lists what
 is playing, and `jump` plays one of its positions. `--help` lists the commands.
 Programs should use `retune serve` instead: see [Building a frontend](FRONTENDS.md).
