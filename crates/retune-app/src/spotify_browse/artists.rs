@@ -60,6 +60,24 @@ impl RecentArtists {
         }
         Arc::clone(&recent.followed)
     }
+
+    pub async fn follow<T: Transport>(
+        &self,
+        provider: &SpotifyClient<T>,
+        revision: u64,
+        artist_id: &str,
+        follow: bool,
+        now: u64,
+    ) -> Result<(), String> {
+        let followed = self.followed(revision);
+        // Held across the write, so neither a cancelled write nor an
+        // overlapping read can leave the old list behind.
+        let mut list = followed.0.lock().await;
+        *list = None;
+        self.visit(revision, artist_id)
+            .follow(provider, artist_id, follow, now)
+            .await
+    }
 }
 
 impl Recent {
@@ -90,17 +108,19 @@ impl FollowedArtists {
         }
         let mut artists = vec![];
         let mut after: Option<String> = None;
+        let mut visited = HashSet::new();
         loop {
             let page = provider
                 .followed_artists(after.as_deref())
                 .await
                 .map_err(|error| error.to_string())?;
             artists.extend(page.artists.into_iter().map(search_artist));
-            // A page that leads back to itself would never end.
-            if page.after.is_none() || page.after == after {
-                break;
+            let Some(next) = page.after else { break };
+            // Pages that lead back to an earlier one would never end.
+            if !visited.insert(next.clone()) {
+                return Err("Spotify repeated a page of the artists you follow. Try again.".into());
             }
-            after = page.after;
+            after = Some(next);
         }
         artists.sort_by_cached_key(|artist| artist.name.to_lowercase());
         let value: Arc<[_]> = artists.into();
@@ -109,10 +129,6 @@ impl FollowedArtists {
             at: now,
         });
         Ok(value)
-    }
-
-    pub async fn forget(&self) {
-        *self.0.lock().await = None;
     }
 }
 

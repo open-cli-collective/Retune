@@ -1224,6 +1224,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn followed_artists_reject_a_next_page_without_a_cursor() {
+        for cursors in [serde_json::json!({}), serde_json::json!({"after": null})] {
+            let page = serde_json::json!({"artists": {
+                "items": [], "next": "url", "cursors": cursors, "total": 2,
+            }});
+            let transport = FakeTransport::new([Response::json(200, page)]);
+            let client = SpotifyClient::new("client", transport, tokens());
+            assert!(matches!(
+                client.followed_artists(None).await,
+                Err(Error::Json { .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn artist_follow_contains_requires_exactly_one_boolean() {
         for response in [serde_json::json!([]), serde_json::json!([true, false])] {
             let client = SpotifyClient::new(

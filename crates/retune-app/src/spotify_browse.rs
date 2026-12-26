@@ -873,14 +873,10 @@ pub async fn follow_artist(
 ) -> Result<(), String> {
     let id = spotify_id(artist_id, "artist")?;
     let revision = session.revision_for(provider)?;
-    let recent = session.recent_artists();
-    let result = recent
-        .visit(revision, id)
-        .follow(provider, id, follow, now)
-        .await;
-    // Also after a failure, because the write may have reached Spotify.
-    recent.followed(revision).forget().await;
-    result
+    session
+        .recent_artists()
+        .follow(provider, revision, id, follow, now)
+        .await
 }
 
 pub async fn artist_albums(
