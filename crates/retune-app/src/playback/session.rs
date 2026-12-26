@@ -33,13 +33,25 @@ pub(super) struct Incoming {
 }
 
 impl Incoming {
-    /// Moves on as the queue would if it were loaded.
+    // These do what they would if the queue were loaded.
+
     pub(super) fn step(&mut self, direction: i8, wrap: bool) {
         let len = self.snapshot.len();
-        if let Some(next) = step_index(self.snapshot.index, len, direction, wrap) {
-            self.snapshot.index = next;
-            (self.stopped, self.place) = (false, Place::START);
+        match step_index(self.snapshot.index, len, direction, wrap) {
+            Some(next) => {
+                self.snapshot.index = next;
+                (self.stopped, self.place) = (false, Place::START);
+            }
+            None => self.stop(),
         }
+    }
+
+    fn stop(&mut self) {
+        self.stopped = true;
+        self.place = Place {
+            playing: false,
+            ..Place::START
+        };
     }
 
     pub(super) fn set_playing(&mut self, playing: Option<bool>) {
@@ -199,7 +211,7 @@ impl Playback {
 
     /// Stopping before the queue is here must not lose it.
     pub(super) fn stop_incoming(&self) -> bool {
-        self.edit_incoming(|left| left.stopped = true)
+        self.edit_incoming(Incoming::stop)
     }
 
     fn claim_incoming(&self) -> Option<(Incoming, u64)> {
@@ -253,7 +265,7 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playback::PlaybackBackend;
+    use crate::playback::{PlaybackBackend, RepeatMode};
 
     fn session(stopped: bool, place: Place) -> PlaybackSession {
         let track = |id: u64| SnapshotTrack {
@@ -358,6 +370,30 @@ mod tests {
             assert_eq!(track(&left), expected);
             assert_eq!((left.stopped, left.place), (false, Place::START));
         }
+
+        // The last track, without and with repeat.
+        for (repeat, expected) in [(RepeatMode::Off, (3, true)), (RepeatMode::All, (2, false))] {
+            let player = Playback::default();
+            player.state.lock().await.reducer.set_repeat(repeat);
+            player.expect_session(session(false, Place::START)).unwrap();
+            player.next(None).await.unwrap();
+            player.next(None).await.unwrap();
+            let left = player.hand_over(None).await.unwrap().unwrap();
+            assert_eq!((track(&left), left.stopped), expected);
+        }
+
+        let player = Playback::default();
+        let place = Place {
+            position_ms: 90_500,
+            counted: true,
+            played_ms: 90_500,
+            ..Place::START
+        };
+        player.expect_session(session(false, place)).unwrap();
+        player.stop(None).await.unwrap();
+        player.set_playing(None, true).await.unwrap();
+        let left = player.hand_over(None).await.unwrap().unwrap();
+        assert_eq!((left.stopped, left.place), (false, Place::START));
 
         let player = Playback::default();
         player.expect_session(session(false, Place::START)).unwrap();

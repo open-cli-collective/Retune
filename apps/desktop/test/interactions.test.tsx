@@ -1732,11 +1732,21 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
     expect(view.querySelector('.setup-library')).toBe(dialog)
     expect(document.activeElement).toBe(dialog)
+    for (const shiftKey of [false, true]) {
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => dialog.dispatchEvent(tab))
+      expect(tab.defaultPrevented).toBe(true)
+    }
     await act(async () => save.reject(new Error('disk full')))
     expect(document.activeElement).toBe(sync())
     expect(calls).toEqual(['new'])
     save = Promise.withResolvers<null>()
-    await act(async () => sync().click())
+    // A browser that takes the focus away by itself.
+    await act(async () => {
+      sync().click()
+      sync().blur()
+    })
+    expect(document.activeElement).toBe(dialog)
     expect(calls).toEqual(['new', 'new'])
     await act(async () => save.resolve(null))
     expect(calls).toEqual(['new', 'new', 'connect_spotify'])

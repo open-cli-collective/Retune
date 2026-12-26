@@ -8,6 +8,10 @@ impl Services {
     /// with what is playing. Quit after this, with `shutdown`: the other one
     /// waits for that. If this fails, playback goes on here.
     pub async fn switch_to(self: &Arc<Self>, program: &str) -> Result<(), String> {
+        let switching = self.switching.try_lock();
+        let Ok(switching) = switching else {
+            return Err("Another player is already opening.".into());
+        };
         let name = program.to_owned();
         let installed =
             crate::tasks::spawn_blocking(move || handover::installed_frontend(&name).is_some());
@@ -26,6 +30,8 @@ impl Services {
         if started.is_err() {
             self.playback.keep();
             self.take_over().await;
+        } else {
+            std::mem::forget(switching);
         }
         started
     }
@@ -59,5 +65,51 @@ impl Services {
         if let Err(error) = done {
             self.notify_error(format!("Could not go on with what was playing: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        lastfm::{connection, importer},
+        playback::SnapshotTrack,
+    };
+
+    #[tokio::test]
+    async fn only_one_switch_runs_at_a_time() {
+        let data = tempfile::tempdir().unwrap();
+        let services = Arc::new(Services::for_test(
+            data.path(),
+            Default::default(),
+            Default::default(),
+            connection::Service::new_for_test(data.path(), true, false),
+            importer::Service::new(data.path()),
+        ));
+        let track = SnapshotTrack {
+            id: 1,
+            uri: "spotify:track:one".into(),
+            name: "One".into(),
+            art: String::new(),
+            alb: String::new(),
+            duration_secs: 60,
+        };
+        services.playback.set_test_queue(vec![track].into()).await;
+        services.playback.stop(None).await.unwrap();
+
+        // An empty file next to this program is there, but does not start.
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let broken = tempfile::Builder::new()
+            .suffix(std::env::consts::EXE_SUFFIX)
+            .tempfile_in(own.parent().unwrap())
+            .unwrap();
+        let name = broken.path().file_stem().unwrap().to_str().unwrap();
+        let (first, second) = tokio::join!(services.switch_to(name), services.switch_to(name));
+        assert!(first.unwrap_err().contains("Could not start"));
+        assert!(second.unwrap_err().contains("already"));
+        assert_eq!(services.playback.queue().await.len(), 1, "it goes on here");
+        assert!(!data.path().join("handover.json").exists());
+        let again = services.switch_to(name).await;
+        assert!(again.unwrap_err().contains("Could not start"));
     }
 }
