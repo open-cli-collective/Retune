@@ -23,6 +23,29 @@ Retune is for people who want to maintain a music library, not just stream one.
 * Rate albums and tracks, track plays, search, and manage owned playlists.
 * Back up, restore, or merge the library as JSON or gzip.
 
+## Retroamp
+
+![Retroamp with its playlist open](screenshots/retroamp-playlist.png)
+
+The Mac app contains a second player, in the style of the 1990s. Choose
+**View > Player > Retroamp** to switch to it, and **View > Player > Retune** to
+go back. Both use the same library, accounts and settings. The music goes on
+where it was after a short gap, and only the player you chose is running.
+
+Retroamp plays and searches your library and Spotify, shows playlists, rates
+tracks and scrobbles to Last.fm. See [its controls and
+keys](prototypes/retroamp/README.md). It is not in the Windows and Linux
+packages yet.
+
+## Build your own player
+
+Both players use one API, and so can yours, in any language: a Rust program
+calls it directly, and any other program exchanges lines of JSON with
+`retune serve`. [Building a frontend](docs/FRONTENDS.md) explains how, with
+examples in Rust and Go. The `retune` command is not in the packages yet, so
+[build it from source](docs/DEVELOPMENT.md). The API is not versioned yet and
+still changes.
+
 ## Install
 
 | Platform | Package | Supported architecture |
@@ -86,6 +109,7 @@ playlists, but cannot load or edit their tracks.
 * [Library domain](docs/architecture/library.md)
 * [Spotify integration](docs/architecture/spotify.md)
 * [Playback](docs/architecture/playback.md)
+* [Building a frontend](docs/FRONTENDS.md)
 * [Audio output and hardware acceleration by platform](docs/hardware-acceleration.md)
 * [Persistence](docs/architecture/persistence.md)
 * [Installation and Spotify setup](docs/INSTALL.md)

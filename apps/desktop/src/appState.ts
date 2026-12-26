@@ -27,6 +27,7 @@ export type State = {
   connection: ConnectionState
   connectionHydrated: boolean
   spotifySyncStatus: SpotifySyncStatus
+  spotifySyncHydrated: boolean
   lastfm: LastFmState
   lastfmImport: LastFmImportState
   spotifyResults: SpotifyResults | null
@@ -129,6 +130,7 @@ export const initialState: State = {
   playbackAuthorization: null,
   connection: { connected: false, needsReauth: false, playbackAuthorized: false },
   connectionHydrated: false,
+  spotifySyncHydrated: false,
   spotifySyncStatus: { connected: false, running: false, lastFullSync: null, nextSync: null, cooldown: null },
   lastfm: { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null },
   lastfmImport: { phase: null, username: null, spotifyAccountId: null, historyTo: null, downloadedThrough: null, nextPage: 1, totalPages: null, downloadedPages: 0, totalScrobbles: 0, includedScrobbles: 0, processedScrobbles: 0, matchedScrobbles: 0, defaults: { importContent: true, includeHistoricalPlayCounts: true, wholeAlbum: false }, remaining: 0, retryableError: null, searchTerms: true, syncing: false, lastSyncedAt: null, pendingReview: 0, pendingSpotifySaves: 0, syncProblem: null, applyingAll: false, spotifyLimit: null },
@@ -214,7 +216,7 @@ export function reducer(state: State, action: Action): State {
         playbackAuthorization: action.connection.playbackAuthorized ? null : state.playbackAuthorization,
       }
     case 'spotifySyncStatus':
-      return { ...state, spotifySyncStatus: action.status }
+      return { ...state, spotifySyncStatus: action.status, spotifySyncHydrated: true }
     case 'lastfm':
       return { ...state, lastfm: action.lastfm }
     case 'lastfmImport':
