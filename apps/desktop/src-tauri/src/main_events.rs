@@ -15,8 +15,28 @@ pub(crate) enum MainEvent {
     OperationError(String),
     SpotifySyncError,
     OperationRecovered,
-    LocalImportComplete(ImportSummary),
+    LocalImportComplete(LocalImportCounts),
     StartupNotice(String),
+}
+
+/// What the window shows of an import. The summary itself lists every track,
+/// which can be the whole library.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalImportCounts {
+    added: usize,
+    duplicates: usize,
+    failure_count: usize,
+}
+
+impl From<ImportSummary> for LocalImportCounts {
+    fn from(summary: ImportSummary) -> Self {
+        Self {
+            added: summary.added.len(),
+            duplicates: summary.duplicates,
+            failure_count: summary.failure_count,
+        }
+    }
 }
 
 impl MainEvent {
@@ -275,6 +295,20 @@ mod tests {
         assert_eq!(
             serde_json::to_value(MainEvent::SpotifySyncError).unwrap(),
             serde_json::json!({ "type": "spotifySyncError" })
+        );
+        let summary = ImportSummary {
+            tracks: vec![1, 2, 3],
+            added: vec![2, 3],
+            duplicates: 1,
+            failure_count: 4,
+            ..ImportSummary::default()
+        };
+        assert_eq!(
+            serde_json::to_value(MainEvent::LocalImportComplete(summary.into())).unwrap(),
+            serde_json::json!({
+                "type": "localImportComplete",
+                "payload": { "added": 2, "duplicates": 1, "failureCount": 4 },
+            })
         );
     }
 
