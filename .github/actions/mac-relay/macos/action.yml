@@ -77,6 +77,13 @@ runs:
         cargo test --locked --manifest-path prototypes/retroamp/Cargo.toml
       shell: bash
 
+    # Both players in debug and release do not fit on the Mac Relay disk.
+    - name: Free disk space
+      run: |
+        cargo clean --profile dev --manifest-path prototypes/retroamp/Cargo.toml
+        df -h .
+      shell: bash
+
     - name: Release native credential-store tests
       run: cargo test --workspace --release --locked
 
