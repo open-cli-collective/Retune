@@ -25,6 +25,7 @@ required(jobs, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags
 required(jobs, "matrix.os == 'macos-15' && needs.prepare.outputs.mac == 'mac-relay-sequoia'")
 required(jobs, 'vars.MAC_RELAY_ONLINE_AT')
 const ci = read('.github/workflows/ci.yml')
+const macChecks = read('.github/actions/mac-relay/macos/action.yml')
 const gitignore = read('.gitignore')
 const cask = read('packaging/homebrew/retune.rb.template')
 const buildInstall = read('scripts/build-install.sh')
@@ -270,9 +271,10 @@ for (const [label, contents] of [
 ]) assert.doesNotMatch(contents, /aarch64\.tar\.gz|release tarball/, `${label}: stale macOS tar archive contract`)
 
 const sharedCommit = '74d24fcd862d7b9cbe8f6fdda31db6a833e3d706'
-required(ci, `open-cli-collective/.github/actions/pr-title@${sharedCommit}`)
-required(ci, 'title: ${{ github.event.pull_request.title }}')
+required(macChecks, `open-cli-collective/.github/actions/pr-title@${sharedCommit}`)
+required(macChecks, 'title: ${{ github.event.pull_request.title }}')
 requireImmutableExternalActions('CI workflow', ci)
+requireImmutableExternalActions('macOS checks', macChecks)
 required(workflow, `open-cli-collective/.github/actions/homebrew-alias@${sharedCommit}`)
 required(workflow, 'open-cli-collective/.github/actions/winget-submit@84addf021fd562bc94733aa852551ffe45b77627')
 required(stableSigningSetupStep, `open-cli-collective/.github/actions/macos-codesign-setup@${sharedCommit}`, 'pinned stable macOS signing setup')
