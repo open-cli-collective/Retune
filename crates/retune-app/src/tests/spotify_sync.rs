@@ -873,7 +873,7 @@ async fn cancelled_sync_commit_finishes_atomically_and_reports_invalidation_deci
     );
     let session = SpotifySession::default();
     let hook = SaveHook::new(false);
-    let task = tokio::spawn(commit_sync_state(
+    let mut task = tokio::spawn(commit_sync_state(
         membership.lock().await,
         library.clone(),
         settings.clone(),
@@ -888,8 +888,21 @@ async fn cancelled_sync_commit_finishes_atomically_and_reports_invalidation_deci
         session.commit_revision(session.revision()).await.unwrap(),
         Some((1, Arc::clone(&hook))),
     ));
-    while !hook.is_reached() {
-        tokio::task::yield_now().await;
+    let reached = tokio::time::timeout(Duration::from_secs(5), async {
+        while !hook.is_reached() {
+            tokio::task::yield_now().await;
+        }
+    });
+    tokio::select! {
+        ended = &mut task => panic!("the commit ended before its save: {:?}", ended.map(|r| r.err())),
+        reached = reached => if reached.is_err() {
+            // A save that still arrives would block the runtime's shutdown.
+            std::thread::spawn(move || {
+                hook.wait_until_reached();
+                hook.release();
+            });
+            panic!("the commit did not reach its save");
+        },
     }
     hook.wait_until_reached();
     task.abort();
