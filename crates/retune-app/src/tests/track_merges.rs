@@ -2,7 +2,7 @@ use crate::track_edits::MergeEdit;
 use crate::track_edits::TrackEdits;
 use crate::{
     store::LibraryState,
-    store::{FsOverlayStore, OverlayStore, SavedAlbumRecord},
+    store::{FsOverlayStore, OverlayStore, SaveHook, SavedAlbumRecord},
 };
 use retune_core::model::NewTrack;
 
@@ -187,15 +187,21 @@ fn merge_rejects_stale_history_and_failed_save_leaves_live_and_durable_library_u
     let directory = tempfile::tempdir().unwrap();
     let store = FsOverlayStore::new(directory.path());
     store.save(&library).unwrap();
-    let blocked = directory.path().join("blocked");
-    std::fs::write(&blocked, b"not a directory").unwrap();
-    let state = LibraryState::new(library.clone(), FsOverlayStore::new(&blocked));
+    let hook = SaveHook::new(true);
+    store.arm_save(hook.clone());
+    let state = LibraryState::new(library.clone(), store.clone());
     let current = token(&library, &ids);
-    // A blocked destination proves that the owning transaction never
-    // publishes a merge before its durable overlay has been saved.
+    let fail_save = hook.clone();
+    std::thread::spawn(move || {
+        fail_save.wait_until_reached();
+        fail_save.release();
+    });
+    // The owning transaction never publishes a merge before its durable
+    // overlay has been saved.
     assert!(state
         .mutate(|library| apply_merge(library, &ids, "spotify:track:one", None, edit(), &current))
         .is_err());
+    assert!(hook.is_reached(), "the merge must try to save");
     assert_eq!(state.snapshot(), unchanged);
     assert_eq!(store.load().unwrap(), Some(unchanged));
 }

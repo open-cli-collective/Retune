@@ -117,11 +117,15 @@ impl SessionStore for FailedSessionStore {
 #[derive(Clone)]
 pub(super) struct PendingTokenStore {
     pub(super) path: PathBuf,
+    #[cfg(test)]
+    pub(super) clear_blocker: Option<Arc<SaveBlocker>>,
 }
 impl PendingTokenStore {
     pub(super) fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             path: dir.as_ref().join("lastfm-pending-token.json"),
+            #[cfg(test)]
+            clear_blocker: None,
         }
     }
     pub(super) fn load(&self) -> Result<Option<String>, String> {
@@ -131,6 +135,10 @@ impl PendingTokenStore {
         write_secret_json(&self.path, &token)
     }
     pub(super) fn clear(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(blocker) = &self.clear_blocker {
+            blocker.pause();
+        }
         remove_file(&self.path)
     }
 }

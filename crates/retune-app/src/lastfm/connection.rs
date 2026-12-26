@@ -706,13 +706,10 @@ impl Service {
 
     pub async fn finish(self: &Arc<Self>) -> Result<bool, String> {
         self.ensure_available().await?;
-        let token = {
-            let runtime = self.runtime.lock().await;
-            runtime.pending.clone()
-        }
-        .or(self.load_pending().await?)
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| "Start Last.fm authorization first.".to_string())?;
+        let token = self
+            .current_pending()
+            .await?
+            .ok_or_else(|| "Start Last.fm authorization first.".to_string())?;
         let payload = match self
             .post(
                 "auth.getSession",
@@ -725,16 +722,7 @@ impl Service {
             Err(Failure::Api(14)) => return Err("Allow Retune on Last.fm first.".into()),
             // This token will never work, so the next step is a new one.
             Err(Failure::Api(4 | 15)) => {
-                let _credential_io = self.credential_io.lock().await;
-                let replaced = {
-                    let runtime = self.runtime.lock().await;
-                    runtime.pending.as_ref().is_some_and(|next| *next != token)
-                };
-                if !replaced {
-                    self.clear_pending().await?;
-                    self.runtime.lock().await.pending = None;
-                    self.emit_state().await;
-                }
+                self.discard_pending(token).await?;
                 return Err("That Last.fm sign-in expired. Connect again.".into());
             }
             Err(error) => return Err(self.handle_failure(error).await),
@@ -747,7 +735,34 @@ impl Service {
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| "Last.fm did not return a session key.".to_string())?,
         };
-        self.finish_authentication(session).await
+        self.finish_authentication(token, session).await
+    }
+
+    async fn current_pending(&self) -> Result<Option<String>, String> {
+        let pending = self.runtime.lock().await.pending.clone();
+        let pending = match pending {
+            Some(token) => Some(token),
+            None => self.load_pending().await?,
+        };
+        Ok(pending.filter(|token| !token.is_empty()))
+    }
+
+    /// Forgets a token that Last.fm refused, unless a newer one replaced it.
+    async fn discard_pending(self: &Arc<Self>, token: String) -> Result<(), String> {
+        let service = Arc::clone(self);
+        // A cancelled caller must not let a new sign-in save its token before
+        // this one is deleted.
+        crate::tasks::spawn(async move {
+            let _credential_io = service.credential_io.lock().await;
+            if service.current_pending().await? == Some(token) {
+                service.clear_pending().await?;
+                service.runtime.lock().await.pending = None;
+                service.emit_state().await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub async fn activate_connection(self: &Arc<Self>) {
@@ -758,12 +773,17 @@ impl Service {
 
     async fn finish_authentication(
         self: &Arc<Self>,
+        token: String,
         session: LastFmSession,
     ) -> Result<bool, String> {
         let service = Arc::clone(self);
         crate::tasks::spawn(async move {
             let _credential_io = service.credential_io.lock().await;
             service.ensure_storage_available().await?;
+            // The user may have disconnected or started over while Last.fm answered.
+            if service.current_pending().await? != Some(token) {
+                return Err("That Last.fm sign-in was cancelled or replaced.".into());
+            }
             let previous_username = service
                 .runtime
                 .lock()
@@ -2244,6 +2264,111 @@ mod tests {
             service.connect().await.unwrap();
             assert!(service.state().await.pending);
         }
+    }
+
+    /// Holds the answer to a finished sign-in until the test releases it.
+    struct HeldSession {
+        inner: Arc<FakeRequestExecutor>,
+        asked: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl RequestExecutor for HeldSession {
+        fn post(
+            &self,
+            params: Vec<(String, String)>,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<api::RequestResponse, Failure>> + Send + '_>,
+        > {
+            Box::pin(async move {
+                if params.iter().any(|(_, value)| value == "auth.getSession") {
+                    self.asked.notify_one();
+                    self.release.notified().await;
+                }
+                self.inner.post(params).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_does_not_undo_a_disconnect_or_a_newer_sign_in() {
+        for replaced in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut service, executor) =
+                Service::new_with_fake_executor(directory.path(), true, true);
+            let held = Arc::new(HeldSession {
+                inner: Arc::clone(&executor),
+                asked: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            });
+            Arc::get_mut(&mut service).unwrap().request_executor = held.clone();
+            executor.queue_json(serde_json::json!({"token": "old-token"}));
+            service.connect().await.unwrap();
+            let finish = {
+                let service = Arc::clone(&service);
+                tokio::spawn(async move { service.finish().await })
+            };
+            held.asked.notified().await;
+
+            if replaced {
+                executor.queue_json(serde_json::json!({"token": "new-token"}));
+                service.connect().await.unwrap();
+            } else {
+                service.disconnect().await.unwrap();
+            }
+            executor.queue_json(serde_json::json!({
+                "session": {"name": "old-user", "key": "old-session"}
+            }));
+            held.release.notify_one();
+
+            assert_eq!(
+                finish.await.unwrap().unwrap_err(),
+                "That Last.fm sign-in was cancelled or replaced."
+            );
+            let state = service.state().await;
+            assert_eq!((state.connected, state.pending), (false, replaced));
+            assert!(service.session_store.load().unwrap().is_none());
+            assert_eq!(
+                service.pending_store.load().unwrap().as_deref(),
+                replaced.then_some("new-token")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_expired_sign_in_keeps_the_next_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut service, executor) = Service::new_with_fake_executor(directory.path(), true, true);
+        let (blocker, entered, release) = save_blocker();
+        Arc::get_mut(&mut service)
+            .unwrap()
+            .pending_store
+            .clear_blocker = Some(blocker);
+        executor.queue_json(serde_json::json!({"token": "old-token"}));
+        service.connect().await.unwrap();
+        executor.queue_json(serde_json::json!({"error": 15}));
+        let finish = {
+            let service = Arc::clone(&service);
+            tokio::spawn(async move { service.finish().await })
+        };
+        wait_for_blocker(entered).await;
+        finish.abort();
+        assert!(finish.await.unwrap_err().is_cancelled());
+
+        executor.queue_json(serde_json::json!({"token": "new-token"}));
+        let mut connect = {
+            let service = Arc::clone(&service);
+            tokio::spawn(async move { service.connect().await.map(|_| ()) })
+        };
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut connect).await;
+        release.send(()).unwrap();
+        assert!(early.is_err(), "the old token must be deleted first");
+        connect.await.unwrap().unwrap();
+        assert!(service.state().await.pending);
+        assert_eq!(
+            service.pending_store.load().unwrap().as_deref(),
+            Some("new-token")
+        );
     }
 
     #[test]

@@ -20,6 +20,8 @@ const RELEASES: u32 = 30;
 struct Spotify {
     sent: Mutex<Vec<String>>,
     refuse: AtomicBool,
+    /// Followed artists whose cursors lead back to each other.
+    cycle: AtomicBool,
 }
 
 impl Transport for Spotify {
@@ -30,6 +32,14 @@ impl Transport for Spotify {
             tokio::time::sleep(Duration::from_millis(REQUEST_MS as u64)).await;
             Ok(if self.refuse.load(Ordering::Relaxed) {
                 Response::quota_exceeded(Some(3_600))
+            } else if self.cycle.load(Ordering::Relaxed) && path.starts_with("/me/following") {
+                let next = if path.ends_with("after=a") { "b" } else { "a" };
+                Response::json(
+                    200,
+                    serde_json::json!({"artists": {
+                        "items": [], "next": next, "cursors": {"after": next}, "total": 4
+                    }}),
+                )
             } else {
                 Response::json(200, reply(&path))
             })
@@ -166,8 +176,7 @@ impl App {
 
     async fn follow(&self, follow: bool, now: u64) -> Result<(), String> {
         self.recent
-            .visit(self.revision, "artist")
-            .follow(&self.client, "artist", follow, now)
+            .follow(&self.client, self.revision, "artist", follow, now)
             .await
     }
 
@@ -305,13 +314,37 @@ async fn followed_artists_load_once_and_sort_by_name() {
     assert_eq!(app.requests(), 2);
     names(1, 4 * 60).await;
     assert_eq!(app.requests(), 0);
-    app.recent.followed(1).forget().await;
+    app.follow(false, 4 * 60).await.unwrap();
+    assert_eq!(app.requests(), 1);
+    names(1, 4 * 60).await;
+    assert_eq!(app.requests(), 2);
+    // Cancelled after Spotify received it, so it may have been applied.
+    let sent = Duration::from_millis(REQUEST_MS as u64 / 2);
+    let cancelled = tokio::time::timeout(sent, app.follow(true, 4 * 60)).await;
+    assert!(cancelled.is_err());
+    assert_eq!(app.requests(), 1);
     names(1, 4 * 60).await;
     assert_eq!(app.requests(), 2);
     names(1, 10 * 60).await;
     assert_eq!(app.requests(), 2, "another app may have changed it");
     names(2, 10 * 60).await;
     assert_eq!(app.requests(), 2, "another account follows others");
+}
+
+#[tokio::test(start_paused = true)]
+async fn followed_artists_stop_when_the_pages_repeat() {
+    let app = App::new();
+    let cycle = &app.client.transport().cycle;
+    let followed = app.recent.followed(1);
+    cycle.store(true, Ordering::Relaxed);
+    let read = followed.artists(&app.client, 0);
+    let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+    assert!(read.expect("the read must end").is_err());
+    assert_eq!(app.requests(), 3);
+
+    // The incomplete list is not remembered.
+    cycle.store(false, Ordering::Relaxed);
+    assert_eq!(followed.artists(&app.client, 0).await.unwrap().len(), 4);
 }
 
 #[tokio::test(start_paused = true)]

@@ -179,9 +179,14 @@ impl<'de> Deserialize<'de> for FollowedArtists {
         let artists = Reply::deserialize(deserializer)?.artists;
         let Position { cursors } = Position::deserialize(&artists).map_err(D::Error::custom)?;
         let page: Page<Artist> = serde_json::from_value(artists).map_err(D::Error::custom)?;
+        let after = cursors.after.filter(|_| page.next.is_some());
+        // Read as the last page, this would pass for a complete list.
+        if page.next.is_some() && after.is_none() {
+            return Err(D::Error::custom("a next page without a cursor"));
+        }
         Ok(Self {
             artists: page.items,
-            after: cursors.after.filter(|_| page.next.is_some()),
+            after,
         })
     }
 }

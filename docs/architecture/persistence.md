@@ -688,7 +688,8 @@ and are cleared during account reconciliation. Disconnect clears the durable
 queue before clearing session or pending authorization state; a failed queue
 clear leaves the active account connected.
 A token that Last.fm reports as expired or unknown is removed, so the next step is
-a new sign-in. One that is not allowed yet is kept.
+a new sign-in. One that is not allowed yet is kept. An answer that arrives after
+the user disconnected or started another sign-in is dropped.
 
 Last.fm runtime mutations snapshot queue/account state under the persistence
 serialization mutex, perform filesystem and credential-store work in blocking
