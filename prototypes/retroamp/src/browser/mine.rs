@@ -1,6 +1,7 @@
 //! The LIBRARY tab: the user's music and playlists.
 use super::{
-    cell, choice, Action, Browser, Cell, Choice, Column, Pane, Row, SEARCH, SIDE, SIDE_ROW,
+    cell, choice, inside, Action, Browser, Cell, Choice, Column, Extra, Pane, Row, ROW, SEARCH,
+    SIDE_ROW,
 };
 use crate::{
     art,
@@ -15,22 +16,25 @@ use retune_app::api::{PlaylistListView, Services, Sort, SortColumn, Track, Track
 use std::{collections::HashMap, sync::Arc};
 
 pub const COLUMNS: &[Column] = &[
-    ("#", 20., true),
-    ("TITLE", 112., false),
-    ("TIME", 28., true),
-    ("PLAYS", 32., true),
-    ("RATING", 44., false),
-    ("LAST PLAYED", 54., false),
+    ("#", 20., true, 0.),
+    ("TITLE", 112., false, 1.),
+    ("TIME", 28., true, 0.),
+    ("PLAYS", 32., true, 0.),
+    ("RATING", 44., false, 0.),
+    ("LAST PLAYED", 54., false, 0.),
 ];
-
-pub fn area(pane: Pane) -> Area {
-    match pane {
-        Pane::Side => SIDE,
-        Pane::Artists => (103., 38., 143., 82.),
-        Pane::Albums => (249., 38., 144., 82.),
-        Pane::Tracks => (103., 124., 290., 116.),
-    }
-}
+/// Once there is room for them.
+const WIDE_COLUMNS: &[Column] = &[
+    ("#", 20., true, 0.),
+    ("TITLE", 112., false, 2.),
+    ("ARTIST", 70., false, 1.),
+    ("ALBUM", 70., false, 1.),
+    ("TIME", 28., true, 0.),
+    ("PLAYS", 32., true, 0.),
+    ("RATING", 44., false, 0.),
+    ("LAST PLAYED", 54., false, 0.),
+];
+const WIDE: f32 = 430.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
@@ -164,6 +168,7 @@ pub struct Mine {
     shown: Vec<usize>,
     secs: u64,
     pub active: Pane,
+    extra: Extra,
     side: Rows,
     artist_rows: Rows,
     album_rows: Rows,
@@ -175,7 +180,7 @@ pub struct Mine {
 
 impl Mine {
     pub fn new(cx: &mut Context<Browser>) -> Self {
-        Self {
+        let mut this = Self {
             search: cx.new(|cx| Field::new(String::new(), art::GREEN, cx)),
             view: View::All,
             sort: Sort::default(),
@@ -188,13 +193,35 @@ impl Mine {
             shown: vec![],
             secs: 0,
             active: Pane::Tracks,
-            side: Rows::new(19, SIDE_ROW),
-            artist_rows: super::rows(area(Pane::Artists)),
-            album_rows: super::rows(area(Pane::Albums)),
-            track_rows: super::rows(area(Pane::Tracks)),
+            extra: Extra::default(),
+            side: Rows::new(0, SIDE_ROW),
+            artist_rows: Rows::new(0, ROW),
+            album_rows: Rows::new(0, ROW),
+            track_rows: Rows::new(0, ROW),
             loaded: false,
             reading: None,
             reading_views: None,
+        };
+        this.fit(Extra::default());
+        this
+    }
+
+    pub fn fit(&mut self, extra: Extra) {
+        self.extra = extra;
+        for pane in [Pane::Side, Pane::Artists, Pane::Albums, Pane::Tracks] {
+            let height = inside(self.area(pane), pane);
+            self.rows_mut(pane).fit(height);
+        }
+    }
+
+    pub fn area(&self, pane: Pane) -> Area {
+        self.extra.three(pane, 82.)
+    }
+
+    fn columns(&self) -> &'static [Column] {
+        match self.area(Pane::Tracks).2 >= WIDE {
+            true => WIDE_COLUMNS,
+            false => COLUMNS,
         }
     }
 
@@ -376,15 +403,19 @@ impl Mine {
                     .last_played
                     .and_then(|at| DateTime::from_timestamp(at as i64, 0));
                 let now = Local::now();
+                let played = played.map_or(String::new(), |at| day(at.with_timezone(&Local), now));
+                let cells = self.columns().iter().map(|(name, ..)| match *name {
+                    "TITLE" => cell(song.name.clone()),
+                    "ARTIST" => cell(song.artist.clone()),
+                    "ALBUM" => cell(song.album.clone()),
+                    "TIME" => cell(minutes(song.secs)),
+                    "PLAYS" => cell(plays.clone()),
+                    "RATING" => Cell::Stars(song.stars),
+                    "LAST PLAYED" => cell(played.clone()),
+                    _ => cell((row + 1).to_string()),
+                });
                 Row {
-                    cells: vec![
-                        cell((row + 1).to_string()),
-                        cell(song.name.clone()),
-                        cell(minutes(song.secs)),
-                        cell(plays),
-                        Cell::Stars(song.stars),
-                        cell(played.map_or(String::new(), |at| day(at.with_timezone(&Local), now))),
-                    ],
+                    cells: cells.collect(),
                     color: match song.enabled {
                         _ if playing == Some(song.uri.as_str()) => art::WHITE,
                         true => art::GREEN,
@@ -538,6 +569,8 @@ impl Browser {
     pub fn sort_by(&mut self, column: &str, cx: &mut Context<Self>) {
         let column = match column {
             "TITLE" => Some(SortColumn::Name),
+            "ARTIST" => Some(SortColumn::Artist),
+            "ALBUM" => Some(SortColumn::Album),
             "TIME" => Some(SortColumn::Time),
             "PLAYS" => Some(SortColumn::Plays),
             "RATING" => Some(SortColumn::Rating),
@@ -545,8 +578,9 @@ impl Browser {
             _ => None,
         };
         let sort = &mut self.mine.sort;
-        // Most played first is what someone looks for, but titles start at A.
-        let first = !matches!(column, None | Some(SortColumn::Name));
+        // Most played first is what someone looks for, but names start at A.
+        use SortColumn::{Album, Artist, Name};
+        let first = !matches!(column, None | Some(Name | Artist | Album));
         sort.desc = match sort.column == column {
             true => !sort.desc && column.is_some(),
             false => first,
@@ -585,15 +619,17 @@ impl Browser {
     }
 
     pub fn mine_tab(&self, cx: &mut Context<Self>) -> Div {
-        const SIDE_COLUMNS: &[Column] = &[("", 92., false)];
-        const ARTISTS: &[Column] = &[("ARTIST", 103., false), ("TRACKS", 40., true)];
-        const ALBUMS: &[Column] = &[("ALBUM", 110., false), ("YEAR", 34., true)];
+        const SIDE_COLUMNS: &[Column] = &[("", 92., false, 1.)];
+        const ARTISTS: &[Column] = &[("ARTIST", 103., false, 1.), ("TRACKS", 40., true, 0.)];
+        const ALBUMS: &[Column] = &[("ALBUM", 110., false, 1.), ("YEAR", 34., true, 0.)];
+        let (left, top, width, height) = SEARCH;
+        let search = (left, top, width + self.extra.width, height);
         div()
-            .child(field(SEARCH, &self.mine.search))
+            .child(field(search, &self.mine.search))
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
             .child(self.table(Pane::Artists, ARTISTS, cx))
             .child(self.table(Pane::Albums, ALBUMS, cx))
-            .child(self.table(Pane::Tracks, COLUMNS, cx))
+            .child(self.table(Pane::Tracks, self.mine.columns(), cx))
             .child(self.bottom(cx))
     }
 }

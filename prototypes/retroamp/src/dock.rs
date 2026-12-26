@@ -1,4 +1,5 @@
 //! Keeps the library window at an edge of the player, so that they move as one.
+use crate::resize::Pull;
 use gpui::{point, px, Bounds, Pixels, Point, Size};
 use native::Native;
 use std::cell::Cell;
@@ -118,6 +119,26 @@ impl Dock {
         })
     }
 
+    /// The edge of the library that touches the player.
+    fn edge(self) -> Pull {
+        let (x, y) = match self.side {
+            Side::Left => (1., 0.),
+            Side::Right => (-1., 0.),
+            Side::Above => (0., 1.),
+            Side::Below => (0., -1.),
+        };
+        Pull { x, y }
+    }
+
+    /// The same side, for a library that starts there.
+    fn along(self, player: Bounds<Pixels>, library: Point<Pixels>) -> Self {
+        let offset = match self.side {
+            Side::Left | Side::Right => library.y - player.top(),
+            Side::Above | Side::Below => library.x - player.left(),
+        };
+        Self { offset, ..self }
+    }
+
     /// The top left of the library. It touches the player whatever size that has now.
     pub fn place(self, player: Bounds<Pixels>, library: Size<Pixels>) -> Point<Pixels> {
         let along = |length: Pixels, edge: Pixels| self.offset.clamp(PULL - length, edge - PULL);
@@ -228,6 +249,34 @@ impl Pair {
         }
     }
 
+    /// The edge that stays when the library is resized.
+    pub fn touching(&self) -> Option<Pull> {
+        self.dock.get().map(Dock::edge)
+    }
+
+    pub fn library(&self) -> Bounds<Pixels> {
+        self.library.frame()
+    }
+
+    /// Resizes the library. While attached it still touches the player.
+    pub fn stretch(&self, mut to: Bounds<Pixels>) {
+        let top = native::top_of_screen(native::mouse());
+        let now = self.library();
+        if to.top() < now.top() && top.is_some_and(|top| to.top() < top) {
+            // Under the menu bar. It can still get wider.
+            to.origin.y = now.top();
+            to.size.height = now.size.height;
+        }
+        if let Some(dock) = self.dock.get() {
+            let player = self.player.frame();
+            let dock = dock.along(player, to.origin);
+            self.chosen.set(Some(dock));
+            self.dock.set(Some(dock));
+            to.origin = dock.place(player, to.size);
+        }
+        self.library.set_frame(to);
+    }
+
     pub fn release(&self) {
         self.grip.set(None);
     }
@@ -240,7 +289,7 @@ pub mod native {
     use gpui::{point, px, size, Bounds, Pixels, Point, Window};
     use objc2::{rc::Retained, MainThreadMarker};
     use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindow, NSWindowOrderingMode};
-    use objc2_foundation::{NSPoint, NSRect};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[derive(Clone)]
@@ -265,6 +314,12 @@ pub mod native {
         pub fn move_to(&self, to: Point<Pixels>) {
             let to = NSPoint::new(to.x.into(), -f64::from(to.y));
             self.0.setFrameTopLeftPoint(to);
+        }
+
+        pub fn set_frame(&self, to: Bounds<Pixels>) {
+            let area = NSSize::new(to.size.width.into(), to.size.height.into());
+            let at = NSPoint::new(to.left().into(), -f64::from(to.bottom()));
+            self.0.setFrame_display(NSRect::new(at, area), true);
         }
 
         /// The part of its display that the menu bar and the Dock leave free.
@@ -337,6 +392,10 @@ pub mod native {
         }
 
         pub fn move_to(&self, _: Point<Pixels>) {
+            match *self {}
+        }
+
+        pub fn set_frame(&self, _: Bounds<Pixels>) {
             match *self {}
         }
 

@@ -1,7 +1,7 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
 use crate::lastfm::STRIP_HEIGHT;
-use crate::playlist::{CHOOSE, LIST};
+use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
 use gpui::{point, size, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
 use serde_json::json;
@@ -146,7 +146,7 @@ impl Rig {
         });
     }
 
-    fn drag(&mut self, to: Point<Pixels>) {
+    pub fn drag(&mut self, to: Point<Pixels>) {
         self.mouse(MouseMoveEvent {
             position: to,
             pressed_button: Some(MouseButton::Left),
@@ -205,6 +205,12 @@ impl Rig {
     pub fn click(&mut self, x: f32, y: f32) {
         self.press(skin(x, y));
         self.let_go(skin(x, y));
+    }
+
+    pub fn redraw(&mut self) {
+        self.cx
+            .update_window(self.at, |_, window, cx| draw(window, cx))
+            .unwrap();
     }
 
     /// Saves what the window looks like, if asked to.
@@ -459,6 +465,38 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
         p.state.queue_index == Some(0) && p.state.is_playing
     });
 
+    // The grip makes room for whole rows, and all else keeps its place.
+    let grip = |rows: f32| skin(WIDTH - 4., HEIGHT + PANEL_HEIGHT - 4. + 9. * rows);
+    rig.press(grip(0.));
+    rig.drag(grip(4.7));
+    rig.let_go(grip(4.7));
+    assert_eq!(height(&mut rig), px((HEIGHT + PANEL_HEIGHT + 45.) * SCALE));
+    rig.picture("playlist-higher.png");
+    rig.key("end");
+    assert_eq!(rig.read(top), 2);
+    rig.double_click(row(17));
+    rig.wait("the last of 18 rows", |p| p.state.queue_index == Some(19));
+    // Without the button the edge stays, wherever the mouse goes.
+    rig.drag(grip(9.));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 18);
+    rig.press(grip(5.));
+    rig.drag(grip(-50.));
+    rig.let_go(grip(-50.));
+    rig.picture("playlist-lowest.png");
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 4);
+    // It opens again the way it was closed.
+    rig.key("p");
+    assert_eq!(height(&mut rig), px(HEIGHT * SCALE));
+    rig.key("p");
+    assert_eq!(height(&mut rig), px((HEIGHT + PANEL_HEIGHT - 81.) * SCALE));
+    rig.press(grip(-9.));
+    rig.drag(grip(0.));
+    rig.let_go(grip(0.));
+    rig.wait("read again", |p| p.playlist.list.is_some());
+    rig.key("home");
+    rig.double_click(row(0));
+    rig.wait("the first row", |p| p.state.queue_index == Some(0));
+
     // The list turns into the order that will play.
     rig.key("s");
     rig.wait("shuffled", |p| {
@@ -528,8 +566,8 @@ fn a_seek_never_lands_on_the_end() {
     assert_eq!(seconds_at(1., Some(200)), 199);
     assert_eq!(seconds_at(0.5, Some(200)), 100);
     assert_eq!(seconds_at(1., None), 0);
-    assert_eq!(position(Slider::Seek, SEEK.0, 0.), 0.);
-    assert_eq!(position(Slider::Seek, SEEK.0 + SEEK.2, 0.), 1.);
+    assert_eq!(along(SEEK.0, SEEK.0, SEEK.2), 0.);
+    assert_eq!(along(SEEK.0 + SEEK.2, SEEK.0, SEEK.2), 1.);
 }
 
 #[test]

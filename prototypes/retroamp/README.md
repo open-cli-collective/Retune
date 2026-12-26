@@ -46,6 +46,12 @@ moves with it: drag it away by its own title bar, and near an edge of the player
 to attach it again. If a taller player would hide more than half of it, it moves
 to a side that shows more, and back when there is room again.
 
+Drag the grip in the corner to resize either window, or any edge that has a
+resize pointer. The playlist gets higher by whole rows, and stays as wide as the
+player. The library also gets wider: the names of its columns share the room, and
+a wide one adds the artist and the album. An edge that touches the player stays
+there. Both keep their size until Retroamp quits.
+
 Each tab searches its own side only:
 
 - **LIBRARY**, in green, is the user's own music and playlists. It filters while

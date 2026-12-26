@@ -6,6 +6,7 @@ mod field;
 mod lastfm;
 mod player;
 mod playlist;
+mod resize;
 mod rows;
 
 use gpui::{

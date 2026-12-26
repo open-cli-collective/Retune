@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
-    SharedString, Stateful, Task, Window,
+    Pixels, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
     api::{ListSource, TrackList},
@@ -15,9 +15,11 @@ use retune_app::{
 };
 use std::{ops::Range, sync::Arc};
 
+/// These are for the number of rows it opens with. Resizing it adds to them.
 pub const PANEL_HEIGHT: f32 = 146.;
-const ROW_HEIGHT: f32 = 9.;
+pub const ROW_HEIGHT: f32 = 9.;
 pub const ROWS: usize = 13;
+const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
@@ -38,6 +40,8 @@ pub struct Playlist {
     /// Shown instead of the tracks while picking another list.
     choices: Option<Vec<Choice>>,
     pub rows: Rows,
+    /// Where the mouse took hold of the lower edge, and how many rows there were.
+    pub held: Option<(Pixels, usize)>,
     /// Point at what plays, once the player and the list agree on it.
     point: bool,
     /// Dropping it forgets the answer.
@@ -54,6 +58,7 @@ impl Default for Playlist {
             list: None,
             choices: None,
             rows: Rows::new(ROWS, ROW_HEIGHT),
+            held: None,
             point: false,
             loading: None,
             choosing: None,
@@ -68,6 +73,23 @@ impl Playlist {
             (None, Some(list)) => list.len(),
             (None, None) => 0,
         }
+    }
+
+    /// How much higher it is than at first.
+    pub fn extra(&self) -> f32 {
+        (self.rows.shown as f32 - ROWS as f32) * ROW_HEIGHT
+    }
+
+    pub fn height(&self) -> f32 {
+        match self.open {
+            true => PANEL_HEIGHT + self.extra(),
+            false => 0.,
+        }
+    }
+
+    pub fn scrollbar(&self) -> Area {
+        let (left, top, width, height) = SCROLLBAR;
+        (left, top, width, height + self.extra())
     }
 
     pub fn scroll_to(&self, at: f32) {
@@ -94,6 +116,20 @@ impl Player {
             self.playlist.choosing = None;
         }
         cx.notify();
+    }
+
+    /// A row more or less for every row that the mouse moves the lower edge.
+    pub fn pull_playlist(&mut self, mouse: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, rows)) = self.playlist.held else {
+            return;
+        };
+        let moved = ((mouse - from) / px(ROW_HEIGHT * SCALE)).round() as isize;
+        let rows = rows.saturating_add_signed(moved).max(FEWEST_ROWS);
+        if rows != self.playlist.rows.shown {
+            self.playlist.rows.shown = rows;
+            self.fit(window);
+            cx.notify();
+        }
     }
 
     /// Reads what is playing again if its tracks or their order changed.
@@ -159,7 +195,7 @@ impl Player {
         }
         playlist.list = Some(Arc::new(list));
         if point {
-            let top = current.unwrap_or(0).saturating_sub(ROWS / 2);
+            let top = current.unwrap_or(0).saturating_sub(playlist.rows.shown / 2);
             playlist.rows.set_top(top, playlist.len());
         }
     }
@@ -308,7 +344,10 @@ impl Player {
 
     pub fn playlist_panel(&self, cx: &mut Context<Self>) -> Div {
         let playlist = &self.playlist;
+        let extra = playlist.extra();
         let (left, top, width, height) = LIST;
+        let area = (left, top, width, height + extra);
+        let choose = (CHOOSE.0, CHOOSE.1 + extra, CHOOSE.2, CHOOSE.3);
         let totals = match (&playlist.choices, &playlist.list) {
             (Some(_), _) => "Choose a list".to_owned(),
             (None, Some(list)) => {
@@ -325,20 +364,27 @@ impl Player {
         .track_scroll(&playlist.rows.scroll)
         .size_full();
         div()
-            .child(place((0., HEIGHT, WIDTH, PANEL_HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(
-                place((left - 2., top - 1., width + 3., height + 2.))
+                place((0., HEIGHT, WIDTH, playlist.height())).child(art::bevel(true, art::PANEL)),
+            )
+            .child(
+                place((left - 2., top - 1., width + 3., area.3 + 2.))
                     .child(art::bevel(false, art::LCD)),
             )
-            .child(lettering(LIST, 6., art::GREEN).child(list))
-            .child(playlist.rows.bar(SCROLLBAR, playlist.len()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.drag_to(Slider::List, event.position, cx)
-                }),
-            ))
+            .child(lettering(area, 6., art::GREEN).child(list))
             .child(
-                crate::player::button("lists", CHOOSE)
+                playlist
+                    .rows
+                    .bar(playlist.scrollbar(), playlist.len())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.drag_to(Slider::List, event.position, cx)
+                        }),
+                    ),
+            )
+            .child(
+                crate::player::button("lists", choose)
                     .child(place((5., 5., 7., 5.)).child(art::icon(art::DOWN, art::BRIGHT)))
                     .child(text(
                         (16., 0., CHOOSE.2 - 19., CHOOSE.3),
@@ -348,7 +394,7 @@ impl Player {
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.choose_list(cx))),
             )
-            .child(text((153., 242., 115., 15.), 6., art::GREEN, totals))
+            .child(text((153., choose.1, 110., 15.), 6., art::GREEN, totals))
     }
 }
 

@@ -4,14 +4,15 @@ use crate::{
     browser::{self, Browser, Tab},
     dock::{native::Native, Dock, Pair},
     lastfm::{Lastfm, STRIP_HEIGHT},
-    playlist::{Playlist, PANEL_HEIGHT, SCROLLBAR},
+    playlist::Playlist,
+    resize::{self, Pull},
     rows::along,
     Message,
 };
 use gpui::{
     div, prelude::*, px, rgb, size, Bounds, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
-    PlatformDisplay, Point, Render, SharedString, Stateful, Task, Window, WindowHandle,
+    PlatformDisplay, Point, Render, SharedString, Size, Stateful, Task, Window, WindowHandle,
 };
 use retune_app::{
     api::{
@@ -56,7 +57,9 @@ pub struct Player {
     /// The window that ML opens.
     pub library: Option<WindowHandle<Browser>>,
     opening: Option<Task<()>>,
+    /// What it was like when it was last open.
     tab: Option<Tab>,
+    library_size: Size<Pixels>,
     /// Where this window is, to open the other next to it.
     bounds: Bounds<Pixels>,
     display: Option<Rc<dyn PlatformDisplay>>,
@@ -122,6 +125,7 @@ impl Player {
             library: None,
             opening: None,
             tab: None,
+            library_size: browser::least(),
             bounds: window.bounds(),
             display: window.display(cx),
             native: Native::of(window),
@@ -240,7 +244,7 @@ impl Player {
             _ => Tab::Library,
         };
         let tab = self.tab.unwrap_or(first);
-        let area = size(px(browser::WIDTH * SCALE), px(browser::HEIGHT * SCALE));
+        let area = self.library_size;
         let screen = self
             .display
             .as_ref()
@@ -284,6 +288,7 @@ impl Player {
             cx.observe_release(&library, |this, library, cx| {
                 this.library = None;
                 this.tab = Some(library.tab);
+                this.library_size = library.size();
                 cx.notify();
             })
             .detach();
@@ -297,12 +302,41 @@ impl Player {
         }
     }
 
+    fn height(&self) -> f32 {
+        let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
+        HEIGHT + self.playlist.height() + lastfm
+    }
+
     /// Makes room for the parts that are open.
     pub fn fit(&self, window: &mut Window) {
-        let playlist = if self.playlist.open { PANEL_HEIGHT } else { 0. };
-        let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
-        let height = HEIGHT + playlist + lastfm;
-        window.resize(size(px(WIDTH * SCALE), px(height * SCALE)));
+        window.resize(size(px(WIDTH * SCALE), px(self.height() * SCALE)));
+    }
+
+    /// The lower edge of the window, which makes the playlist higher.
+    fn edges(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let fixed = [(-1., 0.), (1., 0.), (0., -1.)].map(|(x, y)| Pull { x, y });
+        let player = cx.weak_entity();
+        resize::edges((WIDTH, self.height()), &fixed, move |_, event, _, cx| {
+            let _ = player.update(cx, |this, cx| {
+                this.playlist.held = Some((event.position.y, this.playlist.rows.shown));
+                cx.notify();
+            });
+        })
+    }
+
+    fn follow_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (player, held) = (cx.weak_entity(), cx.weak_entity());
+        resize::follow(
+            move |mouse, window, cx| {
+                let _ = player.update(cx, |this, cx| this.pull_playlist(mouse.y, window, cx));
+            },
+            move |_, cx| {
+                let _ = held.update(cx, |this, cx| {
+                    this.playlist.held = None;
+                    cx.notify();
+                });
+            },
+        )
     }
 
     fn read_track(&mut self) {
@@ -534,7 +568,13 @@ impl Player {
     }
 
     pub fn drag_to(&mut self, slider: Slider, to: Point<Pixels>, cx: &mut Context<Self>) {
-        let at = position(slider, f32::from(to.x) / SCALE, f32::from(to.y) / SCALE);
+        let (x, y) = (f32::from(to.x) / SCALE, f32::from(to.y) / SCALE);
+        let (_, top, _, height) = self.playlist.scrollbar();
+        let at = match slider {
+            Slider::Seek => along(x, SEEK.0, SEEK.2),
+            Slider::Volume => along(x, VOLUME.0, VOLUME.2),
+            Slider::List => along(y, top, height),
+        };
         self.drag = Some((slider, at));
         match slider {
             Slider::Seek => {}
@@ -630,15 +670,6 @@ async fn play_library(services: Arc<Services>) -> Result<PlayOutcome, String> {
     match services.connection().await?.connected {
         true => Err("Press ML to find music".into()),
         false => Ok(PlayOutcome::Connect),
-    }
-}
-
-/// Where a click lands on a slider. The middle of the thumb follows the mouse.
-fn position(slider: Slider, x: f32, y: f32) -> f32 {
-    match slider {
-        Slider::Seek => along(x, SEEK.0, SEEK.2),
-        Slider::Volume => along(x, VOLUME.0, VOLUME.2),
-        Slider::List => along(y, SCROLLBAR.1, SCROLLBAR.3),
     }
 }
 
@@ -888,6 +919,10 @@ impl Render for Player {
             })
             .when(self.lastfm.open, |player| {
                 player.child(self.lastfm_strip(cx))
+            })
+            .when(self.playlist.open, |player| player.children(self.edges(cx)))
+            .when(self.playlist.held.is_some(), |player| {
+                player.child(self.follow_edge(cx))
             })
     }
 }

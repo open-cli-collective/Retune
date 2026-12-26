@@ -5,15 +5,19 @@ mod spotify;
 
 use crate::{
     art,
-    dock::{native::Native, Pair},
+    dock::{
+        native::{self, Native},
+        Pair,
+    },
     field::FieldEvent,
     player::{button, lettering, lit, place, text, Area, Player, SCALE},
+    resize::{self, Pull, Stretch},
     rows::{along, Rows},
 };
 use gpui::{
-    canvas, div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, DispatchPhase, Div,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
-    SharedString, Stateful, Task, WeakEntity, Window,
+    div, prelude::*, px, rgb, size, uniform_list, ClickEvent, Context, Div, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    SharedString, Size, Stateful, Task, WeakEntity, Window,
 };
 use mine::Mine;
 use retune_app::{
@@ -25,12 +29,65 @@ use std::{future::Future, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 pub const WIDTH: f32 = 400.;
 pub const HEIGHT: f32 = 262.;
+/// Everything has its place for a window of that size, which is the smallest.
+/// `Extra` says where a larger one puts it.
 const SIDE: Area = (7., 38., 92., 202.);
 const SEARCH: Area = (140., 16., 253., 14.);
 const ROW: f32 = 9.;
 const SIDE_ROW: f32 = 10.;
 const HEADER: f32 = 10.;
 const BAR: f32 = 6.;
+
+/// How much larger than the smallest the window is, in skin pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extra {
+    width: f32,
+    height: f32,
+}
+
+impl Extra {
+    fn of(window: Size<Pixels>) -> Self {
+        let more = |length: Pixels, least: f32| (f32::from(length) / SCALE - least).floor().max(0.);
+        Self {
+            width: more(window.width, WIDTH),
+            height: more(window.height, HEIGHT),
+        }
+    }
+
+    /// The names on the left get a little of the width, and the lists the rest.
+    fn side(self) -> f32 {
+        (self.width / 5.).floor().min(60.)
+    }
+
+    fn lists(self) -> f32 {
+        self.width - self.side()
+    }
+
+    /// Of the height, the two lists at the top get one row in three.
+    fn upper(self) -> f32 {
+        (self.height / ROW / 3.).floor() * ROW
+    }
+
+    /// Two lists side by side at the top, and one below them.
+    fn three(self, pane: Pane, height: f32) -> Area {
+        let (lists, upper) = (self.lists(), self.upper());
+        let (left, half) = (103. + self.side(), (lists / 2.).floor());
+        match pane {
+            Pane::Side => (SIDE.0, SIDE.1, SIDE.2 + self.side(), SIDE.3 + self.height),
+            Pane::Artists => (left, 38., 143. + half, height + upper),
+            Pane::Albums => (left + 146. + half, 38., 144. + lists - half, height + upper),
+            Pane::Tracks => {
+                let top = 42. + height;
+                let rest = 240. - top + self.height - upper;
+                (left, top + upper, 290. + lists, rest)
+            }
+        }
+    }
+}
+
+pub fn least() -> Size<Pixels> {
+    size(px(WIDTH * SCALE), px(HEIGHT * SCALE))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tab {
@@ -47,8 +104,23 @@ pub enum Pane {
     Tracks,
 }
 
-/// Title, width, and whether it is right-aligned.
-type Column = (&'static str, f32, bool);
+/// Title, width, whether it is right-aligned, and its share of any extra width.
+type Column = (&'static str, f32, bool, f32);
+
+/// The columns fill the list, each a whole number of skin pixels wide.
+fn widths(columns: &[Column], width: f32) -> Vec<f32> {
+    let extra = width - columns.iter().map(|column| column.1).sum::<f32>();
+    let shares = columns.iter().map(|column| column.3).sum::<f32>();
+    let mut shared = 0.;
+    let (mut given, mut result) = (0., Vec::with_capacity(columns.len()));
+    for (_, width, _, share) in columns {
+        shared += share;
+        let so_far = (extra * shared / shares).round();
+        result.push(width + so_far - given);
+        given = so_far;
+    }
+    result
+}
 
 #[derive(Clone)]
 pub enum Cell {
@@ -101,6 +173,8 @@ pub struct Browser {
     mine: Mine,
     pub spotify: Spotify,
     scrolling: Option<Pane>,
+    extra: Extra,
+    resizing: Option<Stretch>,
     /// This window and the player, where they can stick together.
     pub pair: Option<Rc<Pair>>,
     /// Shown at the bottom for a few seconds.
@@ -108,9 +182,16 @@ pub struct Browser {
     clear_message: Option<Task<()>>,
 }
 
+/// The height of a list that its rows can have. It keeps a little distance from
+/// its edges.
+fn inside(area: Area, pane: Pane) -> f32 {
+    area.3 - header(pane) - 3.
+}
+
 fn rows(area: Area) -> Rows {
-    // The list keeps a little distance from its edges.
-    Rows::new(((area.3 - HEADER - 3.) / ROW) as usize, ROW)
+    let mut rows = Rows::new(0, ROW);
+    rows.fit(inside(area, Pane::Tracks));
+    rows
 }
 
 impl Browser {
@@ -148,7 +229,10 @@ impl Browser {
             .zip(Native::of(window))
             .map(|(player, library)| Rc::new(Pair::new(player, library)));
         // The system moves it onto the screen when the windows come back from the Dock.
-        cx.observe_window_bounds(window, |this, _, cx| {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.fit(window.viewport_size());
+            // Which edges can be held depends on where the player is.
+            cx.notify();
             if let Some(pair) = this.pair.clone() {
                 cx.spawn(async move |_, _| pair.settle()).detach();
             }
@@ -162,14 +246,87 @@ impl Browser {
             mine,
             spotify,
             scrolling: None,
+            extra: Extra::default(),
+            resizing: None,
             pair,
             message: None,
             clear_message: None,
         };
+        this.fit(window.viewport_size());
         this.read_views(cx);
         this.read_songs(cx);
         this.read_connection(cx);
         this
+    }
+
+    fn fit(&mut self, window: Size<Pixels>) {
+        let extra = Extra::of(window);
+        if extra != self.extra {
+            self.extra = extra;
+            self.mine.fit(extra);
+            self.spotify.fit(extra);
+        }
+    }
+
+    pub fn size(&self) -> Size<Pixels> {
+        let extra = self.extra;
+        size(
+            px((WIDTH + extra.width) * SCALE),
+            px((HEIGHT + extra.height) * SCALE),
+        )
+    }
+
+    /// Without the player's help the window cannot be moved, so those edges stay.
+    fn edges(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let fixed = match &self.pair {
+            Some(pair) => pair.touching().into_iter().collect(),
+            None => vec![Pull { x: -1., y: 0. }, Pull { x: 0., y: -1. }],
+        };
+        let browser = cx.weak_entity();
+        let area = (WIDTH + self.extra.width, HEIGHT + self.extra.height);
+        resize::edges(area, &fixed, move |pull, event, window, cx| {
+            let _ = browser.update(cx, |this, cx| {
+                let (from, mouse) = match &this.pair {
+                    Some(pair) => (pair.library(), native::mouse()),
+                    None => (window.bounds(), event.position),
+                };
+                this.resizing = Some(Stretch { from, mouse, pull });
+                cx.notify();
+            });
+        })
+    }
+
+    /// A row at a time, but any width.
+    fn resize_to(&mut self, mouse: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(resizing) = self.resizing else {
+            return;
+        };
+        let to = |mouse| resizing.to(mouse, least(), size(px(SCALE), px(ROW * SCALE)));
+        match self.pair.clone() {
+            // It can move under the mouse, so only the screen tells how far that went.
+            Some(pair) => {
+                let to = to(native::mouse());
+                if to != pair.library() {
+                    cx.spawn(async move |_, _| pair.stretch(to)).detach();
+                }
+            }
+            None => window.resize(to(mouse).size),
+        }
+    }
+
+    fn follow_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (browser, held) = (cx.weak_entity(), cx.weak_entity());
+        resize::follow(
+            move |mouse, window, cx| {
+                let _ = browser.update(cx, |this, cx| this.resize_to(mouse, window, cx));
+            },
+            move |_, cx| {
+                let _ = held.update(cx, |this, cx| {
+                    this.resizing = None;
+                    cx.notify();
+                });
+            },
+        )
     }
 
     /// The player calls this, so nothing here may ask it anything.
@@ -302,10 +459,9 @@ impl Browser {
     }
 
     pub fn area(&self, pane: Pane) -> Area {
-        match (pane, self.tab) {
-            (Pane::Side, _) => SIDE,
-            (_, Tab::Library) => mine::area(pane),
-            (_, Tab::Spotify) => self.spotify.area(pane),
+        match self.tab {
+            Tab::Library => self.mine.area(pane),
+            Tab::Spotify => self.spotify.area(pane),
         }
     }
 
@@ -390,11 +546,12 @@ impl Browser {
 
     /// Where each button of the bottom row is.
     pub fn buttons(&self) -> Vec<(Action, Area)> {
-        let mut left = 103.;
+        let mut left = 103. + self.extra.side();
+        let top = 242. + self.extra.height;
         let place = |choice: &Choice| {
             let light = if choice.light.is_some() { 6. } else { 0. };
             let width = choice.label.chars().count() as f32 * 3.7 + 12. + light;
-            let area = (left, 242., width, 14.);
+            let area = (left, top, width, 14.);
             left += width + 3.;
             (choice.action, area)
         };
@@ -406,6 +563,8 @@ impl Browser {
         let left = buttons
             .last()
             .map_or(103., |(_, area)| area.0 + area.2 + 3.);
+        // The grip is in the corner.
+        let room = WIDTH + self.extra.width - left - 15.;
         let (info, color) = match self.tab {
             Tab::Library => (self.mine.info(), art::GREEN),
             Tab::Spotify => (self.spotify.info(), art::AMBER),
@@ -424,7 +583,7 @@ impl Browser {
                 drawn.on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
             }))
             .child(text(
-                (left + 3., 242., WIDTH - left - 10., 14.),
+                (left + 3., 242. + self.extra.height, room, 14.),
                 6.,
                 color,
                 info,
@@ -459,6 +618,7 @@ impl Browser {
             0 => 0.,
             _ => BAR,
         };
+        let widths = widths(columns, self.area(pane).2);
         shown
             .filter_map(|at| self.row(pane, at, playing.as_deref()).map(|row| (at, row)))
             .map(|(at, row)| {
@@ -466,8 +626,8 @@ impl Browser {
                 let color = if selected { art::WHITE } else { row.color };
                 let mut left = 0.;
                 let last = columns.len() - 1;
-                let cells = columns.iter().zip(row.cells).enumerate();
-                let cells = cells.map(|(at, ((_, width, right), cell))| {
+                let cells = columns.iter().zip(&widths).zip(row.cells).enumerate();
+                let cells = cells.map(|(at, (((_, _, right, _), width), cell))| {
                     let end = if at == last { bar } else { 0. };
                     let area = (left + 2., 0., width - 5. - end, height);
                     left += width;
@@ -511,15 +671,17 @@ impl Browser {
         .track_scroll(&rows.scroll)
         .size_full();
         let mut at = left;
-        let names = columns.iter().filter(|_| header > 0.).map(|column| {
-            let (name, width, right) = *column;
+        let widths = widths(columns, width);
+        let names = columns.iter().zip(widths).filter(|_| header > 0.);
+        let names = names.map(|(column, width)| {
+            let (name, _, right, _) = *column;
             let area = (at, top, width, header);
             at += width;
             let label = lettering((3., 0., width - 6., header), 5.5, art::BRIGHT)
                 .when(right, |label| label.text_right())
                 .child(name);
             place(area)
-                .id(name)
+                .id((name, pane as usize))
                 .child(art::bevel(true, art::PANEL))
                 .child(label)
                 .when(self.tab == Tab::Library && pane == Pane::Tracks, |head| {
@@ -605,29 +767,24 @@ fn labelled(id: &'static str, area: Area, label: &'static str) -> Stateful<Div> 
     )
 }
 
-/// Drags the window by its title bar, also while the mouse is outside of it.
+/// Drags the window by its title bar.
 fn follow_mouse(pair: Rc<Pair>) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |_, _, window, _| {
-            let dragged = Rc::clone(&pair);
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                if event.pressed_button != Some(MouseButton::Left) {
-                    return dragged.release();
-                }
-                let pair = Rc::clone(&dragged);
-                cx.spawn(async move |_| pair.drag()).detach();
-            });
-            window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| pair.release());
+    let dragged = Rc::clone(&pair);
+    resize::follow(
+        move |_, _, cx| {
+            let pair = Rc::clone(&dragged);
+            cx.spawn(async move |_| pair.drag()).detach();
         },
+        move |_, _| pair.release(),
     )
 }
 
 impl Render for Browser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = (WIDTH + self.extra.width, HEIGHT + self.extra.height);
+        // The name stays in the middle.
+        let half = (self.extra.width / 2.).floor();
+        let stripes = 161. + self.extra.width - half;
         div()
             .id("browser")
             .size_full()
@@ -646,13 +803,13 @@ impl Render for Browser {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.scrolling = None),
             )
-            .child(place((0., 0., WIDTH, HEIGHT)).child(art::bevel(true, art::PANEL)))
+            .child(place((0., 0., width, height)).child(art::bevel(true, art::PANEL)))
             .child(
                 // Not behind the button, which would move the window too.
-                place((0., 0., WIDTH - 20., 15.))
-                    .child(place((7., 5., 172., 6.)).child(art::stripes()))
-                    .child(text((183., 1., 34., 13.), 7., 0xe8eaf5, "RETUNE"))
-                    .child(place((215., 5., 161., 6.)).child(art::stripes()))
+                place((0., 0., width - 20., 15.))
+                    .child(place((7., 5., 172. + half, 6.)).child(art::stripes()))
+                    .child(text((183. + half, 1., 34., 13.), 7., 0xe8eaf5, "RETUNE"))
+                    .child(place((215. + half, 5., stripes, 6.)).child(art::stripes()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, window, _| match &this.pair {
@@ -663,17 +820,19 @@ impl Render for Browser {
             )
             .children(self.pair.clone().map(follow_mouse))
             .child(
-                button("close", (WIDTH - 18., 3., 11., 10.))
+                button("close", (width - 18., 3., 11., 10.))
                     .child(art::icon(art::CLOSE, art::BRIGHT))
                     .on_click(|_, window, _| window.remove_window()),
             )
-            .child(place((7., 32., WIDTH - 14., 1.)).bg(rgb(art::LIGHT)))
+            .child(place((7., 32., width - 14., 1.)).bg(rgb(art::LIGHT)))
             .child(self.tab(Tab::Library, cx))
             .child(self.tab(Tab::Spotify, cx))
             .child(match self.tab {
                 Tab::Library => self.mine_tab(cx),
                 Tab::Spotify => self.spotify_tab(cx),
             })
+            .children(self.edges(cx))
+            .children(self.resizing.is_some().then(|| self.follow_edge(cx)))
     }
 }
 

@@ -2,7 +2,6 @@
 use crate::{
     art,
     player::{button, place, switch, text, Player, HEIGHT, WIDTH},
-    playlist::PANEL_HEIGHT,
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
 use retune_app::{
@@ -123,8 +122,7 @@ impl Player {
     }
 
     pub fn lastfm_strip(&self, cx: &mut Context<Self>) -> Div {
-        let playlist = if self.playlist.open { PANEL_HEIGHT } else { 0. };
-        let top = HEIGHT + playlist;
+        let top = HEIGHT + self.playlist.height();
         let connected = self.connected();
         let (account, left) = match connected {
             true => ("DISCONNECT", 12.),
