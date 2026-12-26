@@ -1,6 +1,7 @@
 //! A small GPUI player on the same services as the desktop app and the CLI.
 mod art;
 mod browser;
+mod dock;
 mod field;
 mod lastfm;
 mod player;
