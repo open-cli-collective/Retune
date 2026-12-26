@@ -47,7 +47,8 @@ impl Dock {
         })
     }
 
-    /// How much of the library the screens show, from 0 to 1.
+    /// How much of the library a screen shows, from 0 to 1. The best one counts:
+    /// a Mac shows a window that is on two of them on one only.
     fn seen(
         self,
         player: Bounds<Pixels>,
@@ -61,7 +62,7 @@ impl Dock {
             let part = place.intersect(screen).size;
             area(part.max(&Size::default()))
         });
-        shown.sum::<f32>() / area(library)
+        shown.fold(0., f32::max) / area(library)
     }
 
     /// Another side, when the player grew and pushed the library off the screen.
@@ -81,8 +82,10 @@ impl Dock {
         }
     }
 
-    /// The edge that pulls a library held there, if any does.
-    fn near(library: Bounds<Pixels>, player: Bounds<Pixels>) -> Option<Self> {
+    /// The edge that pulls a library held there, if any does. None pulls it over
+    /// the top of the screen.
+    fn near(library: Bounds<Pixels>, player: Bounds<Pixels>, top: Option<Pixels>) -> Option<Self> {
+        let fits = |dock: &Self| top.is_none_or(|top| dock.place(player, library.size).y >= top);
         let down = (
             library.top() - player.top(),
             library.size.height,
@@ -104,16 +107,14 @@ impl Dock {
             gap.abs() <= PULL && *offset > -*length && offset < edge
         })
         .min_by_key(|(_, gap, _)| gap.abs())
-        .map(|(side, _, (offset, length, edge))| {
-            let ends = edge - length;
-            let offset = if offset.abs() <= PULL {
-                px(0.)
-            } else if (offset - ends).abs() <= PULL {
-                ends
-            } else {
-                offset
-            };
-            Self { side, offset }
+        .and_then(|(side, _, (offset, length, edge))| {
+            let corners = [px(0.), edge - length]
+                .into_iter()
+                .filter(|corner| (offset - *corner).abs() <= PULL);
+            corners
+                .chain([offset])
+                .map(|offset| Self { side, offset })
+                .find(fits)
         })
     }
 
@@ -213,11 +214,12 @@ impl Pair {
         let mouse = native::mouse();
         let mut library = self.library.frame();
         library.origin = mouse - grip;
-        if let Some(top) = native::top_of_screen(mouse) {
+        let top = native::top_of_screen(mouse);
+        if let Some(top) = top {
             // Under the menu bar nobody could take hold of it again.
             library.origin.y = library.origin.y.max(top);
         }
-        let dock = Dock::near(library, self.player.frame());
+        let dock = Dock::near(library, self.player.frame(), top);
         self.chosen.set(dock);
         self.set(dock);
         match dock {
@@ -385,7 +387,7 @@ mod tests {
     /// Where a library held there ends up.
     fn dropped(x: f32, y: f32) -> Option<(f32, f32)> {
         let library = at(x, y, 800., 524.);
-        let to = Dock::near(library, player(232.))?.place(player(232.), library.size);
+        let to = Dock::near(library, player(232.), None)?.place(player(232.), library.size);
         Some((to.x.into(), to.y.into()))
     }
 
@@ -413,9 +415,28 @@ mod tests {
     }
 
     #[test]
+    fn nothing_pulls_it_under_the_menu_bar() {
+        // The library is held against the menu bar.
+        let near = |x, top| Dock::near(at(x, top, 800., 524.), player(232.), Some(px(top)));
+        // Above the player it needs 6 more than there is.
+        assert_eq!(near(-995., -218.), None);
+        assert!(near(-995., -224.).is_some());
+        // Beside it, the edge still pulls, but not the lower corner.
+        let beside = near(-445., 14.).unwrap();
+        let place = beside.place(player(232.), size(px(800.), px(524.)));
+        assert_eq!(place, point(px(-450.), px(14.)));
+    }
+
+    #[test]
     fn it_still_touches_when_the_player_changes_height() {
         let library = size(px(800.), px(524.));
-        let near = |x, y| Dock::near(Bounds::new(point(px(x), px(y)), library), player(600.));
+        let near = |x, y| {
+            Dock::near(
+                Bounds::new(point(px(x), px(y)), library),
+                player(600.),
+                None,
+            )
+        };
         // Below, it follows the bottom.
         let below = near(-1000., 900.).unwrap();
         assert_eq!(below.place(player(232.), library).y, px(532.));
@@ -461,5 +482,8 @@ mod tests {
         // Another display shows it there.
         let lower = at(0., 1117., 1728., 1117.);
         assert_eq!(fit(below, 600., &[screen, lower]), Side::Below);
+        // Two displays that show less than half each do not add up.
+        let low = at(0., 1300., 1728., 1117.);
+        assert_eq!(fit(below, 600., &[screen, low]), Side::Right);
     }
 }
