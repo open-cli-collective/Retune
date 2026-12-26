@@ -15,6 +15,12 @@ base-branch agents; validate this catalog locally before merging it.
 | frontend/view-state | React state/effects, stale async results, navigation/playback independence, accessibility, and UI regression tests |
 | frontend/performance | WebView work before feedback, subscriptions, client requests, rendering and idle activity |
 | rust/performance | Backend work per action, contention, allocation lifetime, playback, platform differences and incremental persistence |
+| docs/accuracy | Documentation, agent instructions, reviewer prompts and screenshots: false claims, failing instructions, duplicated facts, private data |
+| build/ci-release | Workflows, actions, scripts, packaging and build configuration: release safety, credentials, and checks that stop checking |
+
+`cr` withholds its approval when a changed file matches no reviewer, so every
+tracked file needs one. `node scripts/check-docs.mjs` fails when a file has
+none. Rules that a script can check belong in a script, not in a prompt.
 
 The selector can choose either performance reviewer for ordinary features
 and fixes. Keep explicit patterns for files directly under src alongside nested
