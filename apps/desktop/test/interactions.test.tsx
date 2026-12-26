@@ -636,6 +636,36 @@ describe('mounted native interaction boundaries', () => {
     expect(invokeMock.mock.calls.some(([command]) => command === 'play_tracks')).toBe(false)
   })
 
+  it.each([
+    [['user-follow-read', 'user-follow-modify'], 'Spotify is connected and your library still syncs. Reconnect to allow following artists.'],
+    [['playlist-read-private', 'user-follow-read'], 'Spotify is connected and your library still syncs. Reconnect to allow playlists and following artists.'],
+    [['user-library-read', 'user-follow-read'], 'Some Spotify features need new permissions. Reconnect to allow them.'],
+  ])('names what missing permissions %j block, but not during a sync', async (missingScopes, notice) => {
+    let running = true
+    const firstStatus = deferred<void>()
+    invokeMock.mockImplementation(async (command) => {
+      if (command === 'spotify_sync_status') await firstStatus.promise
+      if (command === 'get_settings') return defaultSettings
+      if (command === 'connection_state') return { connected: true, needsReauth: true, playbackAuthorized: true, missingScopes }
+      if (command === 'spotify_sync_status') return spotifyStatus({ running })
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      return null
+    })
+    const view = await render(<App />)
+    // The connection is known before anything says whether a sync runs.
+    await waitFor(() => expect(view.querySelector('.status-spotify')?.textContent).toContain('Last sync'))
+    expect(view.querySelector('.reauth-notice')).toBeNull()
+    await act(async () => firstStatus.resolve())
+    await waitFor(() => expect(view.querySelector('.sync-status')).not.toBeNull())
+    expect(view.querySelector('.reauth-notice')).toBeNull()
+
+    running = false
+    await emitNativeEvent('spotify-sync-status-changed', null)
+    await waitFor(() => expect(view.querySelector('.reauth-notice span')?.textContent).toBe(notice))
+  })
+
   it('does not expose a raw browse transport failure in the global error banner', async () => {
     const settings: Settings = { ...defaultSettings, theme: 'light' }
     const lastfm: LastFmState = { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }

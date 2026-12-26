@@ -143,6 +143,10 @@ Users bring their own Spotify app. They create it on
 right after. In Rust, both addresses are constants of
 `retune_app::api`.
 
+`needsReauth` in the connection means that the user signed in before Retune asked
+for the permissions in `missingScopes`. Everything else still works, so name what
+is missing and offer `connectSpotify`, but do not treat the account as signed out.
+
 Playing music from Spotify needs two permissions: `connectSpotify` for the
 library and `allowSpotifyPlayback` for the sound. `connectSpotify` asks for both,
 one page after the other. Playing music from the library
