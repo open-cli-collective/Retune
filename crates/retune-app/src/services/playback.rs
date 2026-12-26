@@ -3,13 +3,15 @@ use super::{AppEvent, Services};
 use crate::{
     library::BrowseSnapshot,
     playback::{
-        PendingRetry, PlayOutcome, PlayRequest, PlaybackDurableEffect, PlaybackEffect,
-        PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest, TransportPreference,
+        PendingRetry, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackDurableEffect,
+        PlaybackEffect, PlaybackRequests, PlaybackSources, PlaybackWorker, PreloadRequest,
+        TransportPreference,
     },
+    playback_resources::PlaybackResource,
     playlists::{PlaylistCache, PlaylistSnapshot},
     unix_now,
 };
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 impl PlaybackSources for Services {
     fn library(&self) -> BrowseSnapshot {
@@ -26,7 +28,7 @@ impl PlaybackSources for Services {
 }
 
 impl Services {
-    fn requests(&self) -> PlaybackRequests<'_, Self> {
+    pub(super) fn requests(&self) -> PlaybackRequests<'_, Self> {
         PlaybackRequests {
             application: &self.application,
             player: &self.playback,
@@ -48,18 +50,57 @@ impl Services {
             .await
     }
 
+    /// Plays what `find` returns, unless something newer plays by then.
+    pub(super) async fn play_found(
+        self: &Arc<Self>,
+        find: impl Future<Output = Result<PlayRequest, String>>,
+    ) -> Result<PlayOutcome, String> {
+        self.requests()
+            .start_found(find, |effect| self.handle_playback(effect))
+            .await
+    }
+
     pub async fn preload(&self, request: PreloadRequest<'_>) {
         self.playback.preload(self, request).await;
     }
 
-    pub async fn set_playing(&self, playing: bool) -> Result<(), String> {
-        let client = self.provider().ok();
-        self.playback.set_playing(client.as_deref(), playing).await
+    /// After `stop`, playing starts the current track again.
+    pub async fn set_playing(self: &Arc<Self>, playing: bool) -> Result<(), String> {
+        self.requests()
+            .set_playing(Some(playing), |effect| self.handle_playback(effect))
+            .await
     }
 
-    pub async fn toggle_playback(&self) -> Result<(), String> {
+    pub async fn toggle_playback(self: &Arc<Self>) -> Result<(), String> {
+        self.requests()
+            .set_playing(None, |effect| self.handle_playback(effect))
+            .await
+    }
+
+    /// Stops at the current track and keeps the queue.
+    pub async fn stop(&self) -> Result<(), String> {
         let client = self.provider().ok();
-        self.playback.toggle(client.as_deref()).await
+        let intent = self.playback.stop(client.as_deref()).await?;
+        self.abandon_start(intent, "Playback was stopped.");
+        Ok(())
+    }
+
+    /// Plays the track at a position of `playback.queue()`.
+    pub async fn play_queued(
+        self: &Arc<Self>,
+        revision: u64,
+        index: usize,
+    ) -> Result<PlayOutcome, String> {
+        self.requests()
+            .play_queued(revision, index, |effect| self.handle_playback(effect))
+            .await
+    }
+
+    pub(super) async fn add_resources(
+        &self,
+        resources: Vec<PlaybackResource>,
+    ) -> Result<(), String> {
+        self.requests().add(resources).await
     }
 
     /// 1 plays the next track, -1 the previous one.
@@ -72,6 +113,15 @@ impl Services {
     pub async fn seek(&self, seconds: u64) -> Result<(), String> {
         let client = self.provider().ok();
         self.playback.seek(client.as_deref(), seconds).await
+    }
+
+    /// A play request that waits until the user allows Spotify playback.
+    pub fn pending_play(&self) -> Option<PlaybackAuthorizationPrompt> {
+        self.playback.pending_prompt()
+    }
+
+    pub fn cancel_pending_play(&self) {
+        self.playback.begin_play_intent();
     }
 
     /// Volume, repeat and shuffle. They apply at once and are saved.
@@ -99,10 +149,14 @@ impl Services {
 
     pub(super) fn handle_playback(self: &Arc<Self>, effect: PlaybackEffect) {
         match effect {
-            PlaybackEffect::PlayerState(event) => {
-                let _ = self.emit(AppEvent::Player(event));
+            PlaybackEffect::PlayerState { state, started } => {
+                let _ = self.emit(AppEvent::Player(state));
+                self.playback_started(started);
             }
-            PlaybackEffect::OperationError(error) => self.notify_error(error),
+            PlaybackEffect::OperationError { message, play } => {
+                self.playback_failed(play, &message);
+                self.notify_error(message);
+            }
             PlaybackEffect::OperationRecovered => {
                 let _ = self.emit(AppEvent::OperationRecovered);
             }

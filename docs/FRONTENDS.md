@@ -1,0 +1,163 @@
+# Building a frontend
+
+Everything Retune does is in the `retune-app` crate, behind one API. The desktop
+app, the `retune` command and Retroamp have no other access,
+so any of them could live in a repository of its own, and so can yours. There
+are two ways in, with the same requests, replies and events:
+
+- A Rust program calls `retune_app::api` directly.
+- Any other program starts `retune serve` and exchanges lines of JSON.
+
+The API is not versioned yet and changes whenever that makes it better. Pin a
+commit.
+
+One program can use a data folder at a time. A frontend can start with an empty
+folder, and opens the library, settings and accounts that Retune left there.
+
+## Another language
+
+`retune --data-dir <folder> serve` reads requests from its input and writes
+replies and events to its output, as [JSON-RPC 2.0](https://www.jsonrpc.org/specification)
+with one message per line. [`examples/go/main.go`](../examples/go/main.go) is a
+complete client in Go, without dependencies.
+
+```text
+<- {"jsonrpc":"2.0","method":"ready","params":{"version":"0.1.0"}}
+-> {"jsonrpc":"2.0","id":1,"method":"listTracks","params":{"filter":{"query":"björk"}}}
+<- {"jsonrpc":"2.0","id":1,"result":{"tracks":[...],"artists":[...],...}}
+-> {"jsonrpc":"2.0","id":2,"method":"playLibrary","params":{"filter":{"query":"björk"},"start":3}}
+<- {"jsonrpc":"2.0","method":"event","params":{"event":"player","data":{"isPlaying":true,...}}}
+<- {"jsonrpc":"2.0","id":2,"result":{"started":true,...}}
+```
+
+`retune schema` prints a JSON Schema of every method, with a description, its
+parameters and its result, and of every event. It is made from the code, so it
+is always complete. Types for another language can be generated from it.
+
+Things to know:
+
+- Requests can be sent before `ready`, but are only read after it.
+- Requests start in the order they arrive and run at the same time. A slow one,
+  such as `searchSpotify`, does not hold up `pause`. Replies can therefore come
+  in another order, so match them by `id`.
+- Retune reads no more requests while 256 are running or have a reply that waits
+  to be read. Not even `pause` gets through then, so keep reading the output
+  while you send requests. After a minute without progress it quits. Of these, 64 can be `waitUntilIdle`. More of them fail.
+- Every request needs `"jsonrpc":"2.0"`. An `id` is a string or a number. A
+  request without one gets no reply. Batches are not supported.
+- An action that has nothing to tell replies `null`.
+- A failed request has the code `-32000` and a message for the user. The other
+  codes are JSON-RPC's own and point to a mistake in the frontend.
+
+Retune also sends these notifications:
+
+| Method | Parameters | Meaning |
+| --- | --- | --- |
+| `ready` | `version` | The data folder is open. Sent once, first |
+| `event` | `event`, `data` | Something changed. See below |
+| `progress` | `id`, `progress` | How far a long request is |
+| `openUrl` | `url` | Open this page for the user, to sign in to Spotify or Last.fm |
+| `missed` | | Events were dropped, because the frontend did not read them in time. Ask for the current state again |
+
+Close the input to quit. Retune then answers what it can within ten seconds,
+saves, and exits. It also exits when nobody reads its output.
+
+## Rust
+
+```rust
+use retune_app::{
+    api::{self, AppEvent, Background, Host, Request, Services},
+    tasks,
+};
+```
+
+1. `api::load` opens a data folder.
+2. `Services::open` connects everything. The `Host` tells it the app's version,
+   how to open a web page, and where events go. The event callback runs on
+   Retune's own threads, one of which drives playback, so it must return at
+   once: pass the event on.
+3. `Services::start` begins the work in the background, and `ready` waits until
+   saved state is loaded.
+4. Every action is a method of `Services`. `Services::request` takes a `Request`
+   value instead, for frontends that receive them from elsewhere.
+5. `Services::shutdown` saves everything before the program ends.
+
+`retune_app::tasks` runs futures, so a frontend needs no async runtime of its
+own. [`examples/rust`](../examples/rust/src/main.rs) is the smallest frontend, and
+[Retroamp](../prototypes/retroamp) is one with a window.
+
+A frontend outside this repository needs one dependency:
+
+```toml
+retune-app = { git = "https://github.com/open-cli-collective/Retune", rev = "<commit>" }
+```
+
+Start with a copy of this repository's `Cargo.lock`. The librespot fork does not
+build with the newest version of all of its dependencies.
+
+## Several frontends in one app
+
+Frontends that are installed in one folder can take turns. Each is a program of
+its own, so the one that is not in use costs no memory. The Mac app does this
+with Retune and Retroamp, in the menu View > Player.
+
+- `api::installed_frontend` tells whether another one is there, by the name of
+  its program. Offer the switch only then.
+- `Services::switch_to` pauses the music, leaves the queue and the place in it
+  for the other program, and starts that. Then quit, with `shutdown`. If it
+  fails, the music goes on where it was.
+- In the program that was started this way, `api::load` waits up to 30 seconds
+  for the last frontend to quit, and `Services::start(Background::Full)` goes on
+  with its music, unless the user plays something else first. Any other program
+  that opens the folder meanwhile, such as the CLI, neither waits nor takes it.
+- `Services::remember_frontend` makes this the frontend that opens next time.
+  Call it when the window is there. One that cannot open is then never
+  remembered, and one that crashes before this is not opened the next time.
+- `api::chosen_frontend` returns the one to open instead, if it is another of
+  the names that you pass. The folder can have programs of other apps. The
+  main program of a Mac app must ask this first, because macOS starts that one
+  even when another is wanted. (A program that macOS did not open itself stays
+  behind other windows.) `RETUNE_FRONTEND` names it during a switch.
+- `api::start_frontend` opens another one without leaving anything to it, for a
+  frontend that cannot open its own window.
+
+The other program gets the data folder in `RETUNE_DATA_DIR`. `api::data_folder`
+reads that, or finds the folder of an app by its identifier.
+
+## State and events
+
+An event says that something changed. `player` and `connectionChanged` carry the
+new state. For most others, ask for the part you show: `libraryChanged` means
+that `listTracks` can have a new answer.
+
+`Services::track_list` gives a Rust frontend what is playing, all music or a playlist in
+one form, to draw only the rows in view. `listTracks`, `listPlaylistTracks` and
+`getQueue` are the same for other languages, and `playLibrary`, `playPlaylist`
+and `playQueued` play from a row of them. `addToQueue` puts tracks after what is
+playing.
+
+Users bring their own Spotify app. They create it on
+<https://developer.spotify.com/dashboard> with the redirect URI
+`http://127.0.0.1:8898/callback`, and its Client ID goes into the
+`spotifyClientId` setting. Saving it signs nobody in, so call `connectSpotify`
+right after. In Rust, both addresses are constants of
+`retune_app::api`.
+
+Playing music from Spotify needs two permissions: `connectSpotify` for the
+library and `allowSpotifyPlayback` for the sound. `connectSpotify` asks for both,
+one page after the other. Playing music from the library
+without them does not fail. The reply has `started: false` and names what it
+`needs`, and playback starts by itself once the user has agreed. A track that is
+not in the library cannot be looked up without the first permission, so that
+does fail.
+
+## Changing the API
+
+Add a method to `Services`, list it in `crates/retune-app/src/request.rs`, and
+export its types in `api.rs`. Tests then ask for a command in `retune`
+(`crates/retune-cli/src/coverage.rs`). A new desktop command needs an entry in
+`apps/desktop/src-tauri/src/api_coverage.rs`: the request that does the same, or
+why it needs a window.
+
+`scripts/check-outside-frontend.sh` builds a frontend that is not part of this
+repository. CI runs it.

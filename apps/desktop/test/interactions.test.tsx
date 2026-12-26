@@ -310,7 +310,7 @@ describe('mounted native interaction boundaries', () => {
     second.matchResult.candidates[0].trackUris = ['spotify:track:other']
     second.matchResult.candidates[0].trackNames = ['Other Recording']
     page.rows.push(second)
-    let playback: PlayerState = { trackId: null, uri: null, elapsed: 0, isPlaying: false, external: false, name: null, art: null, alb: null, durationSecs: 180, shuffle: false }
+    let playback: PlayerState = { trackId: null, uri: null, elapsed: 0, isPlaying: false, external: false, name: null, artist: null, album: null, durationSecs: 180, shuffle: false }
     const publishPlayback = () => {
       channel.onmessage({ type: 'playerState', payload: playback })
       for (const handler of nativeEventHandlers.get('lastfm-import-playback') ?? []) handler({ uri: playback.uri, isPlaying: playback.isPlaying })
@@ -319,9 +319,9 @@ describe('mounted native interaction boundaries', () => {
     let channel: { onmessage: (event: MainEvent) => void }
     let rejectRequest = false
     invokeMock.mockImplementation(async (command, args) => {
-      if (command === 'browse') return { facets: { cats: [], arts: [], albs: [] }, tracks: [mainTrack], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } } }
+      if (command === 'browse') return { facets: { genres: [], artists: [], albums: [] }, tracks: [mainTrack], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } } }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: true, connected: true, username: 'listener', pending: false, reconnectRequired: false, problem: null }
       if (command === 'playlists_list' || command === 'genre_values') return []
@@ -339,7 +339,7 @@ describe('mounted native interaction boundaries', () => {
         if (!connected) return 'connect'
         const resource = (args!.resources as Array<{ id: number; uri: string }>)[0]
         const name = resource.uri === mainTrack.uri ? mainTrack.name : resource.uri === 'spotify:track:matched' ? 'Matched Recording' : 'Other Recording'
-        playback = { ...playback, trackId: resource.id, uri: resource.uri, name, art: 'Artist', alb: 'Selected Release', elapsed: 0, isPlaying: true }
+        playback = { ...playback, trackId: resource.id, uri: resource.uri, name, artist: 'Artist', album: 'Selected Release', elapsed: 0, isPlaying: true }
         publishPlayback()
         return 'started'
       }
@@ -363,7 +363,7 @@ describe('mounted native interaction boundaries', () => {
       expect(invokeMock).toHaveBeenCalledWith('play_tracks', expect.objectContaining({ disconnectedTarget: 'spotify:track:matched' }))
       connected = true
       await emitNativeEvent('connection-changed', null)
-      playback = { ...playback, trackId: 1, uri: 'spotify:track:matched', name: 'Matched Recording', art: 'Artist', alb: 'Selected Release', isPlaying: true }
+      playback = { ...playback, trackId: 1, uri: 'spotify:track:matched', name: 'Matched Recording', artist: 'Artist', album: 'Selected Release', isPlaying: true }
       await act(async () => publishPlayback())
     }
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('play_tracks', expect.objectContaining({ resources: [{ id: expect.any(Number), uri: 'spotify:track:matched' }], startIndex: 0 })))
@@ -513,20 +513,20 @@ describe('mounted native interaction boundaries', () => {
 
   it('starts facet navigation in the click and only publishes the latest selection', async () => {
     const initial: BrowseView = {
-      facets: { cats: ['Jazz', 'Rock'], arts: [], albs: [] }, tracks: [track(1, 'Original')],
+      facets: { genres: ['Jazz', 'Rock'], artists: [], albums: [] }, tracks: [track(1, 'Original')],
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
     }
     const held: ReturnType<typeof deferred<BrowseView>>[] = []
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') {
-        if (!(args?.sel as { cat: string[] } | undefined)?.cat?.length) return initial
+        if (!(args?.sel as { genres: string[] } | undefined)?.genres?.length) return initial
         const reply = deferred<BrowseView>()
         held.push(reply)
         return reply.promise
       }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -568,7 +568,7 @@ describe('mounted native interaction boundaries', () => {
   it.each(['cat', 'art', 'alb'].flatMap(facet => [false, true].map(shuffle => ({ facet, shuffle }))))('double-clicking $facet starts its scope as a collection with shuffle=$shuffle', async ({ facet, shuffle }) => {
     const tracks = [track(1, 'First'), { ...track(2, 'Disabled'), enabled: false }, track(3, 'Last')]
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: tracks.length, totalSecs: 360, perSource: { music: tracks.length, podcasts: 0, audiobooks: 0 } },
     }
@@ -576,7 +576,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return Object.values(args?.sel as Record<string, string[]>).some(values => values.length) ? projection.promise : browse
       if (command === 'get_settings') return { ...defaultSettings, shuffle }
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -600,7 +600,7 @@ describe('mounted native interaction boundaries', () => {
       { ...track(2, 'Included'), uri: 'fixture:track:included', enabled: true },
     ]
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] },
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] },
       tracks,
       albumRating: null,
       albumRatingArtist: null,
@@ -619,7 +619,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command) => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return settings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return lastfm
       if (command === 'lastfm_import_state') return lastfmImport
@@ -642,7 +642,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command) => {
       if (command === 'browse') throw new Error('reqwest::Error: network blocked by policy')
       if (command === 'get_settings') return settings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return lastfm
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -660,7 +660,7 @@ describe('mounted native interaction boundaries', () => {
   it('dismisses a typed Spotify sync error and can show a later error from the native event boundary', async () => {
     const tracks = [{ ...track(1, 'Included'), uri: 'spotify:track:included', enabled: true }]
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: tracks.length, totalSecs: 180, perSource: { music: tracks.length, podcasts: 0, audiobooks: 0 } },
     }
@@ -671,7 +671,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return settings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return lastfm
       if (command === 'lastfm_import_state') return lastfmImport
@@ -699,12 +699,12 @@ describe('mounted native interaction boundaries', () => {
     let channel: { onmessage: (event: MainEvent) => void } | undefined
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return {
-        facets: { cats: [], arts: [], albs: [] }, tracks: [],
+        facets: { genres: [], artists: [], albums: [] }, tracks: [],
         albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
         counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } },
       }
       if (command === 'get_settings') return { ...defaultSettings, theme: 'light' }
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -727,7 +727,7 @@ describe('mounted native interaction boundaries', () => {
   it('does not let a late Spotify search retry replace results for a newer query', async () => {
     vi.useFakeTimers()
     const browse: BrowseView = {
-      facets: { cats: [], arts: [], albs: [] }, tracks: [],
+      facets: { genres: [], artists: [], albums: [] }, tracks: [],
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } },
     }
@@ -746,7 +746,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return settings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return lastfm
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -873,7 +873,7 @@ describe('mounted native interaction boundaries', () => {
     const onPrev = vi.fn()
     const onSeek = vi.fn()
     const view = await render(<TransportBar
-      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', art: 'Artist', alb: 'Album', durationSecs: 120, shuffle: false }}
+      playing={{ trackId: 1, uri: 'spotify:track:one', elapsed: 10, isPlaying: true, external: false, name: 'One', artist: 'Artist', album: 'Album', durationSecs: 120, shuffle: false }}
       query=""
       scope="library"
       volume={50}
@@ -1030,22 +1030,22 @@ describe('mounted native interaction boundaries', () => {
 
   it.each([['alb', false], ['art', false], ['alb', true]] as const)('opens the right-clicked %s above separated column options (local only: %s)', async (facet, localOnly) => {
     const tracks = [
-      { ...track(1, 'Selected'), art: 'Old Artist', alb: 'Old Album' },
-      { ...track(2, 'Local copy'), art: 'Target Artist', alb: 'Target Album', uri: 'file:///local.mp3', isLocal: true },
-      { ...track(3, 'Spotify copy'), art: 'Target Artist', alb: 'Target Album' },
+      { ...track(1, 'Selected'), artist: 'Old Artist', album: 'Old Album' },
+      { ...track(2, 'Local copy'), artist: 'Target Artist', album: 'Target Album', uri: 'file:///local.mp3', isLocal: true },
+      { ...track(3, 'Spotify copy'), artist: 'Target Artist', album: 'Target Album' },
     ]
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Old Artist', 'Target Artist'], albs: ['Old Album', 'Target Album'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Old Artist', 'Target Artist'], albums: ['Old Album', 'Target Album'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 3, totalSecs: 540, perSource: { music: 3, podcasts: 0, audiobooks: 0 } },
     }
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') {
-        const sel = args!.sel as { art: string[]; alb: string[] }
-        return { ...browse, tracks: tracks.filter((track) => (!localOnly || track.id !== 3) && (!sel.art.length || sel.art.includes(track.art)) && (!sel.alb.length || sel.alb.includes(track.alb))) }
+        const sel = args!.sel as { artists: string[]; albums: string[] }
+        return { ...browse, tracks: tracks.filter((track) => (!localOnly || track.id !== 3) && (!sel.artists.length || sel.artists.includes(track.artist)) && (!sel.albums.length || sel.albums.includes(track.album))) }
       }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1111,24 +1111,24 @@ describe('mounted native interaction boundaries', () => {
     const tracks = [track(1, 'Playing'), track(2, 'Selected'), track(3, 'Also Selected'), { ...track(4, 'Local'), uri: 'file:///local.mp3', isLocal: true }]
     const readTracks = vi.fn(() => tracks)
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] }, get tracks() { return readTracks() },
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] }, get tracks() { return readTracks() },
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: tracks.length, totalSecs: 720, perSource: { music: tracks.length, podcasts: 0, audiobooks: 0 } },
     }
     let channel: { onmessage: (event: MainEvent) => void }
     const playerState = (index: number, overrides: Partial<PlayerState> = {}): PlayerState => ({
       trackId: tracks[index].id, uri: tracks[index].uri, elapsed: 10, isPlaying: true, external: false,
-      name: tracks[index].name, art: tracks[index].art, alb: tracks[index].alb, durationSecs: tracks[index].durationSecs, shuffle: false, ...overrides,
+      name: tracks[index].name, artist: tracks[index].artist, album: tracks[index].album, durationSecs: tracks[index].durationSecs, shuffle: false, ...overrides,
     })
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return []
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
       if (command === 'play_tracks') {
         channel.onmessage({ type: 'playerState', payload: playerState(Number(args?.startIndex)) })
@@ -1150,7 +1150,7 @@ describe('mounted native interaction boundaries', () => {
     await act(async () => view.querySelector('[data-track-id="1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     await waitFor(() => expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Playing'))
     // The Rust session can advance or refresh independently of the launch rows.
-    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { name: 'Native title', art: 'Native artist' }) }))
+    await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0, { name: 'Native title', artist: 'Native artist' }) }))
     expect(view.querySelector('.lcd .marquee')?.textContent).toBe('Native title')
     expect(view.querySelector('.lcd-artist')?.textContent).toBe('Native artist')
     await act(async () => channel.onmessage({ type: 'playerState', payload: playerState(0) }))
@@ -1648,13 +1648,13 @@ describe('mounted native interaction boundaries', () => {
         const { column, desc } = view?.sort ?? { column: null, desc: false }
         const ordered = column !== null && !desc ? [tracks[1], tracks[0]] : tracks
         return {
-          facets: { cats: [], arts: [], albs: [] }, tracks: ordered,
+          facets: { genres: [], artists: [], albums: [] }, tracks: ordered,
           albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
           counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
         }
       }
       if (command === 'get_settings') return settings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1702,12 +1702,63 @@ describe('mounted native interaction boundaries', () => {
     })
   })
 
+  it('saves a new Client ID before it syncs, also after a failed save', async () => {
+    const calls: string[] = []
+    let save = Promise.withResolvers<null>()
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'get_settings') return { ...defaultSettings, spotifyClientId: 'old' }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
+      if (command === 'spotify_sync_status') return spotifyStatus()
+      if (command === 'lastfm_state') return { available: false, connected: false }
+      if (command === 'lastfm_import_state') return idleLastFmImport()
+      if (command === 'playlists_list') return []
+      if (command === 'connect_spotify' || command === 'sync_from_spotify') calls.push(command)
+      if (command === 'update_settings') {
+        calls.push((args as { patch: Partial<Settings> }).patch.spotifyClientId!)
+        return save.promise
+      }
+      return null
+    })
+    const view = await render(<App />)
+    await emitNativeEvent('open-setup', null)
+    await typeInput(view.querySelector<HTMLInputElement>('.setup-library input')!, 'new')
+    const sync = () => view.querySelector<HTMLButtonElement>('.setup-library button.primary')!
+    sync().focus()
+    await act(async () => sync().click())
+    expect(sync().disabled).toBe(true)
+    // Closed now, the save would still sign in, or close the dialog opened next.
+    const dialog = view.querySelector<HTMLFormElement>('.setup-library')!
+    expect([...dialog.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')].every((control) => control.disabled)).toBe(true)
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(view.querySelector('.setup-library')).toBe(dialog)
+    expect(document.activeElement).toBe(dialog)
+    for (const shiftKey of [false, true]) {
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => dialog.dispatchEvent(tab))
+      expect(tab.defaultPrevented).toBe(true)
+    }
+    await act(async () => save.reject(new Error('disk full')))
+    expect(document.activeElement).toBe(sync())
+    expect(calls).toEqual(['new'])
+    save = Promise.withResolvers<null>()
+    // A browser that takes the focus away by itself.
+    await act(async () => {
+      sync().click()
+      sync().blur()
+    })
+    expect(document.activeElement).toBe(dialog)
+    expect(calls).toEqual(['new', 'new'])
+    await act(async () => save.resolve(null))
+    expect(calls).toEqual(['new', 'new', 'connect_spotify'])
+    expect(view.querySelector('.setup-library')).toBeNull()
+  })
+
   it('asks for each playlist sort once when a newer click overtakes it', async () => {
     const sorts: string[] = []
     const replies = [deferred<number[]>(), deferred<number[]>()]
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1732,14 +1783,14 @@ describe('mounted native interaction boundaries', () => {
   it.each(['playlist', 'shadow', 'library', 'cat', 'art', 'alb'].flatMap(scope => [0.8, 1].map(zoom => ({ scope, zoom }))))('jumps to an offscreen title in $scope at zoom $zoom', async ({ scope, zoom }) => {
     const tracks = Array.from({ length: 200 }, (_, index) => track(index + 1, index === 179 ? 'Man of Stone' : index === 99 ? 'May It Be' : `Song ${index + 1}`))
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 200, totalSecs: 36000, perSource: { music: 200, podcasts: 0, audiobooks: 0 } },
     }
     invokeMock.mockImplementation(async command => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return { ...defaultSettings, zoom }
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1775,7 +1826,7 @@ describe('mounted native interaction boundaries', () => {
     ]
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1807,7 +1858,7 @@ describe('mounted native interaction boundaries', () => {
   it.each(['library', 'playlist', 'shadow'])('returns to the %s launch view and reveals the current track without replaying', async scope => {
     const tracks = Array.from({ length: 200 }, (_, index) => ({ ...track(index + 1, index === 179 ? 'Target song' : `Song ${index + 1}`), uri: `spotify:track:${index + 1}` }))
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 200, totalSecs: 36000, perSource: { music: 200, podcasts: 0, audiobooks: 0 } },
     }
@@ -1817,7 +1868,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') return delayBrowse ? delayed.promise : browse
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1826,7 +1877,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
       if (command === 'play_tracks') {
         const resource = (args!.resources as { id: number; uri: string }[])[Number(args!.startIndex)]
-        channel.onmessage({ type: 'playerState', payload: { trackId: resource.id, uri: resource.uri, elapsed: 17, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: 180, shuffle: false } })
+        channel.onmessage({ type: 'playerState', payload: { trackId: resource.id, uri: resource.uri, elapsed: 17, isPlaying: true, external: false, name: null, artist: null, album: null, durationSecs: 180, shuffle: false } })
         return 'started'
       }
       return null
@@ -1837,7 +1888,7 @@ describe('mounted native interaction boundaries', () => {
     const row = view.querySelector<HTMLElement>('.track-row[data-keyboard-row]')!
     await act(async () => row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     // Queue advancement must reveal the current URI, not the track originally clicked.
-    await act(async () => channel.onmessage({ type: 'playerState', payload: { trackId: 180, uri: tracks[179].uri, elapsed: 25, isPlaying: true, external: false, name: null, art: null, alb: null, durationSecs: 180, shuffle: false } }))
+    await act(async () => channel.onmessage({ type: 'playerState', payload: { trackId: 180, uri: tracks[179].uri, elapsed: 25, isPlaying: true, external: false, name: null, artist: null, album: null, durationSecs: 180, shuffle: false } }))
     const playCount = invokeMock.mock.calls.filter(([command]) => command === 'play_tracks').length
     await act(async () => view.querySelector<HTMLButtonElement>('.source-row')!.click())
     if (scope === 'library') {
@@ -1864,11 +1915,11 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
       if (command === 'browse') return {
-        facets: { cats: [], arts: [], albs: [] }, tracks: songs,
+        facets: { genres: [], artists: [], albums: [] }, tracks: songs,
         albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
         counts: { tracks: songs.length, totalSecs: songs.length * 180, perSource: { music: songs.length, podcasts: 0, audiobooks: 0 } },
       }
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1891,7 +1942,7 @@ describe('mounted native interaction boundaries', () => {
     const first = track(1, 'First')
     const second = track(2, 'Second')
     const snapshot = (row: Track): BrowseView => ({
-      facets: { cats: [], arts: [], albs: [] }, tracks: [first, row],
+      facets: { genres: [], artists: [], albums: [] }, tracks: [first, row],
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
     })
@@ -1901,7 +1952,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
       if (command === 'browse') return replies.shift()
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1931,12 +1982,12 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return { ...defaultSettings, sortColumn: 'rating', sortDesc: false }
       if (command === 'browse') return {
-        facets: { cats: [], arts: [], albs: [] }, tracks: second.rating?.stars === 1 ? [second, first] : [first, second],
+        facets: { genres: [], artists: [], albums: [] }, tracks: second.rating?.stars === 1 ? [second, first] : [first, second],
         albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
         counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
       }
       if (command === 'click_track_star') second = { ...second, rating: { stars: args?.stars as number, explicit: true } }
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -1959,19 +2010,19 @@ describe('mounted native interaction boundaries', () => {
     const tracks = [track(1, 'A'), track(2, 'B'), track(3, 'Playlist Song')]
     invokeMock.mockImplementation(async (command) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'playlists_list') return [{ id: 'fixture', name: 'Fixture', owned: true, itemsAvailable: true, trackCount: 1 }]
       if (command === 'playlist_tracks') return { revision: 'fixture', rows: [tracks[2]] }
       if (command === 'browse') return {
-        tracks, facets: { cats: ['Rock'], arts: ['Artist'], albs: ['Album'] },
+        tracks, facets: { genres: ['Rock'], artists: ['Artist'], albums: ['Album'] },
         albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
         counts: { tracks: 3, totalSecs: 540, perSource: { music: 3, podcasts: 0, audiobooks: 0 } },
       }
       if (command === 'get_track') return info(tracks[2])
-      if (command === 'metadata_values') return { revision: 0, arts: [], albs: [], cats: [] }
+      if (command === 'metadata_values') return { revision: 0, artists: [], albums: [], genres: [] }
       return null
     })
     const view = await render(<App />)
@@ -1991,7 +2042,7 @@ describe('mounted native interaction boundaries', () => {
     let song = track(1, 'Man of Stone')
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2023,7 +2074,7 @@ describe('mounted native interaction boundaries', () => {
     let refreshing = false
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2047,7 +2098,7 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelector<HTMLElement>('.playlist-track-window')!.style.height).toBe('2300px')
     expect(row.isConnected).toBe(true)
     expect(row.classList.contains('selected')).toBe(true)
-    await act(async () => refreshed.resolve(tracks.map(track => track.id === 112 ? { ...track, cat: 'Covers', durationSecs: 240 } : track)))
+    await act(async () => refreshed.resolve(tracks.map(track => track.id === 112 ? { ...track, genre: 'Covers', durationSecs: 240 } : track)))
     expect(view.querySelector('.status-library')?.textContent).toBe('115 tracks, 5:46 hours')
     expect(row.textContent).toContain('Covers')
     expect(row.classList.contains('selected')).toBe(true)
@@ -2058,7 +2109,7 @@ describe('mounted native interaction boundaries', () => {
     const tracks = [track(1, 'First'), { ...track(2, 'Disabled'), enabled: false }, track(3, 'Last')]
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return { ...defaultSettings, shuffle }
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2084,7 +2135,7 @@ describe('mounted native interaction boundaries', () => {
     let fail = false
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'lastfm_state') return { available: false, connected: false }
@@ -2121,7 +2172,7 @@ describe('mounted native interaction boundaries', () => {
     let refreshFailed = false
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2168,7 +2219,7 @@ describe('mounted native interaction boundaries', () => {
     const openShadow = async (rows: () => unknown) => {
       invokeMock.mockImplementation(async (command) => {
         if (command === 'get_settings') return defaultSettings
-        if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+        if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
         if (command === 'spotify_sync_status') return spotifyStatus()
         if (command === 'lastfm_state') return { available: false, connected: false }
         if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2304,7 +2355,7 @@ describe('mounted native interaction boundaries', () => {
     const results = {
       artists: { items: [], total: 0, nextOffset: null },
       albums: { items: [{ uri: 'spotify:album:a', name: 'Album A', artist: 'Artist', year: null, imageUrl: null, albumType: 'album', inLibrary: false }], total: 1, nextOffset: null },
-      tracks: { items: [{ uri: 'spotify:track:t', name: 'Track T', artist: 'Artist', alb: 'Album A', albumUri: null, imageUrl: null, durationSecs: 60, inLibrary: false }], total: 1, nextOffset: null },
+      tracks: { items: [{ uri: 'spotify:track:t', name: 'Track T', artist: 'Artist', album: 'Album A', albumUri: null, imageUrl: null, durationSecs: 60, inLibrary: false }], total: 1, nextOffset: null },
     } as unknown as React.ComponentProps<typeof SpotifySearch>['results']
     const view = await render(<SpotifySearch query="a" searching={false} results={results} playingUri={null} onAdd={onAdd} onAddTrack={onAddTrack} onRemoveTrack={async () => {}} onPlay={() => {}} onPlaylist={() => {}} onClose={() => {}} onError={() => {}} />)
     const add = async (name: string) => {
@@ -2328,7 +2379,7 @@ describe('mounted native interaction boundaries', () => {
     let changed = false
     invokeMock.mockImplementation(async (command) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2358,7 +2409,7 @@ describe('mounted native interaction boundaries', () => {
     let lists = 0
     invokeMock.mockImplementation(async (command) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2382,15 +2433,15 @@ describe('mounted native interaction boundaries', () => {
   })
 
   it('offers an album or several selected albums to a playlist from the browser', async () => {
-    const tracks = [{ ...track(1, 'A1'), alb: 'A' }, { ...track(2, 'B1'), alb: 'B' }, { ...track(3, 'C1'), alb: 'C' }]
+    const tracks = [{ ...track(1, 'A1'), album: 'A' }, { ...track(2, 'B1'), album: 'B' }, { ...track(3, 'C1'), album: 'C' }]
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'browse') {
-        const { alb } = (args as { sel: { alb: string[] } }).sel
-        const shown = tracks.filter((item) => !alb.length || alb.includes(item.alb))
-        return { facets: { cats: ['Rock'], arts: ['Artist'], albs: ['A', 'B', 'C'] }, tracks: shown, albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: shown.length, totalSecs: 1, perSource: { music: 3, podcasts: 0, audiobooks: 0 } } }
+        const { albums } = (args as { sel: { albums: string[] } }).sel
+        const shown = tracks.filter((item) => !albums.length || albums.includes(item.album))
+        return { facets: { genres: ['Rock'], artists: ['Artist'], albums: ['A', 'B', 'C'] }, tracks: shown, albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: shown.length, totalSecs: 1, perSource: { music: 3, podcasts: 0, audiobooks: 0 } } }
       }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2418,7 +2469,7 @@ describe('mounted native interaction boundaries', () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2447,7 +2498,7 @@ describe('mounted native interaction boundaries', () => {
     let preview!: { onmessage: (rows: Track[]) => void }
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2477,7 +2528,7 @@ describe('mounted native interaction boundaries', () => {
     const rows = [track(1, 'Zulu'), track(2, 'Alpha'), track(1, 'Zulu')]
     invokeMock.mockImplementation(async (command) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2520,7 +2571,7 @@ describe('mounted native interaction boundaries', () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'subscribe_main_events') { channel = args?.channel as typeof channel; return 1 }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: authorized }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: authorized }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2545,7 +2596,7 @@ describe('mounted native interaction boundaries', () => {
       expect(reads).toBe(1)
       if (scenario === 'step') {
         const playing = (row: Track) => channel.onmessage({ type: 'playerState', payload: {
-          trackId: row.id, uri: row.uri, name: row.name, art: row.art, alb: row.alb,
+          trackId: row.id, uri: row.uri, name: row.name, artist: row.artist, album: row.album,
           elapsed: 0, durationSecs: 180, external: false, isPlaying: true, shuffle: false,
         } })
         await act(async () => playing(rows[0]))
@@ -2581,7 +2632,7 @@ describe('mounted native interaction boundaries', () => {
     const first = deferred<Track[]>()
     invokeMock.mockImplementation(async (command, args) => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2604,7 +2655,7 @@ describe('mounted native interaction boundaries', () => {
     const tracks = Array.from({ length: 4000 }, (_, index) => ({ ...track(index, `Track ${index % 100}`), id: null, uri: `spotify:track:${index % 100}` }))
     invokeMock.mockImplementation(async command => {
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: true, needs_reauth: false, playback_authorized: true }
+      if (command === 'connection_state') return { connected: true, needsReauth: false, playbackAuthorized: true }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -2671,7 +2722,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue.map((item) => item.page === 2 ? { ...item, status: 'skipped' } : item), total: queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -2843,7 +2894,7 @@ describe('mounted native interaction boundaries', () => {
         return { cursor, items: largeQueue.slice(cursor, cursor + 1000), total: largeQueue.length, nextCursor: cursor + 1000 < largeQueue.length ? cursor + 1000 : null }
       }
       if (command === 'lastfm_import_page') return pages.get(1)
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -2908,7 +2959,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: fixtures.queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -2944,7 +2995,7 @@ describe('mounted native interaction boundaries', () => {
         currentQueue = [{ ...fixtures.queue[0], album: '', customBatch: true, sourceCount: 2 }]
         return combinedPage
       }
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -2988,7 +3039,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3016,7 +3067,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3044,7 +3095,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_queue') return { cursor: 0, items: fixtures.queue, total: fixtures.queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
       if (command === 'lastfm_import_apply') throw 'Accept All is already applying this Last.fm review.'
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3062,7 +3113,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3089,7 +3140,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: queue, total: queue.length, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3233,7 +3284,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.pages.get(Number(args?.batchId))
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       if (command === 'lastfm_import_activate_collection') return fixtures.collectionPage
       if (command === 'lastfm_import_collection_search_albums') return [fixtures.searchCandidate]
@@ -3309,7 +3360,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
       if (command === 'lastfm_import_page') return page
       if (command === 'lastfm_import_select_matches') return page
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3351,7 +3402,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return fixtures.state
       if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
       if (command === 'lastfm_import_page' || command === 'lastfm_import_select_matches') return page
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3694,7 +3745,7 @@ describe.skipIf(!process.env.RETUNE_INTERACTION_AUDIT)('Last.fm interaction audi
       if (command === 'lastfm_import_queue') return { cursor: 0, items: [fixtures.queue[0]], total: 1, nextCursor: null }
       if (command === 'lastfm_import_page') return fixtures.collectionPage
       if (command === 'lastfm_import_collection_preview_album') return preview.promise
-      if (command === 'metadata_values') return { cats: [], arts: [], albs: [] }
+      if (command === 'metadata_values') return { genres: [], artists: [], albums: [] }
       if (command === 'get_appearance') return { theme: 'light' }
       return null
     })
@@ -3813,10 +3864,10 @@ describe.skipIf(!process.env.RETUNE_TYPEAHEAD_AUDIT)('type-ahead audit', () => {
   })
   it('profiles main Get Info autocomplete with 20000 artist suggestions', async () => {
     invokeMock.mockImplementation(async (command) => command === 'metadata_values'
-      ? { arts: Array.from({ length: 20000 }, (_, index) => `Artist ${index}`).sort(), albs: [], cats: [] } : null)
+      ? { artists: Array.from({ length: 20000 }, (_, index) => `Artist ${index}`).sort(), albums: [], genres: [] } : null)
     const durations: number[] = []
     const view = await render(<Profiler id="info" onRender={(_, __, duration) => durations.push(duration)}><GetInfo
-      track={info({ ...track(1, 'Track'), art: '', alb: '', cat: '' })}
+      track={info({ ...track(1, 'Track'), artist: '', album: '', genre: '' })}
       onCancel={() => {}} onSaved={() => {}} onError={() => {}}
     /></Profiler>)
     const input = [...view.querySelectorAll('label')].find((label) => label.textContent === 'Artist')!.querySelector('input')!
@@ -3901,9 +3952,9 @@ describe('type-ahead behavior', () => {
   })
 
   it('keeps offscreen artist prefix matches, Tab neighbours and range selection in the full order', async () => {
-    const arts = Array.from({ length: 5000 }, (_, index) => index === 4000 ? 'Zebra' : `Artist ${index}`)
+    const names = Array.from({ length: 5000 }, (_, index) => index === 4000 ? 'Zebra' : `Artist ${index}`)
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts, albs: ['Album'] }, tracks: [track(1, 'Song')],
+      facets: { genres: ['Rock'], artists: names, albums: ['Album'] }, tracks: [track(1, 'Song')],
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 1, totalSecs: 180, perSource: { music: 1, podcasts: 0, audiobooks: 0 } },
     }
@@ -3911,7 +3962,7 @@ describe('type-ahead behavior', () => {
       if (command === 'browse') return browse
       if (command === 'get_settings') return defaultSettings
       if (command === 'playlists_list') return []
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -3927,11 +3978,11 @@ describe('type-ahead behavior', () => {
     expect(row(4002)?.textContent).toBe('Artist 4001')
     expect(artists.querySelectorAll('button').length).toBeLessThan(100)
     await act(async () => { row(5000)!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
-    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({ sel: { cat: [], art: arts.slice(4000), alb: [] } }))
+    expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({ sel: { genres: [], artists: names.slice(4000), albums: [] } }))
   })
 
   it('coalesces local queries behind one active browse, retains compatible rows, and skips Spotify typing', async () => {
-    const initial: BrowseView = { facets: { cats: ['Classic Metal', 'Classic Rock'], arts: ['Artist'], albs: ['Album'] }, tracks: [track(1, 'Alpha One'), track(2, 'Alpha Two')], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } } }
+    const initial: BrowseView = { facets: { genres: ['Classic Metal', 'Classic Rock'], artists: ['Artist'], albums: ['Album'] }, tracks: [track(1, 'Alpha One'), track(2, 'Alpha Two')], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } } }
     const held: ReturnType<typeof deferred<BrowseView>>[] = []
     let holdBrowse = false
     invokeMock.mockImplementation(async (command) => {
@@ -3942,7 +3993,7 @@ describe('type-ahead behavior', () => {
         return request.promise
       }
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -4028,7 +4079,7 @@ describe('type-ahead behavior', () => {
     invokeMock.mockImplementation(async (command) => {
       if (command === 'browse') return pending.promise
       if (command === 'get_settings') return defaultSettings
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -4039,7 +4090,7 @@ describe('type-ahead behavior', () => {
     await render(<StrictMode><App /></StrictMode>)
     await waitFor(() => expect(invokeMock.mock.calls.some(([command]) => command === 'browse')).toBe(true))
     await act(async () => root?.unmount())
-    await act(async () => pending.resolve({ facets: { cats: [], arts: [], albs: [] }, tracks: [], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } } }))
+    await act(async () => pending.resolve({ facets: { genres: [], artists: [], albums: [] }, tracks: [], albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false, counts: { tracks: 0, totalSecs: 0, perSource: { music: 0, podcasts: 0, audiobooks: 0 } } }))
     expect(container?.textContent).toBe('')
   })
 })
@@ -4047,7 +4098,7 @@ describe('type-ahead behavior', () => {
 function mergeFixture(): TrackMergePreview {
   const tracks: DecisionTrack[] = [114, 0, 18].map((playCount, index) => ({
     ...track(index + 1, ['Chasing Fire', 'Chasing Fire (Single)', 'Chasing Fire (Remix)'][index]),
-    art: 'Lauv', alb: index === 0 ? 'I met you when I was 18' : 'Chasing Fire', cat: index === 1 ? 'Pop' : 'Rock',
+    artist: 'Lauv', album: index === 0 ? 'I met you when I was 18' : 'Chasing Fire', genre: index === 1 ? 'Pop' : 'Rock',
     rating: index === 1 ? 2 : 4, playCount, sources: sources({ savedTrack: true, savedAlbums: index === 0 ? ['I met you when I was 18'] : [], wholeAlbum: index === 0 }),
     addedAt: 1_600_000_000 + index, lastPlayedAt: 1_700_000_000 + index,
   }))
@@ -4066,8 +4117,8 @@ async function selectValue(select: HTMLSelectElement, value: string) {
 
 describe('library track decisions', () => {
   it('completes a late artist and selects only the suffix in Get Info', async () => {
-    const arts = [...Array.from({ length: 200 }, (_, i) => 'Artist ' + i).sort(), 'Zebra']
-    invokeMock.mockImplementation(async () => ({ revision: 1, arts, albs: [], cats: ['ROCK'], sourceGenres: { music: ['Rock'] } }))
+    const artists = [...Array.from({ length: 200 }, (_, i) => 'Artist ' + i).sort(), 'Zebra']
+    invokeMock.mockImplementation(async () => ({ revision: 1, artists, albums: [], genres: ['ROCK'], sourceGenres: { music: ['Rock'] } }))
     const view = await render(<GetInfo track={info(track(1, 'Song'))} onCancel={vi.fn()} onSaved={vi.fn()} onError={vi.fn()} />)
     const field = (label: string) => [...view.querySelectorAll('label')].find((node) => node.textContent === label)!.querySelector('input')!
     const artist = field('Artist')
@@ -4079,7 +4130,7 @@ describe('library track decisions', () => {
 
   it('reports an uncertain metadata save after adding missing tracks succeeds', async () => {
     invokeMock.mockImplementation(async (command) => {
-      if (command === 'metadata_values') return { arts: [], albs: [], cats: [] }
+      if (command === 'metadata_values') return { artists: [], albums: [], genres: [] }
       if (command === 'add_spotify_tracks') return [2]
       if (command === 'set_track_infos') throw new Error('Sync failed')
       return null
@@ -4158,7 +4209,7 @@ describe('library track decisions', () => {
     expect(view.querySelector('[role="alert"]')?.textContent).not.toContain('Disk unavailable')
     expect(changed).not.toHaveBeenCalled()
     await clickText(view, 'Merge tracks')
-    expect(invokeMock).toHaveBeenLastCalledWith('merge_library_tracks', { ids: [1, 2, 3], targetUri: fixture.target!.uri, edit: { name: 'My merged recording', art: 'Lauv', alb: fixture.target!.alb, cat: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, expectedRevision: 'current' })
+    expect(invokeMock).toHaveBeenLastCalledWith('merge_library_tracks', { ids: [1, 2, 3], targetUri: fixture.target!.uri, edit: { name: 'My merged recording', artist: 'Lauv', album: fixture.target!.album, genre: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, expectedRevision: 'current' })
     expect(changed).toHaveBeenCalledWith(1)
     await clickText(view, 'Undo merge')
     expect(invokeMock).toHaveBeenLastCalledWith('undo_track_merge', { id: 1 })
@@ -4168,7 +4219,7 @@ describe('library track decisions', () => {
 
   it('includes an existing different recording in the preview and ignores obsolete search responses', async () => {
     const fixture = mergeFixture()
-    fixture.tracks.forEach((track) => { track.cat = 'Rock'; track.rating = 4 })
+    fixture.tracks.forEach((track) => { track.genre = 'Rock'; track.rating = 4 })
     const external = { ...fixture.tracks[0], id: 99, uri: 'spotify:track:acoustic', name: 'Chasing Fire (Acoustic)', playCount: 9 }
     const stale = deferred<unknown>()
     const targetPreview = deferred<TrackMergePreview>()
@@ -4256,7 +4307,7 @@ describe('library track decisions', () => {
   })
 
   it('shows sources and merge lineage in Get Info while protecting unsaved fields from undo', async () => {
-    invokeMock.mockImplementation(async (command) => command === 'metadata_values' ? { arts: [], albs: [], cats: [] } : null)
+    invokeMock.mockImplementation(async (command) => command === 'metadata_values' ? { artists: [], albums: [], genres: [] } : null)
     const value = info({ ...track(1, 'Chosen'), playCount: 114 }, { sources: sources({ savedAlbums: ['Album'] }), mergedSources: mergeFixture().tracks, latestMergeAt: 1_700_000_000 })
     const view = await render(<GetInfo track={value} onCancel={vi.fn()} onSaved={vi.fn()} onError={vi.fn()} />)
     expect(view.textContent).toContain('Saved Spotify album · Album')
@@ -4278,7 +4329,7 @@ describe('library track decisions', () => {
 
 function track(id: number, name: string): Track {
   return {
-    id, uri: `spotify:track:${id}`, name, art: 'Artist', alb: 'Album', cat: 'Rock', discNo: 1, trackNo: id,
+    id, uri: `spotify:track:${id}`, name, artist: 'Artist', album: 'Album', genre: 'Rock', discNo: 1, trackNo: id,
     durationSecs: 180, enabled: true, playCount: 0, lastPlayedAt: null, addedAt: null, releaseDate: null,
     kind: null, bitrateKbps: null, overridden: false, isLocal: false, rating: null,
   }
@@ -4339,11 +4390,11 @@ describe('native Preferences window', () => {
   it('uses the saved preference for browser ordering and keeps selection identities', async () => {
     let settings = { ...defaultSettings }
     const tracks = [
-      { ...track(1, 'Queen song'), art: 'Queen', alb: 'Queen' },
-      { ...track(2, 'Beatles song'), art: 'The Beatles', alb: 'The Abbey Road' },
+      { ...track(1, 'Queen song'), artist: 'Queen', album: 'Queen' },
+      { ...track(2, 'Beatles song'), artist: 'The Beatles', album: 'The Abbey Road' },
     ]
     const browse: BrowseView = {
-      facets: { cats: ['Rock'], arts: ['Queen', 'The Beatles'], albs: ['Queen', 'The Abbey Road'] }, tracks,
+      facets: { genres: ['Rock'], artists: ['Queen', 'The Beatles'], albums: ['Queen', 'The Abbey Road'] }, tracks,
       albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false,
       counts: { tracks: 2, totalSecs: 360, perSource: { music: 2, podcasts: 0, audiobooks: 0 } },
     }
@@ -4351,9 +4402,9 @@ describe('native Preferences window', () => {
       if (command === 'get_settings') return settings
       // Rust lists artists, albums and rows in the preferred order.
       if (command === 'browse') return settings.ignoreLeadingThe
-        ? { ...browse, facets: { ...browse.facets, arts: ['The Beatles', 'Queen'] }, tracks: [tracks[1], tracks[0]] } : browse
+        ? { ...browse, facets: { ...browse.facets, artists: ['The Beatles', 'Queen'] }, tracks: [tracks[1], tracks[0]] } : browse
       if (command === 'playlists_list') return []
-      if (command === 'connection_state') return { connected: false, needs_reauth: false, playback_authorized: false }
+      if (command === 'connection_state') return { connected: false, needsReauth: false, playbackAuthorized: false }
       if (command === 'spotify_sync_status') return spotifyStatus()
       if (command === 'lastfm_state') return { available: false, connected: false }
       if (command === 'lastfm_import_state') return idleLastFmImport()
@@ -4369,7 +4420,7 @@ describe('native Preferences window', () => {
     const artist = view.querySelector<HTMLButtonElement>('[data-facet="art"] [data-row-index="1"]')!
     await act(async () => artist.click())
     expect(invokeMock).toHaveBeenCalledWith('browse', expect.objectContaining({
-      sel: { cat: [], art: ['The Beatles'], alb: [] }, view: { sort: { column: null, desc: false, ignoreLeadingThe: true } },
+      sel: { genres: [], artists: ['The Beatles'], albums: [] }, view: { sort: { column: null, desc: false, ignoreLeadingThe: true } },
     }))
     await act(async () => { key(document.body, ',', { metaKey: true }) })
     expect(invokeMock).toHaveBeenCalledWith('open_preferences', undefined)
@@ -4553,6 +4604,25 @@ describe('native Preferences window', () => {
     await openTab('audio')
     expect(view.textContent).toContain('2.0 of 2 GB used')
     expect(view.textContent).not.toContain('Couldn’t measure')
+  })
+
+  it('signs in to Spotify after a new Client ID, and only then', async () => {
+    preferencesFixture()
+    const view = await render(<PreferencesWindow />)
+    await act(async () => view.querySelector<HTMLButtonElement>('#preferences-library-tab')!.click())
+    const save = async (clientId: string) => {
+      const input = view.querySelector<HTMLInputElement>('[aria-label="Spotify client ID"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, clientId)
+      await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
+      invokeMock.mockClear()
+      await clickText(view, 'OK')
+      return invokeMock.mock.calls.map(([command]) => command).filter((command) => command === 'update_settings' || command === 'start_spotify_sign_in')
+    }
+    expect(await save('')).toEqual(['update_settings'])
+    expect(view.textContent).not.toContain('OK opens Spotify')
+    expect(await save(' new-client ')).toEqual(['update_settings', 'start_spotify_sign_in'])
+    expect(view.textContent).toContain('OK opens Spotify')
+    expect(closeWindowMock).toHaveBeenCalledTimes(2)
   })
 
   it('saves the alphabetizing preference and only closes after a successful save', async () => {

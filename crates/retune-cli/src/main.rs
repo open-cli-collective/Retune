@@ -1,85 +1,133 @@
 mod args;
 #[cfg(test)]
 mod coverage;
-mod events;
+mod output;
 mod run;
+mod serve;
 
-use args::{Cli, Line, LineAction};
-use clap::Parser;
+use args::{Action, Cli, Line, LineAction};
+use clap::{error::ErrorKind, CommandFactory, Parser};
+use output::print;
 use retune_app::{
-    lastfm::connection::credentials_from,
-    services::{Background, Host, Services},
-    startup, tasks,
+    api::{self, credentials_from, AppEvent, Background, Host, Services},
+    tasks,
 };
-use run::{print, Session};
 use serde_json::json;
 use std::{
-    io::{BufRead, IsTerminal},
+    io::{BufRead, BufReader, IsTerminal},
+    path::Path,
     process::ExitCode,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn main() -> ExitCode {
-    let result = open(Cli::parse()).and_then(|(session, command)| {
-        tasks::block_on(async {
-            session.services.start(Background::OnDemand);
-            session.services.ready().await;
-            session.player.send_modify(|player| player.loaded = true);
-            let result = tokio::select! {
-                result = act(&session, command) => result,
-                _ = tokio::signal::ctrl_c() => Err("Interrupted.".into()),
-            };
-            session.services.shutdown().await;
-            result.map_err(Error::from)
-        })
-    });
-    let code = match result {
+    let cli = Cli::parse();
+    if let Some(Action::Schema) = cli.action {
+        print(&api::schema());
+        return ExitCode::SUCCESS;
+    }
+    let Some(data_dir) = cli.data_dir else {
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "Choose a folder with --data-dir or RETUNE_DATA_DIR.",
+            )
+            .exit();
+    };
+    let code = match open_and_run(&data_dir, cli.action) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            events::write(json!({ "error": error.to_string() }));
+            output::report(json!({ "error": error.to_string() }));
             ExitCode::FAILURE
         }
     };
-    events::flush();
+    output::flush();
     code
 }
 
-fn open(cli: Cli) -> Result<(Session, Option<args::Command>), Error> {
-    let files = startup::load(&cli.data_dir, Default::default)?;
-    let (events, player) = events::channel();
+fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
+    let program =
+        matches!(action, Some(Action::Serve)).then(|| serve::Output::new(std::io::stdout()));
+    // Loading from disk announces every part. That is only news to a window.
+    let loaded = Arc::new(AtomicBool::new(false));
     let services = Services::open(
-        &cli.data_dir,
-        files,
-        Host {
-            version: env!("CARGO_PKG_VERSION").into(),
-            development_credentials: cfg!(any(debug_assertions, feature = "dev-token-store")),
-            lastfm: credentials_from(
-                option_env!("RETUNE_LASTFM_API_KEY"),
-                option_env!("RETUNE_LASTFM_SHARED_SECRET"),
-            ),
-            events,
-            open_url: Arc::new(|url| {
-                // Nothing can be authorized with a link that nobody sees.
-                events::write(json!({ "event": "open-url", "url": url }))
-                    .then_some(())
-                    .ok_or_else(|| "Nobody reads the events, so the link was not shown.".into())
-            }),
-        },
+        api::load(data_dir, Default::default())?,
+        host(program.clone(), Arc::clone(&loaded)),
     )?;
-    Ok((Session { services, player }, cli.command))
+    tasks::block_on(async {
+        services.start(Background::OnDemand);
+        services.ready().await;
+        loaded.store(true, Ordering::Release);
+        let work = async {
+            match (action, &program) {
+                (_, Some(program)) => {
+                    program.notify("ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
+                    let input = BufReader::new(std::io::stdin());
+                    serve::serve(&services, input, program).await
+                }
+                (Some(Action::Command(command)), _) => run::run_to_end(&services, *command).await,
+                _ => read_lines(&services).await,
+            }
+        };
+        let result = tokio::select! {
+            result = work => result,
+            _ = tokio::signal::ctrl_c() => Err("Interrupted.".into()),
+        };
+        services.shutdown().await;
+        if let Some(program) = program {
+            program.finish().await;
+        }
+        result.map_err(Error::from)
+    })
 }
 
-async fn act(session: &Session, command: Option<args::Command>) -> Result<(), String> {
-    match command {
-        Some(command) => session.run_to_end(&command).await,
-        None => read_lines(session).await,
+fn host(program: Option<serve::Output>, loaded: Arc<AtomicBool>) -> Host {
+    let links = program.clone();
+    Host {
+        version: env!("CARGO_PKG_VERSION").into(),
+        development_credentials: cfg!(any(debug_assertions, feature = "dev-token-store")),
+        lastfm: credentials_from(
+            option_env!("RETUNE_LASTFM_API_KEY"),
+            option_env!("RETUNE_LASTFM_SHARED_SECRET"),
+        ),
+        events: Arc::new(move |event| {
+            let news = !matches!(
+                event,
+                AppEvent::LibraryChanged
+                    | AppEvent::PlaylistsChanged
+                    | AppEvent::SyncStatusChanged
+                    | AppEvent::LastfmChanged
+                    | AppEvent::ImportChanged
+            );
+            if news || loaded.load(Ordering::Acquire) {
+                match &program {
+                    Some(program) => program.event(&event),
+                    None => output::report_event(&event),
+                }
+            }
+            Ok(())
+        }),
+        open_url: Arc::new(move |url| {
+            let link = json!({ "url": url });
+            let shown = match &links {
+                Some(program) => program.notify("openUrl", link),
+                None => output::report(json!({ "event": "openUrl", "data": link })),
+            };
+            // Nothing can be authorized with a link that nobody sees.
+            shown
+                .then_some(())
+                .ok_or_else(|| "Nobody reads the events, so the link was not shown.".into())
+        }),
     }
 }
 
-/// Answers every line with exactly one line, so another program can drive it.
-async fn read_lines(session: &Session) -> Result<(), String> {
+/// Answers every line with exactly one line.
+async fn read_lines(services: &Arc<Services>) -> Result<(), String> {
     let (send, mut lines) = tokio::sync::mpsc::channel(1);
     // Reading blocks and cannot be cancelled. The thread ends with the process.
     std::thread::spawn(move || {
@@ -107,9 +155,7 @@ async fn read_lines(session: &Session) -> Result<(), String> {
             Ok(Err(error)) => Err(error.to_string().trim_end().to_owned()),
             Ok(Ok(line)) => match line.action {
                 LineAction::Quit => return Ok(()),
-                LineAction::Status => session.status(),
-                LineAction::Wait => session.wait().await.and_then(|()| session.status()),
-                LineAction::Command(command) => session.run(&command).await,
+                LineAction::Command(command) => run::run(services, *command).await,
             },
         };
         print(&answer.unwrap_or_else(|error| json!({ "error": error })));

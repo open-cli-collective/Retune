@@ -23,7 +23,7 @@ pub fn validate_metadata(label: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySources {
     pub saved_track: Option<bool>,
@@ -72,14 +72,17 @@ fn base_sources(library: &Library, membership: &PublishedMembership, uri: &str) 
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionTrack {
     pub id: Option<u64>,
     pub uri: String,
     pub name: String,
+    #[serde(rename = "artist")]
     pub art: String,
+    #[serde(rename = "album")]
     pub alb: String,
+    #[serde(rename = "genre")]
     pub cat: String,
     pub rating: Option<u8>,
     pub play_count: u32,
@@ -91,7 +94,7 @@ pub struct DecisionTrack {
 }
 
 impl DecisionTrack {
-    pub fn from_track(
+    pub(crate) fn from_track(
         library: &Library,
         membership: &PublishedMembership,
         track: &TrackRecord,
@@ -123,7 +126,7 @@ impl DecisionTrack {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackMergePreview {
     pub tracks: Vec<DecisionTrack>,
@@ -216,17 +219,21 @@ pub fn preview(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeEdit {
     pub name: String,
+    #[serde(rename = "artist")]
     pub art: String,
+    #[serde(rename = "album")]
     pub alb: String,
+    #[serde(rename = "genre")]
     pub cat: String,
     pub rating: Option<u8>,
     pub play_count: MergePlayCount,
 }
 
+#[cfg(test)]
 pub fn apply_merge(
     library: &mut Library,
     ids: &[u64],
@@ -301,19 +308,22 @@ fn merge_recorded(
     )
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetInfoEdit {
     pub name: Option<String>,
+    #[serde(rename = "artist")]
     pub art: Option<String>,
+    #[serde(rename = "album")]
     pub alb: Option<String>,
+    #[serde(rename = "genre")]
     pub cat: Option<String>,
     /// Present = set (`stars: n`) or clear (`stars: null`) the explicit
     /// track rating in the same transaction; absent = leave it untouched.
     pub rating_change: Option<RatingChange>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct RatingChange {
     pub stars: Option<u8>,
 }
@@ -427,7 +437,7 @@ impl GetInfoTargets {
         }
     }
 
-    pub fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         match self {
             Self::One(_) => 1,
             Self::Batch(ids) => ids.len(),
@@ -435,7 +445,7 @@ impl GetInfoTargets {
         }
     }
 
-    pub fn apply(&self, library: &mut Library, edit: &GetInfoEdit) -> Result<(), String> {
+    pub(crate) fn apply(&self, library: &mut Library, edit: &GetInfoEdit) -> Result<(), String> {
         match self {
             Self::One(id) => apply_track_info(library, *id, edit, rating_change(edit)?),
             Self::Batch(ids) => apply_track_infos(library, ids, edit),

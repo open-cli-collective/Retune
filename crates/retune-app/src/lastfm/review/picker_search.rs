@@ -145,6 +145,7 @@ impl<'a> AlbumPickerSearch<'a> {
     pub fn projection(&self) -> &BatchProjection {
         &self.projection
     }
+    #[cfg(test)]
     pub fn related_titles(&self) -> Vec<String> {
         self.related_rows.iter().map(|r| r.track.clone()).collect()
     }

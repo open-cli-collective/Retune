@@ -1,7 +1,8 @@
 //! What the current Spotify connection already loaded for recently opened
 //! artists. Going back to one of them should not spend requests or lose pages.
 use super::{
-    artist_releases, required_artist_follow_state, ArtistAlbumsPage, ArtistCooldowns, SearchAlbum,
+    artist_releases, required_artist_follow_state, search_artist, ArtistAlbumsPage,
+    ArtistCooldowns, SearchAlbum, SearchArtist,
 };
 use retune_spotify::client::{SpotifyClient, Transport};
 use std::{
@@ -23,6 +24,7 @@ struct Recent {
     revision: u64,
     /// Oldest first.
     artists: VecDeque<(String, Arc<RecentArtist>)>,
+    followed: Arc<FollowedArtists>,
 }
 
 impl RecentArtists {
@@ -34,8 +36,7 @@ impl RecentArtists {
             return Arc::default();
         }
         if revision > recent.revision {
-            recent.revision = revision;
-            recent.artists.clear();
+            recent.forget(revision);
         }
         let known = recent.artists.iter().position(|(known, _)| known == id);
         let visit = known
@@ -47,6 +48,87 @@ impl RecentArtists {
             recent.artists.pop_front();
         }
         artist
+    }
+
+    pub fn followed(&self, revision: u64) -> Arc<FollowedArtists> {
+        let mut recent = self.0.lock().expect("recent artists mutex poisoned");
+        if revision < recent.revision {
+            return Arc::default();
+        }
+        if revision > recent.revision {
+            recent.forget(revision);
+        }
+        Arc::clone(&recent.followed)
+    }
+
+    pub async fn follow<T: Transport>(
+        &self,
+        provider: &SpotifyClient<T>,
+        revision: u64,
+        artist_id: &str,
+        follow: bool,
+        now: u64,
+    ) -> Result<(), String> {
+        let followed = self.followed(revision);
+        // Held across the write, so neither a cancelled write nor an
+        // overlapping read can leave the old list behind.
+        let mut list = followed.0.lock().await;
+        *list = None;
+        self.visit(revision, artist_id)
+            .follow(provider, artist_id, follow, now)
+            .await
+    }
+}
+
+impl Recent {
+    fn forget(&mut self, revision: u64) {
+        *self = Self {
+            revision,
+            ..Self::default()
+        };
+    }
+}
+
+/// Everyone the user follows, by name.
+#[derive(Default)]
+pub struct FollowedArtists(AsyncMutex<Option<Loaded<Arc<[SearchArtist]>>>>);
+
+impl FollowedArtists {
+    pub async fn artists<T: Transport>(
+        &self,
+        provider: &SpotifyClient<T>,
+        now: u64,
+    ) -> Result<Arc<[SearchArtist]>, String> {
+        let mut followed = self.0.lock().await;
+        if let Some(loaded) = followed
+            .as_ref()
+            .filter(|loaded| loaded.fresh(now, FOLLOWING_SECS))
+        {
+            return Ok(Arc::clone(&loaded.value));
+        }
+        let mut artists = vec![];
+        let mut after: Option<String> = None;
+        let mut visited = HashSet::new();
+        loop {
+            let page = provider
+                .followed_artists(after.as_deref())
+                .await
+                .map_err(|error| error.to_string())?;
+            artists.extend(page.artists.into_iter().map(search_artist));
+            let Some(next) = page.after else { break };
+            // Pages that lead back to an earlier one would never end.
+            if !visited.insert(next.clone()) {
+                return Err("Spotify repeated a page of the artists you follow. Try again.".into());
+            }
+            after = Some(next);
+        }
+        artists.sort_by_cached_key(|artist| artist.name.to_lowercase());
+        let value: Arc<[_]> = artists.into();
+        *followed = Some(Loaded {
+            value: Arc::clone(&value),
+            at: now,
+        });
+        Ok(value)
     }
 }
 

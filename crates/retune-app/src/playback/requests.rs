@@ -1,11 +1,11 @@
 //! Native playback orchestration shared by desktop and headless hosts.
 use super::{
     LiveClient, PendingRetry, PlayOutcome, PlayRequest, Playback, PlaybackEffect, PlaylistRevision,
-    QueueRequest, QueueTracks,
+    QueueRequest, QueueTracks, SnapshotTrack,
 };
 use crate::{
     library::BrowseSnapshot,
-    playback_resources::{self, finish_resources, resolve_resources},
+    playback_resources::{self, finish_resources, resolve_resources, PlaybackResource},
     playlists::{PlaylistCache, PlaylistSnapshot},
     spotify_session::SpotifySession,
     Application,
@@ -48,6 +48,21 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         self.execute(request, intent, emit).await
     }
 
+    /// Finding the tracks can take a while. This takes its place first, so that
+    /// whatever the user plays or stops meanwhile wins.
+    pub async fn start_found(
+        &self,
+        find: impl Future<Output = Result<PlayRequest, String>>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        let intent = self.player.begin_play_intent();
+        let request = find.await;
+        if !self.player.is_current_play_intent(intent) {
+            return Ok(PlayOutcome::Started);
+        }
+        self.execute(request?, intent, emit).await
+    }
+
     pub async fn resume(
         &self,
         claim: Option<PendingRetry>,
@@ -88,6 +103,15 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
         Ok(())
     }
 
+    pub async fn take_over(&self, emit: impl FnMut(PlaybackEffect)) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        let outcome = self.player.take_over(client).await?;
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
+        Ok(())
+    }
+
     pub async fn step(
         &self,
         direction: i8,
@@ -103,6 +127,66 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
             .publish_outcome(&outcome, self.session, emit)
             .await;
         Ok(())
+    }
+
+    /// Plays, pauses, or does the other of the two. A stopped track starts
+    /// again from its beginning.
+    pub async fn set_playing(
+        &self,
+        playing: Option<bool>,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        if playing != Some(false) {
+            if let Some(outcome) = self.player.restart(client.clone()).await? {
+                self.player
+                    .publish_outcome(&outcome, self.session, emit)
+                    .await;
+                return Ok(());
+            }
+        }
+        match playing {
+            Some(playing) => self.player.set_playing(client.as_deref(), playing).await,
+            None => self.player.toggle(client.as_deref()).await,
+        }
+    }
+
+    pub async fn play_queued(
+        &self,
+        revision: u64,
+        index: usize,
+        emit: impl FnMut(PlaybackEffect),
+    ) -> Result<PlayOutcome, String> {
+        let client = self.session.provider().ok();
+        let outcome = self.player.play_queued(client, revision, index).await?;
+        self.player
+            .publish_outcome(&outcome, self.session, emit)
+            .await;
+        Ok(outcome)
+    }
+
+    /// Adds tracks to the end of the queue. One that is not enabled is only
+    /// added when it was chosen by itself.
+    pub async fn add(&self, resources: Vec<PlaybackResource>) -> Result<(), String> {
+        let client = self.session.provider().ok();
+        let start = (resources.len() == 1).then_some(0);
+        let (tracks, _) = self
+            .resolve_tracks(resources, start, client.as_deref())
+            .await?;
+        self.player.add_tracks(tracks).await;
+        Ok(())
+    }
+
+    async fn resolve_tracks(
+        &self,
+        resources: Vec<PlaybackResource>,
+        start: Option<usize>,
+        client: Option<&LiveClient>,
+    ) -> Result<(Vec<SnapshotTrack>, usize), String> {
+        let library = self.sources.library();
+        let playlists = self.sources.playlists()?;
+        let catalog = Arc::clone(self.catalog);
+        resolve_resources(resources, start, library, playlists, catalog, client).await
     }
 
     async fn execute(
@@ -187,17 +271,7 @@ impl<S: PlaybackSources> PlaybackRequests<'_, S> {
                 (tracks.with_playlist_revision(revision), start)
             }
             QueueRequest::Resources(resources) => {
-                let library = self.sources.library();
-                let playlists = self.sources.playlists()?;
-                let (tracks, start) = resolve_resources(
-                    resources,
-                    start_index,
-                    library,
-                    playlists,
-                    Arc::clone(self.catalog),
-                    client,
-                )
-                .await?;
+                let (tracks, start) = self.resolve_tracks(resources, start_index, client).await?;
                 (tracks.into(), start)
             }
         };

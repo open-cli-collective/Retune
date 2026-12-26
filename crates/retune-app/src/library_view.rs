@@ -17,11 +17,11 @@ use std::{
 };
 #[derive(Default, Deserialize)]
 pub struct SelectionDto {
-    #[serde(default)]
+    #[serde(default, rename = "genres")]
     pub cat: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "artists")]
     pub art: Vec<String>,
-    #[serde(default)]
+    #[serde(default, rename = "albums")]
     pub alb: Vec<String>,
 }
 
@@ -33,15 +33,14 @@ pub struct BrowseRows<'a> {
 }
 
 impl<'a> BrowseRows<'a> {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.tracks.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty()
     }
     pub(crate) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.tracks.iter().map(|track| track.id.0)
     }
+    #[cfg(test)]
     pub fn get(&self, index: usize) -> Option<TrackView<'a>> {
         self.tracks
             .get(index)
@@ -99,11 +98,13 @@ pub struct BrowseView<'a> {
 
 /// Build once per complete source in a native host. Revision numbers are
 /// local to an Application. Keep this lookup with its originating view.
+#[cfg(test)]
 pub struct SourceOrder {
     revision: u64,
     positions: HashMap<u64, usize>,
 }
 
+#[cfg(test)]
 impl BrowseView<'_> {
     pub fn source_order(&self) -> Option<SourceOrder> {
         let revision = self.queue_revision?;
@@ -123,6 +124,7 @@ impl BrowseView<'_> {
     }
 }
 
+#[cfg(test)]
 impl SourceOrder {
     /// Return source rows for rendering and LibraryOrder::Positions, in the
     /// order they are shown. Narrow hits without a sort arrive in storage order.
@@ -147,10 +149,13 @@ impl SourceOrder {
 #[derive(Serialize)]
 pub struct FacetsView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "genres")]
     pub cats: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "artists")]
     pub arts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "albums")]
     pub albs: Option<Vec<String>>,
 }
 
@@ -233,7 +238,7 @@ impl Serialize for TrackView<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct RatingView {
     pub stars: u8,
     pub explicit: bool,
@@ -689,6 +694,7 @@ impl BrowseReply<Projection<'_>> {
     }
 }
 
+#[cfg(test)]
 pub fn browse_view<'a>(
     library: &'a Library,
     source: SourceId,
@@ -805,7 +811,7 @@ fn project_selection<'a>(
 }
 
 /// Everything Get Info shows for one track.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackInfoView {
     pub id: u64,
@@ -813,9 +819,13 @@ pub struct TrackInfoView {
     pub local_path: Option<String>,
     pub source: SourceId,
     pub name: String,
+    #[serde(rename = "artist")]
     pub art: String,
+    #[serde(rename = "album")]
     pub alb: String,
+    #[serde(rename = "genre")]
     pub cat: String,
+    #[serde(rename = "originalGenre")]
     pub orig_cat: Option<String>,
     pub rating: Option<RatingView>,
     pub inherited_rating: Option<u8>,
@@ -829,7 +839,7 @@ pub struct TrackInfoView {
 }
 
 impl TrackInfoView {
-    pub fn from_track(
+    pub(crate) fn from_track(
         library: &Library,
         track: &TrackRecord,
         membership: &crate::spotify_sync::PublishedMembership,

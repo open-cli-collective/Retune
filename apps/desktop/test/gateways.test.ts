@@ -365,7 +365,7 @@ test('app gateway preserves shell command names and argument shapes', async () =
     return undefined as T
   }
   const app = createAppGateway(invoke)
-  const fixture = JSON.parse(readFileSync(new URL('./fixtures/ipc-contracts.json', import.meta.url), 'utf8')) as {
+  const fixture = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/ipc-contracts.json', import.meta.url), 'utf8')) as {
     settingsPatch: SettingsPatch
   }
 
@@ -394,12 +394,12 @@ test('app gateway preserves shell command names and argument shapes', async () =
   ])
 })
 
-const browseRow = JSON.parse(readFileSync(new URL('./fixtures/browse-row.json', import.meta.url), 'utf8'))
+const browseRow = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/browse-row.json', import.meta.url), 'utf8'))
 
 const known = (args?: Record<string, unknown>) => args?.view as Record<string, unknown> | undefined
 
 function browseReply(revision: number, tracks = [browseRow], total = tracks.length) {
-  return { revision, tracks, facets: { cats: ['Rock'], arts: ['Björk'], albs: ['Debut'] },
+  return { revision, tracks, facets: { genres: ['Rock'], artists: ['Björk'], albums: ['Debut'] },
     counts: { tracks: tracks.length, totalSecs: 231 * tracks.length, perSource: { music: total, podcasts: 0, audiobooks: 0 } },
     albumRating: null, albumRatingArtist: null, albumRatingAmbiguous: false }
 }
@@ -419,9 +419,9 @@ test('navigation resets are one-shot across full and cached replies', async () =
   assert.equal(second.tracks, first.tracks)
   assert.equal((await library.browse('music', {})).selectionReset, undefined)
   assert.deepEqual(calls, [
-    { source: 'music', sel: { cat: ['gone'], art: [], alb: [] }, navigate: true },
-    { source: 'music', sel: { cat: [], art: [], alb: ['gone'] }, navigate: true, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
-    { source: 'music', sel: { cat: [], art: [], alb: [] }, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
+    { source: 'music', sel: { genres: ['gone'], artists: [], albums: [] }, navigate: true },
+    { source: 'music', sel: { genres: [], artists: [], albums: ['gone'] }, navigate: true, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
+    { source: 'music', sel: { genres: [], artists: [], albums: [] }, view: { knownRevision: 1, knownStats: 0, knownOrder: undefined } },
   ])
 })
 
@@ -443,7 +443,7 @@ test('library edits publish current rows to commands without replacing the shell
   assert.equal(initial.tracks[0].enabled, false)
   assert.equal(projection.getSnapshot(), projection.getSnapshot())
   assert.equal(data.update({ ...updated, albumRating: 4 }), false)
-  assert.equal(data.update({ ...updated, facets: { ...updated.facets, cats: ['Pop'] } }), false)
+  assert.equal(data.update({ ...updated, facets: { ...updated.facets, genres: ['Pop'] } }), false)
   assert.equal(data.update({ ...updated, counts: { ...updated.counts, totalSecs: 0 } }), false)
   assert.equal(data.getSnapshot(), updated)
   unsubscribe()
@@ -486,15 +486,15 @@ test('row subscriptions skip offscreen changes, handle reorders and reconnect wi
 })
 
 test('repeated browse facets resolve within one reply and preserve empty labels', async () => {
-  const repeat = (id: number, cat: string | null) =>
-    [id, browseRow[1], browseRow[2], null, null, cat, ...browseRow.slice(6)]
+  const repeat = (id: number, genre: string | null) =>
+    [id, browseRow[1], browseRow[2], null, null, genre, ...browseRow.slice(6)]
   const replies = [browseReply(1, [browseRow, repeat(43, null), repeat(44, ''), repeat(45, null)]),
     browseReply(2, [repeat(45, null)])]
   const library = createLibraryGateway(async <T>() => replies.shift() as T)
   const { tracks } = await library.browse('music', {})
-  assert.deepEqual(tracks.map(t => t.cat), ['Rock', 'Rock', '', ''])
-  assert.equal(tracks[3].art, 'Björk')
-  assert.equal(tracks[3].alb, 'Debut')
+  assert.deepEqual(tracks.map(t => t.genre), ['Rock', 'Rock', '', ''])
+  assert.equal(tracks[3].artist, 'Björk')
+  assert.equal(tracks[3].album, 'Debut')
   await assert.rejects(library.browse('music', {}), /Missing initial browse facets/)
 })
 
@@ -622,17 +622,17 @@ test('hidden row edits and plays patch the same cached track before filtering', 
 
 test('compact navigation restores broader columns from the source and respects empty results', async () => {
   const all = browseReply(1)
-  const empty = { revision: 1, trackIds: [], counts: { tracks: 0, totalSecs: 0 }, facets: { arts: [], albs: [] } }
-  const replies = [all, empty, { ...empty, facets: { albs: ['Selected'] } }]
+  const empty = { revision: 1, trackIds: [], counts: { tracks: 0, totalSecs: 0 }, facets: { artists: [], albums: [] } }
+  const replies = [all, empty, { ...empty, facets: { albums: ['Selected'] } }]
   const gateway = createLibraryGateway(async <T>() => replies.shift() as T)
   await gateway.browse('music', {})
   const stale = await gateway.browse('music', { cat: ['missing'] })
-  assert.deepEqual(stale.facets, { cats: ['Rock'], arts: [], albs: [] })
+  assert.deepEqual(stale.facets, { genres: ['Rock'], artists: [], albums: [] })
   assert.equal(stale.counts.totalSecs, 0)
   assert.equal(stale.counts.perSource.music, 1)
   const next = await gateway.browse('music', { art: ['Björk'] }, 'missing')
-  assert.equal(next.facets.arts, all.facets.arts)
-  assert.deepEqual(next.facets.albs, ['Selected'])
+  assert.equal(next.facets.artists, all.facets.artists)
+  assert.deepEqual(next.facets.albums, ['Selected'])
 })
 
 test('album updates refresh selected facets and inherited rows when returning to the source', async () => {
@@ -651,7 +651,7 @@ test('album updates refresh selected facets and inherited rows when returning to
   assert.equal(selected.albumRating, 3)
   assert.equal(selected.counts.overlayEdits, 2)
   assert.equal(selected.counts.perSource, all.counts.perSource)
-  assert.equal(selected.facets.albs, all.facets.albs)
+  assert.equal(selected.facets.albums, all.facets.albums)
   assert.deepEqual(selected.tracks[0].rating, inherited)
   const source = await gateway.browse('music', {})
   assert.equal(source.albumRating, null)
@@ -710,16 +710,16 @@ test('library gateway restores every field from the native browse row', async ()
   const library = createLibraryGateway(async <T>() => browseReply(1) as T)
   const view = await library.browse('music', {})
   assert.deepEqual(view.tracks, [{
-    id: 42, uri: 'file:///M%C3%BAsica/song.flac', name: 'Song "A" 🎵', art: 'Björk', alb: 'Debut',
-    cat: 'Rock', discNo: 2, trackNo: 7, durationSecs: 231, enabled: false, playCount: 19,
+    id: 42, uri: 'file:///M%C3%BAsica/song.flac', name: 'Song "A" 🎵', artist: 'Björk', album: 'Debut',
+    genre: 'Rock', discNo: 2, trackNo: 7, durationSecs: 231, enabled: false, playCount: 19,
     lastPlayedAt: 1700000123, addedAt: 1600000000, releaseDate: '1993-07-05', kind: 'FLAC',
     bitrateKbps: 940, overridden: true, isLocal: true, rating: { stars: 4, explicit: false },
   }])
 })
 
 test('metadata reuse confirms revision zero and binds each reply to its own offer', async () => {
-  const first = { revision: 0, arts: ['First'], albs: [], cats: [] }
-  const second = { ...first, revision: 1, arts: ['Second'] }
+  const first = { revision: 0, artists: ['First'], albums: [], genres: [] }
+  const second = { ...first, revision: 1, artists: ['Second'] }
   let resolveOld!: (value: null) => void
   const old = new Promise<null>((resolve) => { resolveOld = resolve })
   const replies = [first, old, second, null]
@@ -741,7 +741,7 @@ test('library gateway preserves command names and argument shapes', async () => 
   const calls: Array<[string, Record<string, unknown> | undefined]> = []
   const invoke: Invoker = async <T>(command: string, args?: Record<string, unknown>) => {
     calls.push([command, args])
-    if (command === 'metadata_values') return { revision: 0, arts: [], albs: [], cats: [] } as T
+    if (command === 'metadata_values') return { revision: 0, artists: [], albums: [], genres: [] } as T
     return (command === 'browse' ? { tracks: [] } : undefined) as T
   }
   const library = createLibraryGateway(invoke)
@@ -752,34 +752,34 @@ test('library gateway preserves command names and argument shapes', async () => 
   assert.deepEqual(await library.genreValues(), [])
   await library.getTrack(41)
   await library.mergePreview([41, 42])
-  await library.mergeTracks([41, 42], 'spotify:track:one', { name: 'Song', art: 'Artist', alb: 'Album', cat: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, 'revision')
+  await library.mergeTracks([41, 42], 'spotify:track:one', { name: 'Song', artist: 'Artist', album: 'Album', genre: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, 'revision')
   await library.undoMerge(41)
   await library.removeTracks([41, 42])
   await library.removedTracks()
   await library.restoreTrack('spotify:track:one')
   await library.editTrack(41, { name: 'Song', ratingChange: { stars: null } })
-  await library.editTracks([41, 42], { art: 'Artist', cat: 'Rock', ratingChange: { stars: 5 } })
+  await library.editTracks([41, 42], { artist: 'Artist', genre: 'Rock', ratingChange: { stars: 5 } })
   await library.clickTrackStar(41, 4)
   await library.setTrackEnabled(42, false)
   await library.setAlbumRating('audiobooks', 'Author', 'Book', null)
 
   assert.deepEqual(calls, [
-    ['browse', { source: 'music', sel: { cat: ['Rock'], art: [], alb: [] } }],
-    ['browse', { source: 'podcasts', sel: { cat: [], art: ['Host'], alb: ['Series'] }, query: 'needle' }],
+    ['browse', { source: 'music', sel: { genres: ['Rock'], artists: [], albums: [] } }],
+    ['browse', { source: 'podcasts', sel: { genres: [], artists: ['Host'], albums: ['Series'] }, query: 'needle' }],
     ['metadata_values', undefined],
     ['genre_values', undefined],
     ['get_track', { id: 41 }],
     ['get_track_merge', { ids: [41, 42], targetUri: null }],
-    ['merge_library_tracks', { ids: [41, 42], targetUri: 'spotify:track:one', edit: { name: 'Song', art: 'Artist', alb: 'Album', cat: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, expectedRevision: 'revision' }],
+    ['merge_library_tracks', { ids: [41, 42], targetUri: 'spotify:track:one', edit: { name: 'Song', artist: 'Artist', album: 'Album', genre: 'Rock', rating: 4, playCount: { mode: 'custom', value: 25 } }, expectedRevision: 'revision' }],
     ['undo_track_merge', { id: 41 }],
     ['remove_retune_tracks', { ids: [41, 42] }],
     ['removed_retune_tracks', undefined],
     ['restore_retune_track', { uri: 'spotify:track:one' }],
     ['edit_track', { id: 41, edit: { name: 'Song', ratingChange: { stars: null } } }],
-    ['set_track_infos', { ids: [41, 42], edit: { art: 'Artist', cat: 'Rock', ratingChange: { stars: 5 } } }],
+    ['set_track_infos', { ids: [41, 42], edit: { artist: 'Artist', genre: 'Rock', ratingChange: { stars: 5 } } }],
     ['click_track_star', { id: 41, stars: 4 }],
     ['set_track_enabled', { id: 42, enabled: false }],
-    ['set_album_rating', { source: 'audiobooks', art: 'Author', alb: 'Book', stars: null }],
+    ['set_album_rating', { source: 'audiobooks', artist: 'Author', album: 'Book', stars: null }],
   ])
 })
 
@@ -813,7 +813,7 @@ test('playback gateway preserves every command name and argument shape', async (
     return undefined as T
   }
   const playback = createPlaybackGateway(invoke)
-  const snapshot = [{ id: 7, uri: 'file:///Music/one.flac', name: 'One', art: 'Artist', alb: 'Album', durationSecs: 180, enabled: true }]
+  const snapshot = [{ id: 7, uri: 'file:///Music/one.flac', name: 'One', artist: 'Artist', album: 'Album', durationSecs: 180, enabled: true }]
 
   await playback.play(snapshot, 0)
   await playback.play([], 1, undefined, { id: 'list', generation: 5, metadata: 1 }, 'spotify:track:a')
@@ -973,8 +973,8 @@ test('playlist IDs resolve against the offered catalog across a concurrent libra
   const rows = await spotify.playlistTracks('mix')
   assert.equal(rows[0], initial.tracks[0])
   assert.deepEqual(rows[1], {
-    id: null, uri: 'spotify:track:two', name: 'Song', art: 'Artist', alb: 'Album',
-    cat: '', discNo: 2, trackNo: 7, durationSecs: 180, enabled: true, playCount: 0,
+    id: null, uri: 'spotify:track:two', name: 'Song', artist: 'Artist', album: 'Album',
+    genre: '', discNo: 2, trackNo: 7, durationSecs: 180, enabled: true, playCount: 0,
     lastPlayedAt: null, addedAt: null, releaseDate: '1999', kind: null,
     bitrateKbps: null, overridden: false, isLocal: false, rating: null,
   })
@@ -991,14 +991,14 @@ test('source returns reuse confirmed filters with explicit fallback on displacem
     return replies.shift() as T
   })
   const art = ['Ella']
-  const explicit = { cat: [], art, alb: [] }
+  const explicit = { genres: [], artists: art, albums: [] }
   await library.browse('music', { art }, undefined, 'navigate')
   await library.browse('podcasts', {}, undefined, 'navigate')
   await library.browse('music', { art })
   await library.browse('music', { art }, 'new', 'navigate')
   await library.browse('music', { art }, undefined, 'navigate')
   await library.browse('music', { art: ['Other'] }, undefined, 'navigate')
-  assert.deepEqual(filters, [explicit, { cat: [], art: [], alb: [] }, explicit, 8, explicit, 9, { ...explicit, art: ['Other'] }])
+  assert.deepEqual(filters, [explicit, { genres: [], artists: [], albums: [] }, explicit, 8, explicit, 9, { ...explicit, artists: ['Other'] }])
 })
 
 test('track corrections travel on refresh and never stick to the cached source', async () => {
@@ -1122,7 +1122,7 @@ test('a sorted list catches up with changes that arrived in other views', async 
 })
 
 test('the window names the view it has the way Rust reads it', async () => {
-  const contracts = JSON.parse(readFileSync(new URL('./fixtures/ipc-contracts.json', import.meta.url), 'utf8'))
+  const contracts = JSON.parse(readFileSync(new URL('../../../crates/retune-app/tests/fixtures/ipc-contracts.json', import.meta.url), 'utf8'))
   const calls: unknown[] = []
   const display = { revision: 21, positions: [0] }
   const reply = { ...browseReply(7), queueRevision: 7, statsRevision: 3, ignoreLeadingThe: true, display }

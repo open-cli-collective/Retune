@@ -131,7 +131,7 @@ pub(crate) fn snapshot_export_aggregates(
     Ok((library, settings, playlists))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn export_with_settings(
     library: &Library,
     settings: &Settings,
@@ -156,7 +156,7 @@ pub fn export_with_settings_and_mappings(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn import_with_settings(
     bytes: &[u8],
     restore: bool,
@@ -545,6 +545,7 @@ mod tests {
                 .to_vec(),
         };
         let exported = Settings {
+            frontend: "retune-desktop".into(),
             theme: Theme::Dark,
             zoom: 1.4,
             zebra: false,

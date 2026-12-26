@@ -4,20 +4,31 @@
 //! callback and a way to open URLs; it adds windows, prompts or output.
 mod backup;
 mod browse;
+mod handover;
 mod importer;
 mod library;
+mod lists;
 mod local_import;
 mod playback;
+mod player;
 mod playlists;
-mod review;
+pub(crate) mod review;
 mod settings;
 mod spotify;
 mod startup;
+pub(crate) mod views;
 
 pub use backup::BackupImport;
 pub use browse::{SpotifyDestination, SpotifyNavigation};
+pub use lists::{
+    ListRow, ListSource, PlaylistTracks, Queue, Sort, Track, TrackFilter, TrackList, TrackPage,
+    TrackRef,
+};
+use player::Player;
 pub use spotify::{ConnectionState, SpotifySyncStatus};
 pub use startup::Background;
+use views::FirstView;
+pub use views::{BrowseSelection, KnownView, NavigationRequest};
 
 use crate::{
     artwork::LocalArtworkCache,
@@ -38,25 +49,29 @@ use crate::{
         SettingsState,
     },
     track_order::TrackSort,
-    Application, InitialMusic,
+    Application,
 };
 use retune_spotify::{
     catalog::SpotifyCatalog,
     tokens::{CachedTokenStore, EncryptedFsTokenStore, TokenStore},
 };
+use schemars::JsonSchema;
+use serde::Serialize;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64},
         Arc, Mutex,
     },
 };
+use tokio::sync::watch;
 
 pub type SharedTokenStore = Arc<CachedTokenStore<Box<dyn TokenStore>>>;
 
 /// Something a frontend may want to show. State changes carry no data: read
 /// the current state from `Services`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
 pub enum AppEvent {
     LibraryChanged,
     PlaylistsChanged,
@@ -100,22 +115,23 @@ pub struct Host {
 }
 
 pub struct Services {
-    pub library: LibraryState,
-    pub application: Application,
-    pub spotify_membership: SpotifyMembership,
-    pub settings: SettingsState,
-    pub cooldown_store: FsCooldownStore,
-    pub artist_genres_store: FsArtistGenresStore,
-    pub playlists: PlaylistState,
-    pub token_store: SharedTokenStore,
-    pub spotify_catalog: Arc<Mutex<SpotifyCatalog>>,
-    pub spotify_session: SpotifySession,
-    pub local_artwork_cache: LocalArtworkCache,
-    pub playback: Arc<Playback>,
-    pub lastfm: Arc<connection::Service>,
-    pub lastfm_import: Arc<lastfm::importer::Service>,
-    pub sync_orchestrator: SyncOrchestrator,
-    pub restore_mutations: Arc<RestoreMutationState>,
+    pub(crate) library: LibraryState,
+    pub(crate) application: Application,
+    pub(crate) spotify_membership: SpotifyMembership,
+    pub(crate) settings: SettingsState,
+    pub(crate) cooldown_store: FsCooldownStore,
+    pub(crate) artist_genres_store: FsArtistGenresStore,
+    pub(crate) playlists: PlaylistState,
+    pub(crate) token_store: SharedTokenStore,
+    pub(crate) spotify_catalog: Arc<Mutex<SpotifyCatalog>>,
+    pub(crate) spotify_session: SpotifySession,
+    pub(crate) local_artwork_cache: LocalArtworkCache,
+    pub(crate) playback: Arc<Playback>,
+    pub(crate) lastfm: Arc<connection::Service>,
+    pub(crate) lastfm_import: Arc<lastfm::importer::Service>,
+    player: Arc<watch::Sender<Player>>,
+    pub(crate) sync_orchestrator: SyncOrchestrator,
+    pub(crate) restore_mutations: Arc<RestoreMutationState>,
     sync_membership_store: FsSpotifyLibraryStore,
     spotify_catalog_store: FsSpotifyCatalogStore,
     spotify_catalog_saved_generation: Arc<AtomicU64>,
@@ -127,8 +143,10 @@ pub struct Services {
     playback_effects: PlaybackEffects,
     local_import_active: Arc<AtomicBool>,
     boot: Mutex<Option<startup::Boot>>,
+    /// Held while another frontend is started, and until this one has quit.
+    switching: tokio::sync::Mutex<()>,
     hydrated: tokio::sync::watch::Sender<u8>,
-    initial_music: Mutex<Option<InitialMusic>>,
+    first_view: Mutex<Option<FirstView>>,
     app_data_dir: PathBuf,
     development_credentials: bool,
     events: EventSink,
@@ -139,11 +157,19 @@ pub struct Services {
 impl Services {
     /// Connects the services. Does no network work and emits nothing.
     pub fn open(
-        app_data_dir: &Path,
         files: StartupFiles,
         host: Host,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let player = Player::watch();
+        let events: EventSink = {
+            let player = Arc::clone(&player);
+            Arc::new(move |event| {
+                Player::observe(&player, &event);
+                (host.events)(event)
+            })
+        };
         let StartupFiles {
+            app_data_dir,
             lock,
             library,
             fingerprints,
@@ -153,7 +179,9 @@ impl Services {
             playlists,
             settings,
             startup_cooldown,
+            handover,
         } = files;
+        let app_data_dir = app_data_dir.as_path();
         let spotify_catalog = Arc::new(Mutex::new(SpotifyCatalog::default()));
         let spotify_catalog_store = FsSpotifyCatalogStore::new(app_data_dir);
         let spotify_catalog_saved_generation = Arc::new(AtomicU64::new(0));
@@ -175,7 +203,7 @@ impl Services {
             Box::new(EncryptedFsTokenStore::new(app_data_dir).map_err(std::io::Error::other)?)
         };
         let token_store = Arc::new(CachedTokenStore::new(backing));
-        let lastfm_events = Arc::clone(&host.events);
+        let lastfm_events = Arc::clone(&events);
         let lastfm = connection::Service::new_unhydrated(
             app_data_dir,
             host.development_credentials,
@@ -216,6 +244,7 @@ impl Services {
             cooldown: startup_cooldown,
             catalog_hydration,
             playback_worker,
+            handover,
         };
         let library = LibraryState::from_checkpoint(
             library,
@@ -265,26 +294,19 @@ impl Services {
             local_import_active: Arc::new(AtomicBool::new(false)),
             restore_mutations,
             boot: Mutex::new(Some(boot)),
+            switching: tokio::sync::Mutex::default(),
             hydrated: tokio::sync::watch::channel(0).0,
-            initial_music: Mutex::new(Some(initial_music)),
+            first_view: Mutex::new(Some(FirstView::Reserved(initial_music))),
             app_data_dir: app_data_dir.to_owned(),
             development_credentials: host.development_credentials,
-            events: host.events,
+            player,
+            events,
             open_url: host.open_url,
             _data_folder: Some(lock),
         }))
     }
 
-    /// The unfiltered music view reserved at open, for a frontend that wants
-    /// to prepare its first screen early. Returned once.
-    pub fn take_initial_music(&self) -> Option<InitialMusic> {
-        self.initial_music
-            .lock()
-            .expect("initial music mutex poisoned")
-            .take()
-    }
-
-    pub fn emit(&self, event: AppEvent) -> Result<(), String> {
+    pub(crate) fn emit(&self, event: AppEvent) -> Result<(), String> {
         (self.events)(event)
     }
 
@@ -294,11 +316,11 @@ impl Services {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl Services {
     /// Services over a scratch directory that contact nothing.
-    pub fn for_test(
-        app_data_dir: impl AsRef<Path>,
+    pub(crate) fn for_test(
+        app_data_dir: impl AsRef<std::path::Path>,
         library: retune_core::model::Library,
         spotify_library: crate::store::SpotifyLibraryState,
         lastfm: Arc<connection::Service>,
@@ -356,10 +378,12 @@ impl Services {
             local_import_active: Default::default(),
             restore_mutations,
             boot: Mutex::new(None),
+            switching: tokio::sync::Mutex::default(),
             hydrated: tokio::sync::watch::channel(0).0,
-            initial_music: Mutex::new(None),
+            first_view: Mutex::new(None),
             app_data_dir: app_data_dir.to_owned(),
             development_credentials: true,
+            player: Player::watch(),
             events: Arc::new(|_| Ok(())),
             open_url: Arc::new(|_| Err("Tests do not open a browser.".into())),
             _data_folder: None,

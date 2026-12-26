@@ -162,13 +162,13 @@ impl DeferredQueue {
             let mut line = Vec::new();
             write_record(&mut line, record)?;
             let mut file = fs::OpenOptions::new().append(true).open(&self.path)?;
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             crate::durable_file::check_append_failure(
                 &self.path,
                 crate::durable_file::FailureStage::Write,
             )?;
             file.write_all(&line)?;
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             crate::durable_file::check_append_failure(
                 &self.path,
                 crate::durable_file::FailureStage::Sync,
@@ -254,7 +254,7 @@ impl<P: WritePolicy> DeferredSaves<P> {
     }
 
     /// For hosts that load before anything else can hold the queue.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn try_install(&self, queue: DeferredQueue) -> Result<(), tokio::sync::TryLockError> {
         self.publish(&mut *self.queue.try_lock()?, queue);
         Ok(())

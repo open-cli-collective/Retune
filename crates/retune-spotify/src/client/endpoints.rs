@@ -390,6 +390,17 @@ impl<T: Transport> SpotifyClient<T> {
             .map(|[following]| following)
     }
 
+    /// Up to 50 artists that the user follows, after the last one of the
+    /// previous page.
+    pub async fn followed_artists(&self, after: Option<&str>) -> Result<FollowedArtists> {
+        let mut path = "/me/following?type=artist&limit=50".to_owned();
+        if let Some(after) = after {
+            path.push_str("&after=");
+            path.push_str(spotify_path_id(after, "artist")?);
+        }
+        self.get(&path).await
+    }
+
     pub async fn follow_artist(&self, id: &str, follow: bool) -> Result<()> {
         let id = spotify_path_id(id, "artist")?;
         self.change_library(

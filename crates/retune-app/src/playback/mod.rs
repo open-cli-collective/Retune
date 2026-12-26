@@ -7,7 +7,7 @@ mod file;
 mod local;
 mod output;
 mod pending;
-pub use pending::{AuthorizedRetry, PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
+pub use pending::{PendingRetry, PlayRequest, PlaylistRevision, QueueRequest};
 mod preferences;
 pub use preferences::TransportPreference;
 mod preload;
@@ -16,10 +16,13 @@ mod queue;
 mod requests;
 pub use requests::{PlaybackRequests, PlaybackSources};
 mod reducer;
+mod session;
 pub use audio_cache::AudioCacheUsage;
-pub use queue::QueueTracks;
+pub use queue::{PlayingQueue, QueueTracks};
 use retune_core::playback::PlaybackOrder;
 pub use retune_core::playback::{SessionState as PlayerStateEvent, SnapshotTrack};
+use session::Place;
+pub use session::PlaybackSession;
 
 use std::{
     path::PathBuf,
@@ -46,7 +49,9 @@ type EffectSink = dyn Fn(PlaybackEffect) + Send + Sync;
 const AUDIOBOOK_ERROR: &str = "Audiobook playback isn't supported yet.";
 const RECONNECT_DELAYS: &[u64] = &[0, 1, 2, 4, 8, 15, 30];
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PlaybackBackend {
     Connect,
@@ -54,7 +59,9 @@ pub enum PlaybackBackend {
     Local,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum RepeatMode {
     #[default]
@@ -72,14 +79,14 @@ impl RepeatMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PlaybackAuthorizationReason {
     Missing,
     Rejected,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackAuthorizationPrompt {
     reason: PlaybackAuthorizationReason,
@@ -100,8 +107,16 @@ pub enum PlayOutcome {
 
 #[derive(Clone, Debug)]
 pub enum PlaybackEffect {
-    PlayerState(PlayerStateEvent),
-    OperationError(String),
+    PlayerState {
+        state: PlayerStateEvent,
+        /// The last play intent whose music was heard.
+        started: u64,
+    },
+    OperationError {
+        message: String,
+        /// The play intent that chose what is loaded.
+        play: u64,
+    },
     OperationRecovered,
     ConnectionRefresh,
     AuthorizationRequired(PlaybackAuthorizationPrompt),
@@ -232,6 +247,13 @@ pub enum ListeningFact {
         generation: u64,
         track: SnapshotTrack,
     },
+    /// Another program played the beginning.
+    Resumed {
+        generation: u64,
+        track: SnapshotTrack,
+        played_ms: u64,
+        skipped: bool,
+    },
     Forward {
         generation: u64,
         track: SnapshotTrack,
@@ -346,6 +368,12 @@ impl Snapshot {
         }
     }
 
+    fn add(&mut self, tracks: Vec<SnapshotTrack>) {
+        let start = self.tracks.len();
+        self.tracks = Arc::new(self.tracks.extended(tracks));
+        self.order.extend(start..self.tracks.len());
+    }
+
     fn has_next(&self) -> bool {
         self.index + 1 < self.len()
     }
@@ -387,7 +415,8 @@ pub(super) struct NeutralState {
 
 #[derive(Clone, Debug)]
 pub(super) enum NeutralEvent {
-    QueueChanged {
+    /// Publishes the current state, in order with transport events.
+    StateChanged {
         generation: u64,
     },
     ConnectState {
@@ -469,6 +498,12 @@ pub(super) enum NeutralEvent {
         generation: u64,
         message: String,
     },
+    /// Nothing was loaded for this play intent. What plays goes on.
+    Refused {
+        generation: u64,
+        play: u64,
+        message: String,
+    },
     Disconnected {
         generation: u64,
     },
@@ -477,7 +512,7 @@ pub(super) enum NeutralEvent {
 impl NeutralEvent {
     fn generation(&self) -> u64 {
         match self {
-            Self::QueueChanged { generation }
+            Self::StateChanged { generation }
             | Self::ConnectState { generation, .. }
             | Self::RequestIdChanged { generation, .. }
             | Self::Loading { generation, .. }
@@ -493,6 +528,7 @@ impl NeutralEvent {
             | Self::EndOfTrack { generation, .. }
             | Self::ConnectBoundary { generation, .. }
             | Self::Error { generation, .. }
+            | Self::Refused { generation, .. }
             | Self::Disconnected { generation } => *generation,
         }
     }
@@ -549,10 +585,17 @@ impl PlayerBackend {
         snapshot: Snapshot,
         repeat: RepeatMode,
         cause: LoadCause,
+        place: Place,
     ) -> Result<(), String> {
         match self {
-            Self::Connect(backend) => backend.play(client, snapshot, repeat).await,
-            Self::Local(backend) => backend.play(snapshot, true, 0, cause),
+            Self::Connect(backend) => {
+                backend.play(Arc::clone(&client), snapshot, repeat).await?;
+                match place.position_ms / 1000 {
+                    0 => Ok(()),
+                    seconds => backend.seek(&client, seconds.into()).await,
+                }
+            }
+            Self::Local(backend) => backend.play(snapshot, place.playing, place.position_ms, cause),
         }
     }
 
@@ -640,11 +683,24 @@ struct ControllerState {
 }
 
 impl ControllerState {
+    fn begin_load(&mut self, cause: LoadCause, intent: u64) {
+        self.load_intent = intent;
+        // A queue that advances may do so while a newer play is prepared.
+        if matches!(cause, LoadCause::Manual) {
+            self.reducer.set_play(intent);
+        }
+    }
+
+    /// Whether transport commands have a track to act on.
+    fn is_loaded(&self) -> bool {
+        self.reducer.snapshot().is_some() && !self.reducer.state().stopped
+    }
+
     /// What a recreated Spotify player should continue with. Files play in
     /// their own engine, so the next command loads its track instead.
     fn spotify_resume_point(&self) -> Option<(Snapshot, bool, u32, bool)> {
         let snapshot = self.reducer.snapshot()?;
-        if is_file_uri(&snapshot.current().uri) {
+        if self.reducer.state().stopped || is_file_uri(&snapshot.current().uri) {
             return None;
         }
         Some((
@@ -654,6 +710,37 @@ impl ControllerState {
             self.reducer.counted(),
         ))
     }
+}
+
+tokio::task_local! {
+    static TICKET: PlayTicket;
+}
+
+/// Learns which play intent the work of a request begins.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlayTicket(Arc<AtomicU64>);
+
+impl PlayTicket {
+    pub(crate) async fn follow<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        TICKET.scope(self.clone(), work).await
+    }
+
+    /// None until the work has got that far.
+    pub(crate) fn intent(&self) -> Option<u64> {
+        match self.0.load(Ordering::Acquire) {
+            0 => None,
+            intent => Some(intent),
+        }
+    }
+
+    fn begin(&self, intent: u64) {
+        self.0.store(intent, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_play_intent(intent: u64) {
+    TICKET.with(|ticket| ticket.begin(intent));
 }
 
 pub struct Playback {
@@ -671,6 +758,9 @@ pub struct Playback {
     backend_intent: AtomicU64,
     play_intent: AtomicU64,
     pending: Mutex<Option<pending::Pending>>,
+    /// What another frontend left, until it is loaded or something newer plays.
+    /// Only changes with `pending` locked.
+    incoming: Mutex<Option<session::Incoming>>,
 }
 
 impl Default for Playback {
@@ -738,11 +828,13 @@ impl Playback {
             backend_intent: AtomicU64::new(0),
             play_intent: AtomicU64::new(0),
             pending: Mutex::default(),
+            incoming: Mutex::default(),
         }
     }
 
     pub fn set_requested_backend(&self, backend: PlaybackBackend) -> u64 {
-        self.begin_play_intent();
+        // What another frontend left can play on either.
+        self.next_play_intent(&mut self.pending.lock().unwrap());
         let local = match backend {
             PlaybackBackend::Connect => false,
             PlaybackBackend::Local => true,
@@ -755,14 +847,19 @@ impl Playback {
 
     pub fn begin_play_intent(&self) -> u64 {
         let mut pending = self.pending.lock().unwrap();
-        let old = pending.take();
-        let intent = self
-            .play_intent
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
+        let left = self.incoming.lock().unwrap().take();
+        let intent = self.next_play_intent(&mut pending);
+        let _ = TICKET.try_with(|ticket| ticket.begin(intent));
         drop(pending);
-        drop(old);
+        drop(left);
         intent
+    }
+
+    fn next_play_intent(&self, pending: &mut Option<pending::Pending>) -> u64 {
+        *pending = None;
+        self.play_intent
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     fn current_play_intent(&self) -> u64 {
@@ -917,17 +1014,49 @@ impl Playback {
         {
             snapshot.exclude_matching(&excluded);
         }
-        if !state
-            .reducer
-            .snapshot_mut()
-            .is_some_and(|snapshot| snapshot.exclude_matching(&excluded))
-        {
+        self.edit_incoming(|left| {
+            left.snapshot.exclude_matching(&excluded);
+        });
+        if !state.reducer.exclude_matching(&excluded) {
             return;
         }
-        state.reducer.refresh_queue_position();
         // Serialize publication with pending transport events. Read the latest
         // session when the event is handled so a queued tick cannot rewind it.
-        let _ = self.events.send(NeutralEvent::QueueChanged {
+        let _ = self.events.send(NeutralEvent::StateChanged {
+            generation: state.generation,
+        });
+        let snapshot = state.reducer.snapshot().cloned();
+        let repeat = state.reducer.repeat();
+        drop(state);
+        backend.set_shuffle_snapshot(snapshot, repeat).await;
+    }
+
+    /// Adds tracks to the end of the queue, also with shuffle on. Without a
+    /// queue they become one that waits at its first track.
+    pub async fn add_tracks(&self, tracks: Vec<SnapshotTrack>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let mut backend = self.backend.lock().await;
+        let mut state = self.state.lock().await;
+        let waiting = {
+            let mut pending = self.pending.lock().unwrap();
+            let snapshot = pending.as_mut().and_then(pending::Pending::snapshot_mut);
+            snapshot
+                .map(|snapshot| snapshot.add(tracks.clone()))
+                .is_some()
+        };
+        if self.edit_incoming(|left| left.snapshot.add(tracks.clone())) {
+            return;
+        }
+        // The request that waits brings its own queue.
+        if waiting && state.reducer.snapshot().is_none() {
+            return;
+        }
+        state
+            .reducer
+            .add(tracks, |rows| rows.shuffle(&mut rand::rng()));
+        let _ = self.events.send(NeutralEvent::StateChanged {
             generation: state.generation,
         });
         let snapshot = state.reducer.snapshot().cloned();
@@ -1039,9 +1168,9 @@ impl Playback {
             return Ok(PlayOutcome::Started);
         }
         if reject_chapter(&snapshot.current().uri) {
-            let generation = self.state.lock().await.generation;
-            let _ = self.events.send(NeutralEvent::Error {
-                generation,
+            let _ = self.events.send(NeutralEvent::Refused {
+                generation: self.state.lock().await.generation,
+                play: intent,
                 message: AUDIOBOOK_ERROR.into(),
             });
             return Ok(PlayOutcome::Started);
@@ -1066,12 +1195,15 @@ impl Playback {
     }
 
     pub async fn toggle(&self, client: Option<&LiveClient>) -> Result<(), String> {
+        if self.edit_incoming(|left| left.set_playing(None)) {
+            return Ok(());
+        }
         let mut backend = self.backend.lock().await;
         let mut state = self.state.lock().await;
         if state.file.is_active() {
             return state.file.toggle();
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
@@ -1085,31 +1217,51 @@ impl Playback {
         client: Option<&LiveClient>,
         playing: bool,
     ) -> Result<(), String> {
+        if self.edit_incoming(|left| left.set_playing(Some(playing))) {
+            return Ok(());
+        }
         let mut backend = self.backend.lock().await;
+        self.set_playing_locked(&mut backend, client, playing).await
+    }
+
+    async fn set_playing_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+        playing: bool,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().await;
         if state.file.is_active() {
             return state.file.set_playing(playing);
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
         drop(state);
-        self.ensure_player(&mut backend, client).await?;
+        self.ensure_player(backend, client).await?;
         backend.set_playing(client, playing).await
     }
 
     pub async fn next(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
-        let intent = self.begin_play_intent();
-        self.step_for_intent(client, 1, LoadCause::Manual, intent)
-            .await
-            .map(|_| PlayOutcome::Started)
-            .or_else(|error| play_outcome_from_error(error, intent))
+        self.step_by_hand(client, 1).await
     }
 
     pub async fn prev(&self, client: Option<Arc<LiveClient>>) -> Result<PlayOutcome, String> {
+        self.step_by_hand(client, -1).await
+    }
+
+    async fn step_by_hand(
+        &self,
+        client: Option<Arc<LiveClient>>,
+        direction: i8,
+    ) -> Result<PlayOutcome, String> {
+        let wrap = direction > 0 && self.state.lock().await.reducer.repeat().wraps();
+        if self.edit_incoming(|left| left.step(direction, wrap)) {
+            return Ok(PlayOutcome::Started);
+        }
         let intent = self.begin_play_intent();
-        self.step_for_intent(client, -1, LoadCause::Manual, intent)
+        self.step_for_intent(client, direction, LoadCause::Manual, intent)
             .await
             .map(|_| PlayOutcome::Started)
             .or_else(|error| play_outcome_from_error(error, intent))
@@ -1144,7 +1296,7 @@ impl Playback {
         if state.file.is_active() {
             return state.file.seek(seconds);
         }
-        if state.reducer.snapshot().is_none() {
+        if !state.is_loaded() {
             return Ok(());
         }
         let client = require_spotify(client)?;
@@ -1213,6 +1365,10 @@ impl Playback {
             {
                 snapshot.set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
             }
+            self.edit_incoming(|left| {
+                left.snapshot
+                    .set_shuffle_with(shuffle, |suffix| suffix.shuffle(&mut rand::rng()));
+            });
         }
         state.reducer.set_shuffle_with(shuffle, permute);
         let snapshot = state.reducer.snapshot().cloned();
@@ -1223,19 +1379,103 @@ impl Playback {
         event
     }
 
-    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<(), String> {
-        self.begin_play_intent();
-        let mut backend = self.backend.lock().await;
-        let mut state = self.state.lock().await;
-        if state.file.is_active() {
-            state.file.stop();
+    /// Stops at the current track. The queue stays, and `restart` plays on.
+    /// Returns the intent that ends the plays before it.
+    pub async fn stop(&self, client: Option<&LiveClient>) -> Result<u64, String> {
+        if self.stop_incoming() {
+            return Ok(self.current_play_intent());
         }
-        let generation = state.generation;
-        drop(state);
-        backend.stop(client).await?;
-        self.commit_if_generation(generation, |state| state.reducer.set_snapshot(None))
-            .await;
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        self.stop_locked(&mut backend, client).await?;
+        Ok(intent)
+    }
+
+    async fn stop_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+    ) -> Result<(), String> {
+        self.silence(backend, client).await?;
+        let mut state = self.state.lock().await;
+        state.reducer.stop();
+        let _ = self.events.send(NeutralEvent::StateChanged {
+            generation: state.generation,
+        });
         Ok(())
+    }
+
+    /// Stops and forgets the queue. Returns the state to publish, and the
+    /// intent that ends the plays before it.
+    pub async fn clear(
+        &self,
+        client: Option<&LiveClient>,
+    ) -> Result<(PlayerStateEvent, u64), String> {
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        self.silence(&mut backend, client).await?;
+        Ok((self.state.lock().await.reducer.clear(), intent))
+    }
+
+    async fn silence(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<&LiveClient>,
+    ) -> Result<(), String> {
+        self.state.lock().await.file.stop_silently();
+        backend.stop(client).await
+    }
+
+    /// Plays the current track from its beginning if it was stopped.
+    pub async fn restart(
+        &self,
+        client: Option<Arc<LiveClient>>,
+    ) -> Result<Option<PlayOutcome>, String> {
+        if !self.state.lock().await.reducer.state().stopped {
+            return Ok(None);
+        }
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        let index = match self.state.lock().await.reducer.snapshot() {
+            Some(snapshot) => snapshot.index,
+            None => return Ok(None),
+        };
+        self.go_to_locked(&mut backend, client, index, LoadCause::Manual, intent)
+            .await
+            .map(|()| PlayOutcome::Started)
+            .or_else(|error| play_outcome_from_error(error, intent))
+            .map(Some)
+    }
+
+    /// What is playing, in the order it plays.
+    pub async fn queue(&self) -> PlayingQueue {
+        self.state.lock().await.reducer.queue()
+    }
+
+    /// Plays the track at a position of the queue with this revision.
+    pub async fn play_queued(
+        &self,
+        client: Option<Arc<LiveClient>>,
+        revision: u64,
+        index: usize,
+    ) -> Result<PlayOutcome, String> {
+        // Nobody can have seen the queue that is still to be loaded.
+        if self.edit_incoming(|_| ()) {
+            return Err("The queue has changed. Try again.".into());
+        }
+        let intent = self.begin_play_intent();
+        let mut backend = self.backend.lock().await;
+        let queue = self.queue().await;
+        if queue.revision() != revision {
+            return Err("The queue has changed. Try again.".into());
+        }
+        if index >= queue.len() {
+            return Err("Choose a track to play".into());
+        }
+        self.go_to_locked(&mut backend, client, index, LoadCause::Manual, intent)
+            .await
+            .map(|()| PlayOutcome::Started)
+            .or_else(|error| play_outcome_from_error(error, intent))
     }
 
     /// Handle a synchronous command outcome using the same sink as the
@@ -1634,6 +1874,28 @@ impl Playback {
                 .map_err(PlaybackError::from)
                 .map_err(|error| error.with_target(current_track_id, &current_uri));
         };
+        drop(state);
+        self.go_to_locked(backend, client, next, cause, intent)
+            .await
+    }
+
+    /// Moves to a position of the queue and plays it.
+    async fn go_to_locked(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<Arc<LiveClient>>,
+        next: usize,
+        cause: LoadCause,
+        intent: u64,
+    ) -> Result<(), PlaybackError> {
+        let mut state = self.state.lock().await;
+        let Some(snapshot) = state
+            .reducer
+            .snapshot()
+            .filter(|snapshot| next < snapshot.len())
+        else {
+            return Ok(());
+        };
         if reject_chapter(&snapshot.track_at(next).uri) {
             return Err(AUDIOBOOK_ERROR.into());
         }
@@ -1669,6 +1931,18 @@ impl Playback {
         cause: LoadCause,
         intent: u64,
     ) -> Result<(), PlaybackError> {
+        self.load_current_at(backend, client, cause, intent, Place::START)
+            .await
+    }
+
+    async fn load_current_at(
+        &self,
+        backend: &mut PlayerBackend,
+        client: Option<Arc<LiveClient>>,
+        cause: LoadCause,
+        intent: u64,
+        place: Place,
+    ) -> Result<(), PlaybackError> {
         if !self.is_current_play_intent(intent) {
             return Ok(());
         }
@@ -1692,12 +1966,12 @@ impl Playback {
             {
                 return Ok(());
             }
-            state.reducer.queue_load(&uri, true);
-            state.load_intent = intent;
+            state.reducer.queue_place(&uri, place);
+            state.begin_load(cause, intent);
             // Volume may have changed while Spotify was playing.
             let volume = state.volume;
             state.file.set_volume(volume);
-            return Ok(state.file.load(&uri, true, 0)?);
+            return Ok(state.file.load(&uri, place.playing, place.position_ms)?);
         }
 
         let snapshot = snapshot.clone();
@@ -1724,12 +1998,12 @@ impl Playback {
         {
             return Ok(());
         }
-        state.reducer.queue_load(&uri, true);
-        state.load_intent = intent;
+        state.reducer.queue_place(&uri, place);
+        state.begin_load(cause, intent);
         let repeat = state.reducer.repeat();
         drop(state);
         backend
-            .play(client, snapshot, repeat, cause)
+            .play(client, snapshot, repeat, cause, place)
             .await
             .map_err(PlaybackError::from)
             .map_err(|error| error.with_target(target_track_id, &uri))
@@ -1757,11 +2031,12 @@ impl Playback {
         if state.generation != generation || !self.is_current_play_intent(prompt.intent) {
             return Vec::new();
         }
-        let shuffle = state.reducer.state().shuffle;
         self.confirm_retry(&prompt, state.reducer.snapshot());
-        state.reducer.set_snapshot(None);
         vec![
-            PlaybackEffect::PlayerState(empty_event(false, shuffle)),
+            PlaybackEffect::PlayerState {
+                state: state.reducer.clear(),
+                started: state.reducer.started(),
+            },
             PlaybackEffect::ConnectionRefresh,
             PlaybackEffect::AuthorizationRequired(prompt),
         ]
@@ -1827,7 +2102,11 @@ impl Playback {
         if self.retry_interrupted_load(&event, resolve_provider).await {
             return;
         }
-        let (actions, facts) = {
+        let refused = match event {
+            NeutralEvent::Refused { play, .. } => Some(play),
+            _ => None,
+        };
+        let (actions, facts, started, play) = {
             let mut state = self.state.lock().await;
             if matches!(event, NeutralEvent::Disconnected { .. }) && state.file.is_active() {
                 log::info!(
@@ -1837,7 +2116,9 @@ impl Playback {
             }
             let actions = state.reducer.handle(event);
             let facts = state.reducer.take_listening_facts();
-            (actions, facts)
+            let reducer = &state.reducer;
+            let play = refused.unwrap_or(reducer.play());
+            (actions, facts, reducer.started(), play)
         };
         for fact in facts {
             on_effect(PlaybackEffect::Persist(PlaybackDurableEffect::Listening(
@@ -1845,7 +2126,7 @@ impl Playback {
             )));
         }
         for action in actions {
-            let action = match immediate_effect(action) {
+            let action = match immediate_effect(action, started, play) {
                 ImmediateAction::Effect(effect) => {
                     on_effect(effect);
                     continue;
@@ -1925,7 +2206,10 @@ impl Playback {
                                 }
                             }
                             error => {
-                                on_effect(PlaybackEffect::OperationError(error.into_string()));
+                                on_effect(PlaybackEffect::OperationError {
+                                    message: error.into_string(),
+                                    play,
+                                });
                             }
                         }
                     }
@@ -1952,7 +2236,10 @@ impl Playback {
                                 }
                             }
                             error => {
-                                on_effect(PlaybackEffect::OperationError(error.into_string()));
+                                on_effect(PlaybackEffect::OperationError {
+                                    message: error.into_string(),
+                                    play,
+                                });
                             }
                         }
                     }
@@ -2024,16 +2311,18 @@ impl Playback {
                                         attempt + 1
                                     );
                                     if attempt == 0 {
-                                        on_effect(PlaybackEffect::OperationError(
-                                            "Restarting built-in playback…".into(),
-                                        ));
+                                        on_effect(PlaybackEffect::OperationError {
+                                            message: "Restarting built-in playback…".into(),
+                                            play,
+                                        });
                                     }
                                 }
                             }
                         }
-                        on_effect(PlaybackEffect::OperationError(
-                            "Built-in playback stopped unexpectedly.".into(),
-                        ));
+                        on_effect(PlaybackEffect::OperationError {
+                            message: "Built-in playback stopped unexpectedly.".into(),
+                            play,
+                        });
                     });
                 }
                 ReducerAction::Emit(_)
@@ -2051,11 +2340,13 @@ enum ImmediateAction {
     Deferred(ReducerAction),
 }
 
-fn immediate_effect(action: ReducerAction) -> ImmediateAction {
+fn immediate_effect(action: ReducerAction, started: u64, play: u64) -> ImmediateAction {
     match action {
-        ReducerAction::Emit(event) => ImmediateAction::Effect(PlaybackEffect::PlayerState(event)),
-        ReducerAction::Error(error) => {
-            ImmediateAction::Effect(PlaybackEffect::OperationError(error))
+        ReducerAction::Emit(state) => {
+            ImmediateAction::Effect(PlaybackEffect::PlayerState { state, started })
+        }
+        ReducerAction::Error(message) => {
+            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play })
         }
         ReducerAction::TrackCompleted(uri) => ImmediateAction::Effect(PlaybackEffect::Persist(
             PlaybackDurableEffect::RecordPlay(uri),
@@ -2211,19 +2502,19 @@ mod tests {
         let event = empty_event(false, true);
 
         assert!(matches!(
-            immediate_effect(ReducerAction::Emit(event.clone())),
-            ImmediateAction::Effect(PlaybackEffect::PlayerState(mapped)) if mapped == event
+            immediate_effect(ReducerAction::Emit(event.clone()), 1, 2),
+            ImmediateAction::Effect(PlaybackEffect::PlayerState { state, started: 1 }) if state == event
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::Error("offline".into())),
-            ImmediateAction::Effect(PlaybackEffect::OperationError(error)) if error == "offline"
+            immediate_effect(ReducerAction::Error("offline".into()), 1, 2),
+            ImmediateAction::Effect(PlaybackEffect::OperationError { message, play: 2 }) if message == "offline"
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into())),
+            immediate_effect(ReducerAction::TrackCompleted("spotify:track:one".into()), 1, 2),
             ImmediateAction::Effect(PlaybackEffect::Persist(PlaybackDurableEffect::RecordPlay(uri))) if uri == "spotify:track:one"
         ));
         assert!(matches!(
-            immediate_effect(ReducerAction::Advance),
+            immediate_effect(ReducerAction::Advance, 1, 2),
             ImmediateAction::Deferred(ReducerAction::Advance)
         ));
     }
@@ -2399,7 +2690,7 @@ mod tests {
         let resolver: Arc<ProviderResolver> = Arc::new(move || Ok(client.clone()));
         let effects: Arc<EffectSink> = Arc::new(|effect| {
             assert!(
-                !matches!(effect, PlaybackEffect::OperationError(_)),
+                !matches!(effect, PlaybackEffect::OperationError { .. }),
                 "{effect:?}"
             );
         });
@@ -2570,7 +2861,7 @@ mod tests {
         playback
             .handle_event(receiver.try_recv().unwrap(), &resolver, &effects)
             .await;
-        let PlaybackEffect::PlayerState(player) = updates.try_recv().unwrap() else {
+        let PlaybackEffect::PlayerState { state: player, .. } = updates.try_recv().unwrap() else {
             panic!("expected a session update");
         };
         assert_eq!((player.queue_index, player.queue_length), (Some(0), 2));
@@ -2798,10 +3089,221 @@ mod tests {
                 .index,
             0
         );
-        playback.stop(None).await.unwrap();
+        playback.clear(None).await.unwrap();
         let state = playback.state.lock().await;
         assert!(!state.file.is_active());
         assert!(state.reducer.snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_keeps_the_queue_until_playing_starts_the_track_again() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        let playing = playback.queue().await;
+        assert!(playback.restart(None).await.unwrap().is_none());
+
+        playback.stop(None).await.unwrap();
+        // These act on a loaded track, and must not ask for Spotify instead.
+        playback.toggle(None).await.unwrap();
+        playback.set_playing(None, false).await.unwrap();
+        playback.seek(None, 10).await.unwrap();
+        {
+            let state = playback.state.lock().await;
+            assert!(!state.file.is_active());
+            let stopped = state.reducer.state();
+            assert_eq!((stopped.track_id, stopped.elapsed), (Some(2), 0));
+            assert!(stopped.stopped && !stopped.is_playing);
+        }
+        let stopped = playback.queue().await;
+        assert_eq!(stopped.revision(), playing.revision());
+        assert_eq!((stopped.index(), stopped.len()), (Some(1), 3));
+
+        let started = playback.restart(None).await.unwrap();
+        assert_eq!(started, Some(PlayOutcome::Started));
+        let state = playback.state.lock().await;
+        assert!(state.file.is_active() && !state.reducer.state().stopped);
+        assert_eq!(state.reducer.snapshot().unwrap().index, 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_queue_plays_from_any_position_until_it_changes() {
+        let playback = Playback::default();
+        assert_eq!(playback.queue().await.index(), None);
+        playback.play(None, file_tracks(5), 0).await.unwrap();
+        let queue = playback.queue().await;
+        assert_eq!(queue.duration_secs(), 300);
+        let jump = |queue: &PlayingQueue, index| {
+            let revision = queue.revision();
+            playback.play_queued(None, revision, index)
+        };
+        jump(&queue, 3).await.unwrap();
+        assert_eq!(playback.queue().await.index(), Some(3));
+        assert!(jump(&queue, 5).await.is_err());
+
+        // Playing on does not change the queue. Everything here does.
+        playback.next(None).await.unwrap();
+        assert_eq!(playback.queue().await.revision(), queue.revision());
+        jump(&queue, 0).await.unwrap();
+        playback.set_shuffle_with(true, |rest| rest.reverse()).await;
+        let shuffled = playback.queue().await;
+        let ids = |queue: &PlayingQueue| {
+            let track = |index| queue.get(index).unwrap().id;
+            (0..queue.len()).map(track).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&shuffled), [1, 5, 4, 3, 2]);
+        assert_eq!(ids(&queue), [1, 2, 3, 4, 5]);
+        assert!(jump(&queue, 1).await.is_err());
+        jump(&shuffled, 1).await.unwrap();
+        assert_eq!(playback.queue().await.index(), Some(1));
+
+        playback.exclude_track(4).await;
+        let shorter = playback.queue().await;
+        assert_eq!(ids(&shorter), [1, 5, 3, 2]);
+        assert_ne!(shorter.revision(), shuffled.revision());
+        let (cleared, _) = playback.clear(None).await.unwrap();
+        assert_ne!(cleared.queue_revision, shorter.revision());
+        assert_eq!(cleared.queue_revision, playback.queue().await.revision());
+    }
+
+    #[tokio::test]
+    async fn added_tracks_play_last_and_do_not_disturb_what_plays() {
+        let playback = Playback::default();
+        let ids = |queue: &PlayingQueue| {
+            let track = |index| queue.get(index).unwrap().id;
+            (0..queue.len()).map(track).collect::<Vec<_>>()
+        };
+        let track = |id| file_tracks(id).pop().unwrap();
+
+        // Nothing plays yet, so they wait.
+        playback.add_tracks(file_tracks(2)).await;
+        assert_eq!(ids(&playback.queue().await), [1, 2]);
+        let waiting = playback.state.lock().await.reducer.state().clone();
+        assert!(waiting.stopped && !waiting.is_playing);
+        assert_eq!((waiting.track_id, waiting.queue_length), (Some(1), 2));
+
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        let before = playback.queue().await;
+        playback.set_shuffle_with(true, |rest| rest.reverse()).await;
+        playback.add_tracks(vec![track(5), track(4)]).await;
+        let after = playback.queue().await;
+        assert_eq!(ids(&after), [1, 2, 3, 5, 4]);
+        assert_eq!(after.index(), Some(1));
+        assert_eq!(after.duration_secs(), 5 * 60);
+        assert_eq!(ids(&before), [1, 2, 3], "a queue that was read stays");
+        assert_ne!(before.revision(), after.revision());
+
+        // Outside the library, each still has an ID of its own.
+        let outside = |id| SnapshotTrack {
+            id: crate::playback_resources::OUTSIDE_LIBRARY,
+            ..track(id)
+        };
+        playback.add_tracks(vec![outside(6)]).await;
+        playback.add_tracks(vec![outside(7)]).await;
+        let queue = playback.queue().await;
+        assert_ne!(queue.get(5).unwrap().id, queue.get(6).unwrap().id);
+
+        // Also after another frontend has taken the queue over.
+        let left = playback.hand_over(None).await.unwrap();
+        let next = Playback::default();
+        next.expect_session(left.unwrap()).unwrap();
+        // The files are missing, so playing them fails.
+        let _ = next.take_over(None).await;
+        next.add_tracks(vec![outside(8)]).await;
+        let queue = next.queue().await;
+        let rows: std::collections::HashSet<_> = ids(&queue).into_iter().collect();
+        assert_eq!(rows.len(), 8);
+
+        // The other one could not start, so this one goes on.
+        playback.keep();
+        let _ = playback.take_over(None).await;
+
+        // Shuffle treats them like the others, and they stay when it ends.
+        playback.set_shuffle_with(false, |_| unreachable!()).await;
+        assert_eq!(ids(&playback.queue().await)[..5], [1, 2, 3, 5, 4]);
+        for _ in 0..4 {
+            playback.next(None).await.unwrap();
+        }
+        assert_eq!(playback.queue().await.index(), Some(5));
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_advances_is_not_the_play_that_is_prepared() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 0).await.unwrap();
+        let playing = playback.state.lock().await.reducer.play();
+        let newer = playback.begin_play_intent();
+        playback
+            .step_for_intent(None, 1, LoadCause::Automatic, newer)
+            .await
+            .unwrap();
+        assert_eq!(playback.queue().await.index(), Some(1));
+        assert_eq!(playback.state.lock().await.reducer.play(), playing);
+        playback.next(None).await.unwrap();
+        let chosen = playback.state.lock().await.reducer.play();
+        assert_eq!(chosen, playback.current_play_intent());
+    }
+
+    #[tokio::test]
+    async fn a_refused_track_fails_its_own_play_and_not_what_plays() {
+        let playback = Arc::new(Playback::default());
+        playback.play(None, file_tracks(1), 0).await.unwrap();
+        let mut receiver = playback.receiver.lock().unwrap().take().unwrap();
+        let mut chapter = file_tracks(1);
+        chapter[0].uri = "spotify:chapter:one".into();
+        playback.play(None, chapter, 0).await.unwrap();
+        let refused = loop {
+            let event = receiver.recv().await.unwrap();
+            if matches!(event, NeutralEvent::Refused { .. }) {
+                break event;
+            }
+        };
+        let resolver: Arc<ProviderResolver> = Arc::new(|| Err("offline".into()));
+        let (send, mut effects) = mpsc::unbounded_channel();
+        let sink: Arc<EffectSink> = Arc::new(move |effect| send.send(effect).unwrap());
+        playback.handle_event(refused, &resolver, &sink).await;
+        let PlaybackEffect::OperationError { message, play } = effects.try_recv().unwrap() else {
+            panic!("expected an error");
+        };
+        assert_eq!(message, AUDIOBOOK_ERROR);
+        assert_eq!(play, playback.current_play_intent());
+        assert_ne!(play, playback.state.lock().await.reducer.play());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_else_plays_during_a_handover() {
+        let playback = Playback::default();
+        playback.play(None, file_tracks(3), 1).await.unwrap();
+        {
+            // Its pause is never reported, so the handover waits for that.
+            let mut state = playback.state.lock().await;
+            let generation = state.generation;
+            let uri = state.reducer.snapshot().unwrap().current().uri.clone();
+            state.reducer.handle(NeutralEvent::RequestIdChanged {
+                generation,
+                request_id: 7,
+            });
+            state.reducer.handle(NeutralEvent::Playing {
+                generation,
+                request_id: 7,
+                uri,
+                position_ms: 9_000,
+            });
+            assert!(state.reducer.state().is_playing);
+        }
+        let (left, late) = tokio::join!(
+            playback.hand_over(None),
+            playback.play(None, file_tracks(1), 0)
+        );
+        late.unwrap();
+        let left = serde_json::to_value(left.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (&left["index"], left["tracks"].as_array().unwrap().len()),
+            (&1.into(), 3)
+        );
+        assert_eq!(left["place"]["playing"], true);
+        assert_eq!(left["place"]["position_ms"], 9_000);
+        assert_eq!(playback.queue().await.len(), 3);
+        assert!(playback.state.lock().await.reducer.state().stopped);
     }
 
     #[tokio::test]

@@ -10,7 +10,8 @@ pub struct TrackSelection {
 }
 
 impl TrackSelection {
-    pub fn select(&mut self, order: &[TrackId], id: TrackId, extend: bool, toggle: bool) {
+    #[cfg(test)]
+    pub(crate) fn select(&mut self, order: &[TrackId], id: TrackId, extend: bool, toggle: bool) {
         if extend {
             if let Some(anchor) = self.anchor {
                 let position = |target| order.iter().position(|&row| row == target);
@@ -33,7 +34,8 @@ impl TrackSelection {
         self.ids.push(id);
     }
 
-    pub fn select_all(&mut self, order: &[TrackId]) {
+    #[cfg(test)]
+    pub(crate) fn select_all(&mut self, order: &[TrackId]) {
         self.ids.clear();
         self.ids.extend_from_slice(order);
         self.anchor = self
@@ -44,7 +46,7 @@ impl TrackSelection {
 
     /// Check only the requested IDs, including a toggled-off anchor. Stop
     /// scanning as soon as all of them have appeared in the projection.
-    pub fn retain_visible(&mut self, mut rows: impl Iterator<Item = TrackId>) -> bool {
+    pub(crate) fn retain_visible(&mut self, mut rows: impl Iterator<Item = TrackId>) -> bool {
         let target = match self.ids.as_slice() {
             [] => self.anchor,
             [id] if self.anchor.is_none() || self.anchor == Some(*id) => Some(*id),

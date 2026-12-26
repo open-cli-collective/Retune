@@ -1,8 +1,10 @@
 //! Frontend-independent history and background sync status.
 use super::review::{model::*, PendingApplies, ReviewProgress};
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+// Frontends know it with its only limit filled in.
+#[allow(unnameable_types)]
 pub struct ImportStateView<Limit = ()> {
     pub phase: Option<ImportPhase>,
     pub username: Option<String>,
@@ -30,14 +32,14 @@ pub struct ImportStateView<Limit = ()> {
     pub spotify_limit: Option<Limit>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProgress {
     pub downloaded_pages: u32,
     pub total_pages: Option<u32>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub syncing: bool,
@@ -49,14 +51,14 @@ pub struct SyncStatus {
 }
 
 impl<Limit> ImportStateView<Limit> {
-    pub fn project(session: Option<&LastFmImportSessionV2>) -> Self {
+    pub(crate) fn project(session: Option<&LastFmImportSessionV2>) -> Self {
         let progress = session
             .map(|s| ReviewProgress::calculate(s, &PendingApplies::default()))
             .unwrap_or_default();
         Self::with_progress(session, progress)
     }
 
-    pub fn with_progress(
+    pub(crate) fn with_progress(
         session: Option<&LastFmImportSessionV2>,
         progress: ReviewProgress,
     ) -> Self {
@@ -112,7 +114,7 @@ impl<Limit> ImportStateView<Limit> {
         }
     }
 
-    pub fn set_sync(&mut self, status: SyncStatus, applying_all: bool) {
+    pub(crate) fn set_sync(&mut self, status: SyncStatus, applying_all: bool) {
         self.syncing = status.syncing;
         self.sync_progress = status.sync_progress;
         self.sync_problem = status.sync_problem;

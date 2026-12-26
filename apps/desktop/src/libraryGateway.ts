@@ -6,7 +6,7 @@ import { tauriInvoker, type Invoker } from './ipc.ts'
 import type { BrowseView, DecisionTrack, MetadataValues, PlaybackTrack, Selection, Source, Track, TrackInfo, TrackMergeEdit, TrackMergePreview, TrackSort } from './types.ts'
 
 type BrowseRow = [
-  id: number, uri: string, name: string, art: string | null, alb: string | null, cat: string | null,
+  id: number, uri: string, name: string, artist: string | null, album: string | null, genre: string | null,
   discNo: number | null, trackNo: number | null, durationSecs: number, enabled: boolean,
   playCount: number, lastPlayedAt: number | null, addedAt: number | null,
   releaseDate: string | null, kind: string | null, bitrateKbps: number | null,
@@ -140,12 +140,12 @@ function facet(value: string | null, previous?: string) {
 function unpackTrack(row: BrowseRow, previous?: Track): Track {
   const [id, uri, name, art, alb, cat, discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating] = row
-  return { id, uri, name, art: facet(art, previous?.art), alb: facet(alb, previous?.alb),
-    cat: facet(cat, previous?.cat), discNo, trackNo, durationSecs, enabled, playCount,
+  return { id, uri, name, artist: facet(art, previous?.artist), album: facet(alb, previous?.album),
+    genre: facet(cat, previous?.genre), discNo, trackNo, durationSecs, enabled, playCount,
     lastPlayedAt, addedAt, releaseDate, kind, bitrateKbps, overridden, isLocal, rating }
 }
 
-type TrackEdit = Partial<Pick<TrackInfo, 'name' | 'art' | 'alb' | 'cat'>> & {
+type TrackEdit = Partial<Pick<TrackInfo, 'name' | 'artist' | 'album' | 'genre'>> & {
   ratingChange?: { stars: number | null }
 }
 
@@ -209,7 +209,7 @@ export function createLibraryGateway(invoke: Invoker) {
       }
       const load = (revision?: number) => invoke<((BrowseResponse | QueryMatches) & RowUpdates) | BrowseView | { historyMiss: true }>('browse', {
         source,
-        sel: revision ?? { cat: sel.cat ?? [], art: sel.art ?? [], alb: sel.alb ?? [] },
+        sel: revision ?? { genres: sel.cat ?? [], artists: sel.art ?? [], albums: sel.alb ?? [] },
         ...(query == null ? {} : { query }),
         ...(mode === 'navigate' && { navigate: selection ?? true }),
         ...((offered || sort) && { view: known }),
@@ -311,7 +311,7 @@ export function createLibraryGateway(invoke: Invoker) {
     editTracks: (ids: number[], edit: TrackEdit) => invoke<void>('set_track_infos', { ids, edit }),
     clickTrackStar: (id: number, stars: number) => invoke<void>('click_track_star', { id, stars }),
     setTrackEnabled: (id: number, enabled: boolean) => invoke<void>('set_track_enabled', { id, enabled }),
-    setAlbumRating: (source: Source, art: string, alb: string, stars: number | null) => invoke<void>('set_album_rating', { source, art, alb, stars }),
+    setAlbumRating: (source: Source, artist: string, album: string, stars: number | null) => invoke<void>('set_album_rating', { source, artist, album, stars }),
   }
 }
 

@@ -85,7 +85,7 @@ impl FsSpotifyLibraryStore {
         Ok(())
     }
     fn before_write(&self) -> StoreResult<()> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause()?;
         }
@@ -156,7 +156,7 @@ impl FsSpotifyLibraryStore {
             return Err(invalid().into());
         }
         if cursor.sync_directory {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             crate::durable_file::check_append_failure(
                 &self.path,
                 crate::durable_file::FailureStage::ParentSync,
@@ -164,13 +164,13 @@ impl FsSpotifyLibraryStore {
             crate::durable_file::sync_parent(&self.path)?;
             cursor.sync_directory = false;
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         crate::durable_file::check_append_failure(
             &self.path,
             crate::durable_file::FailureStage::Write,
         )?;
         file.write_all(&record)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         crate::durable_file::check_append_failure(
             &self.path,
             crate::durable_file::FailureStage::Sync,

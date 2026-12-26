@@ -1,0 +1,638 @@
+//! The RETUNE window: the user's own library and all of Spotify, each on a
+//! tab of its own. A tab searches its own side only.
+mod mine;
+mod spotify;
+
+use crate::{
+    art,
+    field::FieldEvent,
+    player::{button, lettering, lit, place, text, Area, Player, SCALE},
+    rows::{along, Rows},
+};
+use gpui::{
+    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful,
+    Task, WeakEntity, Window,
+};
+use mine::Mine;
+use retune_app::{
+    api::{AppEvent, PlayOutcome, Services, TrackRef},
+    tasks,
+};
+use spotify::Spotify;
+use std::{future::Future, ops::Range, sync::Arc, time::Duration};
+
+pub const WIDTH: f32 = 400.;
+pub const HEIGHT: f32 = 262.;
+const SIDE: Area = (7., 38., 92., 202.);
+const SEARCH: Area = (140., 16., 253., 14.);
+const ROW: f32 = 9.;
+const SIDE_ROW: f32 = 10.;
+const HEADER: f32 = 10.;
+const BAR: f32 = 6.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tab {
+    Library,
+    Spotify,
+}
+
+/// A list of the window. Which ones there are depends on what is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pane {
+    Side,
+    Artists,
+    Albums,
+    Tracks,
+}
+
+/// Title, width, and whether it is right-aligned.
+type Column = (&'static str, f32, bool);
+
+#[derive(Clone)]
+pub enum Cell {
+    Text(SharedString),
+    Stars(u8),
+}
+
+fn cell(text: impl Into<SharedString>) -> Cell {
+    Cell::Text(text.into())
+}
+
+pub struct Row {
+    cells: Vec<Cell>,
+    color: u32,
+}
+
+/// What a button does with the selected line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Play,
+    Add,
+    Open,
+    Save,
+    /// The album in view, whatever line is selected.
+    SavePage,
+    Follow,
+    More,
+}
+
+pub struct Choice {
+    action: Action,
+    label: &'static str,
+    /// For something that is on or off.
+    light: Option<u32>,
+}
+
+fn choice(action: Action, label: &'static str) -> Choice {
+    Choice {
+        action,
+        label,
+        light: None,
+    }
+}
+
+pub struct Browser {
+    services: Arc<Services>,
+    player: WeakEntity<Player>,
+    focus: FocusHandle,
+    pub tab: Tab,
+    mine: Mine,
+    pub spotify: Spotify,
+    scrolling: Option<Pane>,
+    /// Shown at the bottom for a few seconds.
+    message: Option<SharedString>,
+    clear_message: Option<Task<()>>,
+}
+
+fn rows(area: Area) -> Rows {
+    // The list keeps a little distance from its edges.
+    Rows::new(((area.3 - HEADER - 3.) / ROW) as usize, ROW)
+}
+
+impl Browser {
+    pub fn new(
+        services: Arc<Services>,
+        player: WeakEntity<Player>,
+        tab: Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mine = Mine::new(cx);
+        let spotify = Spotify::new(services.settings().spotify_client_id, cx);
+        cx.subscribe(&mine.search, |this, _, event, cx| {
+            if matches!(event, FieldEvent::Changed) {
+                this.filter(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&spotify.search, |this, _, event, cx| {
+            if matches!(event, FieldEvent::Return) {
+                this.search(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&spotify.client_id, |_, _, _, cx| cx.notify())
+            .detach();
+        if let Some(player) = player.upgrade() {
+            // It shows which track plays.
+            cx.observe(&player, |_, _, cx| cx.notify()).detach();
+        }
+        let mut this = Self {
+            services,
+            player,
+            focus,
+            tab,
+            mine,
+            spotify,
+            scrolling: None,
+            message: None,
+            clear_message: None,
+        };
+        this.read_views(cx);
+        this.read_songs(cx);
+        this.read_connection(cx);
+        this
+    }
+
+    /// The player calls this, so nothing here may ask it anything.
+    pub fn receive(&mut self, event: &AppEvent, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::LibraryChanged => self.read_songs(cx),
+            AppEvent::PlaylistsChanged => {
+                self.read_views(cx);
+                self.read_songs(cx);
+            }
+            AppEvent::ConnectionChanged(connection) => {
+                self.connection_changed(connection.clone(), cx)
+            }
+            AppEvent::PlaybackAuthorizationRequired(_) => self.ask_to_allow(),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    fn say(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.message = Some(message.into());
+        self.clear_message = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.message = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Runs off the window's thread. Dropping the task forgets the answer.
+    fn ask<T, F>(
+        &self,
+        work: impl FnOnce(Arc<Services>) -> F,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<()>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let work = tasks::spawn(work(Arc::clone(&self.services)));
+        cx.spawn(async move |this, cx| {
+            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                then(this, result, cx);
+                cx.notify();
+            });
+        })
+    }
+
+    /// Plays what `tracks` finds, from that place in it.
+    fn play<F>(
+        &self,
+        tracks: impl FnOnce(Arc<Services>) -> F + Send + 'static,
+        start: Option<usize>,
+        cx: &mut Context<Self>,
+    ) where
+        F: Future<Output = Result<Vec<TrackRef>, String>> + Send,
+    {
+        let work = move |on: Arc<Services>| async move {
+            on.play_tracks_from(tracks(Arc::clone(&on)), start).await
+        };
+        let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
+            Ok(PlayOutcome::Connect) => {
+                this.tab = Tab::Spotify;
+                this.say("Connect Spotify to play this", cx);
+            }
+            // The player hears of a missing permission by itself.
+            Ok(_) => {
+                let _ = this.player.update(cx, |player, cx| player.show_playing(cx));
+            }
+            Err(error) => this.say(error, cx),
+        };
+        self.ask(work, then, cx).detach();
+    }
+
+    fn add<F>(
+        &self,
+        tracks: impl FnOnce(Arc<Services>) -> F + Send + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        F: Future<Output = Result<Vec<TrackRef>, String>> + Send,
+    {
+        let work = move |on: Arc<Services>| async move {
+            let tracks = tracks(Arc::clone(&on)).await?;
+            on.add_to_queue(&tracks).await?;
+            Ok(tracks.len())
+        };
+        let then = |this: &mut Self, result, cx: &mut Context<Self>| {
+            let message = match result {
+                Ok(1) => "Added 1 track to what is playing".into(),
+                Ok(count) => format!("Added {count} tracks to what is playing"),
+                Err(error) => error,
+            };
+            this.say(message, cx);
+        };
+        self.ask(work, then, cx).detach();
+    }
+
+    fn playing(&self, cx: &Context<Self>) -> Option<String> {
+        self.player.upgrade()?.read(cx).state.uri.clone()
+    }
+
+    fn rows(&self, pane: Pane) -> Option<&Rows> {
+        match self.tab {
+            Tab::Library => Some(self.mine.rows(pane)),
+            Tab::Spotify => self.spotify.rows(pane),
+        }
+    }
+
+    fn rows_mut(&mut self, pane: Pane) -> Option<&mut Rows> {
+        match self.tab {
+            Tab::Library => Some(self.mine.rows_mut(pane)),
+            Tab::Spotify => self.spotify.rows_mut(pane),
+        }
+    }
+
+    fn len(&self, pane: Pane) -> usize {
+        match self.tab {
+            Tab::Library => self.mine.len(pane),
+            Tab::Spotify => self.spotify.len(pane),
+        }
+    }
+
+    pub fn area(&self, pane: Pane) -> Area {
+        match (pane, self.tab) {
+            (Pane::Side, _) => SIDE,
+            (_, Tab::Library) => mine::area(pane),
+            (_, Tab::Spotify) => self.spotify.area(pane),
+        }
+    }
+
+    fn row(&self, pane: Pane, row: usize, playing: Option<&str>) -> Option<Row> {
+        match self.tab {
+            Tab::Library => self.mine.row(pane, row, playing),
+            Tab::Spotify => self.spotify.row(pane, row, playing),
+        }
+    }
+
+    fn select(&mut self, pane: Pane, row: usize, cx: &mut Context<Self>) {
+        let len = self.len(pane);
+        if let Some(rows) = self.rows_mut(pane) {
+            rows.selected = Some(row);
+            rows.show(row, len);
+        }
+        match self.tab {
+            Tab::Library => self.selected_mine(pane, row, cx),
+            Tab::Spotify => self.spotify.set_active(pane),
+        }
+        cx.notify();
+    }
+
+    fn click_row(
+        &mut self,
+        pane: Pane,
+        row: usize,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The arrow keys belong to the list now, and no longer to a field.
+        self.focus.focus(window, cx);
+        if pane == Pane::Side {
+            return match self.tab {
+                Tab::Library => self.choose_view(row, cx),
+                Tab::Spotify => self.choose_side(row, cx),
+            };
+        }
+        if clicks == 1 {
+            self.select(pane, row, cx);
+        } else if clicks == 2 {
+            // Never anything but the first button.
+            if let Some(first) = self.choices().first() {
+                self.act(first.action, cx);
+            }
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let pane = match self.tab {
+            Tab::Library => self.mine.active,
+            Tab::Spotify => self.spotify.active(),
+        };
+        let len = self.len(pane);
+        let next = self
+            .rows(pane)
+            .and_then(|rows| rows.key(&event.keystroke.key, len));
+        if let Some(row) = next {
+            self.select(pane, row, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// What can be done with the selected line, and what there is to know.
+    fn choices(&self) -> Vec<Choice> {
+        match self.tab {
+            Tab::Library => mine::choices(),
+            Tab::Spotify => self.spotify.choices(),
+        }
+    }
+
+    pub fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Library => self.act_mine(action, cx),
+            Tab::Spotify => self.act_spotify(action, cx),
+        }
+    }
+
+    /// Where each button of the bottom row is.
+    pub fn buttons(&self) -> Vec<(Action, Area)> {
+        let mut left = 103.;
+        let place = |choice: &Choice| {
+            let light = if choice.light.is_some() { 6. } else { 0. };
+            let width = choice.label.chars().count() as f32 * 3.7 + 12. + light;
+            let area = (left, 242., width, 14.);
+            left += width + 3.;
+            (choice.action, area)
+        };
+        self.choices().iter().map(place).collect()
+    }
+
+    fn bottom(&self, cx: &mut Context<Self>) -> Div {
+        let buttons = self.buttons();
+        let left = buttons
+            .last()
+            .map_or(103., |(_, area)| area.0 + area.2 + 3.);
+        let (info, color) = match self.tab {
+            Tab::Library => (self.mine.info(), art::GREEN),
+            Tab::Spotify => (self.spotify.info(), art::AMBER),
+        };
+        let info = match &self.message {
+            Some(message) => message.clone(),
+            None => info.into(),
+        };
+        let choices = self.choices().into_iter().zip(buttons);
+        div()
+            .children(choices.map(|(choice, (action, area))| {
+                let drawn = match choice.light {
+                    Some(light) => lit(choice.label, area, choice.label, light),
+                    None => labelled(choice.label, area, choice.label),
+                };
+                drawn.on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
+            }))
+            .child(text(
+                (left + 3., 242., WIDTH - left - 10., 14.),
+                6.,
+                color,
+                info,
+            ))
+    }
+
+    fn drag_to(&mut self, pane: Pane, y: f32, cx: &mut Context<Self>) {
+        let (_, top, _, height) = bar(self.area(pane), pane);
+        let len = self.len(pane);
+        if let Some(rows) = self.rows(pane) {
+            rows.scroll_to(along(y / SCALE, top, height), len);
+        }
+        self.scrolling = Some(pane);
+        cx.notify();
+    }
+
+    fn lines(
+        &self,
+        pane: Pane,
+        columns: &'static [Column],
+        shown: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let Some(rows) = self.rows(pane) else {
+            return Vec::new();
+        };
+        let height = rows.height;
+        let selected = rows.selected;
+        let playing = self.playing(cx);
+        // The bar covers the end of the last column.
+        let bar = match rows.last_top(self.len(pane)) {
+            0 => 0.,
+            _ => BAR,
+        };
+        shown
+            .filter_map(|at| self.row(pane, at, playing.as_deref()).map(|row| (at, row)))
+            .map(|(at, row)| {
+                let selected = selected == Some(at);
+                let color = if selected { art::WHITE } else { row.color };
+                let mut left = 0.;
+                let last = columns.len() - 1;
+                let cells = columns.iter().zip(row.cells).enumerate();
+                let cells = cells.map(|(at, ((_, width, right), cell))| {
+                    let end = if at == last { bar } else { 0. };
+                    let area = (left + 2., 0., width - 5. - end, height);
+                    left += width;
+                    let place = lettering(area, 6., color).when(*right, |cell| cell.text_right());
+                    match cell {
+                        Cell::Text(text) => place.text_ellipsis().child(text),
+                        Cell::Stars(stars) => place.flex().children((0..5).map(|star| {
+                            let color = if star < stars { art::GOLD } else { art::DIM };
+                            div().text_color(rgb(color)).child("★")
+                        })),
+                    }
+                });
+                div()
+                    .id(at)
+                    .relative()
+                    .w_full()
+                    .h(px(height * SCALE))
+                    .when(selected, |line| line.bg(rgb(art::SELECTED)))
+                    .children(cells.collect::<Vec<_>>())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.click_row(pane, at, event.click_count(), window, cx)
+                    }))
+            })
+            .collect()
+    }
+
+    /// A list, and the names of its columns if it has any.
+    fn table(&self, pane: Pane, columns: &'static [Column], cx: &mut Context<Self>) -> Div {
+        let area = self.area(pane);
+        let (left, top, width, height) = area;
+        let header = header(pane);
+        let len = self.len(pane);
+        let Some(rows) = self.rows(pane) else {
+            return div();
+        };
+        let list = uniform_list(
+            ("list", pane as usize),
+            len,
+            cx.processor(move |this, shown, _, cx| this.lines(pane, columns, shown, cx)),
+        )
+        .track_scroll(&rows.scroll)
+        .size_full();
+        let mut at = left;
+        let names = columns.iter().filter(|_| header > 0.).map(|column| {
+            let (name, width, right) = *column;
+            let area = (at, top, width, header);
+            at += width;
+            let label = lettering((3., 0., width - 6., header), 5.5, art::BRIGHT)
+                .when(right, |label| label.text_right())
+                .child(name);
+            place(area)
+                .id(name)
+                .child(art::bevel(true, art::PANEL))
+                .child(label)
+                .when(self.tab == Tab::Library && pane == Pane::Tracks, |head| {
+                    head.on_click(cx.listener(move |this, _, _, cx| this.sort_by(name, cx)))
+                })
+        });
+        div()
+            .children(names.collect::<Vec<_>>())
+            .child(
+                place((left, top + header, width, height - header))
+                    .child(art::bevel(false, art::LCD)),
+            )
+            .child(
+                place((
+                    left + 1.,
+                    top + header + 2.,
+                    width - 2.,
+                    rows.shown as f32 * rows.height,
+                ))
+                .child(list),
+            )
+            .when(rows.last_top(len) > 0, |table| {
+                table.child(rows.bar(bar(area, pane), len).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.drag_to(pane, f32::from(event.position.y), cx)
+                    }),
+                ))
+            })
+    }
+
+    fn tab(&self, tab: Tab, cx: &mut Context<Self>) -> Div {
+        let on = self.tab == tab;
+        let (left, name, light, dim) = match tab {
+            Tab::Library => (7., "LIBRARY", art::GREEN, art::DIM),
+            Tab::Spotify => (71., "SPOTIFY", art::AMBER, art::AMBER_DIM),
+        };
+        let (top, height) = if on { (17., 17.) } else { (19., 13.) };
+        div()
+            .child(
+                place((left, top, 62., height))
+                    .id(name)
+                    .child(art::bevel(true, art::PANEL))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(tab, cx))),
+            )
+            .when(on, |tab| {
+                tab.child(place((left + 1., 32., 60., 3.)).bg(rgb(art::PANEL)))
+            })
+            .child(place((left + 6., 23., 4., 4.)).bg(rgb(if on { light } else { dim })))
+            .child(text(
+                (left + 14., 17., 46., 16.),
+                6.5,
+                if on { art::WHITE } else { art::BRIGHT },
+                name,
+            ))
+    }
+}
+
+fn header(pane: Pane) -> f32 {
+    match pane {
+        Pane::Side => 0.,
+        _ => HEADER,
+    }
+}
+
+/// Where the scroll bar of a list is.
+fn bar((left, top, width, height): Area, pane: Pane) -> Area {
+    let header = header(pane);
+    (
+        left + width - BAR - 1.,
+        top + header + 1.,
+        BAR,
+        height - header - 2.,
+    )
+}
+
+/// A button with its name in the middle.
+fn labelled(id: &'static str, area: Area, label: &'static str) -> Stateful<Div> {
+    button(id, area).child(
+        lettering((0., 0., area.2, area.3), 6., art::BRIGHT)
+            .text_center()
+            .child(label),
+    )
+}
+
+impl Render for Browser {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("browser")
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                match (this.scrolling, event.pressed_button) {
+                    (Some(pane), Some(MouseButton::Left)) => {
+                        this.drag_to(pane, f32::from(event.position.y), cx)
+                    }
+                    _ => this.scrolling = None,
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.scrolling = None),
+            )
+            .child(place((0., 0., WIDTH, HEIGHT)).child(art::bevel(true, art::PANEL)))
+            .child(
+                // Not behind the button, which would move the window too.
+                place((0., 0., WIDTH - 20., 15.))
+                    .child(place((7., 5., 172., 6.)).child(art::stripes()))
+                    .child(text((183., 1., 34., 13.), 7., 0xe8eaf5, "RETUNE"))
+                    .child(place((215., 5., 161., 6.)).child(art::stripes()))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+            )
+            .child(
+                button("close", (WIDTH - 18., 3., 11., 10.))
+                    .child(art::icon(art::CLOSE, art::BRIGHT))
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+            .child(place((7., 32., WIDTH - 14., 1.)).bg(rgb(art::LIGHT)))
+            .child(self.tab(Tab::Library, cx))
+            .child(self.tab(Tab::Spotify, cx))
+            .child(match self.tab {
+                Tab::Library => self.mine_tab(cx),
+                Tab::Spotify => self.spotify_tab(cx),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

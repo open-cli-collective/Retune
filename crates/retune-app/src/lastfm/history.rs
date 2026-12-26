@@ -2,7 +2,7 @@
 use super::review::model::{ImportPhase, LastFmImportSessionV2, ParsedScrobble};
 use super::review::{
     model::{ImportBatch, SourceRow, SourceVariant},
-    normalize_for_match, source_id, ReviewClusterCache,
+    source_id, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,7 +133,9 @@ impl HistoryCheckpoint {
     }
 }
 
+#[cfg(test)]
 pub fn sort_scrobbles(scrobbles: &mut [ParsedScrobble]) {
+    use super::review::normalize_for_match;
     scrobbles.sort_by(|left, right| {
         left.timestamp
             .cmp(&right.timestamp)
@@ -241,6 +243,7 @@ pub struct HistoryAggregation {
 }
 
 impl HistoryAggregation {
+    #[cfg(test)]
     pub fn build(
         session: &LastFmImportSessionV2,
         tracks: Vec<ParsedScrobble>,

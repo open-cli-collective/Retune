@@ -1,8 +1,8 @@
 # Persistence
 
 The desktop and application stores share bounded reads, atomic writes and
-durable removal in `retune_app::durable_file`. Desktop tests enable the
-`test-support` feature to inject failures into the same implementation.
+durable removal in `retune_app::durable_file`. Its tests inject failures into
+the same implementation.
 
 `retune_app::store` owns the app-data file formats and `retune_app::startup`
 opens them. Every host passes its application-data directory to
@@ -59,6 +59,8 @@ desktop invalidates the main window. The caller receives the original error.
 | `library-state-{0,1}.json` | Active generation's ordered library edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
+| `handover.json` | What was playing, for the frontend that the user switches to and no other program; mode 0600 on Unix, read once, ignored after 30 seconds, excluded from backup |
+| `frontend-opening` | Empty; exists while the frontend that was used last starts. If it is still there at the next start, that one crashed and the main one opens |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |
 | `artist-genres.json` | Persistent Spotify artist-genre cache |
 | `spotify-catalog.json` | Versioned machine-local Spotify artist, album, and track catalog; excluded from backup |
@@ -685,6 +687,9 @@ installing the new session. Ownerless or mixed legacy queues are never flushed
 and are cleared during account reconciliation. Disconnect clears the durable
 queue before clearing session or pending authorization state; a failed queue
 clear leaves the active account connected.
+A token that Last.fm reports as expired or unknown is removed, so the next step is
+a new sign-in. One that is not allowed yet is kept. An answer that arrives after
+the user disconnected or started another sign-in is dropped.
 
 Last.fm runtime mutations snapshot queue/account state under the persistence
 serialization mutex, perform filesystem and credential-store work in blocking

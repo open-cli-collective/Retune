@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 /// Small changes that can be fully checked before touching the live session.
 pub enum DraftEdit<'a> {
+    #[cfg(test)]
     Options(PageOptions),
     Controls(ReviewControls),
     Rename(&'a str),
@@ -32,6 +33,7 @@ impl DraftEdit<'_> {
                 let options = controls.options(session, batch_id, artist, album, None)?;
                 set_options(session, batch_id, artist, album, options)?
             }
+            #[cfg(test)]
             Self::Options(options) => set_options(session, batch_id, artist, album, options)?,
             Self::Rename(name) => rename(session, batch_id, artist, album, name)?,
         };

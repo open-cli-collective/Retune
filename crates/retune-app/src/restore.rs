@@ -18,7 +18,7 @@ use crate::{
 
 const RESTORE_JOURNAL_VERSION: u8 = 1;
 const RESTORE_JOURNAL_FILE: &str = "restore-journal.json";
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 const FAIL_COMPLETE_ONCE_FILE: &str = ".fail-restore-complete-once";
 
 pub use crate::transaction::Change;
@@ -88,7 +88,7 @@ impl RestoreStore {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn fail_next_complete(&self) {
         fs::write(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE), b"fail").unwrap();
     }
@@ -112,7 +112,7 @@ impl JournalStore for RestoreStore {
         durable_remove(&self.path).map_err(|error| RestoreError::Persistence(error.to_string()))
     }
     fn save(&self, journal: &RestoreJournal) -> Result<(), RestoreError> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if journal.phase == Phase::Complete
             && fs::remove_file(self.app_data_dir.join(FAIL_COMPLETE_ONCE_FILE)).is_ok()
         {

@@ -6,10 +6,26 @@ use crate::lastfm::{
         AcceptAllSummary, CollectionAlbumCandidate, CountMode, ImportMatchSelection,
         ImportPageView, ImportQueuePage, ImportStateView, ReviewAction, ReviewBatchKey,
     },
-    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls},
+    review::{DetailIntent, QueueRequest, QueueWindow, ReviewControls, LASTFM_QUEUE_PAGE_LIMIT},
 };
 
 use crate::spotify_provider::SearchAlbum;
+
+pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
+    match view {
+        QueueRequest::Open { query, .. }
+        | QueueRequest::Focus { query, .. }
+        | QueueRequest::Filter { query, .. }
+            if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
+        {
+            Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
+        }
+        QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
+            Err("Invalid Last.fm queue window.".into())
+        }
+        _ => Ok(()),
+    }
+}
 
 type Page = Result<Option<ImportPageView>, String>;
 
@@ -30,6 +46,11 @@ impl Services {
         cursor: usize,
         limit: usize,
     ) -> Result<ImportQueuePage, String> {
+        if limit == 0 || limit > LASTFM_QUEUE_PAGE_LIMIT {
+            return Err(format!(
+                "Last.fm import queue limit must be between 1 and {LASTFM_QUEUE_PAGE_LIMIT}."
+            ));
+        }
         self.importer().queue(cursor, limit).await
     }
 
@@ -38,6 +59,7 @@ impl Services {
         &self,
         request: QueueRequest,
     ) -> Result<Option<QueueWindow>, String> {
+        validate_queue_view(&request)?;
         self.importer().queue_view(request).await
     }
 

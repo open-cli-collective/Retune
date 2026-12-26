@@ -73,29 +73,32 @@ pub struct Settings {
     pub lastfm_scrobbling: bool,
     #[serde(default)]
     pub lastfm_scrobbling_profile: Option<LastFmScrobblingProfile>,
+    /// The program that opens, when several frontends are installed.
+    #[serde(default)]
+    pub frontend: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SettingsView<'a> {
+pub struct SettingsView {
     pub theme: Theme,
     pub zoom: f64,
     pub zebra: bool,
     pub pl_collapsed: bool,
     pub browser_visible: bool,
     pub browser_panes: BrowserPanes,
-    pub column_order: &'a [String],
-    pub column_widths: &'a BTreeMap<String, u32>,
-    pub hidden_columns: &'a [String],
-    pub playlist_hidden_columns: &'a BTreeMap<String, Vec<String>>,
-    pub playlist_column_orders: &'a BTreeMap<String, Vec<String>>,
-    pub playlist_column_widths: &'a BTreeMap<String, BTreeMap<String, u32>>,
-    pub sort_column: Option<&'a str>,
+    pub column_order: Vec<String>,
+    pub column_widths: BTreeMap<String, u32>,
+    pub hidden_columns: Vec<String>,
+    pub playlist_hidden_columns: BTreeMap<String, Vec<String>>,
+    pub playlist_column_orders: BTreeMap<String, Vec<String>>,
+    pub playlist_column_widths: BTreeMap<String, BTreeMap<String, u32>>,
+    pub sort_column: Option<String>,
     pub sort_desc: bool,
     pub ignore_leading_the: bool,
     pub auto_add_spotify_library: bool,
     pub auto_connect: bool,
-    pub spotify_client_id: &'a str,
+    pub spotify_client_id: String,
     pub playback_backend: PlaybackBackend,
     pub repeat: RepeatMode,
     pub shuffle: bool,
@@ -108,8 +111,8 @@ pub struct SettingsView<'a> {
     pub lastfm_scrobbling: bool,
 }
 
-impl<'a> From<&'a Settings> for SettingsView<'a> {
-    fn from(settings: &'a Settings) -> Self {
+impl SettingsView {
+    pub(crate) fn new(settings: &Settings) -> Self {
         Self {
             theme: settings.theme,
             zoom: settings.zoom,
@@ -117,18 +120,18 @@ impl<'a> From<&'a Settings> for SettingsView<'a> {
             pl_collapsed: settings.pl_collapsed,
             browser_visible: settings.browser_visible,
             browser_panes: settings.browser_panes,
-            column_order: &settings.column_order,
-            column_widths: &settings.column_widths,
-            hidden_columns: &settings.hidden_columns,
-            playlist_hidden_columns: &settings.playlist_hidden_columns,
-            playlist_column_orders: &settings.playlist_column_orders,
-            playlist_column_widths: &settings.playlist_column_widths,
-            sort_column: settings.sort_column.as_deref(),
+            column_order: settings.column_order.clone(),
+            column_widths: settings.column_widths.clone(),
+            hidden_columns: settings.hidden_columns.clone(),
+            playlist_hidden_columns: settings.playlist_hidden_columns.clone(),
+            playlist_column_orders: settings.playlist_column_orders.clone(),
+            playlist_column_widths: settings.playlist_column_widths.clone(),
+            sort_column: settings.sort_column.clone(),
             sort_desc: settings.sort_desc,
             ignore_leading_the: settings.ignore_leading_the,
             auto_add_spotify_library: settings.auto_add_spotify_library,
             auto_connect: settings.auto_connect,
-            spotify_client_id: &settings.spotify_client_id,
+            spotify_client_id: settings.spotify_client_id.clone(),
             playback_backend: settings.playback_backend,
             repeat: settings.repeat,
             shuffle: settings.shuffle,
@@ -143,7 +146,7 @@ impl<'a> From<&'a Settings> for SettingsView<'a> {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub theme: Option<Theme>,
@@ -183,7 +186,7 @@ where
 }
 
 impl SettingsPatch {
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         fn string(label: &str, value: &str) -> Result<(), String> {
             (value.len() <= MAX_SETTINGS_PATCH_STRING_BYTES)
                 .then_some(())
@@ -232,7 +235,7 @@ impl SettingsPatch {
         Ok(())
     }
 
-    pub fn apply(self, settings: &mut Settings) {
+    pub(crate) fn apply(self, settings: &mut Settings) {
         macro_rules! set {
             ($($field:ident),+ $(,)?) => {
                 $(if let Some(value) = self.$field { settings.$field = value; })+
@@ -268,7 +271,7 @@ impl SettingsPatch {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct BrowserPanes {
     pub cat: bool,
     pub art: bool,
@@ -305,7 +308,7 @@ fn default_play_threshold_percent() -> u8 {
     100
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     Light,
@@ -348,6 +351,7 @@ impl Default for Settings {
             play_threshold_percent: default_play_threshold_percent(),
             lastfm_scrobbling: true,
             lastfm_scrobbling_profile: None,
+            frontend: String::new(),
         }
     }
 }
@@ -651,7 +655,7 @@ mod tests {
             assert_eq!(settings.sort_column.as_deref(), expected);
             assert_eq!(settings.next_spotify_sync, Some(123));
         }
-        let public = serde_json::to_value(SettingsView::from(&settings)).unwrap();
+        let public = serde_json::to_value(SettingsView::new(&settings)).unwrap();
         assert!(public.get("nextSpotifySync").is_none());
         assert!(serde_json::from_str::<SettingsPatch>(r#"{"nextSpotifySync":123}"#).is_err());
     }

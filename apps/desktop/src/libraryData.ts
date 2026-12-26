@@ -27,8 +27,8 @@ export function createLibraryData(initial: BrowseView) {
         || counts.perSource.audiobooks !== perSource.audiobooks
         || next.albumRating !== albumRating || next.albumRatingArtist !== albumRatingArtist
         || next.albumRatingAmbiguous !== albumRatingAmbiguous
-        || !sameValues(next.facets.cats, facets.cats) || !sameValues(next.facets.arts, facets.arts)
-        || !sameValues(next.facets.albs, facets.albs)) return false
+        || !sameValues(next.facets.genres, facets.genres) || !sameValues(next.facets.artists, facets.artists)
+        || !sameValues(next.facets.albums, facets.albums)) return false
       if (next !== current) {
         current = next
         for (const listener of listeners) listener()
@@ -48,7 +48,7 @@ function sameLayout(previous: Track[], next: Track[]) {
     const row = next[i]
     const old = previous[i]
     if (row !== old && (row.id !== old.id || row.uri !== old.uri
-      || row.name !== old.name || row.art !== old.art || row.isLocal !== old.isLocal)) return false
+      || row.name !== old.name || row.artist !== old.artist || row.isLocal !== old.isLocal)) return false
   }
   return true
 }

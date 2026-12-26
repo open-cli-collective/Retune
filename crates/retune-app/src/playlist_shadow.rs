@@ -26,7 +26,7 @@ pub trait ShadowReader: Sized + Send + Sync {
         progress: impl Fn(Progress) + Send + Sync,
     ) -> impl Future<Output = Result<CachedPlaylist, String>> + Send;
 }
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub id: String,
@@ -35,7 +35,7 @@ pub struct Candidate {
     pub account: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub completed: usize,

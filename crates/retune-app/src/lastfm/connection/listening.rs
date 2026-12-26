@@ -105,6 +105,26 @@ impl ListeningState {
                     .into_iter()
                     .collect()
             }
+            crate::playback::ListeningFact::Resumed {
+                generation,
+                track,
+                played_ms,
+                skipped,
+            } => {
+                let now_playing = self.apply(
+                    crate::playback::ListeningFact::Started {
+                        generation,
+                        track: track.clone(),
+                    },
+                    started_at.saturating_sub(played_ms / 1000),
+                );
+                self.played_ms = played_ms;
+                self.discontinuous = skipped;
+                // The other program did that, by the same rule.
+                self.scrobbled = scrobble_threshold_ms(track.duration_secs)
+                    .is_some_and(|threshold| played_ms >= threshold);
+                now_playing
+            }
             crate::playback::ListeningFact::Forward {
                 generation,
                 track,

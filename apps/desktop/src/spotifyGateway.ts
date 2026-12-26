@@ -14,13 +14,13 @@ export const spotifyEvents = {
 } as const
 
 type ExternalTrack = [
-  uri: string, name: string, art: string, alb: string, durationSecs: number,
+  uri: string, name: string, artist: string, album: string, durationSecs: number,
   discNo: number | null, trackNo: number | null, releaseDate: string | null,
 ]
 
-function externalTrack([uri, name, art, alb, durationSecs, discNo, trackNo, releaseDate]: ExternalTrack): PlaylistTrack {
+function externalTrack([uri, name, artist, album, durationSecs, discNo, trackNo, releaseDate]: ExternalTrack): PlaylistTrack {
   return {
-    id: null, uri, name, art, alb, cat: '', discNo, trackNo, durationSecs, enabled: true,
+    id: null, uri, name, artist, album, genre: '', discNo, trackNo, durationSecs, enabled: true,
     playCount: 0, lastPlayedAt: null, addedAt: null, releaseDate, kind: null,
     bitrateKbps: null, overridden: false, isLocal: false, rating: null,
   }
@@ -74,6 +74,7 @@ export function createSpotifyGateway(invoke: Invoker, getCatalog: typeof library
   return {
     connectionState: () => invoke<ConnectionState>('connection_state'),
     connect: () => invoke<void>('connect_spotify'),
+    startSignIn: () => invoke<void>('start_spotify_sign_in'),
     authorizePlayback: () => invoke<void>('authorize_spotify_playback'),
     sync: () => invoke<void>('sync_from_spotify'),
     syncStatus: () => invoke<SpotifySyncStatus>('spotify_sync_status'),

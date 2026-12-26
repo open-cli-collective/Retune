@@ -1,8 +1,11 @@
 //! Opens an app-data directory. Every host starts here, before it creates
 //! sessions, so interrupted writes are recovered once and in the same order.
 use crate::{
+    handover::{self, Handover},
     playlists::PlaylistCache,
-    restore, spotify_sync_commit,
+    restore,
+    settings::SettingsView,
+    spotify_sync_commit,
     store::{
         Cooldown, FsCooldownStore, FsOverlayStore, FsPlaylistStore, FsSettingsStore,
         FsSpotifyLibraryStore, OverlayStore, Settings, SpotifyLibraryState, StoreError,
@@ -11,7 +14,8 @@ use crate::{
 use retune_core::model::{Library, LibraryFingerprint};
 use std::{
     fs::{File, TryLockError},
-    path::Path,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// Held for as long as a program uses a data folder. Each program keeps the
@@ -22,7 +26,8 @@ pub struct DataFolderLock {
 }
 
 impl DataFolderLock {
-    fn acquire(app_data_dir: &Path) -> Result<Self, String> {
+    /// Waits for a frontend that is quitting to leave the folder to this one.
+    fn acquire(app_data_dir: &Path, successor: bool) -> Result<Self, String> {
         std::fs::create_dir_all(app_data_dir).map_err(|error| error.to_string())?;
         let file = File::options()
             .create(true)
@@ -30,7 +35,15 @@ impl DataFolderLock {
             .write(true)
             .open(app_data_dir.join("retune.lock"))
             .map_err(|error| error.to_string())?;
-        match file.try_lock() {
+        let lock = loop {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) if successor && handover::is_coming(app_data_dir) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                lock => break lock,
+            }
+        };
+        match lock {
             Ok(()) => Ok(Self { _file: Some(file) }),
             Err(TryLockError::WouldBlock) => Err(format!(
                 "Another Retune is using {}. Close it and try again.",
@@ -45,27 +58,54 @@ impl DataFolderLock {
     }
 }
 
+/// The library of a new install.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FirstLibrary {
+    #[default]
+    Empty,
+    /// A few made-up tracks, for development.
+    Demo,
+}
+
 pub struct StartupFiles {
-    pub lock: DataFolderLock,
-    pub library: Library,
-    pub fingerprints: LibraryFingerprint,
+    pub(crate) app_data_dir: PathBuf,
+    pub(crate) lock: DataFolderLock,
+    pub(crate) library: Library,
+    pub(crate) fingerprints: LibraryFingerprint,
     /// Tell the user when their library was set aside as unreadable.
-    pub recovery_notice: Option<String>,
-    pub spotify_library: SpotifyLibraryState,
-    pub spotify_library_store: FsSpotifyLibraryStore,
-    pub playlists: PlaylistCache,
-    pub settings: Settings,
-    pub startup_cooldown: Option<Cooldown>,
+    pub(crate) recovery_notice: Option<String>,
+    pub(crate) spotify_library: SpotifyLibraryState,
+    pub(crate) spotify_library_store: FsSpotifyLibraryStore,
+    pub(crate) playlists: PlaylistCache,
+    pub(crate) settings: Settings,
+    pub(crate) startup_cooldown: Option<Cooldown>,
+    /// If another frontend had this folder a moment ago.
+    pub(crate) handover: Option<Handover>,
+}
+
+impl StartupFiles {
+    /// For a frontend that shows itself before the services are open.
+    pub fn settings(&self) -> SettingsView {
+        SettingsView::new(&self.settings)
+    }
 }
 
 /// Blocks on file I/O and may write: it finishes interrupted transactions and
 /// creates missing files. Fails while another process has the folder open.
-/// `first_library` supplies the library of a new install.
 pub fn load(
     app_data_dir: &Path,
-    first_library: impl FnOnce() -> Library,
+    first_library: FirstLibrary,
 ) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
-    let lock = DataFolderLock::acquire(app_data_dir)?;
+    load_as(app_data_dir, first_library, handover::is_successor())
+}
+
+/// A successor waits for the last frontend, and takes what that left.
+pub(crate) fn load_as(
+    app_data_dir: &Path,
+    first_library: FirstLibrary,
+    successor: bool,
+) -> Result<StartupFiles, Box<dyn std::error::Error + Send + Sync>> {
+    let lock = DataFolderLock::acquire(app_data_dir, successor)?;
     spotify_sync_commit::Store::new(app_data_dir)
         .recover()
         .map_err(std::io::Error::other)?;
@@ -79,7 +119,10 @@ pub fn load(
     {
         Ok(Some(library)) => (library, None, false),
         Ok(None) => {
-            let library = first_library();
+            let library = match first_library {
+                FirstLibrary::Empty => Library::new(),
+                FirstLibrary::Demo => crate::fixture::library(),
+            };
             (library, None, true)
         }
         Err(StoreError::Import(error)) => {
@@ -107,6 +150,7 @@ pub fn load(
         .effective_cooldown(crate::unix_now())
         .map_err(std::io::Error::other)?;
     Ok(StartupFiles {
+        app_data_dir: app_data_dir.to_owned(),
         lock,
         library,
         fingerprints,
@@ -116,5 +160,6 @@ pub fn load(
         playlists,
         settings,
         startup_cooldown,
+        handover: successor.then(|| handover::take(app_data_dir)).flatten(),
     })
 }

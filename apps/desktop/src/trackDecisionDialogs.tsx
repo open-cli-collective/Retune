@@ -18,8 +18,8 @@ export function SourcesList({ sources }: { sources: LibrarySources }) {
   </ul>
 }
 
-function TrackSummary({ track }: { track: Pick<DecisionTrack, 'name' | 'art' | 'alb' | 'durationSecs' | 'playCount'> }) {
-  return <><strong>{track.name}</strong><span>{track.art} · {track.alb || 'No album'}</span><small>{formatTime(track.durationSecs)} · {track.playCount.toLocaleString()} plays</small></>
+function TrackSummary({ track }: { track: Pick<DecisionTrack, 'name' | 'artist' | 'album' | 'durationSecs' | 'playCount'> }) {
+  return <><strong>{track.name}</strong><span>{track.artist} · {track.album || 'No album'}</span><small>{formatTime(track.durationSecs)} · {track.playCount.toLocaleString()} plays</small></>
 }
 
 function MergeRecordingSummary({ track, mostPlays }: { track: DecisionTrack; mostPlays: number }) {
@@ -30,7 +30,7 @@ function MergeRecordingSummary({ track, mostPlays }: { track: DecisionTrack; mos
     {track.sources.retained && <span className="merge-badge">Kept in Retune</span>}
     {!track.sources.membershipKnown && !track.sources.localFile && <span className="merge-badge">Membership unknown</span>}
     {track.playCount > 0 && track.playCount === mostPlays && <span className="merge-badge">Most plays</span>}
-  </span><span>{track.art} · {track.alb || 'No album'} · {formatTime(track.durationSecs)}</span></span><span className="merge-recording-plays">{track.playCount.toLocaleString()} plays</span></>
+  </span><span>{track.artist} · {track.album || 'No album'} · {formatTime(track.durationSecs)}</span></span><span className="merge-recording-plays">{track.playCount.toLocaleString()} plays</span></>
 }
 
 type Draft = Omit<TrackMergeEdit, 'rating' | 'playCount'> & { rating: string }
@@ -40,12 +40,12 @@ function contributors(preview: TrackMergePreview): DecisionTrack[] {
 }
 function choices(preview: TrackMergePreview) {
   const tracks = contributors(preview)
-  return { genres: [...new Set(tracks.map((track) => track.cat).filter((genre) => genre && genre !== 'Uncategorized'))], ratings: [...new Set(tracks.map((track) => track.rating).filter((rating) => rating !== null))] }
+  return { genres: [...new Set(tracks.map((track) => track.genre).filter((genre) => genre && genre !== 'Uncategorized'))], ratings: [...new Set(tracks.map((track) => track.rating).filter((rating) => rating !== null))] }
 }
 function initialDraft(preview: TrackMergePreview): Draft {
   const target = preview.target ?? preview.tracks[0]
   const { genres, ratings } = choices(preview)
-  return { name: target.name, art: target.art, alb: target.alb, cat: genres.length > 1 ? '' : genres[0] ?? 'Uncategorized', rating: ratings.length > 1 ? '' : ratings[0]?.toString() ?? 'none' }
+  return { name: target.name, artist: target.artist, album: target.album, genre: genres.length > 1 ? '' : genres[0] ?? 'Uncategorized', rating: ratings.length > 1 ? '' : ratings[0]?.toString() ?? 'none' }
 }
 
 export function TrackMergeDialog({ ids, onClose, onChanged }: { ids: number[]; onClose: () => void; onChanged: (id?: number) => void }) {
@@ -96,7 +96,7 @@ export function TrackMergeDialog({ ids, onClose, onChanged }: { ids: number[]; o
   const all = preview ? contributors(preview) : []
   const total = mode === 'highest' ? Math.max(0, ...all.map((track) => track.playCount)) : mode === 'sum' ? Math.min(4_294_967_295, all.reduce((sum, track) => sum + track.playCount, 0)) : Number(custom)
   const validCount = mode !== 'custom' || (custom.trim() !== '' && Number.isInteger(total) && total >= 0 && total <= 4_294_967_295)
-  const validMetadata = Boolean(draft?.name.trim() && draft.art.trim() && draft.cat.trim() && draft.rating)
+  const validMetadata = Boolean(draft?.name.trim() && draft.artist.trim() && draft.genre.trim() && draft.rating)
   const commit = async () => {
     if (!preview?.target || !draft || !validMetadata || !validCount || busy) return
     setBusy(true); setError('')
@@ -125,23 +125,23 @@ export function TrackMergeDialog({ ids, onClose, onChanged }: { ids: number[]; o
         <section className="merge-section" aria-labelledby="merge-recordings-title">
           <div className="merge-section-heading"><h3 id="merge-recordings-title">Recording Retune plays</h3><p>A saved album first, then the entry with the most plays.</p></div>
           <div className="merge-recordings">{preview.tracks.map((track) => <label key={track.uri} className={`merge-recording ${preview.target?.uri === track.uri ? 'chosen' : ''}`}>
-            <input type="radio" name="merge-recording" checked={preview.target?.uri === track.uri} onChange={() => void reload(track.uri)} aria-label={`Use ${track.name} from ${track.alb}`} />
+            <input type="radio" name="merge-recording" checked={preview.target?.uri === track.uri} onChange={() => void reload(track.uri)} aria-label={`Use ${track.name} from ${track.album}`} />
             <MergeRecordingSummary track={track} mostPlays={mostPlays} />
           </label>)}</div>
           {preview.target && !preview.tracks.some((track) => track.uri === preview.target?.uri) && <div className="merge-external-recording"><p>Different recording selected</p><div className="merge-recording chosen"><MergeRecordingSummary track={preview.target} mostPlays={mostPlays} /></div></div>}
           <details><summary>Choose a different Spotify recording</summary><div className="merge-search"><input aria-label="Search recordings" value={query} placeholder="Track and artist" onChange={(event) => { searchGeneration.current++; setQuery(event.target.value); setResults([]); setNextOffset(null); setSearching(false); setSearchError('') }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void search() } }} /><button type="button" disabled={searching || !query.trim()} onClick={() => void search()}>{searching ? 'Searching…' : 'Search'}</button></div>
             {searchError && <p role="alert">{searchError}</p>}
-            <div className="merge-search-results">{results.map((track) => <button type="button" key={track.uri} onClick={() => void reload(track.uri)}><strong>{track.name}</strong><span>{track.artist} · {track.alb} · {formatTime(track.durationSecs)}</span></button>)}</div>
+            <div className="merge-search-results">{results.map((track) => <button type="button" key={track.uri} onClick={() => void reload(track.uri)}><strong>{track.name}</strong><span>{track.artist} · {track.album} · {formatTime(track.durationSecs)}</span></button>)}</div>
             {nextOffset !== null && <button type="button" disabled={searching} onClick={() => void search(nextOffset)}>More results</button>}
           </details>
         </section>
         <section className="merge-section" aria-labelledby="merge-details-title">
           <div className="merge-section-heading"><h3 id="merge-details-title">Surviving details</h3><p>Seeded from “{preview.target?.name ?? preview.tracks[0].name}”. Edit anything here.</p></div>
-          <div className="merge-fields">{(['name', 'art', 'alb', 'cat'] as const).map((key) => <label key={key} className={key === 'name' ? 'merge-title-field' : undefined}>{({ name: 'Title', art: 'Artist', alb: 'Album', cat: 'Genre' })[key]}<input maxLength={1024} required={key !== 'alb'} value={draft[key]} list={key === 'cat' ? 'merge-genres' : undefined} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
+          <div className="merge-fields">{(['name', 'artist', 'album', 'genre'] as const).map((key) => <label key={key} className={key === 'name' ? 'merge-title-field' : undefined}>{({ name: 'Title', artist: 'Artist', album: 'Album', genre: 'Genre' })[key]}<input maxLength={1024} required={key !== 'album'} value={draft[key]} list={key === 'genre' ? 'merge-genres' : undefined} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
             <label>Rating<select value={draft.rating} onChange={(event) => setDraft({ ...draft, rating: event.target.value })}><option value="" disabled>Choose a rating</option><option value="none">No track override</option>{[1, 2, 3, 4, 5].map((stars) => <option key={stars} value={stars}>{stars} stars</option>)}</select></label>
           </div>
           <datalist id="merge-genres">{genres.map((genre) => <option key={genre}>{genre}</option>)}</datalist>
-          {genres.length > 1 && !draft.cat.trim() && <p className="merge-conflict">Genres differ: {genres.join(', ')}. Choose one or enter your own.</p>}
+          {genres.length > 1 && !draft.genre.trim() && <p className="merge-conflict">Genres differ: {genres.join(', ')}. Choose one or enter your own.</p>}
           {ratings.length > 1 && !draft.rating && <p className="merge-conflict">Ratings differ: {ratings.join(', ')} stars. Choose the resulting rating.</p>}
         </section>
         <fieldset className="merge-count"><legend>Play count</legend><p>Retune can’t tell whether these histories overlap.</p>
@@ -149,9 +149,9 @@ export function TrackMergeDialog({ ids, onClose, onChanged }: { ids: number[]; o
           {mode === 'custom' && <label className="merge-custom-count">Custom total<input aria-label="Custom play count" type="number" min={0} max={4_294_967_295} step={1} required value={custom} onChange={(event) => setCustom(event.target.value)} /></label>}
         </fieldset>
         <section className="merge-preview" aria-label="Merge preview">
-          <div className="merge-review-sources">{all.map((track) => <div key={track.uri}><span title={`${track.name} · ${track.alb}`}>{track.name}</span><strong>{track.playCount.toLocaleString()}</strong></div>)}</div>
+          <div className="merge-review-sources">{all.map((track) => <div key={track.uri}><span title={`${track.name} · ${track.album}`}>{track.name}</span><strong>{track.playCount.toLocaleString()}</strong></div>)}</div>
           <span className="merge-flow-arrow" aria-hidden="true">→</span>
-          <div className="merge-result"><h3>One Retune entry</h3><strong>{draft.name || 'Enter a title'}</strong><span title={`${draft.art} · ${draft.alb}`}>{draft.art} · {draft.alb}</span><div className="merge-total"><output aria-live="polite">{validCount ? total.toLocaleString() : '—'} plays</output><small>{countExplanation}</small></div><small>{draft.cat || 'Choose a genre'} · {ratingDescription} · first added {date(added.length ? Math.min(...added) : null)} · last played {date(played.length ? Math.max(...played) : null)}</small></div>
+          <div className="merge-result"><h3>One Retune entry</h3><strong>{draft.name || 'Enter a title'}</strong><span title={`${draft.artist} · ${draft.album}`}>{draft.artist} · {draft.album}</span><div className="merge-total"><output aria-live="polite">{validCount ? total.toLocaleString() : '—'} plays</output><small>{countExplanation}</small></div><small>{draft.genre || 'Choose a genre'} · {ratingDescription} · first added {date(added.length ? Math.min(...added) : null)} · last played {date(played.length ? Math.max(...played) : null)}</small></div>
         </section>
         {preview.target && !preview.tracks.some((track) => track.uri === preview.target?.uri) && <p className="merge-conflict">You chose a different recording. Playback will use “{preview.target.name}” ({formatTime(preview.target.durationSecs)}).{preview.target.id !== null && ' Its existing history is included above.'}</p>}
       </fieldset>}
@@ -219,7 +219,7 @@ export function RemovedTracksManager({ onBack, onChanged }: { onBack: () => void
     catch { setError('Couldn’t restore this track. Your library is unchanged. Try again.') }
     finally { setBusy(undefined) }
   }
-  const filtered = tracks?.filter((track) => `${track.name} ${track.art} ${track.alb}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = tracks?.filter((track) => `${track.name} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase()))
   return <section className="removed-tracks-manager" aria-labelledby="removed-tracks-title">
     <header><button type="button" disabled={busy !== undefined} onClick={onBack}>‹ Library preferences</button><h3 id="removed-tracks-title">Removed tracks</h3></header>
     <p>Restore entries with their metadata and history. Restoring here does not save anything in Spotify.</p>

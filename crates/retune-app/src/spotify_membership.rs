@@ -1,11 +1,11 @@
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use retune_spotify::client::{SpotifyClient, Transport};
 
 use crate::store::{self, FsCooldownStore, FsSpotifyLibraryStore, SpotifyLibraryState};
 
 use crate::lastfm::review::model::{ApplyFailure, ApplyFailureCode};
 use crate::restore_latch::RestoreMutationState;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub use crate::spotify_actions::{
     apply_track_removal, preserve_track_before_removal, remove_from_library,
 };
@@ -227,7 +227,7 @@ impl crate::spotify_actions::ActionErrors<SpotifyActionFailure> for FsCooldownSt
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn save_tracks<T: Transport>(
     provider: &SpotifyClient<T>,
     membership: &SpotifyMembership,

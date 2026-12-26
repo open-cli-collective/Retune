@@ -13,10 +13,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod artists;
-pub use artists::{RecentArtist, RecentArtists};
+pub use artists::RecentArtists;
 
 const SEARCH_PAGE_SIZE: u32 = 10;
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+/// Album search metadata before the provider supplies its tracks.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAlbum {
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    pub year: Option<String>,
+    pub image_url: Option<String>,
+    pub album_type: Option<String>,
+    pub track_count: u32,
+    pub in_library: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchArtist {
     pub id: String,
@@ -25,9 +39,7 @@ pub struct SearchArtist {
     pub image_url: Option<String>,
 }
 
-pub use crate::SearchAlbum;
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistAlbumsPage {
     pub albums: Vec<SearchAlbum>,
@@ -35,12 +47,13 @@ pub struct ArtistAlbumsPage {
     pub total: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTrack {
     pub uri: String,
     pub name: String,
     pub artist: String,
+    #[serde(rename = "album")]
     pub alb: String,
     pub duration_secs: u64,
     pub image_url: Option<String>,
@@ -48,15 +61,16 @@ pub struct SearchTrack {
     pub in_library: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(rename = "{T}Group")]
 pub struct SearchGroup<T> {
     pub items: Vec<T>,
     pub total: u32,
     pub next_offset: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
     pub artists: SearchGroup<SearchArtist>,
@@ -110,6 +124,15 @@ pub fn artist_descriptor(artist: &Artist) -> String {
         "Artist".into()
     } else {
         parts.join(" · ")
+    }
+}
+
+fn search_artist(artist: Artist) -> SearchArtist {
+    SearchArtist {
+        descriptor: artist_descriptor(&artist),
+        image_url: image_url(&artist.images),
+        id: artist.id,
+        name: artist.name,
     }
 }
 
@@ -213,12 +236,7 @@ pub async fn search_with_source<T: Transport>(
     let results = response.results;
     Ok(SearchResultsWithSource {
         results: SearchResults {
-            artists: search_group(results.artists, offset, |artist| SearchArtist {
-                id: artist.id.clone(),
-                descriptor: artist_descriptor(&artist),
-                image_url: image_url(&artist.images),
-                name: artist.name,
-            }),
+            artists: search_group(results.artists, offset, search_artist),
             albums: search_group(results.albums, offset, search_album),
             tracks: search_group(results.tracks, offset, |track| SearchTrack {
                 uri: track.uri,
@@ -355,14 +373,14 @@ pub async fn album_content<T: Transport>(
     Ok((album, tracks))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CooldownKind {
     Transient,
     Quota,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Cooldown {
     pub kind: CooldownKind,
@@ -458,7 +476,7 @@ pub async fn artist_albums_page<T: Transport>(
     })
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumPageTrackView {
     pub uri: String,
@@ -471,7 +489,7 @@ pub struct AlbumPageTrackView {
     pub rating: Option<RatingView>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumPageView {
     pub uri: String,
@@ -489,7 +507,7 @@ pub struct AlbumPageView {
     pub tracks: Vec<AlbumPageTrackView>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistPageView {
     pub id: String,
@@ -829,6 +847,22 @@ pub async fn artist_following(
     Ok(following)
 }
 
+/// By name.
+pub async fn followed_artists(
+    session: &SpotifySession,
+    now: u64,
+) -> Result<Arc<[SearchArtist]>, String> {
+    let provider = session.provider()?;
+    let revision = session.revision_for(&provider)?;
+    let artists = session
+        .recent_artists()
+        .followed(revision)
+        .artists(provider.as_ref(), now)
+        .await?;
+    let _grant = session.commit_revision(revision).await?;
+    Ok(artists)
+}
+
 /// The caller holds the grant that came with `provider`.
 pub async fn follow_artist(
     session: &SpotifySession,
@@ -838,10 +872,10 @@ pub async fn follow_artist(
     now: u64,
 ) -> Result<(), String> {
     let id = spotify_id(artist_id, "artist")?;
+    let revision = session.revision_for(provider)?;
     session
         .recent_artists()
-        .visit(session.revision_for(provider)?, id)
-        .follow(provider, id, follow, now)
+        .follow(provider, revision, id, follow, now)
         .await
 }
 

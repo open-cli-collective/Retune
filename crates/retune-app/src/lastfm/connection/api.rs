@@ -1,4 +1,4 @@
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -148,14 +148,14 @@ pub(super) async fn collect_response_body_with_limit(
     Ok(body)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[derive(Default)]
 pub struct FakeRequestExecutor {
     responses: std::sync::Mutex<VecDeque<Result<RequestResponse, Failure>>>,
     requests: std::sync::Mutex<Vec<Vec<(String, String)>>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl FakeRequestExecutor {
     pub fn queue_json(&self, value: Value) {
         self.queue_response(200, serde_json::to_vec(&value).unwrap());
@@ -187,7 +187,7 @@ impl FakeRequestExecutor {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl RequestExecutor for FakeRequestExecutor {
     fn post(
         &self,

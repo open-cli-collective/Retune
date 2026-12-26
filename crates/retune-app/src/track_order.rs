@@ -14,7 +14,7 @@ use serde::{de::IntoDeserializer, Deserialize};
 use std::{collections::HashMap, sync::OnceLock};
 
 /// Columns keep the names used in saved settings.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SortColumn {
     Track,
@@ -47,7 +47,7 @@ pub struct TrackSort {
 
 impl TrackSort {
     /// The sorting the user last chose for the library.
-    pub fn saved(settings: &Settings) -> Self {
+    pub(crate) fn saved(settings: &Settings) -> Self {
         let column = settings.sort_column.as_deref().and_then(|name| {
             SortColumn::deserialize(
                 IntoDeserializer::<serde::de::value::Error>::into_deserializer(name),
@@ -63,7 +63,7 @@ impl TrackSort {
     }
 
     /// A direction means nothing without a column.
-    pub fn canonical(self) -> Self {
+    pub(crate) fn canonical(self) -> Self {
         Self {
             desc: self.desc && self.column.is_some(),
             ..self

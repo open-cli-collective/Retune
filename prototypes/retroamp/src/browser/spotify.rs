@@ -1,0 +1,1257 @@
+//! The SPOTIFY tab: connecting, searching, and the pages of artists and albums.
+use super::{
+    cell, choice, labelled, mine::count, Action, Browser, Cell, Choice, Column, Pane, Row, SIDE,
+    SIDE_ROW,
+};
+use crate::{
+    art,
+    field::{field, Field},
+    player::{lit, minutes, place, text, Area},
+    playlist::hours,
+    rows::Rows,
+};
+use gpui::{prelude::*, rgb, ClipboardItem, Context, Div, Entity, Task};
+use retune_app::api::{
+    AlbumPageView, ArtistAlbumsPage, ConnectionState, PlaybackBackend, SearchAlbum, SearchArtist,
+    SearchGroup, SearchResults, Services, SettingsPatch, TrackRef, SPOTIFY_APPS_PAGE,
+    SPOTIFY_REDIRECT_URI,
+};
+use std::{sync::Arc, time::Duration};
+
+const SEARCH: Area = (140., 16., 196., 14.);
+const SEARCH_BUTTON: Area = (339., 16., 54., 14.);
+const BACK: Area = (103., 38., 40., 12.);
+/// What belongs to the artist or album in view, and not to the selected line.
+pub const PAGE_BUTTON: Area = (162., 89., 62., 14.);
+pub const OPEN_SITE: Area = (72., 98., 86., 14.);
+pub const COPY_ADDRESS: Area = (162., 98., 86., 14.);
+pub const PASTE: Area = (266., 140., 44., 14.);
+pub const CONNECT: Area = (72., 176., 86., 14.);
+pub const ALLOW: Area = (110., 130., 86., 14.);
+pub const LATER: Area = (204., 130., 86., 14.);
+const WAITING: &str = "Waiting for Spotify in your browser...";
+/// How many searches the side list remembers.
+const SEARCHES: usize = 8;
+/// Covers are a few hundred kilobytes at most.
+const COVER_LIMIT: usize = 8 << 20;
+
+const ARTISTS: &[Column] = &[("ARTISTS", 143., false)];
+const ALBUMS: &[Column] = &[("ALBUMS", 110., false), ("YEAR", 34., true)];
+const TRACKS: &[Column] = &[
+    ("TRACKS", 106., false),
+    ("ARTIST", 62., false),
+    ("ALBUM", 86., false),
+    ("TIME", 36., true),
+];
+const RELEASES: &[Column] = &[
+    ("RELEASE", 164., false),
+    ("TYPE", 50., false),
+    ("YEAR", 34., true),
+    ("TRACKS", 42., true),
+];
+const ALBUM: &[Column] = &[
+    ("#", 20., true),
+    ("TITLE", 156., false),
+    ("TIME", 34., true),
+    ("RATING", 44., false),
+    ("", 36., false),
+];
+
+/// What a search found so far.
+struct Found {
+    query: String,
+    results: SearchResults,
+    active: Pane,
+    artists: Rows,
+    albums: Rows,
+    tracks: Rows,
+}
+
+struct Artist {
+    id: String,
+    name: String,
+    picture: Option<Arc<art::Picture>>,
+    albums: Vec<SearchAlbum>,
+    next: Option<u32>,
+    total: Option<u32>,
+    rows: Rows,
+    reading: Vec<Task<()>>,
+}
+
+impl Artist {
+    fn show(&mut self, page: ArtistAlbumsPage) {
+        self.albums.extend(page.albums);
+        self.next = page.next_offset;
+        self.total = Some(page.total);
+        let first = (!self.albums.is_empty()).then_some(0);
+        self.rows.selected = self.rows.selected.or(first);
+    }
+}
+
+struct Album {
+    uri: String,
+    name: String,
+    picture: Option<Arc<art::Picture>>,
+    view: Option<AlbumPageView>,
+    rows: Rows,
+    reading: Vec<Task<()>>,
+}
+
+enum Page {
+    Artist(Artist),
+    Album(Album),
+}
+
+pub struct Spotify {
+    pub search: Entity<Field>,
+    pub client_id: Entity<Field>,
+    /// Unknown until it has been read from disk.
+    connection: Option<ConnectionState>,
+    /// The browser is open, and this waits for an answer.
+    waiting: bool,
+    /// Someone who does not want to play yet can still look around.
+    later: bool,
+    searches: Vec<String>,
+    pub following: Arc<[SearchArtist]>,
+    side: Rows,
+    found: Option<Found>,
+    /// Opened on top of the search. BACK closes the last.
+    pages: Vec<Page>,
+    searching: Option<Task<()>>,
+    reading_following: Option<Task<()>>,
+    reading_connection: Option<Task<()>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Screen {
+    Loading,
+    Connect,
+    Allow,
+    Browse,
+}
+
+impl Spotify {
+    pub fn new(client_id: String, cx: &mut Context<Browser>) -> Self {
+        Self {
+            search: cx.new(|cx| Field::new(String::new(), art::AMBER, cx)),
+            client_id: cx.new(|cx| Field::new(client_id, art::AMBER, cx)),
+            connection: None,
+            waiting: false,
+            later: false,
+            searches: vec![],
+            following: Arc::new([]),
+            side: Rows::new(19, SIDE_ROW),
+            found: None,
+            pages: vec![],
+            searching: None,
+            reading_following: None,
+            reading_connection: None,
+        }
+    }
+
+    pub fn screen(&self, backend: PlaybackBackend) -> Screen {
+        match &self.connection {
+            None => Screen::Loading,
+            Some(to) if !to.connected || to.needs_reauth => Screen::Connect,
+            Some(to) if to.needs_playback_permission(backend) && !self.later => Screen::Allow,
+            Some(_) => Screen::Browse,
+        }
+    }
+
+    pub fn rows(&self, pane: Pane) -> Option<&Rows> {
+        match (pane, self.pages.last(), &self.found) {
+            (Pane::Side, _, _) => Some(&self.side),
+            (Pane::Tracks, Some(Page::Artist(artist)), _) => Some(&artist.rows),
+            (Pane::Tracks, Some(Page::Album(album)), _) => Some(&album.rows),
+            (Pane::Artists, None, Some(found)) => Some(&found.artists),
+            (Pane::Albums, None, Some(found)) => Some(&found.albums),
+            (Pane::Tracks, None, Some(found)) => Some(&found.tracks),
+            _ => None,
+        }
+    }
+
+    pub fn rows_mut(&mut self, pane: Pane) -> Option<&mut Rows> {
+        match (pane, self.pages.last_mut(), &mut self.found) {
+            (Pane::Side, _, _) => Some(&mut self.side),
+            (Pane::Tracks, Some(Page::Artist(artist)), _) => Some(&mut artist.rows),
+            (Pane::Tracks, Some(Page::Album(album)), _) => Some(&mut album.rows),
+            (Pane::Artists, None, Some(found)) => Some(&mut found.artists),
+            (Pane::Albums, None, Some(found)) => Some(&mut found.albums),
+            (Pane::Tracks, None, Some(found)) => Some(&mut found.tracks),
+            _ => None,
+        }
+    }
+
+    pub fn len(&self, pane: Pane) -> usize {
+        let following = self.following.len().max(usize::from(self.needs_follow()));
+        match (pane, self.pages.last(), &self.found) {
+            (Pane::Side, _, _) => self.searches.len() + 2 + following,
+            (Pane::Tracks, Some(Page::Artist(artist)), _) => artist.albums.len(),
+            (Pane::Tracks, Some(Page::Album(album)), _) => {
+                album.view.as_ref().map_or(0, |view| view.tracks.len())
+            }
+            (Pane::Artists, None, Some(found)) => found.results.artists.items.len(),
+            (Pane::Albums, None, Some(found)) => found.results.albums.items.len(),
+            (Pane::Tracks, None, Some(found)) => found.results.tracks.items.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn area(&self, pane: Pane) -> Area {
+        match pane {
+            Pane::Side => SIDE,
+            Pane::Artists => (103., 38., 143., 72.),
+            Pane::Albums => (249., 38., 144., 72.),
+            Pane::Tracks if self.pages.is_empty() => (103., 114., 290., 126.),
+            Pane::Tracks => (103., 111., 290., 129.),
+        }
+    }
+
+    pub fn active(&self) -> Pane {
+        match (&self.found, self.pages.is_empty()) {
+            (Some(found), true) => found.active,
+            _ => Pane::Tracks,
+        }
+    }
+
+    /// The bottom row is about one line, so only one list has a selection.
+    pub fn set_active(&mut self, active: Pane) {
+        if let (Some(found), true) = (&mut self.found, self.pages.is_empty()) {
+            found.active = active;
+            for (pane, rows) in [
+                (Pane::Artists, &mut found.artists),
+                (Pane::Albums, &mut found.albums),
+                (Pane::Tracks, &mut found.tracks),
+            ] {
+                if pane != active {
+                    rows.selected = None;
+                }
+            }
+        }
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.rows(self.active())?.selected
+    }
+
+    /// An account that was connected before Retune asked for this.
+    fn needs_follow(&self) -> bool {
+        let missing = self.connection.iter().flat_map(|to| &to.missing_scopes);
+        missing.into_iter().any(|scope| scope == "user-follow-read")
+    }
+
+    fn follows(&self, id: &str) -> bool {
+        self.following.iter().any(|artist| artist.id == id)
+    }
+
+    /// The artist that FOLLOW is about.
+    fn artist(&self) -> Option<(String, String)> {
+        if let Some(Page::Artist(artist)) = self.pages.last() {
+            return Some((artist.id.clone(), artist.name.clone()));
+        }
+        let found = self.found.as_ref().filter(|_| self.pages.is_empty())?;
+        let row = found.artists.selected?;
+        let artist = found.results.artists.items.get(row)?;
+        Some((artist.id.clone(), artist.name.clone()))
+    }
+
+    /// The album that the selected line is.
+    fn album(&self) -> Option<&SearchAlbum> {
+        let row = self.selected()?;
+        match (self.pages.last(), &self.found) {
+            (Some(Page::Artist(artist)), _) => artist.albums.get(row),
+            (None, Some(found)) if found.active == Pane::Albums => {
+                found.results.albums.items.get(row)
+            }
+            _ => None,
+        }
+    }
+
+    fn follow_choice(&self, id: &str) -> Choice {
+        let (label, light) = match self.follows(id) {
+            true => ("FOLLOWING", art::AMBER),
+            false => ("FOLLOW", art::AMBER_DIM),
+        };
+        Choice {
+            action: Action::Follow,
+            label,
+            light: Some(light),
+        }
+    }
+
+    /// The offset of what MORE reads.
+    fn next(&self) -> Option<u32> {
+        match (self.pages.last(), &self.found) {
+            (Some(Page::Artist(artist)), _) => artist.next,
+            (None, Some(found)) => match found.active {
+                Pane::Artists => found.results.artists.next_offset,
+                Pane::Albums => found.results.albums.next_offset,
+                _ => found.results.tracks.next_offset,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn choices(&self) -> Vec<Choice> {
+        let mut choices = vec![];
+        let row = self.selected();
+        if let Some(album) = self.album() {
+            choices.push(choice(Action::Open, "OPEN"));
+            choices.push(choice(Action::Play, "PLAY"));
+            choices.push(choice(Action::Add, "+ ADD"));
+            // Taking it out again is on its page, which knows exactly.
+            if !album.in_library {
+                choices.push(choice(Action::Save, "SAVE ALBUM"));
+            }
+        } else if let (Some(Page::Album(album)), Some(row)) = (self.pages.last(), row) {
+            choices.push(choice(Action::Play, "PLAY"));
+            choices.push(choice(Action::Add, "+ ADD"));
+            let track = album.view.as_ref().and_then(|view| view.tracks.get(row));
+            choices.extend(track.map(|track| {
+                let label = match track.saved_individually {
+                    true => "REMOVE TRACK",
+                    false => "SAVE TRACK",
+                };
+                choice(Action::Save, label)
+            }));
+        } else if let (true, Some(found), Some(row)) = (self.pages.is_empty(), &self.found, row) {
+            if found.active == Pane::Artists {
+                choices.push(choice(Action::Open, "OPEN ARTIST"));
+                let artist = found.results.artists.items.get(row);
+                choices.extend(artist.map(|artist| self.follow_choice(&artist.id)));
+            } else if let Some(track) = found.results.tracks.items.get(row) {
+                choices.push(choice(Action::Play, "PLAY"));
+                choices.push(choice(Action::Add, "+ ADD"));
+                if !track.in_library {
+                    choices.push(choice(Action::Save, "SAVE TRACK"));
+                }
+                if track.album_uri.is_some() {
+                    choices.push(choice(Action::Open, "OPEN ALBUM"));
+                }
+            }
+        }
+        if self.next().is_some() {
+            choices.push(choice(Action::More, "MORE"));
+        }
+        choices
+    }
+
+    pub fn info(&self) -> String {
+        if self.waiting {
+            return WAITING.into();
+        }
+        if self.searching.is_some() {
+            return "Searching...".into();
+        }
+        match (self.pages.last(), &self.found) {
+            (Some(Page::Artist(artist)), _) => match (artist.total, artist.next) {
+                (None, _) => "Loading...".into(),
+                (Some(total), Some(_)) => format!("{} of {total}", artist.albums.len()),
+                _ => String::new(),
+            },
+            (Some(Page::Album(album)), _) if album.view.is_none() => "Loading...".into(),
+            (None, Some(found)) => {
+                let results = &found.results;
+                let (shown, total, what) = match found.active {
+                    Pane::Artists => (results.artists.items.len(), results.artists.total, "artist"),
+                    Pane::Albums => (results.albums.items.len(), results.albums.total, "album"),
+                    _ => (results.tracks.items.len(), results.tracks.total, "track"),
+                };
+                format!("{shown} of {}", count(total as usize, what))
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn row(&self, pane: Pane, row: usize, playing: Option<&str>) -> Option<Row> {
+        let mine = |mine| if mine { art::GREEN } else { art::AMBER };
+        let album = |album: &SearchAlbum| {
+            let kind = album.album_type.clone().unwrap_or_default();
+            let year = album.year.clone().unwrap_or_default();
+            (cell(album.name.clone()), cell(kind), cell(year))
+        };
+        let (cells, color) = match (pane, self.pages.last(), &self.found) {
+            (Pane::Side, _, _) => {
+                let after = row.checked_sub(self.searches.len() + 1);
+                let (name, color) = match (row, after) {
+                    (0, _) => ("▾ SEARCHES".into(), art::BRIGHT),
+                    (_, Some(0)) => ("▾ FOLLOWING".into(), art::BRIGHT),
+                    (_, Some(_)) if self.needs_follow() => ("  Connect again".into(), art::GOLD),
+                    (_, Some(row)) => {
+                        let artist = self.following.get(row - 1)?;
+                        (format!("  {}", artist.name), art::AMBER)
+                    }
+                    (row, None) => (format!("  {}", self.searches.get(row - 1)?), art::AMBER),
+                };
+                (vec![cell(name)], color)
+            }
+            (_, Some(Page::Artist(artist)), _) => {
+                let release = artist.albums.get(row)?;
+                let (name, kind, year) = album(release);
+                let tracks = cell(release.track_count.to_string());
+                (vec![name, kind, year, tracks], mine(release.in_library))
+            }
+            (_, Some(Page::Album(album)), _) => {
+                let track = album.view.as_ref()?.tracks.get(row)?;
+                let number = track.track_no.map_or(row + 1, |number| number as usize);
+                let known = track.track_id.is_some();
+                let stars = track.rating.as_ref().map_or(0, |rating| rating.stars);
+                let cells = vec![
+                    cell(number.to_string()),
+                    cell(track.name.clone()),
+                    cell(minutes(track.duration_secs)),
+                    // Only what is in the library can be rated.
+                    match known {
+                        true => Cell::Stars(stars),
+                        false => cell(""),
+                    },
+                    cell(if known { "SAVED" } else { "" }),
+                ];
+                let color = match playing == Some(track.uri.as_str()) {
+                    true => art::WHITE,
+                    false => mine(known),
+                };
+                (cells, color)
+            }
+            (Pane::Artists, None, Some(found)) => {
+                let artist = found.results.artists.items.get(row)?;
+                (vec![cell(artist.name.clone())], art::AMBER)
+            }
+            (Pane::Albums, None, Some(found)) => {
+                let release = found.results.albums.items.get(row)?;
+                let (name, _, year) = album(release);
+                (vec![name, year], mine(release.in_library))
+            }
+            (Pane::Tracks, None, Some(found)) => {
+                let track = found.results.tracks.items.get(row)?;
+                let cells = vec![
+                    cell(track.name.clone()),
+                    cell(track.artist.clone()),
+                    cell(track.alb.clone()),
+                    cell(minutes(track.duration_secs)),
+                ];
+                let color = match playing == Some(track.uri.as_str()) {
+                    true => art::WHITE,
+                    false => mine(track.in_library),
+                };
+                (cells, color)
+            }
+            _ => return None,
+        };
+        Some(Row { cells, color })
+    }
+
+    /// Highlights what is in view, if the side list has it.
+    fn select_side(&mut self) {
+        let artist = self.pages.iter().find_map(|page| match page {
+            Page::Artist(artist) => Some(&artist.id),
+            Page::Album(_) => None,
+        });
+        let followed = artist.and_then(|id| self.following.iter().position(|to| to.id == *id));
+        let query = self.found.as_ref().map(|found| &found.query);
+        self.side.selected = match (followed, query) {
+            (Some(row), _) => Some(self.searches.len() + 2 + row),
+            (None, Some(query)) => {
+                let row = self.searches.iter().position(|other| other == query);
+                row.map(|row| row + 1)
+            }
+            _ => None,
+        };
+    }
+
+    fn artist_page(&mut self, id: &str) -> Option<&mut Artist> {
+        self.pages.iter_mut().find_map(|page| match page {
+            Page::Artist(artist) if artist.id == id => Some(artist),
+            _ => None,
+        })
+    }
+
+    fn album_page(&mut self, uri: &str) -> Option<&mut Album> {
+        self.pages.iter_mut().find_map(|page| match page {
+            Page::Album(album) if album.uri == uri => Some(album),
+            _ => None,
+        })
+    }
+
+    fn mark_album(&mut self, uri: &str, saved: bool) {
+        let found = self.found.iter_mut();
+        let found = found.flat_map(|found| &mut found.results.albums.items);
+        let artists = self.pages.iter_mut().filter_map(|page| match page {
+            Page::Artist(artist) => Some(&mut artist.albums),
+            Page::Album(_) => None,
+        });
+        for album in found.chain(artists.flatten()) {
+            if album.uri == uri {
+                album.in_library = saved;
+            }
+        }
+    }
+
+    fn mark_track(&mut self, uri: &str, saved: bool) {
+        let found = self.found.iter_mut();
+        for track in found.flat_map(|found| &mut found.results.tracks.items) {
+            if track.uri == uri {
+                track.in_library = saved;
+            }
+        }
+    }
+}
+
+/// Adds the next part of a list. The lists of a search have the same offsets.
+fn extend<T>(all: &mut SearchGroup<T>, more: SearchGroup<T>, offset: u32) {
+    if all.next_offset == Some(offset) {
+        all.items.extend(more.items);
+        all.next_offset = more.next_offset;
+    }
+}
+
+async fn cover(url: String) -> Result<Option<art::Picture>, String> {
+    let load = async {
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(20));
+        let mut answer = client.build()?.get(url).send().await?.error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(part) = answer.chunk().await? {
+            bytes.extend_from_slice(&part);
+            if bytes.len() > COVER_LIMIT {
+                return Ok(None);
+            }
+        }
+        Ok::<_, reqwest::Error>(Some(bytes))
+    };
+    let Some(bytes) = load.await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    retune_app::tasks::spawn_blocking(move || art::Picture::read(&bytes))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn album_tracks(on: Arc<Services>, uri: String) -> Result<Vec<TrackRef>, String> {
+    let album = on.spotify_album(&uri).await?;
+    let tracks = album.tracks.into_iter().map(|track| track.uri);
+    Ok(tracks.map(TrackRef::Uri).collect())
+}
+
+impl Browser {
+    pub fn screen(&self) -> Screen {
+        self.spotify
+            .screen(self.services.settings().playback_backend)
+    }
+
+    pub fn read_connection(&mut self, cx: &mut Context<Self>) {
+        let work = |on: Arc<Services>| async move { on.connection().await };
+        let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
+            Ok(connection) => this.connection_changed(connection, cx),
+            Err(error) => this.say(error, cx),
+        };
+        self.spotify.reading_connection = Some(self.ask(work, then, cx));
+    }
+
+    pub fn connection_changed(&mut self, connection: ConnectionState, cx: &mut Context<Self>) {
+        let spotify = &mut self.spotify;
+        // An older answer must not replace this.
+        spotify.reading_connection = None;
+        let connected = connection.connected && !connection.needs_reauth;
+        spotify.connection = Some(connection);
+        spotify.waiting = false;
+        if connected {
+            self.read_following(cx);
+        } else {
+            // Another account has other results.
+            spotify.following = Arc::new([]);
+            spotify.found = None;
+            spotify.pages.clear();
+            spotify.searching = None;
+        }
+        cx.notify();
+    }
+
+    /// Someone pressed play, so this cannot wait any longer.
+    pub fn ask_to_allow(&mut self) {
+        self.spotify.later = false;
+    }
+
+    fn read_following(&mut self, cx: &mut Context<Self>) {
+        if self.spotify.needs_follow() {
+            return;
+        }
+        let work = |on: Arc<Services>| async move { on.followed_artists().await };
+        let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
+            Ok(following) => {
+                this.spotify.following = following;
+                this.spotify.select_side();
+            }
+            Err(error) => this.say(error, cx),
+        };
+        self.spotify.reading_following = Some(self.ask(work, then, cx));
+    }
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        let client_id = self.spotify.client_id.read(cx).text().trim().to_owned();
+        if client_id.is_empty() {
+            return self.say("Paste the Client ID first", cx);
+        }
+        let known = self.services.settings().spotify_client_id == client_id;
+        let work = move |on: Arc<Services>| async move {
+            if !known {
+                let patch = SettingsPatch {
+                    spotify_client_id: Some(client_id),
+                    ..Default::default()
+                };
+                on.update_settings(patch).await?;
+            }
+            on.connect_spotify().await
+        };
+        self.wait_for_browser(work, cx);
+    }
+
+    fn allow(&mut self, cx: &mut Context<Self>) {
+        let work = |on: Arc<Services>| async move { on.authorize_spotify_playback().await };
+        self.wait_for_browser(work, cx);
+    }
+
+    fn wait_for_browser<F>(&mut self, work: impl FnOnce(Arc<Services>) -> F, cx: &mut Context<Self>)
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.spotify.waiting = true;
+        let then = |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
+            this.spotify.waiting = false;
+            if let Err(error) = result {
+                this.say(error, cx);
+            }
+            this.read_connection(cx);
+        };
+        self.ask(work, then, cx).detach();
+        cx.notify();
+    }
+
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        let query = self.spotify.search.read(cx).text().trim().to_owned();
+        if query.is_empty() {
+            return self.say("Type what to look for first", cx);
+        }
+        let asked = query.clone();
+        let work = move |on: Arc<Services>| async move { on.search_spotify(&asked, 0).await };
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
+            this.spotify.searching = None;
+            match result {
+                Ok(results) => this.show_results(query, results),
+                Err(error) => this.say(error, cx),
+            }
+        };
+        self.spotify.searching = Some(self.ask(work, then, cx));
+        cx.notify();
+    }
+
+    pub fn show_results(&mut self, query: String, results: SearchResults) {
+        let spotify = &mut self.spotify;
+        spotify.pages.clear();
+        if !spotify.searches.contains(&query) {
+            spotify.searches.insert(0, query.clone());
+            spotify.searches.truncate(SEARCHES);
+        }
+        let rows = |pane| super::rows(spotify.area(pane));
+        let mut found = Found {
+            query,
+            active: match (&results.artists.items[..], &results.tracks.items[..]) {
+                ([_, ..], _) => Pane::Artists,
+                (_, [_, ..]) => Pane::Tracks,
+                _ => Pane::Albums,
+            },
+            results,
+            artists: rows(Pane::Artists),
+            albums: rows(Pane::Albums),
+            tracks: rows(Pane::Tracks),
+        };
+        if !found.results.artists.items.is_empty() {
+            found.artists.selected = Some(0);
+        }
+        spotify.found = Some(found);
+        spotify.select_side();
+    }
+
+    fn more(&mut self, cx: &mut Context<Self>) {
+        let Some(offset) = self.spotify.next() else {
+            return;
+        };
+        if let Some(Page::Artist(artist)) = self.spotify.pages.last() {
+            let id = artist.id.clone();
+            return self.read_albums(id, offset, cx);
+        }
+        // A second click before the answer would read the same part again.
+        if self.spotify.searching.is_some() {
+            return;
+        }
+        let Some(found) = &self.spotify.found else {
+            return;
+        };
+        let query = found.query.clone();
+        let work = move |on: Arc<Services>| async move { on.search_spotify(&query, offset).await };
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
+            this.spotify.searching = None;
+            match (result, &mut this.spotify.found) {
+                (
+                    Ok(SearchResults {
+                        artists,
+                        albums,
+                        tracks,
+                    }),
+                    Some(found),
+                ) => {
+                    extend(&mut found.results.artists, artists, offset);
+                    extend(&mut found.results.albums, albums, offset);
+                    extend(&mut found.results.tracks, tracks, offset);
+                }
+                (Err(error), _) => this.say(error, cx),
+                _ => {}
+            }
+        };
+        self.spotify.searching = Some(self.ask(work, then, cx));
+        cx.notify();
+    }
+
+    pub fn choose_side(&mut self, row: usize, cx: &mut Context<Self>) {
+        let searches = self.spotify.searches.len();
+        if (1..=searches).contains(&row) {
+            let query = self.spotify.searches[row - 1].clone();
+            let same = self.spotify.found.as_ref();
+            if same.is_some_and(|found| found.query == query) {
+                self.spotify.pages.clear();
+                self.spotify.select_side();
+                return cx.notify();
+            }
+            let search = self.spotify.search.clone();
+            search.update(cx, |search, cx| search.set(&query, cx));
+            self.search(cx);
+        } else if row > searches + 1 {
+            if self.spotify.needs_follow() {
+                return self.connect(cx);
+            }
+            let artist = self.spotify.following.get(row - searches - 2).cloned();
+            if let Some(artist) = artist {
+                self.spotify.pages.clear();
+                self.open_artist(artist, cx);
+            }
+        }
+    }
+
+    fn open_artist(&mut self, artist: SearchArtist, cx: &mut Context<Self>) {
+        let SearchArtist {
+            id,
+            name,
+            image_url,
+            ..
+        } = artist;
+        let area = (0., 0., 0., 129.);
+        let mut page = Artist {
+            id: id.clone(),
+            name,
+            picture: None,
+            albums: vec![],
+            next: None,
+            total: None,
+            rows: super::rows(area),
+            reading: vec![],
+        };
+        if let Some(url) = image_url {
+            let (work, id) = (move |_| cover(url), id.clone());
+            let then = move |this: &mut Self,
+                             result: Result<Option<_>, String>,
+                             _: &mut Context<Self>| {
+                // A page without its picture is still worth reading.
+                if let (Ok(Some(picture)), Some(page)) = (result, this.spotify.artist_page(&id)) {
+                    page.picture = Some(Arc::new(picture));
+                }
+            };
+            page.reading.push(self.ask(work, then, cx));
+        }
+        self.spotify.pages.push(Page::Artist(page));
+        self.spotify.select_side();
+        self.read_albums(id, 0, cx);
+        cx.notify();
+    }
+
+    fn read_albums(&mut self, id: String, offset: u32, cx: &mut Context<Self>) {
+        // Read once, however often MORE is clicked.
+        if let Some(page) = self.spotify.artist_page(&id) {
+            page.next = None;
+        }
+        let (asked, to) = (id.clone(), id.clone());
+        let work =
+            move |on: Arc<Services>| async move { on.spotify_artist_albums(&asked, offset).await };
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| {
+            let Some(page) = this.spotify.artist_page(&to) else {
+                return;
+            };
+            match result {
+                Ok(albums) => page.show(albums),
+                Err(error) => {
+                    page.next = Some(offset);
+                    this.say(error, cx);
+                }
+            }
+        };
+        let reading = self.ask(work, then, cx);
+        if let Some(page) = self.spotify.artist_page(&id) {
+            page.reading.push(reading);
+        }
+        cx.notify();
+    }
+
+    fn open_album(
+        &mut self,
+        uri: String,
+        name: String,
+        image: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let area = (0., 0., 0., 129.);
+        let mut page = Album {
+            uri: uri.clone(),
+            name,
+            picture: None,
+            view: None,
+            rows: super::rows(area),
+            reading: vec![],
+        };
+        if let Some(url) = image {
+            let (work, uri) = (move |_| cover(url), uri.clone());
+            let then = move |this: &mut Self,
+                             result: Result<Option<_>, String>,
+                             _: &mut Context<Self>| {
+                if let (Ok(Some(picture)), Some(page)) = (result, this.spotify.album_page(&uri)) {
+                    page.picture = Some(Arc::new(picture));
+                }
+            };
+            page.reading.push(self.ask(work, then, cx));
+        }
+        self.spotify.pages.push(Page::Album(page));
+        self.read_album(uri, cx);
+        cx.notify();
+    }
+
+    fn read_album(&mut self, uri: String, cx: &mut Context<Self>) {
+        let (asked, to) = (uri.clone(), uri.clone());
+        let work = move |on: Arc<Services>| async move { on.spotify_album(&asked).await };
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
+            Ok(view) => this.show_album(&to, view),
+            Err(error) => this.say(error, cx),
+        };
+        let reading = self.ask(work, then, cx);
+        if let Some(page) = self.spotify.album_page(&uri) {
+            page.reading.push(reading);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn show_artist(&mut self, id: &str, albums: ArtistAlbumsPage, picture: art::Picture) {
+        let page = self.spotify.artist_page(id).unwrap();
+        page.show(albums);
+        page.picture = Some(Arc::new(picture));
+    }
+
+    pub fn show_album(&mut self, uri: &str, view: AlbumPageView) {
+        if let Some(page) = self.spotify.album_page(uri) {
+            let first = (!view.tracks.is_empty()).then_some(0);
+            page.rows.selected = page.rows.selected.or(first);
+            page.view = Some(view);
+        }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.spotify.pages.pop();
+        self.spotify.select_side();
+        cx.notify();
+    }
+
+    pub fn act_spotify(&mut self, action: Action, cx: &mut Context<Self>) {
+        let row = self.spotify.selected();
+        match (action, self.spotify.album().cloned()) {
+            (Action::More, _) => return self.more(cx),
+            (Action::Follow, _) => return self.follow(cx),
+            (Action::SavePage, _) => return self.save_page(cx),
+            (Action::Open, Some(album)) => {
+                return self.open_album(album.uri, album.name, album.image_url, cx)
+            }
+            (Action::Play, Some(album)) => {
+                return self.play(move |on| album_tracks(on, album.uri), None, cx)
+            }
+            (Action::Add, Some(album)) => {
+                return self.add(move |on| album_tracks(on, album.uri), cx)
+            }
+            (Action::Save, Some(album)) => {
+                return self.save_album(album.uri, album.name, album.artist, true, cx)
+            }
+            _ => {}
+        }
+        // What is left is about an artist or a track.
+        let Some(row) = row else {
+            return;
+        };
+        let (uris, saved): (Vec<String>, bool) =
+            match (self.spotify.pages.last(), &self.spotify.found) {
+                (Some(Page::Album(album)), _) => {
+                    let Some(view) = &album.view else {
+                        return;
+                    };
+                    let uris = view.tracks.iter().map(|track| track.uri.clone());
+                    let saved = view
+                        .tracks
+                        .get(row)
+                        .is_some_and(|track| track.saved_individually);
+                    (uris.collect(), saved)
+                }
+                (None, Some(found)) if found.active == Pane::Artists => {
+                    let artist = found.results.artists.items.get(row).cloned();
+                    if let (Action::Open, Some(artist)) = (action, artist) {
+                        self.open_artist(artist, cx);
+                    }
+                    return;
+                }
+                (None, Some(found)) => {
+                    let tracks = &found.results.tracks.items;
+                    if let (Action::Open, Some(track)) = (action, tracks.get(row).cloned()) {
+                        if let Some(uri) = track.album_uri {
+                            self.open_album(uri, track.alb, track.image_url, cx);
+                        }
+                        return;
+                    }
+                    (
+                        tracks.iter().map(|track| track.uri.clone()).collect(),
+                        false,
+                    )
+                }
+                _ => return,
+            };
+        let Some(uri) = uris.get(row).cloned() else {
+            return;
+        };
+        match action {
+            Action::Play => {
+                let tracks = uris.into_iter().map(TrackRef::Uri).collect();
+                self.play(move |_| async { Ok(tracks) }, Some(row), cx);
+            }
+            Action::Add => self.add(move |_| async { Ok(vec![TrackRef::Uri(uri)]) }, cx),
+            Action::Save => self.save_track(uri, !saved, cx),
+            _ => {}
+        }
+    }
+
+    fn save_track(&mut self, uri: String, save: bool, cx: &mut Context<Self>) {
+        let asked = uri.clone();
+        let work = move |on: Arc<Services>| async move {
+            match save {
+                true => on.save_spotify_tracks(vec![asked]).await.map(drop),
+                false => on.unsave_spotify_track(asked).await,
+            }
+        };
+        let then = move |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
+            if let Err(error) = result {
+                return this.say(error, cx);
+            }
+            this.spotify.mark_track(&uri, save);
+            this.reread_album(cx);
+            this.say(if save { "Track saved" } else { "Track removed" }, cx);
+        };
+        self.ask(work, then, cx).detach();
+    }
+
+    fn save_album(
+        &mut self,
+        uri: String,
+        name: String,
+        artist: String,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = uri.clone();
+        let work = move |on: Arc<Services>| async move {
+            match save {
+                true => on.save_spotify_album(&asked, &name, &artist).await,
+                false => on.unsave_spotify_album(asked).await,
+            }
+        };
+        let then = move |this: &mut Self, result: Result<(), String>, cx: &mut Context<Self>| {
+            if let Err(error) = result {
+                return this.say(error, cx);
+            }
+            this.spotify.mark_album(&uri, save);
+            this.reread_album(cx);
+            this.say(if save { "Album saved" } else { "Album removed" }, cx);
+        };
+        self.ask(work, then, cx).detach();
+    }
+
+    /// Which tracks are in the library depends on more than the one click.
+    fn reread_album(&mut self, cx: &mut Context<Self>) {
+        if let Some(Page::Album(album)) = self.spotify.pages.last() {
+            self.read_album(album.uri.clone(), cx);
+        }
+    }
+
+    /// The album in view, whatever line is selected.
+    fn save_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(Page::Album(Album {
+            view: Some(view), ..
+        })) = self.spotify.pages.last()
+        {
+            let (uri, name) = (view.uri.clone(), view.name.clone());
+            self.save_album(uri, name, view.artist.clone(), !view.saved_album, cx);
+        }
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some((id, name)) = self.spotify.artist() else {
+            return;
+        };
+        let follow = !self.spotify.follows(&id);
+        let work = move |on: Arc<Services>| async move { on.follow_artist(&id, follow).await };
+        let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
+            Ok(()) => {
+                this.read_following(cx);
+                let what = if follow {
+                    "Following"
+                } else {
+                    "No longer following"
+                };
+                this.say(format!("{what} {name}"), cx);
+            }
+            Err(error) => this.say(error, cx),
+        };
+        self.ask(work, then, cx).detach();
+    }
+
+    pub fn spotify_tab(&self, cx: &mut Context<Self>) -> Div {
+        match self.screen() {
+            Screen::Loading => panel(),
+            Screen::Connect => self.connect_panel(cx),
+            Screen::Allow => self.allow_panel(cx),
+            Screen::Browse => self.browse(cx),
+        }
+    }
+
+    fn footer(&self, info: &'static str) -> Div {
+        let info = match &self.message {
+            Some(message) => message.clone(),
+            None if self.spotify.waiting => WAITING.into(),
+            None => info.into(),
+        };
+        text((10., 242., 380., 14.), 6., art::AMBER, info)
+    }
+
+    fn connect_panel(&self, cx: &mut Context<Self>) -> Div {
+        let step = |y, line: String| text((62., y, 326., 10.), 6.5, art::AMBER, line);
+        let again = self.spotify.connection.as_ref();
+        let title = match again.is_some_and(|to| to.needs_reauth) {
+            true => "CONNECT SPOTIFY AGAIN",
+            false => "CONNECT SPOTIFY TO START",
+        };
+        panel()
+            .child(text((7., 52., 386., 14.), 9., art::AMBER, title).text_center())
+            .child(step(
+                76.,
+                "1. Create your own free app on Spotify's site.".into(),
+            ))
+            .child(step(
+                86.,
+                format!("   Choose Web API. Redirect URI: {SPOTIFY_REDIRECT_URI}"),
+            ))
+            .child(
+                labelled("open site", OPEN_SITE, "OPEN THE SITE")
+                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(SPOTIFY_APPS_PAGE))),
+            )
+            .child(
+                labelled("copy address", COPY_ADDRESS, "COPY THE URI").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let address = ClipboardItem::new_string(SPOTIFY_REDIRECT_URI.into());
+                        cx.write_to_clipboard(address);
+                        this.say("Copied. Paste it on Spotify's site.", cx);
+                    },
+                )),
+            )
+            .child(step(128., "2. Paste its Client ID here.".into()))
+            .child(field((72., 140., 190., 14.), &self.spotify.client_id))
+            .child(
+                labelled("paste", PASTE, "PASTE").on_click(cx.listener(|this, _, _, cx| {
+                    let to = this.spotify.client_id.clone();
+                    let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                    if let Some(pasted) = pasted {
+                        to.update(cx, |to, cx| to.set(pasted.trim(), cx));
+                    }
+                })),
+            )
+            .child(step(
+                164.,
+                "3. Allow Retune in the browser, then come back.".into(),
+            ))
+            .child(
+                labelled("connect", CONNECT, "CONNECT")
+                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            )
+            .child(self.footer("Not connected. Playing needs Spotify Premium."))
+    }
+
+    fn allow_panel(&self, cx: &mut Context<Self>) -> Div {
+        let line = |y, line| text((7., y, 386., 10.), 6.5, art::AMBER, line).text_center();
+        panel()
+            .child(text((7., 72., 386., 14.), 9., art::AMBER, "ONE MORE STEP").text_center())
+            .child(line(
+                96.,
+                "Spotify asks once more before Retune may play music.",
+            ))
+            .child(line(108., "Allow it in the browser, then come back."))
+            .child(
+                labelled("allow", ALLOW, "ALLOW PLAYING")
+                    .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
+            )
+            .child(
+                labelled("later", LATER, "LATER").on_click(cx.listener(|this, _, _, cx| {
+                    this.spotify.later = true;
+                    cx.notify();
+                })),
+            )
+            .child(self.footer("Connected"))
+    }
+
+    fn browse(&self, cx: &mut Context<Self>) -> Div {
+        const SIDE_COLUMNS: &[Column] = &[("", 92., false)];
+        let spotify = &self.spotify;
+        let tab = gpui::div()
+            .child(field(SEARCH, &spotify.search))
+            .child(
+                labelled("search", SEARCH_BUTTON, "SEARCH")
+                    .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+            )
+            .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
+            .child(self.bottom(cx));
+        match (spotify.pages.last(), &spotify.found) {
+            (None, None) => tab
+                .child(place((103., 38., 290., 202.)).child(art::bevel(false, art::LCD)))
+                .child(
+                    text(
+                        (103., 130., 290., 14.),
+                        6.5,
+                        art::AMBER,
+                        "Type a name above, then click SEARCH.",
+                    )
+                    .text_center(),
+                ),
+            (None, Some(_)) => tab
+                .child(self.table(Pane::Artists, ARTISTS, cx))
+                .child(self.table(Pane::Albums, ALBUMS, cx))
+                .child(self.table(Pane::Tracks, TRACKS, cx)),
+            (Some(page), _) => {
+                let (columns, name, about, picture) = match page {
+                    Page::Artist(artist) => {
+                        let mine = artist.albums.iter().filter(|album| album.in_library);
+                        let about = match (artist.total, artist.next) {
+                            (None, _) => String::new(),
+                            (Some(total), None) => format!(
+                                "{}, {} in your library",
+                                count(total as usize, "release"),
+                                mine.count()
+                            ),
+                            (Some(total), _) => count(total as usize, "release"),
+                        };
+                        (RELEASES, &artist.name, about, &artist.picture)
+                    }
+                    Page::Album(album) => {
+                        let about = album.view.as_ref().map_or(String::new(), |view| {
+                            let tracks = count(view.tracks.len(), "track");
+                            let year = view.year.as_ref();
+                            let year = year.map_or(String::new(), |year| format!("{year}, "));
+                            let length = hours(view.total_duration_secs);
+                            format!("{}, {year}{tracks}, {length}", view.artist)
+                        });
+                        (ALBUM, &album.name, about, &album.picture)
+                    }
+                };
+                tab.child(
+                    labelled("back", BACK, "◂ BACK")
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                )
+                .child(text((148., 38., 244., 12.), 6., art::AMBER, self.path()))
+                .child(place((104., 55., 50., 50.)).child(art::bevel(false, art::DARK)))
+                .children(picture.as_ref().map(|picture| {
+                    place((105., 56., 48., 48.)).child(art::picture(Arc::clone(picture)))
+                }))
+                .child(text((162., 56., 230., 16.), 11., art::AMBER, name.clone()).text_ellipsis())
+                .child(text((162., 74., 230., 10.), 6.5, art::AMBER, about).text_ellipsis())
+                .children(self.page_button(cx))
+                .child(self.table(Pane::Tracks, columns, cx))
+            }
+        }
+    }
+
+    fn page_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (action, drawn) = match self.spotify.pages.last()? {
+            Page::Artist(artist) => {
+                let Choice { label, light, .. } = self.spotify.follow_choice(&artist.id);
+                let light = light.unwrap_or(art::AMBER_DIM);
+                (Action::Follow, lit("page", PAGE_BUTTON, label, light))
+            }
+            Page::Album(album) => {
+                let label = match album.view.as_ref()?.saved_album {
+                    true => "REMOVE ALBUM",
+                    false => "SAVE ALBUM",
+                };
+                (Action::SavePage, labelled("page", PAGE_BUTTON, label))
+            }
+        };
+        Some(drawn.on_click(cx.listener(move |this, _, _, cx| this.act_spotify(action, cx))))
+    }
+
+    pub fn path(&self) -> String {
+        let query = self.spotify.found.iter().map(|found| found.query.as_str());
+        let pages = self.spotify.pages.iter().map(|page| match page {
+            Page::Artist(artist) => artist.name.as_str(),
+            Page::Album(album) => album.name.as_str(),
+        });
+        query.chain(pages).collect::<Vec<_>>().join(" ▸ ")
+    }
+}
+
+fn panel() -> Div {
+    gpui::div().child(
+        place((7., 38., 386., 202.))
+            .bg(rgb(art::LCD))
+            .child(art::bevel(false, art::LCD)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server that answers once.
+    fn serve(status: &'static str, body: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut to, _) = listener.accept().unwrap();
+            let _ = to.read(&mut [0; 4096]);
+            let length = body.len();
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n");
+            let _ = to.write_all(head.as_bytes());
+            let _ = to.write_all(&body);
+        });
+        format!("http://{address}/cover")
+    }
+
+    #[test]
+    fn covers_are_read_and_anything_else_is_not() {
+        let read = |url| retune_app::tasks::block_on(cover(url));
+        assert!(read(serve("200 OK", art::tests::cover()))
+            .unwrap()
+            .is_some());
+        assert!(read(serve("200 OK", b"no picture".to_vec()))
+            .unwrap()
+            .is_none());
+        assert!(read(serve("200 OK", vec![0; COVER_LIMIT + 1]))
+            .unwrap()
+            .is_none());
+        assert!(read(serve("404 Not Found", vec![])).is_err());
+    }
+}

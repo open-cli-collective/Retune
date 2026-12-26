@@ -1,0 +1,90 @@
+# Retroamp
+
+A small Retune player in the style of the 1990s, drawn with [GPUI](https://gpui.rs).
+It has no Tauri, web view or React. It uses the same API as the desktop
+app and the CLI, and nothing else of Retune.
+
+The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
+Player > Retune to go back. The music goes on where it was after a short gap,
+and the player that is not in use is not running. Retune opens the one that was
+used last. If Retroamp cannot open, Retune opens instead. The Last.fm importer
+is only in Retune. Nobody has tried it on Windows or Linux yet, so those
+installers do not contain it.
+
+To run it by itself:
+
+```bash
+cargo run --release -- <data folder>
+```
+
+The folder must be named. It holds a library, settings and accounts, and one
+program can use it at a time, so quit Retune before opening its folder.
+
+| Control | Key |
+| --- | --- |
+| Previous, play, pause, stop, next | `z` `x` `c` `v` `b` |
+| Pause or resume | space |
+| Library and Spotify | `m` |
+| Add local files and play them | `l` |
+| Shuffle, repeat | `s` `r` |
+| Seek 5 seconds | left, right |
+| Volume | `+` `-`, or up and down while the playlist is closed |
+| Playlist | `p` |
+| Last.fm | `f` |
+| Select a track, play it | up, down, page up, page down, home, end; enter |
+
+Play starts the whole music library when nothing is loaded, and opens the
+Spotify tab when there is no music yet. Click the stars to
+rate the track, and the clock to show the time left.
+
+The playlist shows what is playing, in the order it will play. The button under
+it switches to all music or one of the playlists. Double-click a track to play
+from there.
+
+ML opens and closes a window with two tabs. Each searches its own side only:
+
+- **LIBRARY**, in green, is the user's own music and playlists. It filters while
+  you type. Click the name of a column to sort by it, and again to turn the order
+  around.
+- **SPOTIFY**, in amber, is all of Spotify: search, artists with everything they
+  released, albums, and the artists the user follows. What is in the library
+  already is green. The list of searches lasts until the window closes.
+
+The buttons at the bottom name everything that can be done with the selected
+line. Double-click does what the first of them says.
+**+ ADD** puts music after what is already playing.
+
+SPOTIFY starts with connecting: it needs a Client ID from
+[an app of your own](../../docs/INSTALL.md), and says how to get one. Spotify
+asks once more before Retune may play. Lists only offer to save. Taking
+something out of the library again is on the page of the album, because before
+the first sync only that page knows what is saved.
+
+FM opens and closes the Last.fm strip: connect, turn scrobbling on or off, or
+disconnect. Its light shows the account while the strip is closed: green when
+scrobbling, a fainter green when connected but not scrobbling, gold when a
+sign-in needs attention, and dark without an account. After allowing Retune in
+the browser, return to the window to finish. This needs a build with
+`RETUNE_LASTFM_API_KEY` and `RETUNE_LASTFM_SHARED_SECRET` set.
+
+`cargo test` clicks the controls of a window nobody sees, plays silent files
+through the real services, and needs an audio output. With
+`RETROAMP_PICTURES=<folder>` it also saves pictures of the window.
+
+## What it showed
+
+A native frontend needs little code of its own: it draws, and calls `Services`.
+What was missing or awkward at first is now part of the API, and so in the CLI
+too. See [Building a frontend](../../docs/FRONTENDS.md).
+
+## Dependencies
+
+This is a workspace of its own, so GPUI stays out of Retune's lockfile and
+builds. `Cargo.lock` started as a copy of Retune's: a fresh one picks versions
+that the librespot fork does not build with. Repeat changes to
+`[patch.crates-io]` here.
+
+GPUI's Metal shaders are compiled when the window first opens
+(`runtime_shaders`), because compiling them during the build needs Apple's
+separate Metal toolchain. That took 0.2 to 0.4 seconds on the development Mac,
+and macOS caches the result.

@@ -97,6 +97,7 @@ pub struct PlaylistRestore<'a, S, P> {
 }
 
 impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
+    #[cfg(test)]
     pub fn new(current: PlaylistCache, store: S) -> Self
     where
         P: Default,
@@ -185,6 +186,7 @@ impl<S: PlaylistStore, P: WritePolicy> PlaylistState<S, P> {
         ))
     }
 
+    #[cfg(test)]
     pub async fn commit(
         &self,
         operation: PlaylistOperation,

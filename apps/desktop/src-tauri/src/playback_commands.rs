@@ -1,11 +1,8 @@
 use tauri::Manager;
 
-use retune_app::{
-    playback::{
-        PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PreloadRequest, QueueRequest,
-        RepeatMode, TransportPreference,
-    },
-    playback_resources::{self, PlaybackResource},
+use retune_app::api::{
+    LibraryQueue, PlayOutcome, PlayRequest, PlaybackAuthorizationPrompt, PlaybackResource,
+    PlaylistQueue, PreloadRequest, QueueRequest, RepeatMode, TransportPreference,
 };
 
 use crate::{media_keys::MediaControl, AppState};
@@ -18,6 +15,7 @@ pub(crate) async fn handle_media_control(
     match control {
         MediaControl::SetPlaying(playing) => services.set_playing(playing).await,
         MediaControl::Toggle => services.toggle_playback().await,
+        MediaControl::Stop => services.stop().await,
         MediaControl::Next => services.step(1).await,
         MediaControl::Previous => services.step(-1).await,
         MediaControl::Seek(seconds) => services.seek(seconds).await,
@@ -67,8 +65,8 @@ async fn preload(app: &tauri::AppHandle, request: PreloadRequest<'_>) {
 pub(super) async fn play_tracks(
     app: tauri::AppHandle,
     resources: Option<Vec<PlaybackResource>>,
-    library_queue: Option<playback_resources::LibraryQueue>,
-    playlist_queue: Option<playback_resources::PlaylistQueue>,
+    library_queue: Option<LibraryQueue>,
+    playlist_queue: Option<PlaylistQueue>,
     start_index: Option<usize>,
     disconnected_target: Option<String>,
 ) -> Result<PlayOutcome, String> {
@@ -96,10 +94,10 @@ pub(super) fn pending_playback(
     cancel: bool,
 ) -> Option<PlaybackAuthorizationPrompt> {
     if cancel {
-        state.playback.begin_play_intent();
+        state.cancel_pending_play();
         return None;
     }
-    state.playback.pending_prompt()
+    state.pending_play()
 }
 
 #[tauri::command]

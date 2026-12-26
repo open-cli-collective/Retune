@@ -268,6 +268,7 @@ pub(super) fn token_score(
     (overlap >= 2 && overlap * 2 >= shorter).then(|| (overlap * 100 / shorter, overlap))
 }
 
+#[cfg(test)]
 #[doc(hidden)]
 pub fn automatic_album_candidate<'a>(
     album: &str,
@@ -985,6 +986,7 @@ pub fn ratify_collection_result(
     result
 }
 
+#[cfg(test)]
 #[doc(hidden)]
 pub fn ratify_collection_result_with_selected_albums(
     row: &SourceRow,
@@ -1003,6 +1005,7 @@ pub fn ratify_collection_result_with_selected_albums(
     )
 }
 
+#[cfg(test)]
 pub fn ratify_collection_result_with_selected_albums_and_injected(
     row: &SourceRow,
     result: MatchResult,

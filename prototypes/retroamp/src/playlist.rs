@@ -1,0 +1,378 @@
+//! The panel under the player: what is playing, all music or a playlist, to
+//! look through and to play from.
+use crate::{
+    art,
+    player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
+    rows::Rows,
+};
+use gpui::{
+    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
+    SharedString, Stateful, Task, Window,
+};
+use retune_app::{
+    api::{ListSource, TrackList},
+    tasks,
+};
+use std::{ops::Range, sync::Arc};
+
+pub const PANEL_HEIGHT: f32 = 146.;
+const ROW_HEIGHT: f32 = 9.;
+pub const ROWS: usize = 13;
+pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
+pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
+pub const CHOOSE: Area = (7., 242., 140., 15.);
+const NOW_PLAYING: &str = "Now playing";
+const ALL_MUSIC: &str = "All music";
+
+struct Choice {
+    source: ListSource,
+    name: SharedString,
+    available: bool,
+}
+
+pub struct Playlist {
+    pub open: bool,
+    source: ListSource,
+    pub name: SharedString,
+    pub list: Option<Arc<TrackList>>,
+    /// Shown instead of the tracks while picking another list.
+    choices: Option<Vec<Choice>>,
+    pub rows: Rows,
+    /// Point at what plays, once the player and the list agree on it.
+    point: bool,
+    /// Dropping it forgets the answer.
+    loading: Option<Task<()>>,
+    choosing: Option<Task<()>>,
+}
+
+impl Default for Playlist {
+    fn default() -> Self {
+        Self {
+            open: false,
+            source: ListSource::Library,
+            name: ALL_MUSIC.into(),
+            list: None,
+            choices: None,
+            rows: Rows::new(ROWS, ROW_HEIGHT),
+            point: false,
+            loading: None,
+            choosing: None,
+        }
+    }
+}
+
+impl Playlist {
+    pub fn len(&self) -> usize {
+        match (&self.choices, &self.list) {
+            (Some(choices), _) => choices.len(),
+            (None, Some(list)) => list.len(),
+            (None, None) => 0,
+        }
+    }
+
+    pub fn scroll_to(&self, at: f32) {
+        self.rows.scroll_to(at, self.len());
+    }
+}
+
+impl Player {
+    pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.playlist.open = !self.playlist.open;
+        self.fit(window);
+        if self.playlist.open {
+            let playing = self.state.queue_index.is_some();
+            if playing || self.playlist.source == ListSource::Queue {
+                self.playlist.list = None;
+                (self.playlist.source, self.playlist.name) = match playing {
+                    true => (ListSource::Queue, NOW_PLAYING.into()),
+                    false => (ListSource::Library, ALL_MUSIC.into()),
+                };
+            }
+            self.reload_playlist(true, cx);
+        } else {
+            self.playlist.choices = None;
+            self.playlist.choosing = None;
+        }
+        cx.notify();
+    }
+
+    /// Reads what is playing again if its tracks or their order changed.
+    pub fn follow_queue(&mut self, cx: &mut Context<Self>) {
+        let playlist = &self.playlist;
+        let shown = playlist
+            .list
+            .as_ref()
+            .and_then(|list| list.queue_revision());
+        let changed = playlist.point || shown != Some(self.state.queue_revision);
+        if playlist.source == ListSource::Queue && changed {
+            self.reload_playlist(false, cx);
+        }
+    }
+
+    /// Points at what plays, after another window started a new list.
+    pub fn show_playing(&mut self, cx: &mut Context<Self>) {
+        if self.playlist.source == ListSource::Queue && self.playlist.choices.is_none() {
+            self.reload_playlist(true, cx);
+        }
+    }
+
+    /// Reads the list again. Keeps the place in it, unless it was just opened.
+    pub fn reload_playlist(&mut self, opened: bool, cx: &mut Context<Self>) {
+        if !self.playlist.open {
+            return;
+        }
+        self.playlist.point |= opened;
+        let services = Arc::clone(&self.services);
+        let source = self.playlist.source.clone();
+        let work = tasks::spawn(async move { services.track_list(source).await });
+        self.playlist.loading = Some(cx.spawn(async move |this, cx| {
+            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    // The rows belong to the choices now. Closing those reads
+                    // the list again.
+                    Ok(_) if this.playlist.choices.is_some() => {}
+                    Ok(list) => this.show_list(list),
+                    Err(error) => this.say(error, cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn show_list(&mut self, list: TrackList) {
+        let current = self.playing_row(&list);
+        let agree = list
+            .queue_revision()
+            .is_none_or(|revision| revision == self.state.queue_revision);
+        let playlist = &mut self.playlist;
+        let point = playlist.point;
+        playlist.point &= !agree;
+        if point {
+            playlist.rows.selected = current;
+        } else if let (Some(old), Some(at)) = (&playlist.list, playlist.rows.selected) {
+            // A row stays selected when others were added above it.
+            let uri = old.get(at).map(|row| row.uri);
+            if list.get(at).map(|row| row.uri) != uri {
+                playlist.rows.selected = uri.and_then(|uri| list.position(uri));
+            }
+        }
+        playlist.list = Some(Arc::new(list));
+        if point {
+            let top = current.unwrap_or(0).saturating_sub(ROWS / 2);
+            playlist.rows.set_top(top, playlist.len());
+        }
+    }
+
+    /// A track can be in the queue more than once, so there its place decides.
+    pub fn playing_row(&self, list: &TrackList) -> Option<usize> {
+        match list.queue_revision() {
+            Some(_) => self.state.queue_index,
+            None => list.position(self.state.uri.as_deref()?),
+        }
+    }
+
+    pub fn play_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(list) = self.playlist.list.clone() {
+            self.start(
+                move |on| async move { on.play_list(&list, Some(row)).await },
+                cx,
+            );
+        }
+    }
+
+    fn choose_list(&mut self, cx: &mut Context<Self>) {
+        if self.playlist.choices.take().is_some() {
+            self.reload_playlist(true, cx);
+            return cx.notify();
+        }
+        let services = Arc::clone(&self.services);
+        let work = tasks::spawn(async move { services.list_playlists(&[]).await });
+        self.playlist.choosing = Some(cx.spawn(async move |this, cx| {
+            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                let lists = result.unwrap_or_else(|error| {
+                    this.say(error, cx);
+                    Vec::new()
+                });
+                let own = [
+                    (ListSource::Queue, NOW_PLAYING),
+                    (ListSource::Library, ALL_MUSIC),
+                ];
+                let own = own.map(|(source, name)| Choice {
+                    source,
+                    name: name.into(),
+                    available: true,
+                });
+                let mut choices = Vec::from(own);
+                choices.extend(lists.into_iter().map(|list| Choice {
+                    source: ListSource::Playlist(list.id),
+                    name: list.name.into(),
+                    available: list.items_available,
+                }));
+                this.playlist.choices = Some(choices);
+                this.playlist.rows.set_top(0, this.playlist.len());
+                cx.notify();
+            });
+        }));
+    }
+
+    fn click_row(&mut self, row: usize, clicks: usize, cx: &mut Context<Self>) {
+        let Some(choices) = &self.playlist.choices else {
+            self.playlist.rows.selected = Some(row);
+            // The first click selects, so only the second one plays.
+            if clicks == 2 {
+                self.play_row(row, cx);
+            }
+            return cx.notify();
+        };
+        let Some(choice) = choices.get(row).filter(|choice| choice.available) else {
+            return self.say("Spotify does not share this playlist's tracks", cx);
+        };
+        self.playlist.source = choice.source.clone();
+        self.playlist.name = choice.name.clone();
+        self.playlist.choices = None;
+        self.playlist.list = None;
+        self.playlist.rows.selected = None;
+        self.reload_playlist(true, cx);
+        cx.notify();
+    }
+
+    /// Whether the key was for the list.
+    pub fn playlist_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let playlist = &mut self.playlist;
+        if !playlist.open || playlist.choices.is_some() || playlist.len() == 0 {
+            return false;
+        }
+        let len = playlist.len();
+        if let ("enter", Some(row)) = (key, playlist.rows.selected) {
+            self.play_row(row, cx);
+            return true;
+        }
+        let Some(row) = playlist.rows.key(key, len) else {
+            return false;
+        };
+        playlist.rows.selected = Some(row);
+        playlist.rows.show(row, len);
+        cx.notify();
+        true
+    }
+
+    fn rows(&self, shown: Range<usize>, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let click = |row: usize| {
+            cx.listener(move |this: &mut Self, event: &ClickEvent, _, cx| {
+                this.click_row(row, event.click_count(), cx)
+            })
+        };
+        if let Some(choices) = &self.playlist.choices {
+            let rows = shown.filter_map(|row| choices.get(row).map(|choice| (row, choice)));
+            return rows
+                .map(|(row, choice)| {
+                    let color = match (&choice.source, choice.available) {
+                        (source, _) if *source == self.playlist.source => 0xffffff,
+                        (_, true) => art::GREEN,
+                        (_, false) => art::FAINT,
+                    };
+                    line(row, color, choice.name.clone(), None).on_click(click(row))
+                })
+                .collect();
+        }
+        let Some(list) = &self.playlist.list else {
+            return Vec::new();
+        };
+        shown
+            .filter_map(|row| list.get(row).map(|track| (row, track)))
+            .map(|(row, track)| {
+                let playing = match list.queue_revision() {
+                    Some(_) => self.state.queue_index == Some(row),
+                    None => self.state.uri.as_deref() == Some(track.uri),
+                };
+                let color = match track.enabled {
+                    _ if playing => 0xffffff,
+                    true => art::GREEN,
+                    false => art::FAINT,
+                };
+                let artist = match track.art {
+                    "" => String::new(),
+                    artist => format!("{artist} - "),
+                };
+                let label = format!("{}. {artist}{}", row + 1, track.name);
+                line(row, color, label, Some(minutes(track.duration_secs)))
+                    .when(self.playlist.rows.selected == Some(row), |line| {
+                        line.bg(rgb(art::SELECTED))
+                    })
+                    .on_click(click(row))
+            })
+            .collect()
+    }
+
+    pub fn playlist_panel(&self, cx: &mut Context<Self>) -> Div {
+        let playlist = &self.playlist;
+        let (left, top, width, height) = LIST;
+        let totals = match (&playlist.choices, &playlist.list) {
+            (Some(_), _) => "Choose a list".to_owned(),
+            (None, Some(list)) => {
+                let tracks = if list.len() == 1 { "track" } else { "tracks" };
+                format!("{} {tracks}, {}", list.len(), hours(list.duration_secs()))
+            }
+            (None, None) => "Loading...".to_owned(),
+        };
+        let list = uniform_list(
+            "rows",
+            playlist.len(),
+            cx.processor(|this, shown, _, cx| this.rows(shown, cx)),
+        )
+        .track_scroll(&playlist.rows.scroll)
+        .size_full();
+        div()
+            .child(place((0., HEIGHT, WIDTH, PANEL_HEIGHT)).child(art::bevel(true, art::PANEL)))
+            .child(
+                place((left - 2., top - 1., width + 3., height + 2.))
+                    .child(art::bevel(false, art::LCD)),
+            )
+            .child(lettering(LIST, 6., art::GREEN).child(list))
+            .child(playlist.rows.bar(SCROLLBAR, playlist.len()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.drag_to(Slider::List, event.position, cx)
+                }),
+            ))
+            .child(
+                crate::player::button("lists", CHOOSE)
+                    .child(place((5., 5., 7., 5.)).child(art::icon(art::DOWN, art::BRIGHT)))
+                    .child(text(
+                        (16., 0., CHOOSE.2 - 19., CHOOSE.3),
+                        6.,
+                        art::BRIGHT,
+                        playlist.name.clone(),
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_list(cx))),
+            )
+            .child(text((153., 242., 115., 15.), 6., art::GREEN, totals))
+    }
+}
+
+fn line(
+    row: usize,
+    color: u32,
+    label: impl Into<SharedString>,
+    time: Option<String>,
+) -> Stateful<Div> {
+    div()
+        .id(row)
+        .flex()
+        .w(px(LIST.2 * SCALE))
+        .h(px(ROW_HEIGHT * SCALE))
+        .px(px(2. * SCALE))
+        .line_height(px(ROW_HEIGHT * SCALE))
+        .text_color(rgb(color))
+        .child(div().flex_1().truncate().child(label.into()))
+        .children(time.map(|time| div().flex_none().pl_2().child(time)))
+}
+
+pub fn hours(seconds: u64) -> String {
+    match seconds / 3600 {
+        0 => minutes(seconds),
+        hours => format!("{hours}h {:02}m", seconds / 60 % 60),
+    }
+}

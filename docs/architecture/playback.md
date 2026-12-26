@@ -61,6 +61,29 @@ They emit neutral events carrying generation/request identity; one reducer
 rejects stale events, updates the snapshot, and requests queue advancement.
 The host handles play history persistence from completion and listening effects.
 
+`Playback::queue` returns a handle to the queue in the order it plays. It shares
+the pinned tracks, and later changes leave it as it was. `queue_revision` in the
+published state changes with the tracks or their order, not with the current
+position, so a frontend knows when to read the queue again. `play_queued` takes
+the revision along with a position, and fails if that queue is gone.
+
+Stopping releases the audio and publishes the current track as `stopped`, at its
+beginning. The queue stays. Events of the stopped load are ignored, seeking does
+nothing, and playing or toggling loads the track again. A queue that plays to
+its end is cleared, as is everything on `clear`, which disconnecting uses.
+
+When the user switches to another frontend, `hand_over` pauses, waits for the
+exact position and returns a `PlaybackSession`: the tracks, the order they play
+in, and the `Place` in the current one. `take_over` in the next program loads the
+track there, playing or paused. The place includes whether this play is counted
+and how much of it was heard, so a play that two programs share is counted and
+scrobbled once. The next program takes over after Last.fm has read its state,
+which ignores playback before that. If the track cannot be loaded, the queue
+stays and is stopped. On another device the music plays on, and the next program
+starts the track there again at the same second. A track that was paused on
+another device starts from its beginning, because Spotify cannot load a track
+without playing it.
+
 A complete indexed library browse offers a queue revision. The main window
 can send that revision and the source order, or an ordered list of source
 positions for filtered, reordered or partially disabled views. Only identical
@@ -108,6 +131,13 @@ order shares storage across snapshots and represents contiguous runs as
 ranges. Shuffle and exclusions detach on write, leaving earlier snapshots
 and the pinned catalog untouched.
 
+`Playback::add_tracks` appends to the current queue, and to one that waits for
+authorization. It shares the first tracks and keeps the added ones apart, so it
+copies neither. Added tracks play last, in the order given, also with shuffle on;
+turning shuffle on again mixes them in. The current load is not touched, and
+Connect sends the new track when it gets there. Without a queue, the tracks form
+one that is stopped at its first track.
+
 Load and backend changes are latest-intent-wins. Every prepared load carries its
 generation, request, URI, and intent identity; a late result cannot start,
 publish, count, or advance after a newer intent. A built-in runtime prepared
@@ -145,7 +175,7 @@ The desktop decodes IPC arguments into one typed `PlayRequest`. The
 application resolves handles, validates revisions, filters disabled rows and
 checks catalog offsets against the pinned snapshot before allocating lazy
 slots. Hosts can also supply explicit rows for mixed queues. The standalone
-host test in `crates/retune-app/tests/playback_host.rs` exercises the
+host test in `crates/retune-app/src/tests/playback_host.rs` exercises the
 controller, file worker, reducer and effect callback on Tokio without opening
 an audio device.
 
@@ -439,7 +469,8 @@ deleting queued items; reconnecting or re-enabling drains the queue.
 
 `retune-audio` recursively scans supported audio extensions without following
 directory symlinks, canonicalizes paths, probes decodability, and imports basic
-tags without materializing embedded pictures. Artwork is read on demand on a
+tags, with the day or year of the release, without materializing embedded
+pictures. Artwork is read on demand on a
 blocking worker at any size, so tag I/O and media key base64
 encoding stay off the async executor. The app artwork service uses a shared
 512-pixel preview for small views

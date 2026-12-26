@@ -5,7 +5,7 @@ use crate::{
     library::BrowseSnapshot,
     library_view::{
         navigation_index, project_browse, BrowseReply, BrowseTracks, BrowseView, LibraryNavigation,
-        NavigationHistory, Projection, SelectionDto,
+        NavigationHistory, Projection, SelectionDto, TrackView,
     },
     playback::QueueTracks,
     playback_resources::{resolve_library_display, LibraryOrder, LibraryQueue},
@@ -27,12 +27,25 @@ pub struct Application {
     history: Mutex<NavigationHistory>,
 }
 
+/// The default asks for all music, in the library's own order.
 pub struct BrowseRequest {
     pub source: SourceId,
     pub query: Option<String>,
     pub known_revision: Option<u64>,
     pub known_stats: Option<u64>,
     pub sort: TrackSort,
+}
+
+impl Default for BrowseRequest {
+    fn default() -> Self {
+        Self {
+            source: SourceId::Music,
+            query: None,
+            known_revision: None,
+            known_stats: None,
+            sort: TrackSort::default(),
+        }
+    }
 }
 
 pub enum NavigationTarget {
@@ -164,6 +177,7 @@ impl Application {
         snapshot: &BrowseSnapshot,
         request: BrowseRequest,
         filters: SelectionDto,
+        keep: Option<&dyn Fn(&TrackView<'_>) -> bool>,
     ) -> Result<LibraryQueue, String> {
         let source = request.source;
         let (revision, indexes) = {
@@ -183,7 +197,7 @@ impl Application {
                 .unwrap_or_default()
                 .trim()
                 .is_empty();
-        if everything && request.sort.needed().is_none() {
+        if everything && keep.is_none() && request.sort.needed().is_none() {
             return Ok(LibraryQueue {
                 revision,
                 order: LibraryOrder::Source,
@@ -203,10 +217,18 @@ impl Application {
         else {
             return Err("Library view unavailable.".into());
         };
-        let order = tracks.ids().filter_map(|id| rows.get(&id).copied());
+        let row = |id: u64| rows.get(&id).copied();
+        let order: Vec<_> = match keep {
+            Some(keep) => tracks
+                .iter()
+                .filter(|track| keep(track))
+                .filter_map(|track| row(track.id))
+                .collect(),
+            None => tracks.ids().filter_map(row).collect(),
+        };
         Ok(LibraryQueue {
             revision,
-            order: LibraryOrder::Positions(order.collect()),
+            order: LibraryOrder::Positions(order),
         })
     }
 

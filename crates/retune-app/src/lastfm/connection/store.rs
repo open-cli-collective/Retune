@@ -117,11 +117,15 @@ impl SessionStore for FailedSessionStore {
 #[derive(Clone)]
 pub(super) struct PendingTokenStore {
     pub(super) path: PathBuf,
+    #[cfg(test)]
+    pub(super) clear_blocker: Option<Arc<SaveBlocker>>,
 }
 impl PendingTokenStore {
     pub(super) fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             path: dir.as_ref().join("lastfm-pending-token.json"),
+            #[cfg(test)]
+            clear_blocker: None,
         }
     }
     pub(super) fn load(&self) -> Result<Option<String>, String> {
@@ -131,16 +135,20 @@ impl PendingTokenStore {
         write_secret_json(&self.path, &token)
     }
     pub(super) fn clear(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(blocker) = &self.clear_blocker {
+            blocker.pause();
+        }
         remove_file(&self.path)
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) struct SaveBlocker {
     pub(super) entered: std::sync::mpsc::Sender<()>,
     pub(super) release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl SaveBlocker {
     pub(super) fn pause(&self) {
         let _ = self.entered.send(());
@@ -155,7 +163,7 @@ impl SaveBlocker {
 #[derive(Clone)]
 pub(super) struct QueueStore {
     pub(super) path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) blocker: Option<Arc<SaveBlocker>>,
 }
 
@@ -188,7 +196,7 @@ impl QueueStore {
     pub(super) fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             path: dir.as_ref().join("lastfm-scrobbles.json"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             blocker: None,
         }
     }
@@ -234,7 +242,7 @@ impl QueueStore {
             .map_err(|_| "Could not serialize the Last.fm scrobble ledger.".to_string())?;
         crate::durable_file::atomic_write(&self.path, &bytes, None)
             .map_err(|_| "Could not save the Last.fm scrobble ledger.".to_string())?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(blocker) = &self.blocker {
             blocker.pause();
         }

@@ -27,7 +27,9 @@ redirect, state validation, and a bounded callback wait. Its grant covers the
 library, playlist, and follow scopes needed by sync and browsing; `streaming` is
 not a Web API requirement.
 
-Built-in playback has a separate OAuth flow. It uses the current librespot
+Built-in playback has a separate OAuth flow. Connecting an account starts it
+right after the Web API grant, while the library syncs, unless a connected
+device plays. A refusal keeps the account connected. The flow uses the current librespot
 `SessionConfig` client ID, requests only `streaming`, and returns through the
 same loopback listener at `/login`. The one-time access token is used to create
 and verify a reusable librespot AP credential through login5, then only the
@@ -137,8 +139,9 @@ and remaining times at minute transitions while visible and catches up when
 shown again. This display timer has no role in scheduling sync.
 Automatic startup and resume failures publish the payload-free `spotifySyncError`
 main event, while a manual sync command returns its local actionable error copy.
-When no sync is due, startup only refreshes playlists; that failure is logged and
-the cached playlists stay in place without an error banner.
+When no sync is due, startup only refreshes playlists, or nothing at all when it
+takes over from another frontend, which has just done so. If the refresh fails,
+that is logged and the cached playlists stay in place without an error banner.
 
 The shared client remembers the deadline Spotify supplied with a refusal, per
 endpoint family and in memory only, and forgets it on the next success. Every
@@ -177,6 +180,14 @@ drops everything, so accounts never share entries. Overlapping reads share one
 request, failures are not remembered, and library membership is marked on every
 read. Reuse comes before the cooldown check, so loaded releases still open while
 Spotify refuses requests.
+
+The list of followed artists has its own entry in the session, also for five
+minutes, and following or unfollowing drops it before the write is sent. Reads
+wait for the write, so a cancelled one cannot leave the old list behind. It
+loads every page, 50 artists each, because Spotify's order is not by name. Pages
+that repeat, or that promise more without a cursor, fail the read instead of
+passing for a complete list. An account that connected without the follow
+permissions gets a request to connect again and sends nothing.
 
 Follow state has its own command. The artist page opens without it, and a failed
 lookup affects only the Follow button. Frontends ask for it after the artist,

@@ -197,7 +197,9 @@ Local import scans supported audio recursively without following directory
 symlinks. Inaccessible or disappearing paths are reported individually while
 supported files from accessible siblings continue through import. The number of
 folders, files and nesting levels is not limited. Every path left out is logged
-with its reason; the import summary lists the first 100.
+with its reason; the import summary lists the first 100. It also has the library
+IDs of every file that could be read, and of those that were added, so a frontend
+can show or play them.
 
 ## Last.fm historical import
 

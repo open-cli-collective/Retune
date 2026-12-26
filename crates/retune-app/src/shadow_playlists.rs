@@ -4,8 +4,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(test)]
-pub use crate::playlist_shadow::apply_refresh;
 use crate::playlist_shadow::ShadowReader;
 pub use crate::playlist_shadow::{Candidate, Progress};
 pub use crate::playlists::Shadow;

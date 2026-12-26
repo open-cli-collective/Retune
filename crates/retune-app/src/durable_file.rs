@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex};
 
 #[cfg(unix)]
@@ -14,7 +14,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 static FAIL_ATOMIC_WRITES: Mutex<Vec<(PathBuf, FailureStage, usize)>> = Mutex::new(Vec::new());
 
 #[cfg(windows)]
@@ -48,7 +48,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<
         path,
         bytes,
         mode,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         None,
     )
 }
@@ -57,13 +57,13 @@ fn atomic_write_inner(
     path: &Path,
     bytes: &[u8],
     mode: Option<u32>,
-    #[cfg(any(test, feature = "test-support"))] hooks: Option<&TestHooks<'_>>,
+    #[cfg(test)] hooks: Option<&TestHooks<'_>>,
 ) -> io::Result<()> {
     atomic_write_with(
         path,
         mode,
         |file| file.write_all(bytes),
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         hooks,
     )
 }
@@ -77,7 +77,7 @@ pub fn atomic_write_stream(
         path,
         mode,
         write,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         None,
     )
 }
@@ -86,31 +86,31 @@ fn atomic_write_with(
     path: &Path,
     mode: Option<u32>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
-    #[cfg(any(test, feature = "test-support"))] hooks: Option<&TestHooks<'_>>,
+    #[cfg(test)] hooks: Option<&TestHooks<'_>>,
 ) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "store path has no parent"))?;
     fs::create_dir_all(parent)?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fail_at(path, hooks, FailureStage::Create)?;
     let (temporary, mut file) = create_temporary(path, mode)?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if let Some(created) = hooks.and_then(|hooks| hooks.created) {
         created(&temporary);
     }
     let result = (|| {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         fail_at(path, hooks, FailureStage::Write)?;
         write(&mut file)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         fail_at(path, hooks, FailureStage::Sync)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         fail_at(path, hooks, FailureStage::Rename)?;
         replace(&temporary, path)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         fail_at(path, hooks, FailureStage::ParentSync)?;
         sync_parent(path)?;
         Ok(())
@@ -121,7 +121,7 @@ fn atomic_write_with(
     result
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FailureStage {
     Create,
@@ -131,7 +131,7 @@ pub enum FailureStage {
     ParentSync,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn atomic_write_with_failure(
     path: &Path,
     bytes: &[u8],
@@ -169,12 +169,12 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn fail_next_atomic_write(path: &Path, failure: FailureStage) {
     fail_atomic_writes(path, failure, 1);
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn fail_atomic_writes(path: &Path, failure: FailureStage, count: usize) {
     if count != 0 {
         FAIL_ATOMIC_WRITES
@@ -201,18 +201,18 @@ pub fn durable_remove(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 struct TestHooks<'a> {
     failure: Option<FailureStage>,
     created: Option<&'a dyn Fn(&Path)>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn check_append_failure(path: &Path, stage: FailureStage) -> io::Result<()> {
     fail_at(path, None, stage)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn fail_at(path: &Path, hooks: Option<&TestHooks<'_>>, stage: FailureStage) -> io::Result<()> {
     if hooks.and_then(|hooks| hooks.failure) == Some(stage) {
         Err(io::Error::other("injected atomic-write failure"))
@@ -318,7 +318,7 @@ fn create_temporary(path: &Path, mode: Option<u32>) -> io::Result<(PathBuf, File
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub struct SaveHook {
     reached: Barrier,
     release: Barrier,
@@ -326,7 +326,7 @@ pub struct SaveHook {
     fail: AtomicBool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl SaveHook {
     pub fn new(fail: bool) -> Arc<Self> {
         Arc::new(Self {

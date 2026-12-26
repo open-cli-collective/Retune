@@ -351,6 +351,7 @@ impl PublishedMembership {
         edit.apply(&mut self.state);
     }
 
+    #[cfg(test)]
     pub fn album_index_ready(&self) -> bool {
         self.album_tracks.get().is_some()
     }
@@ -489,6 +490,7 @@ pub(super) fn reconciled_account<'a>(
         Ok((normalized_baseline(current, &profile.id, id), false))
     }
 }
+#[cfg(test)]
 pub fn reconcile_spotify_account(
     current: SpotifyLibraryState,
     profile: &Profile,
@@ -582,6 +584,7 @@ impl crate::lastfm::review::SavedMembership for PublishedMembership {
     }
 }
 
+#[cfg(test)]
 pub fn normalize_sync_baseline(
     current: SpotifyLibraryState,
     profile_id: &str,

@@ -15,6 +15,9 @@ use crate::{
 };
 
 const MAX_RESOURCE_URI_BYTES: usize = 2_048;
+/// Tracks outside the library still need distinct IDs in the queue. They
+/// start here.
+pub(crate) const OUTSIDE_LIBRARY: u64 = 1 << 40;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct PlaybackResource {
@@ -50,7 +53,7 @@ pub struct PlaylistQueue {
 impl PlaylistQueue {
     /// Whether the rows this came with are still what these snapshots show.
     /// Editing a library track changes its row without changing the playlist.
-    pub fn is_current(
+    pub(crate) fn is_current(
         &self,
         playlists: &PlaylistSnapshot,
         library: &crate::library::BrowseSnapshot,
@@ -91,7 +94,6 @@ pub fn resolve_playlist(
         .find(|(_, p)| p.id == request.id)
         .ok_or("Unknown playlist.")?;
     validate_size(playlist.tracks.len(), start.unwrap_or(0))?;
-    const SYNTHETIC_BASE: u64 = 1 << 40;
     let positions = view
         .playlist_positions()
         .resolve(snapshot, list_index, || {
@@ -120,7 +122,7 @@ pub fn resolve_playlist(
     let rows = order.map(|i| {
         let uri = &playlist.tracks[i];
         let track = view.resolved_track(uri);
-        let id = track.map_or(SYNTHETIC_BASE + i as u64, |track| track.id.0);
+        let id = track.map_or(OUTSIDE_LIBRARY + i as u64, |track| track.id.0);
         (id, uri.as_str(), track)
     });
     prepare_rows(rows, playlists, catalog).map(PlaylistResolution::Mixed)
@@ -128,6 +130,7 @@ pub fn resolve_playlist(
 
 // Positions refer to the complete browse projection, never to raw IDs or
 // filesystem paths. Resolve enabled state from the current library snapshot.
+#[cfg(test)]
 pub fn resolve_library(
     order: LibraryOrder,
     start: Option<usize>,

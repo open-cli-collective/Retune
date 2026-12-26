@@ -16,7 +16,7 @@ use super::audio_quality::{parse_id, QualityIndex};
 const DIRECTORY: &str = "audio-cache";
 const GIB: u64 = 1024 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioCacheUsage {
     pub bytes: u64,

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImportPhase {
     Downloading,
@@ -10,7 +10,9 @@ pub enum ImportPhase {
     Suspended,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum CountMode {
     #[default]
@@ -19,7 +21,7 @@ pub enum CountMode {
     Zero,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Confidence {
     Exact,
@@ -27,7 +29,7 @@ pub enum Confidence {
     Low,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlbumRelation {
     BestMatch,
@@ -35,7 +37,7 @@ pub enum AlbumRelation {
     Superset,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewAction {
     ArchiveBatch,
@@ -47,7 +49,7 @@ pub enum ReviewAction {
 }
 
 impl ReviewAction {
-    pub fn sweeps_backlog(self) -> bool {
+    pub(crate) fn sweeps_backlog(self) -> bool {
         match self {
             Self::IgnoreArtist | Self::Restore => true,
             Self::ArchiveBatch | Self::IgnoreAlbum | Self::SkipAlbum | Self::UnarchiveBatch => {
@@ -57,7 +59,7 @@ impl ReviewAction {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportDefaults {
     pub import_content: bool,
@@ -76,7 +78,7 @@ impl Default for ImportDefaults {
 }
 
 impl ImportDefaults {
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.import_content && !self.include_historical_play_counts {
             return Err(
                 "Select content or historical play counts before starting the import.".into(),
@@ -89,7 +91,7 @@ impl ImportDefaults {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceVariant {
     pub artist: String,
@@ -100,7 +102,7 @@ pub struct SourceVariant {
     pub latest: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRow {
     pub stable_id: String,
@@ -113,7 +115,7 @@ pub struct SourceRow {
     pub latest: u64,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumCandidate {
     pub uri: String,
@@ -133,7 +135,7 @@ pub struct AlbumCandidate {
     pub relation: Option<AlbumRelation>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionAlbumCandidate {
     #[serde(flatten)]
@@ -167,7 +169,7 @@ pub struct CollectionAlbumMatchState {
     pub injected_candidate_uris: BTreeMap<String, BTreeSet<String>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CollectionTrackMatchStatus {
     #[serde(rename = "matched")]
@@ -178,14 +180,14 @@ pub enum CollectionTrackMatchStatus {
     Unmatched,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionTrackStatus {
     pub uri: String,
     pub status: CollectionTrackMatchStatus,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionAlbumCoverage {
     pub uri: String,
@@ -193,7 +195,7 @@ pub struct CollectionAlbumCoverage {
     pub unique_coverage: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionAlbumPreviewCoverage {
     pub uri: String,
@@ -205,7 +207,7 @@ pub struct CollectionAlbumPreviewCoverage {
     pub track_statuses: Vec<CollectionTrackStatus>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionCoverage {
     pub matched: usize,
@@ -215,7 +217,7 @@ pub struct CollectionCoverage {
     pub previews: Vec<CollectionAlbumPreviewCoverage>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionMatchView {
     pub cached_albums: Vec<CollectionAlbumCandidate>,
@@ -225,7 +227,7 @@ pub struct CollectionMatchView {
     pub whole_album_ready: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchResult {
     pub source_id: String,
@@ -236,14 +238,14 @@ pub struct MatchResult {
     pub track_matches: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportMatchSelection {
     pub id: String,
     pub uri: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowStatus {
     Pending,
@@ -253,7 +255,7 @@ pub enum RowStatus {
     IgnoredArtist,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RowDecision {
     pub status: RowStatus,
@@ -292,7 +294,7 @@ impl Default for PageOptions {
 }
 
 impl PageOptions {
-    pub fn from_defaults(defaults: &ImportDefaults) -> Self {
+    pub(crate) fn from_defaults(defaults: &ImportDefaults) -> Self {
         Self {
             import_content: defaults.import_content,
             include_historical_play_counts: defaults.include_historical_play_counts,
@@ -301,7 +303,7 @@ impl PageOptions {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         ImportDefaults {
             import_content: self.import_content,
             include_historical_play_counts: self.include_historical_play_counts,
@@ -315,7 +317,7 @@ impl PageOptions {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryableError {
     pub message: String,
@@ -382,7 +384,7 @@ pub struct LastFmImportSessionV2 {
     pub search_terms: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum QueueStatus {
     Done,
@@ -392,7 +394,9 @@ pub enum QueueStatus {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApplyFailureCode {
     SpotifyRateLimited,
@@ -402,7 +406,7 @@ pub enum ApplyFailureCode {
     ApplyFailed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum ImportApplyFinished {
     Succeeded {
@@ -419,7 +423,7 @@ pub enum ImportApplyFinished {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportQueueItem {
     /// Space-delimited normalized source fields, never provider selections.
@@ -453,7 +457,7 @@ pub struct ImportQueueItem {
     pub retry_at: Option<u64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportQueuePage {
     pub items: Vec<ImportQueueItem>,
@@ -462,7 +466,7 @@ pub struct ImportQueuePage {
     pub total: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptAllSummary {
     pub album_entities: u32,
@@ -670,7 +674,7 @@ impl From<&str> for ApplyFailure {
 
 impl MatchResult {
     /// A release search shares its listings until a row actually needs an edit.
-    pub fn candidates_mut(&mut self) -> &mut Vec<AlbumCandidate> {
+    pub(crate) fn candidates_mut(&mut self) -> &mut Vec<AlbumCandidate> {
         std::sync::Arc::make_mut(&mut self.candidates)
     }
 }

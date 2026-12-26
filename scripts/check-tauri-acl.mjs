@@ -93,7 +93,7 @@ const sharedImporterCommands = new Set([
   "lastfm_import_state",
   "open_external_destination",
 ]);
-const preferencesOnlyCommands = ["audio_cache_usage", "clear_audio_cache"];
+const preferencesOnlyCommands = ["audio_cache_usage", "clear_audio_cache", "start_spotify_sign_in"];
 const importerOnlyCommands = importerCommands.filter((command) => !sharedImporterCommands.has(command));
 checkSet(
   "main command permissions",

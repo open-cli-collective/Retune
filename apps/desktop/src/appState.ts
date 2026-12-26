@@ -127,7 +127,7 @@ export const initialState: State = {
   revision: 0,
   setup: false,
   playbackAuthorization: null,
-  connection: { connected: false, needs_reauth: false, playback_authorized: false },
+  connection: { connected: false, needsReauth: false, playbackAuthorized: false },
   connectionHydrated: false,
   spotifySyncStatus: { connected: false, running: false, lastFullSync: null, nextSync: null, cooldown: null },
   lastfm: { available: false, connected: false, username: null, pending: false, reconnectRequired: false, problem: null },
@@ -211,7 +211,7 @@ export function reducer(state: State, action: Action): State {
         connection: action.connection,
         connectionHydrated: true,
         spotifySyncStatus: { ...state.spotifySyncStatus, connected: action.connection.connected },
-        playbackAuthorization: action.connection.playback_authorized ? null : state.playbackAuthorization,
+        playbackAuthorization: action.connection.playbackAuthorized ? null : state.playbackAuthorization,
       }
     case 'spotifySyncStatus':
       return { ...state, spotifySyncStatus: action.status }
@@ -234,7 +234,7 @@ export function reducer(state: State, action: Action): State {
     case 'importStarted':
       return { ...state, importStatus: 'Importing local files…' }
     case 'importComplete':
-      return { ...state, importStatus: `Imported ${action.summary.imported} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
+      return { ...state, importStatus: `Imported ${action.summary.added} tracks (${action.summary.duplicates} duplicates skipped, ${action.summary.failureCount} failed)` }
     case 'importFailed':
       return { ...state, importStatus: undefined }
     case 'clearImportStatus':

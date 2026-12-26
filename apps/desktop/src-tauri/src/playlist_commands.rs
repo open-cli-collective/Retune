@@ -1,12 +1,7 @@
-use retune_app::playlist_view::PlaylistListView;
-use retune_app::{
-    playback_resources::PlaylistQueue,
-    playlist_remote as playlists,
-    services::{SpotifyDestination, SpotifyNavigation},
-    shadow_playlists,
-    track_order::TrackSort,
+use retune_app::api::{
+    PlaylistListView, PlaylistQueue, ShadowCandidate, ShadowProgress, SpotifyDestination,
+    SpotifyNavigation, TrackSort,
 };
-
 use tauri::Manager;
 
 use crate::{
@@ -27,7 +22,6 @@ pub(super) async fn playlists_list(
 
 #[tauri::command(rename_all = "camelCase")]
 pub(super) fn open_spotify_playlist(id: String, target: SpotifyOpenTarget) -> Result<(), String> {
-    playlists::validate_playlist_id(&id)?;
     tauri_plugin_opener::open_url(spotify_item_link("playlist", &id, target)?, None::<&str>)
         .map_err(|error| match target {
             SpotifyOpenTarget::App => format!("Could not open the Spotify app: {error}"),
@@ -173,7 +167,7 @@ pub(super) async fn playlist_remove(
 #[tauri::command]
 pub(super) async fn discover_shadow_playlists(
     app: tauri::AppHandle,
-) -> Result<Vec<shadow_playlists::Candidate>, String> {
+) -> Result<Vec<ShadowCandidate>, String> {
     app.state::<AppState>().services.shadow_candidates().await
 }
 
@@ -182,7 +176,7 @@ pub(super) async fn shadow_playlist(
     app: tauri::AppHandle,
     id: String,
     account: Option<String>,
-    progress: tauri::ipc::Channel<shadow_playlists::Progress>,
+    progress: tauri::ipc::Channel<ShadowProgress>,
 ) -> Result<(), String> {
     app.state::<AppState>()
         .services
@@ -205,7 +199,7 @@ pub(super) async fn refresh_shadow_playlists(
     app: tauri::AppHandle,
     id: Option<String>,
     force: bool,
-    progress: tauri::ipc::Channel<shadow_playlists::Progress>,
+    progress: tauri::ipc::Channel<ShadowProgress>,
 ) -> Result<(), String> {
     app.state::<AppState>()
         .services

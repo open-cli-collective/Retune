@@ -1,7 +1,7 @@
 use super::*;
 use serde::Serialize;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPageItem {
     pub source: SourceRow,
@@ -17,7 +17,7 @@ pub struct ImportPageItem {
 
 /// Indices refer to the authoritative page order, before any host sorting.
 /// A completed row can participate in history without being accepted again.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewDraft {
     pub mapped: Vec<usize>,
@@ -27,7 +27,7 @@ pub struct ReviewDraft {
 }
 
 impl ReviewDraft {
-    pub fn project(rows: &[ImportPageItem], archived: bool) -> Self {
+    pub(crate) fn project(rows: &[ImportPageItem], archived: bool) -> Self {
         let mut draft = Self::default();
         for (index, row) in rows.iter().enumerate() {
             let result = row.match_result.as_ref();
@@ -61,7 +61,7 @@ impl ReviewDraft {
 }
 
 /// Returned only once the host durably queues the frozen decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewStep {
     Stay,
@@ -71,7 +71,7 @@ pub enum ReviewStep {
 
 /// Only the step is authoritative. A host may attach an already matched
 /// neighbor after enqueue, without making acceptance depend on that read.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct ReviewReceipt {
     pub step: ReviewStep,
     pub prepared: Option<ImportPageView>,
@@ -311,7 +311,7 @@ fn selects_album(result: &MatchResult) -> bool {
 }
 
 /// Whether the chosen release can be accepted without looking at its rows.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumMatch {
     pub strong: bool,
@@ -322,7 +322,7 @@ pub struct AlbumMatch {
 impl AlbumMatch {
     /// Strong when the artist is the same and every row has a different track
     /// of a release that holds the whole source album.
-    pub fn project(artist: &str, rows: &[ImportPageItem], draft: &ReviewDraft) -> Self {
+    pub(crate) fn project(artist: &str, rows: &[ImportPageItem], draft: &ReviewDraft) -> Self {
         Self::strong(artist, rows, draft).unwrap_or_default()
     }
 
@@ -387,7 +387,7 @@ fn draft_mapping(result: Option<&MatchResult>, id: &str) -> bool {
 
 /// Only editable fields cross the host boundary. Membership and completed
 /// history are resolved from the current review inside the write transition.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewControls {
     pub scope: String,
@@ -414,7 +414,7 @@ impl ReviewControls {
         format!("{:016x}", hash.finish())
     }
 
-    pub fn project(
+    pub(crate) fn project(
         session: &LastFmImportSessionV2,
         batch: &ImportBatch,
         options: &PageOptions,
@@ -430,7 +430,7 @@ impl ReviewControls {
         }
     }
 
-    pub fn prefill_genre(&mut self, options: &PageOptions, suggestion: Option<&str>) {
+    pub(crate) fn prefill_genre(&mut self, options: &PageOptions, suggestion: Option<&str>) {
         self.genre = options
             .genre
             .as_deref()
@@ -439,7 +439,7 @@ impl ReviewControls {
             .to_owned();
     }
 
-    pub fn options(
+    pub(crate) fn options(
         self,
         session: &LastFmImportSessionV2,
         batch_id: u32,

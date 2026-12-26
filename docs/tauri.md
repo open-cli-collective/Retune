@@ -106,7 +106,7 @@ the result on the blocking worker. Tauri receives the finished JSON response
 and the snapshot can be released before delivery to the webview. Track rows
 use fixed field order to avoid repeating property names. Only the library
 gateway unpacks them. Rust and TypeScript share the contract fixture in
-`apps/desktop/test/fixtures/browse-row.json`.
+`crates/retune-app/tests/fixtures/browse-row.json`.
 
 At startup a worker prepares the initial unfiltered Music response while
 the main window loads. Only the first browse can consume it, and only for
@@ -175,7 +175,7 @@ Late searches cannot populate a newer revision.
 The core event bus carries targeted, payload-free invalidations such as library,
 playlist, connection, settings, appearance, and import-state changes. A
 consumer responds by fetching an authorized snapshot. Main-only player state,
-startup notices, operation errors, and local-import results use the private
+startup notices, operation errors, and the counts of a local import use the private
 main channel. Automatic Spotify sync failures use the payload-free
 `spotifySyncError` variant so the frontend can select its closed recovery copy;
 other operation failures use the generic `operationError` fallback. Its payload
@@ -202,7 +202,17 @@ owns queue advancement and visible playback state.
 - OAuth loopback servers, menu resources, global media controls, playback
   subscriptions, and importer tasks have explicit owners and shutdown paths.
 
+- On macOS the bundle also contains Retroamp, a GPUI program with the same
+  services. `scripts/build-retroamp.sh` builds it before Tauri packs the bundle.
+  View > Player appears only when that program is there. Choosing it hands over
+  what is playing, starts it, and exits through the normal drain. See
+  `docs/FRONTENDS.md`.
+
 ## Runtime and lifecycle
+
+Before Tauri starts, `run` asks which player was used last. If that was
+Retroamp, the process becomes Retroamp (`exec`), so no webview is created.
+`RETUNE_DATA_DIR` replaces the data folder.
 
 Startup performs crash recovery and reads the overlay, membership, playlists,
 settings, and cooldown on an owned blocking task before publishing authoritative
@@ -276,8 +286,8 @@ enforces platform target and packaging parity.
 Local release-mode bundles are development artifacts. Only the release
 workflow produces distributable artifacts.
 
-On macOS, CI builds before importing the release certificate, then signs the
-executable and app with the pinned Open CLI Collective self-signed identity.
+On macOS, CI builds before importing the release certificate, then signs both
+executables (`retune-desktop` and `retroamp`) and the app alike with the pinned Open CLI Collective self-signed identity.
 The designated requirement binds the application identifier to the exact
 certificate fingerprint and rejects a `cdhash` binding. The artifact is not
 timestamped, hardened, or Apple-notarized. CI creates the ZIP with Apple's

@@ -48,6 +48,7 @@ impl Services {
                 revision,
                 queue,
                 rows: None,
+                library: view.shared_library(),
             }),
             RowPlan::Project(source) => crate::tasks::spawn_blocking(move || {
                 let rows = playlist_track_views(snapshot.cache(), &view, &id, source, preview)?;
@@ -55,6 +56,7 @@ impl Services {
                     revision,
                     queue,
                     rows: Some(rows),
+                    library: view.shared_library(),
                 })
             })
             .await

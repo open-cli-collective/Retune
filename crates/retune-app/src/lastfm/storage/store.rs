@@ -201,7 +201,7 @@ impl crate::lastfm::ReviewStore<Json, Json, Json> for ImportStorage {
 #[derive(Clone)]
 pub struct ReviewTransactionStore {
     path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     recovery_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
@@ -212,12 +212,12 @@ pub struct ImportSessionStore {
     checkpoint: std::sync::Arc<std::sync::Mutex<Option<Checkpoint>>>,
     pub(super) path: PathBuf,
     pub(super) cache_root: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fail_overlay_sync: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     save_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     quarantine_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
@@ -225,7 +225,7 @@ pub struct ImportSessionStore {
 #[derive(Clone)]
 pub struct IncrementalStore {
     path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     save_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
@@ -233,7 +233,7 @@ pub struct IncrementalStore {
 #[derive(Clone)]
 pub struct MappingsStore {
     path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     save_hook:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::durable_file::SaveHook>>>>,
 }
@@ -242,17 +242,17 @@ impl ReviewTransactionStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-review-transaction.json"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             recovery_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_recovery(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.recovery_hook.lock().unwrap() = Some(hook);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn save(&self, transaction: &ReviewTransaction) -> Result<(), String> {
         self.save_encoded(&encode_review(transaction)?)
     }
@@ -310,7 +310,7 @@ impl ReviewTransactionStore {
             sync: sync.clone(),
             mappings: mappings.clone(),
         })?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.recovery_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -421,12 +421,12 @@ impl IncrementalStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-sync.json"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
@@ -435,6 +435,7 @@ impl IncrementalStore {
         self.path.parent().expect("sync state is a file")
     }
 
+    #[cfg(test)]
     pub fn load(&self) -> Result<LastFmSyncState, String> {
         self.load_reporting(&mut Vec::new())
     }
@@ -487,7 +488,7 @@ impl IncrementalStore {
         self.write_encoded(Self::encode(state)?.get().as_bytes())
     }
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -501,16 +502,17 @@ impl MappingsStore {
     pub fn new(app_data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: app_data_dir.as_ref().join("lastfm-mappings.json"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
+    #[cfg(test)]
     pub fn load(&self) -> Result<PersistedLastFmMappings, String> {
         self.load_reporting(&mut Vec::new())
     }
@@ -559,7 +561,7 @@ impl MappingsStore {
         self.write_encoded(Self::encode(mappings)?.get().as_bytes())
     }
     fn write_encoded(&self, bytes: &[u8]) -> Result<(), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -642,11 +644,11 @@ pub fn incremental_cache_session(
 }
 
 impl ImportSessionStore {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn cache_root(&self) -> &Path {
         &self.cache_root
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -654,24 +656,24 @@ impl ImportSessionStore {
         let app_data_dir = app_data_dir.as_ref();
         Self {
             checkpoint: Default::default(),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             fail_overlay_sync: Default::default(),
             summary_id: Default::default(),
             path: app_data_dir.join("lastfm-import.json"),
             cache_root: app_data_dir.join("lastfm-import-cache"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             save_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             quarantine_hook: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_save(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.save_hook.lock().unwrap() = Some(hook);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn arm_quarantine(&self, hook: std::sync::Arc<crate::durable_file::SaveHook>) {
         *self.quarantine_hook.lock().unwrap() = Some(hook);
     }
@@ -974,7 +976,7 @@ impl ImportSessionStore {
         file.metadata().map(|m| m.len()).map_err(|e| e.to_string())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn fail_next_overlay_parent_sync(&self) {
         self.fail_overlay_sync
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -987,14 +989,14 @@ impl ImportSessionStore {
         path: &Path,
         bytes: &[u8],
     ) -> Result<bool, String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
         // Propagate even post-rename errors. The mutation owner latches
         // recovery under the writer gate before another edit can start.
         let write = crate::durable_file::atomic_write;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         let write = |path: &Path, bytes: &[u8], mode| {
             if self
                 .fail_overlay_sync
@@ -1044,7 +1046,7 @@ impl ImportSessionStore {
         &self,
         write: impl FnOnce(&mut fs::File, u128) -> io::Result<()>,
     ) -> Result<(), String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.save_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }
@@ -1354,7 +1356,7 @@ impl ImportSessionStore {
         super::cluster_store::discard(self);
         *self.summary_id.lock().unwrap() = None;
         super::summary::discard(self);
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(hook) = self.quarantine_hook.lock().unwrap().take() {
             hook.pause().map_err(|error| error.to_string())?;
         }

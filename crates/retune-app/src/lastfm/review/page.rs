@@ -1,7 +1,7 @@
 //! Build a review page from session state and optional live membership.
 use super::*;
 use serde::Serialize;
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryMatchInfo {
     pub in_library: bool,
@@ -11,7 +11,7 @@ pub struct LibraryMatchInfo {
     pub rating: Option<u8>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPageView {
     // Used only to guard live library metadata projection.
@@ -28,11 +28,12 @@ pub struct ImportPageView {
     pub page_number: usize,
     pub page_count: usize,
     #[serde(serialize_with = "serialize_rows")]
+    #[schemars(with = "Vec<LinkedRow>")]
     pub rows: Vec<ImportPageItem>,
     pub draft: ReviewDraft,
     pub album_match: super::AlbumMatch,
     #[serde(skip)]
-    pub options: PageOptions,
+    pub(crate) options: PageOptions,
     pub controls: super::ReviewControls,
     pub fuzzy_groups: BTreeMap<String, Vec<String>>,
     pub count_modes: BTreeMap<String, CountMode>,
@@ -44,6 +45,15 @@ pub struct ImportPageView {
     pub suggested_genre: Option<String>,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct LinkedRow {
+    #[serde(flatten)]
+    row: ImportPageItem,
+    /// The row's candidates are those of this earlier row on the page.
+    candidates_from: Option<usize>,
+}
+
 /// Send each shared candidate list once. References are backward indices in
 /// this page's final row order. Stored matches remain self-contained.
 fn serialize_rows<S: serde::Serializer>(
@@ -52,13 +62,6 @@ fn serialize_rows<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;
     use std::sync::Arc;
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct LinkedRow {
-        #[serde(flatten)]
-        row: ImportPageItem,
-        candidates_from: usize,
-    }
     let mut owners = HashMap::new();
     let mut seq = serializer.serialize_seq(Some(rows.len()))?;
     for (index, row) in rows.iter().enumerate() {
@@ -72,7 +75,7 @@ fn serialize_rows<S: serde::Serializer>(
                     row.match_result.as_mut().unwrap().candidates = Default::default();
                     seq.serialize_element(&LinkedRow {
                         row,
-                        candidates_from: owner,
+                        candidates_from: Some(owner),
                     })?;
                     continue;
                 }
@@ -176,7 +179,7 @@ pub trait SavedMembership {
 
 impl ImportPageView {
     /// Resolve live metadata separately from the persisted review draft.
-    pub fn project_library_matches(
+    pub(crate) fn project_library_matches(
         &mut self,
         catalog: &crate::library::BrowseSnapshot,
         spotify: &dyn SavedMembership,

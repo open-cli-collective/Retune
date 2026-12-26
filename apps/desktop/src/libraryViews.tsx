@@ -147,12 +147,12 @@ export function TrackCell({ track, column, facetTitle, playing, selected, onInfo
   if (column === 'track') return <span className="track-number">{track.trackNo ?? ''}</span>
   if (column === 'name') return <span className="track-name" title={track.name}>{playing && <span className="playing-marker">{playing === 'playing' ? '▶' : '❚❚'}</span>}{track.isLocal && <span className="local-glyph" aria-label="Local file">⌂</span>}<span className="track-title">{track.name}</span>{selected && onInfo && <button className="info-button" aria-label={`Get info for ${track.name}`} onClick={(event) => { event.stopPropagation(); onInfo() }}>ⓘ</button>}</span>
   if (column === 'time') return <span className="track-number">{formatTime(track.durationSecs)}</span>
-  if (column === 'artist') return <span title={track.art}>{track.art}</span>
-  if (column === 'album') return <span title={track.alb}>{track.alb}</span>
+  if (column === 'artist') return <span title={track.artist}>{track.artist}</span>
+  if (column === 'album') return <span title={track.album}>{track.album}</span>
   if (column === 'genre') {
-    const label = facetLabel(facetTitle, track.cat)
-    const meta = label !== track.cat
-    return <span className={meta && !selected ? 'meta' : undefined} title={meta ? 'Tracks without genre metadata' : track.cat}>{label}</span>
+    const label = facetLabel(facetTitle, track.genre)
+    const meta = label !== track.genre
+    return <span className={meta && !selected ? 'meta' : undefined} title={meta ? 'Tracks without genre metadata' : track.genre}>{label}</span>
   }
   if (column === 'plays') return <span className="track-number">{track.playCount || ''}</span>
   if (column === 'kind') return <span title={track.kind ?? undefined}>{track.kind ?? ''}</span>
@@ -327,7 +327,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
       {empty ? <div className="empty-prompt"><span className="empty-glyph" aria-hidden="true">♪</span><strong>Your library is empty</strong><span>Connect Spotify and sync to pull your saved music into a local overlay.</span><button onClick={onSetup}>Set Up Library…</button></div> : <div className="track-window" role="list" aria-label="Tracks" style={{ height: tracks.length * rowHeight }}>{rowIndices.map((index) => {
         const track = tracks[index]
         const isPlaying = isCurrentTrack(playing, track)
-        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.art}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
+        return <div key={track.id} data-track-id={track.id} role="listitem" aria-posinset={index + 1} aria-setsize={tracks.length} aria-label={`${track.name} by ${track.artist}`} data-keyboard-row tabIndex={rovingTrackId === track.id ? 0 : -1} className={`track-row ${index % 2 ? 'alternate' : ''} ${selectedIds.has(track.id) ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`} style={{ gridTemplateColumns: columns, top: index * rowHeight }} onFocus={() => setFocusedTrackId(track.id)} onMouseDown={(event) => {
           if (shouldPreparePlay(event, track)) onPreparePlay?.(track.id)
         }} onClick={(event) => { setFocusedTrackId(track.id); onSelect(track.id, event) }} onDoubleClick={() => onPlay(track.id)} onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return

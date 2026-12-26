@@ -4,6 +4,7 @@ use super::{
     AppEvent, Services,
 };
 use crate::{
+    handover::Handover,
     local_files,
     playback::{PlaybackBackend, PlaybackWorker},
     spotify_sync::scheduled_sync_deadline,
@@ -27,6 +28,7 @@ pub(super) struct Boot {
     pub(super) cooldown: Option<Cooldown>,
     pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
     pub(super) playback_worker: PlaybackWorker,
+    pub(super) handover: Option<Handover>,
 }
 
 /// How much a frontend wants running in the background.
@@ -48,6 +50,13 @@ impl Services {
         if let Some(notice) = boot.recovery_notice {
             let _ = self.emit(AppEvent::Notice(notice));
         }
+        let handed_over = boot.handover.is_some();
+        if background == Background::Full {
+            let session = boot.handover.and_then(|handover| handover.session);
+            if let Some(Err(error)) = session.map(|left| self.playback.expect_session(left)) {
+                self.notify_error(format!("Could not go on with what was playing: {error}"));
+            }
+        }
         let mut tasks = vec![
             crate::tasks::spawn(Arc::clone(self).keep_catalog(boot.catalog_hydration)),
             crate::tasks::spawn(Arc::clone(self).start_lastfm(background)),
@@ -56,7 +65,7 @@ impl Services {
         if background == Background::Full {
             crate::tasks::spawn(Arc::clone(self).backfill_local_metadata());
             tasks.push(crate::tasks::spawn(
-                Arc::clone(self).start_spotify(boot.cooldown),
+                Arc::clone(self).start_spotify(boot.cooldown, handed_over),
             ));
         }
         self.background
@@ -191,7 +200,7 @@ impl Services {
         }
     }
 
-    async fn start_spotify(self: Arc<Self>, cooldown: Option<Cooldown>) {
+    async fn start_spotify(self: Arc<Self>, cooldown: Option<Cooldown>, handed_over: bool) {
         let settings = self.settings.shared();
         let services = Arc::clone(&self);
         let loaded = crate::tasks::spawn_blocking(move || services.load_credentials())
@@ -235,9 +244,15 @@ impl Services {
                 self.notify_error(error);
             }
         }
+        // Last.fm ignores what plays before it has read its state.
+        self.ready().await;
+        self.take_over().await;
         let result = match action {
             StartupAction::Sync => self.sync_spotify().await,
             StartupAction::Connect => self.connect_spotify().await,
+            // The last program read the playlists. Asking Spotify again at
+            // every switch would use up what it allows.
+            StartupAction::Nothing if handed_over => Ok(()),
             StartupAction::Nothing => match self.provider() {
                 Ok(client) => self.sync_playlists(client.as_ref()).await,
                 Err(error) => Err(error),
@@ -624,8 +639,9 @@ mod tests {
     #[tokio::test]
     async fn nothing_keeps_the_services_or_their_folder_after_shutdown() {
         let directory = tempfile::tempdir().unwrap();
+        let open = || crate::startup::load(directory.path(), Default::default());
+        let mut files = open().unwrap();
         for _ in 0..2 {
-            let files = crate::startup::load(directory.path(), Library::new).unwrap();
             let host = crate::services::Host {
                 version: "test".into(),
                 development_credentials: true,
@@ -633,20 +649,24 @@ mod tests {
                 events: Arc::new(|_| Ok(())),
                 open_url: Arc::new(|_| Ok(())),
             };
-            let services = Services::open(directory.path(), files, host).unwrap();
+            let services = Services::open(files, host).unwrap();
             services.start(Background::Full);
             services.ready().await;
             services.shutdown().await;
 
             let left = Arc::downgrade(&services);
             drop(services);
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while left.strong_count() > 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+            files = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    // The folder is free only after the last holder is gone.
+                    match (left.strong_count(), open()) {
+                        (0, Ok(files)) => return files,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
                 }
             })
             .await
-            .expect("a task still holds the services");
+            .expect("a task still holds the services, or their folder");
         }
     }
 

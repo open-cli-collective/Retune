@@ -1,6 +1,6 @@
 //! Release discovery policy. The host supplies gated provider operations.
 use super::*;
-use crate::SearchAlbum;
+use crate::spotify_browse::SearchAlbum;
 use retune_core::model::NewTrack;
 
 pub enum CollectionSearch {

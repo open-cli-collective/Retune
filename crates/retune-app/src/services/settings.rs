@@ -1,14 +1,45 @@
 //! Saving settings and applying them to the running services.
 use super::{AppEvent, Services};
 use crate::{
-    playback::{AudioSettings, PlaybackBackend},
-    settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch},
+    playback::{AudioCacheUsage, AudioSettings, PlaybackBackend},
+    settings::{reconcile_lastfm_scrobbling_profile, Settings, SettingsPatch, SettingsView},
     settings_session::SettingsCommit,
     unix_now,
 };
 use std::sync::Arc;
 
 impl Services {
+    /// Connections do not survive sleep. Playback opens a new one when needed.
+    pub async fn computer_woke(&self) {
+        self.playback.invalidate_local().await;
+    }
+
+    pub fn settings(&self) -> SettingsView {
+        SettingsView::new(self.settings.shared().as_ref())
+    }
+
+    /// Spotify audio on disk, and how much of it is of other qualities than
+    /// `bitrate`. The default is the current streaming quality.
+    pub async fn audio_cache_usage(&self, bitrate: Option<u16>) -> Result<AudioCacheUsage, String> {
+        let bitrate = bitrate.unwrap_or_else(|| self.settings.shared().streaming_bitrate);
+        self.playback.audio_cache_usage(bitrate).await
+    }
+
+    pub async fn clear_audio_cache(
+        &self,
+        bitrate: Option<u16>,
+        only_other_qualities: bool,
+    ) -> Result<AudioCacheUsage, String> {
+        let current = || self.settings.shared().streaming_bitrate;
+        self.playback
+            .clear_audio_cache(
+                bitrate.unwrap_or_else(current),
+                only_other_qualities,
+                current,
+            )
+            .await
+    }
+
     pub(super) fn settings_changed(
         &self,
         previous: &Settings,
@@ -93,7 +124,7 @@ impl Services {
         Ok(())
     }
 
-    pub async fn set_lastfm_scrobbling(&self, enabled: bool) -> Result<(), String> {
+    pub(super) async fn set_lastfm_scrobbling(&self, enabled: bool) -> Result<(), String> {
         let username = if enabled {
             self.lastfm.state().await.username
         } else {

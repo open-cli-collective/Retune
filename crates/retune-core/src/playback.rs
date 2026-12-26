@@ -31,19 +31,26 @@ impl SnapshotTrack {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     /// Zero-based offset in the active (filtered and possibly shuffled) queue.
     pub queue_index: Option<usize>,
     pub queue_length: usize,
+    /// Changes with the tracks in the queue or their order, so that a frontend
+    /// knows when to read the queue again.
+    pub queue_revision: u64,
     pub track_id: Option<u64>,
     pub uri: Option<String>,
     pub elapsed: u64,
     pub is_playing: bool,
+    /// Stopped at this track. Playing starts it again from its beginning.
+    pub stopped: bool,
     pub external: bool,
     pub name: Option<String>,
+    #[serde(rename = "artist")]
     pub art: Option<String>,
+    #[serde(rename = "album")]
     pub alb: Option<String>,
     pub duration_secs: Option<u64>,
     pub volume_supported: bool,
@@ -63,10 +70,12 @@ impl SessionState {
         Self {
             queue_index: Some(queue_index),
             queue_length,
+            queue_revision: 0,
             track_id: Some(track.id),
             uri: Some(track.uri.clone()),
             elapsed,
             is_playing,
+            stopped: false,
             external: false,
             name: Some(track.name.clone()),
             art: Some(track.art.clone()),
@@ -102,6 +111,19 @@ impl PlaybackOrder {
         }
     }
 
+    /// An order that was saved. Each occurrence may be in it once.
+    pub fn from_positions(positions: Vec<usize>, original_len: usize) -> Option<Self> {
+        let mut seen = vec![false; original_len];
+        let valid = positions
+            .iter()
+            .all(|&at| at < original_len && !std::mem::replace(&mut seen[at], true));
+        let range = 0..positions.len();
+        valid.then(|| Self {
+            positions: Arc::new(positions),
+            range,
+        })
+    }
+
     /// Narrow to a run relative to the current order, without copying it.
     pub fn restrict(&mut self, range: Range<usize>) {
         assert!(range.start <= range.end && range.end <= self.len());
@@ -114,6 +136,13 @@ impl PlaybackOrder {
             self.range = 0..self.positions.len();
         }
         Arc::make_mut(&mut self.positions)
+    }
+
+    /// Occurrences added to the original order play after all others.
+    pub fn extend(&mut self, added: Range<usize>) {
+        let positions = self.editable();
+        positions.extend(added);
+        self.range.end = positions.len();
     }
 
     pub fn permute_from(&mut self, start: usize, permute: impl FnOnce(&mut [usize])) {
@@ -171,6 +200,8 @@ mod tests {
         assert!(run.remove_matching(|i| i % 2 == 0));
         assert_eq!(&*run, [5, 3]);
         assert_eq!(&*saved, [2, 5, 4, 3]);
+        run.extend(8..10);
+        assert_eq!(&*run, [5, 3, 8, 9]);
         assert_eq!(&*original, [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 }

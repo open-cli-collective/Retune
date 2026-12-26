@@ -4,7 +4,7 @@ use crate::{
     artwork::{self, authorized_local_artwork_path, Cover},
     library::BrowseSnapshot,
     spotify_actions as actions,
-    spotify_browse::{self as browse, AlbumPageView, ArtistPageView},
+    spotify_browse::{self as browse, AlbumPageView, ArtistPageView, SearchArtist},
     spotify_membership::SpotifyActionFailure,
     spotify_provider::{format_resume_time, spotify_id, ArtistAlbumsPage, SearchResults},
     spotify_sync::PublishedMembership,
@@ -15,14 +15,14 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Where a track row can lead.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SpotifyDestination {
     Album,
     Artist,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SpotifyNavigation {
     Album { uri: String, highlight: String },
@@ -114,6 +114,15 @@ impl Services {
 
     pub async fn follows_artist(&self, artist_id: &str) -> Result<bool, String> {
         browse::artist_following(&self.spotify_session, artist_id, unix_now()).await
+    }
+
+    /// Everyone the user follows, by name.
+    pub async fn followed_artists(&self) -> Result<Arc<[SearchArtist]>, String> {
+        let missing = self.connection().await?.missing_scopes;
+        if missing.iter().any(|scope| scope == "user-follow-read") {
+            return Err("Connect Spotify again to see the artists you follow.".into());
+        }
+        browse::followed_artists(&self.spotify_session, unix_now()).await
     }
 
     pub async fn follow_artist(&self, artist_id: &str, follow: bool) -> Result<(), String> {

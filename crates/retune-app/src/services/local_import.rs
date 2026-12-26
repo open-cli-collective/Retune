@@ -164,7 +164,7 @@ mod tests {
             })
             .unwrap();
         release_tx.send(()).unwrap();
-        assert_eq!(worker.join().unwrap().imported, 0);
+        assert_eq!(worker.join().unwrap().added.len(), 0);
         assert_eq!(state.lock().unwrap().tracks().len(), 1);
     }
 

@@ -5,12 +5,15 @@ use retune_spotify::normalize::UNCATEGORIZED;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataValues {
     pub revision: u64,
+    #[serde(rename = "artists")]
     pub arts: Vec<String>,
+    #[serde(rename = "albums")]
     pub albs: Vec<String>,
+    #[serde(rename = "genres")]
     pub cats: Vec<String>,
     pub source_genres: BTreeMap<SourceId, Vec<String>>,
 }

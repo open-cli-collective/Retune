@@ -7,7 +7,9 @@ use super::review::{
 };
 use retune_core::model::{AlbumKey, HistoryChange, HistoryCount, Library, Rating, TrackEdit};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrobbleMetadata {
@@ -96,6 +98,7 @@ fn mapped_target<'a>(
     }
 }
 
+#[cfg(test)]
 pub fn reconcile_incremental<'a>(
     events: impl IntoIterator<Item = &'a ExternalScrobble>,
     receipts: &[AcceptedScrobbleReceipt],
@@ -219,6 +222,7 @@ fn reconcile_with<'a>(
     result
 }
 
+#[cfg(test)]
 pub fn apply_incremental_updates(
     library: &mut Library,
     increments: &BTreeMap<String, u64>,
@@ -460,6 +464,7 @@ impl ReviewBacklog {
         super::layout::LayoutPlan::new(session, self.rows, self.keys)
     }
 
+    #[cfg(test)]
     pub fn replace(self, session: &mut LastFmImportSessionV2) {
         replace_rows(session, self.rows, self.keys, None);
     }
@@ -473,6 +478,7 @@ impl ReviewBacklog {
     }
 }
 
+#[cfg(test)]
 pub fn rebuild_backlog(session: &mut LastFmImportSessionV2, backlog: &[ExternalScrobble]) {
     if let Err(projection) = ReviewBacklog::aggregate(backlog).refresh(session) {
         projection.replace(session);

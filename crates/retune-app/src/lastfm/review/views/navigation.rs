@@ -2,7 +2,7 @@ use super::*;
 
 /// Neighbors are computed against the same revision as the display rows.
 /// Keep the requested anchor even if a filter temporarily hides it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReviewCursor {
     pub selected: Option<u32>,
     pub next: Option<u32>,

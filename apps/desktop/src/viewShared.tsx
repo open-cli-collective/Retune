@@ -21,9 +21,29 @@ export function ModalDialog({ className, labelledBy, dialogRef, onCancel, onSubm
     if (element && !element.contains(document.activeElement)) (element.querySelector<HTMLElement>('[autofocus]') ?? element.querySelector<HTMLElement>(FOCUSABLE) ?? element).focus()
     return () => previous?.focus()
   }, [dialog])
+  // A control that is disabled while it works loses the focus, which would let
+  // the keyboard reach what is behind the dialog.
+  const focused = useRef<HTMLElement | null>(null)
+  const working = useRef(false)
+  useEffect(() => {
+    const element = dialog.current
+    const control = focused.current
+    if (!element || !control) return
+    const active = document.activeElement
+    // Some browsers take the focus away at once, others when they draw.
+    if (control.matches(':disabled') && (!active || active === control || active === document.body)) {
+      working.current = true
+      element.focus()
+    } else if (working.current && !control.matches(':disabled')) {
+      working.current = false
+      if (active === element) control.focus()
+    }
+  })
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
     if (closeOnBackdrop && event.target === event.currentTarget) onCancel?.()
-  }}><form ref={dialog} className={className} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onSubmit={(event) => {
+  }}><form ref={dialog} className={className} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onFocus={(event) => {
+    if (event.target !== event.currentTarget) focused.current = event.target
+  }} onSubmit={(event) => {
     event.preventDefault()
     void onSubmit?.()
   }} onKeyDown={(event) => {
@@ -35,6 +55,7 @@ export function ModalDialog({ className, labelledBy, dialogRef, onCancel, onSubm
     }
     if (event.key !== 'Tab') return
     const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    if (!focusable.length) event.preventDefault()
     const target = dialogTabTarget(focusable.indexOf(document.activeElement as HTMLElement), focusable.length, event.shiftKey)
     if (target === null) return
     event.preventDefault()

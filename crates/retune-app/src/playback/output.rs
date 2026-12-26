@@ -148,10 +148,32 @@ pub(super) enum Queued {
     Dropped,
 }
 
+enum Stream {
+    Device(cpal::Stream),
+    /// Ends when it is dropped.
+    Silent(#[allow(dead_code)] Arc<()>),
+}
+
+impl Stream {
+    fn play(&self) -> Result<(), cpal::Error> {
+        match self {
+            Self::Device(stream) => stream.play(),
+            Self::Silent(_) => Ok(()),
+        }
+    }
+
+    fn pause(&self) -> Result<(), cpal::Error> {
+        match self {
+            Self::Device(stream) => stream.pause(),
+            Self::Silent(_) => Ok(()),
+        }
+    }
+}
+
 pub(super) struct Output {
     control: Control,
     limit: Duration,
-    stream: Option<cpal::Stream>,
+    stream: Option<Stream>,
     /// The stream was told to run. A paused stream takes no samples.
     running: bool,
     queue: Option<Queue>,
@@ -429,6 +451,9 @@ impl Output {
         if self.shared().no_devices.load(Ordering::Acquire) {
             return Err("no devices in this test".into());
         }
+        if cfg!(feature = "silent-output") {
+            return self.open_silent();
+        }
         let host = cpal::default_host();
         let default = host.default_output_device();
         let mut failure = "no audio output device is available".to_owned();
@@ -448,6 +473,34 @@ impl Output {
             }
         }
         Err(failure)
+    }
+
+    /// Takes samples as fast as a device would.
+    fn open_silent(&mut self) -> Result<(), String> {
+        const FORMAT: (u16, u32) = (2, 48_000);
+        let consumer = self.queue_for(FORMAT.0, FORMAT.1);
+        let shared = Arc::clone(&self.control.0);
+        let stream = Arc::new(());
+        let open = Arc::downgrade(&stream);
+        let play = move || {
+            let (start, mut done, mut gain) = (Instant::now(), 0, None);
+            while open.strong_count() > 0 {
+                std::thread::sleep(Duration::from_millis(10));
+                let due = (start.elapsed().as_secs_f64() * f64::from(FORMAT.1)) as usize;
+                let channels = usize::from(FORMAT.0);
+                let mut out = vec![0.0f32; (due - done) * channels];
+                done = due;
+                if let Ok(mut queue) = consumer.try_lock() {
+                    render(&shared, &mut queue, &mut gain, channels, &mut out);
+                }
+            }
+        };
+        std::thread::Builder::new()
+            .name("retune-silent-output".into())
+            .spawn(play)
+            .map_err(|error| error.to_string())?;
+        self.stream = Some(Stream::Silent(stream));
+        Ok(())
     }
 
     /// Tries the format the device already runs at, then any other.
@@ -508,7 +561,7 @@ impl Output {
             other => return Err(format!("unsupported sample format {other}")),
         };
         let stream = build(device, stream_config, shared, consumer);
-        self.stream = Some(stream.map_err(|error| error.to_string())?);
+        self.stream = Some(Stream::Device(stream.map_err(|error| error.to_string())?));
         Ok(())
     }
 

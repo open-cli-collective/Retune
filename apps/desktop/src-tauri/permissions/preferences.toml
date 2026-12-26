@@ -4,6 +4,7 @@ description = "Settings, account setup, recovery, and diagnostics in Preferences
 permissions = [
   "allow-get-settings",
   "allow-update-settings",
+  "allow-start-spotify-sign-in",
   "allow-audio-cache-usage",
   "allow-clear-audio-cache",
   "allow-lastfm-state",

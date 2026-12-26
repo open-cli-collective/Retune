@@ -4,6 +4,7 @@ import { appGateway } from './appGateway.ts'
 import { initialState } from './appState.ts'
 import { Preferences } from './dialogViews.tsx'
 import { lastfmGateway } from './lastfmGateway.ts'
+import { spotifyGateway } from './spotifyGateway.ts'
 import type { Settings, SettingsPatch } from './types.ts'
 import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 import { ErrorNotice } from './viewShared.tsx'
@@ -38,6 +39,7 @@ export default function PreferencesWindow() {
     setError(undefined)
     try {
       await appGateway.updateSettings({ ...patch, zoom: settings!.zoom })
+      if (patch.spotifyClientId && patch.spotifyClientId !== settings!.spotifyClientId) await spotifyGateway.startSignIn()
       await getCurrentWindow().close()
     } catch {
       setError('Couldn’t finish saving preferences. Check your settings and try again.')

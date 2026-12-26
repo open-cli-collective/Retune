@@ -50,7 +50,7 @@ jobs:
         uses: open-cli-collective/.github/actions/auto-release@034e3b7c7caec40549bd742efef2112bf21010e0
         with:
           release-perf: "true"
-          release-paths: apps/**,crates/**,Cargo.toml,Cargo.lock,packaging/**,scripts/**,.github/workflows/release.yml,.github/workflows/auto-release.yml
+          release-paths: apps/**,crates/**,prototypes/retroamp/**,Cargo.toml,Cargo.lock,packaging/**,scripts/**,.github/workflows/release.yml,.github/workflows/auto-release.yml
           version-file: apps/desktop/src-tauri/tauri.conf.json
           tag-prefix: v
           version: ${{ steps.version.outputs.version }}

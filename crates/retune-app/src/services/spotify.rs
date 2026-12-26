@@ -1,6 +1,7 @@
 //! Spotify connection, playback authorization and library sync.
 use super::{AppEvent, Services, SharedTokenStore};
 use crate::{
+    playback::PlaybackBackend,
     playlist_lifecycle::PlaylistLifecycle,
     restore_latch::RestoreMutationState,
     spotify_provider::SpotifySyncProvider,
@@ -22,7 +23,8 @@ use retune_spotify::{
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ConnectionState {
     pub connected: bool,
     pub needs_reauth: bool,
@@ -31,7 +33,7 @@ pub struct ConnectionState {
 }
 
 impl ConnectionState {
-    pub fn from_tokens(tokens: Option<Tokens>) -> Self {
+    pub(crate) fn from_tokens(tokens: Option<Tokens>) -> Self {
         let missing_scopes = tokens
             .as_ref()
             .map(Tokens::missing_scopes)
@@ -50,6 +52,12 @@ impl ConnectionState {
                 }),
             missing_scopes,
         }
+    }
+
+    /// Built-in playback needs the user's permission in a browser. Connected
+    /// Spotify devices play without it.
+    pub fn needs_playback_permission(&self, backend: PlaybackBackend) -> bool {
+        self.connected && !self.playback_authorized && backend == PlaybackBackend::Local
     }
 }
 
@@ -167,7 +175,7 @@ fn playback_credentials(
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifySyncStatus {
     pub connected: bool,
@@ -183,7 +191,7 @@ struct SyncCompletion {
 }
 
 impl Services {
-    pub fn provider(&self) -> Result<Arc<Provider>, String> {
+    pub(crate) fn provider(&self) -> Result<Arc<Provider>, String> {
         self.spotify_session.provider()
     }
 
@@ -482,7 +490,9 @@ impl Services {
         })
     }
 
-    /// Opens the browser, waits for the user, then syncs the library.
+    /// Opens the browser, waits for the user, then syncs the library. If
+    /// built-in playback still needs permission, the browser asks for that
+    /// next. Without it the account stays connected, and playing asks again.
     pub async fn connect_spotify(self: &Arc<Self>) -> Result<(), String> {
         let client_id = self.settings.shared().spotify_client_id.trim().to_owned();
         if client_id.is_empty() {
@@ -500,8 +510,22 @@ impl Services {
 
         self.finish_connection(&attempt, client_id).await?;
         let claim = attempt.finish_login();
-        self.resume_pending(claim).await;
-        self.sync_spotify().await
+        let allow_playback = async {
+            let backend = self.settings.shared().playback_backend;
+            match self.connection().await {
+                Ok(connection) if connection.needs_playback_permission(backend) => {
+                    // The error can quote what Spotify answered to the sign-in.
+                    if self.authorize_spotify_playback().await.is_err() {
+                        log::warn!("Spotify playback was not allowed yet");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("Could not read the Spotify connection: {error}"),
+            }
+            // After the permission, so that waiting music does not ask for it.
+            self.resume_pending(claim).await;
+        };
+        tokio::join!(self.sync_spotify(), allow_playback).0
     }
 
     async fn finish_connection(
@@ -687,7 +711,10 @@ impl Services {
         self.spotify_session.invalidate().await;
         self.sync_orchestrator.cancel_retry();
         let client = self.provider().ok();
-        self.playback.stop(client.as_deref()).await?;
+        let (stopped, intent) = self.playback.clear(client.as_deref()).await?;
+        // Now, because something else can play before the rest is done.
+        let told = self.emit(AppEvent::Player(stopped));
+        self.abandon_start(intent, "Spotify was disconnected.");
         self.playback.switch_to_connect().await;
         self.set_auto_connect(false).await?;
         let mut membership = self.spotify_membership.lock().await;
@@ -702,10 +729,7 @@ impl Services {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         self.publish_connection().await?;
-        let shuffle = self.settings.shared().shuffle;
-        self.emit(AppEvent::Player(crate::playback::empty_event(
-            false, shuffle,
-        )))
+        told
     }
 }
 
@@ -718,6 +742,17 @@ mod tests {
         Arc::new(CachedTokenStore::new(
             Box::new(InMemoryTokenStore::new(tokens)) as Box<dyn TokenStore>,
         ))
+    }
+
+    #[test]
+    fn only_playback_on_this_computer_asks_for_a_second_permission() {
+        let mut connection = ConnectionState::default();
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Local));
+        connection.connected = true;
+        assert!(connection.needs_playback_permission(PlaybackBackend::Local));
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Connect));
+        connection.playback_authorized = true;
+        assert!(!connection.needs_playback_permission(PlaybackBackend::Local));
     }
 
     #[test]

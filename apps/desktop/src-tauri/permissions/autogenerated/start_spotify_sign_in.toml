@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-spotify-sign-in"
+description = "Enables the start_spotify_sign_in command without any pre-configured scope."
+commands.allow = ["start_spotify_sign_in"]
+
+[[permission]]
+identifier = "deny-start-spotify-sign-in"
+description = "Denies the start_spotify_sign_in command without any pre-configured scope."
+commands.deny = ["start_spotify_sign_in"]
