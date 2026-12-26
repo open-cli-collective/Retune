@@ -73,74 +73,75 @@ trusted native bundle step and fail there if either value is missing. Hosted
 release builds map the repository variable `LASTFM_API_KEY` and repository
 secret `LASTFM_API_SECRET` to those backend-only values; CI receives neither.
 
-One macOS CI job runs the repository, frontend and Rust checks, then the release
-tests and app bundle. It uses the pinned Mac Relay workflow. A new push to a PR
-cancels that PR's earlier CI run; runs on `main` are never cancelled.
-Same-repository PRs and pushes prefer a fresh disposable macOS VM when
-the supervisor heartbeat is current. Forks and offline builds use hosted
-macOS. The job steps live under `.github/actions/mac-relay`. The VM's disk is
-small, so the job deletes Retroamp's debug build once its tests have run.
+### Pull requests
 
-That Mac job is the only pull request build. It starts when a PR is marked ready
-for review and again on each later push; draft PRs build nothing. It first checks
-that the PR title is a conventional commit, because a squash merge uses it to
-decide whether to release. PR builds upload and publish nothing.
+A pull request builds once, in one macOS job. It starts when the PR is marked
+ready for review and again on each later push, which cancels the earlier run.
+Draft PRs build nothing. PR builds upload and publish nothing and receive no
+credentials.
 
-Windows and Linux, each on x64 and arm64, build on every `main` commit and for
-releases. A failure specific to them shows up after merging, not on the PR.
-Main CI populates the `native-bundles` Rust dependency cache.
-Releases restore it by host OS and architecture. A cache miss builds from
-source. Release tags do not write caches that later tags cannot reuse.
+The job checks the PR title, the workflows, the repository, the frontend and the
+Rust code, then runs the release tests and builds the app. Its steps are in
+`.github/actions/mac-relay`. Same-repository PRs prefer a fresh Mac Relay VM
+while the supervisor heartbeat is current. Forks and offline builds use hosted
+macOS. The VM's disk is small, so the job deletes build output it no longer needs.
 
-Release builds run the locked release workspace suite once per native host,
-including credential storage, local import and playback tests. Both Windows
-builders use x64 hosts. The x64 job tests and bundles in the native Cargo
-directory. The ARM64 job cross-compiles in a separate target directory and
-does not repeat x64 tests. Both installers must pass native install checks
-before publication.
+`main` accepts only squash merges of pull requests that pass this job. A branch
+need not be up to date with `main`, so two PRs that pass separately can still
+break a Mac test together.
+
+Windows and Linux build only for releases. A failure specific to them stops the
+release after merging, before anything is tagged.
 
 ## Release automation
 
-Merging a pull request to `main` releases automatically only when the squash
-commit's title passes the pinned conventional-commit check, uses `feat`, `fix`,
-or `perf` (including scoped forms such as `perf(playback):`), and
-changes a release-worthy path (`apps/**`, `crates/**`, `prototypes/retroamp/**`, root Cargo files,
-`packaging/**`, `scripts/**`, or a release workflow). Other conventional types
-and unrelated paths skip the release gate. The automatic
-workflow derives `MAJOR.MINOR` from `apps/desktop/src-tauri/tauri.conf.json`
-and creates `v<major>.<minor>.<run-number>`. The automatic-release action owns
-the numeric suffix; do not predict or reuse it manually.
+`auto-release.yml` runs on every merge to `main` in three stages:
 
-Before tagging, building, and publishing, Retune skips a candidate when a
-higher stable version on `main` already contains its commit. A newer tag
-counts even while its build is running. Retry that newer run if it fails.
-Manual dry runs still build. A build already in progress can finish its tests,
-but a superseded version skips GitHub publication and all package channels.
+1. **Plan** decides whether to release, chooses the version and picks the Mac.
+   A merge that releases nothing stops here.
+2. **Build** runs once per platform. Each job builds its packages, verifies them
+   and uploads them. Windows and Linux run the release tests first, and Windows
+   also installs and uninstalls its package. The Mac job skips the tests, because
+   the pull request ran them. It still builds the app again: the version and
+   Last.fm credentials are compiled into it, and PR builds have neither. Both
+   ARM64 platforms build on ARM64 machines.
+3. **Publish** waits for every build. It checks the packages, tags the commit,
+   creates the GitHub release, updates Homebrew and notifies the Linux package
+   repository. A separate job submits to Winget, because it installs Python
+   packages and must not hold the release credentials.
 
-The release entrypoint pins the reusable `release-jobs.yml` implementation.
-When changing it, update the caller pin and the Mac Relay runner-group
-allowlist together. The macOS leg can use a fresh Mac Relay VM after the
-main-ancestry check. The release environment still gates signing.
+A merge releases when the squash commit's title passes the pinned
+conventional-commit check, uses `feat`, `fix`, or `perf` (including scoped forms
+such as `perf(playback):`), and changes a release-worthy path (`apps/**`,
+`crates/**`, `prototypes/retroamp/**`, root Cargo files, `packaging/**`,
+`scripts/**`, `auto-release.yml` or `release-jobs.yml`).
 
-Pushing a strict tag such as `v0.3.1` runs the native release workflow. The tag
-must match the configured release line and point to a commit reachable from
-`main`. It builds and publishes exactly these assets: `Retune-<version>-aarch64.zip`,
+The version is `<major>.<minor>` from `apps/desktop/src-tauri/tauri.conf.json`
+and the workflow's run number. Do not predict or reuse it. GitHub counts runs per
+workflow file, so renaming `auto-release.yml` would release lower versions.
+
+If a newer release already contains the commit, publish skips the version. When a
+build fails, nothing is tagged: rerun its failed jobs, or merge a fix.
+
+To build and verify every package without publishing, run the Release workflow by
+hand on `main`. It does nothing on other branches.
+
+Releases also fill the `native-bundles` Rust caches that pull requests read. When
+the Mac cache has no exact match, such as after a dependency or Rust update, the
+Mac job runs the checks too, so that the new cache includes their dependencies.
+
+`release-jobs.yml` holds the Mac build and signing. The Mac Relay runner group
+allows it only at approved commits, so `auto-release.yml` calls it by commit. To
+change it, commit the edit, pin that commit in `auto-release.yml`, and add the
+commit to the runner group before merging. `check-release.mjs` fails while the pin
+is out of date. Keep the file name, which the Mac Relay supervisor also checks.
+
+Each release publishes exactly `Retune-<version>-aarch64.zip`,
 `Retune-<version>-windows-x64-setup.exe`,
 `Retune-<version>-windows-arm64-setup.exe`,
 `retune_<version>_amd64.deb`, `retune_<version>_arm64.deb`,
 `retune_<version>_linux_amd64.pkg.tar.zst`,
-`retune_<version>_linux_arm64.pkg.tar.zst`, and
-`checksums.txt`. The tag version is passed to Tauri through its `--config`
-override so package metadata matches the release tag. The automatic
-workflow's `workflow_dispatch` only evaluates the release gate and reports the
-computed tag; it never builds or pushes. The Release workflow's
-`workflow_dispatch` builds, verifies, and aggregates the same artifacts
-against the selected ref without creating a release or dispatching package
-channels. Every tag and manual release candidate must already be reachable from
-`main`; the prepare job rejects any other ref before a build job can access
-signing credentials. Merge the candidate to `main`, then dispatch the Release
-workflow against that main-ancestry commit. The automatic workflow's manual
-dispatch can separately validate its gate and computed tag.
+`retune_<version>_linux_arm64.pkg.tar.zst`, and `checksums.txt`.
 
 To start a new release line, update the checked-in Tauri version, desktop Cargo
 version, and matching `Cargo.lock` package entry together (for example,
@@ -153,49 +154,31 @@ Run the local release contract check with:
 node scripts/check-release.mjs
 ```
 
-Tag and manual dry-run releases require the repository variable
-`LASTFM_API_KEY` and the following secrets in a protected GitHub Actions
-environment named `release`:
+Releases and dry runs require the repository variable `LASTFM_API_KEY` and these
+secrets:
 
 - Native packaging: `LASTFM_API_SECRET`.
 - macOS: `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_CERT_CN`, and
   `MACOS_CERT_LEAF_SHA` (exactly
   `42e1afd02aae8666c09c15f171e1639550f301c2`).
-- Publication: `TAP_GITHUB_TOKEN` and `WINGET_GITHUB_TOKEN`.
+- Publication: `TAP_GITHUB_TOKEN`, with write access to
+  `open-cli-collective/homebrew-tap` and permission to push tags here, and
+  `WINGET_GITHUB_TOKEN`, with Winget submission access.
+- Optional: `LINUX_PACKAGES_DISPATCH_TOKEN`, with repository-dispatch access to
+  `open-cli-collective/linux-packages`.
 
-`LINUX_PACKAGES_DISPATCH_TOKEN` is optional; when present it dispatches the APT
-repository update and also belongs in the `release` environment. Configure that
-environment to allow deployments only from `main` and `v*` tags, require
-maintainer review, and prevent self-review or administrator bypass where the
-repository plan supports those controls. Remove repository-scoped copies after
-the environment secrets have been validated. The five-target build, two-target
-Windows install-smoke, release aggregate, automatic tag, Homebrew, Linux
-dispatch, and Winget jobs all declare the environment, so an edited branch
-workflow cannot read credentials or publish a GitHub release without satisfying
-its deployment rules.
+Every job that uses a secret declares the `release` environment. Store the secrets
+in that environment and allow it to deploy only from `main`. An environment without
+those rules protects nothing: a workflow on any branch could read the secrets.
 
 The macOS build is stable-signed after bundling with the pinned Open CLI
 Collective self-signed certificate. It is not timestamped, hardened, or
 Apple-notarized. Windows application payloads and installers are unsigned.
 
-After each Windows installer is uploaded as an immutable workflow artifact, a
-downstream matrix downloads it onto native x64 and ARM64 Windows runners. The
-job silently installs into a fresh temporary directory, reads the installed
-payload's PE header to require the matching x64 or ARM64 machine type, and
-silently uninstalls it. Aggregation and GitHub release publication wait for both checks, and the
-write-capable aggregate job is protected by the `release` environment. The
-smoke does not launch Retune because a headless hosted runner cannot reliably
-validate its window/tray lifecycle, OAuth browser handoff, media controls, or
-audio-device behavior; those journeys remain in the manual native pass.
-`TAP_GITHUB_TOKEN` needs write access to
-`open-cli-collective/homebrew-tap`; `WINGET_GITHUB_TOKEN` needs release-asset
-read access and Winget submission access; `LINUX_PACKAGES_DISPATCH_TOKEN` needs
-repository-dispatch access to `open-cli-collective/linux-packages`.
-
-Release credentials are available only to jobs that declare the protected
-`release` environment and are never written into the repository or frontend.
-The release contract requires the pinned macOS certificate identity; Windows
-packaging has no signing credential requirement.
+The Windows install check reads the installed payload's PE header to require the
+matching machine type. It does not launch Retune because a headless hosted runner
+cannot reliably validate its window/tray lifecycle, OAuth browser handoff, media
+controls, or audio-device behavior; those journeys remain in the manual native pass.
 
 ## Checks
 
@@ -247,10 +230,9 @@ decisions have been incorporated.
 `scripts/package-arch.py` packages the validated Tauri Debian payload with
 nFPM 2.47.0, preserving its executable, desktop launcher, icons, and file modes.
 It checks payload version and architecture before assigning Arch runtime
-dependencies. Release checksums cover both Arch packages; the Linux package
-repository signs them and updates its pacman index. No second application build
-or credentials are introduced. Test the resulting package in a clean Arch
-container before shipping changes to this packaging path.
+dependencies. The release build installs the amd64 package in a clean Arch
+container. Release checksums cover both Arch packages; the Linux package
+repository signs them and updates its pacman index.
 
 ### Live shadow playlist check
 

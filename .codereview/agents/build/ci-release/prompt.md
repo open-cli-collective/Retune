@@ -10,14 +10,17 @@ and the wording of documents to docs:accuracy.
 
 Check the changed files for:
 
+- Shape: one plan, one build job per platform, one publish. Pull requests build
+  only in the Mac job. New work is a step in an existing job unless it needs
+  another machine or must be kept away from credentials.
 - Release triggers: a squash merge with a feat, fix or perf title that touches
-  a release path is tagged and published. No change starts, skips or repeats a
-  release by accident. Release paths, scripts/check-release.mjs and
-  docs/DEVELOPMENT.md agree.
-- Release order: release.yml pins release-jobs.yml by commit. A change to the
-  latter has no effect until the pin moves, and the Mac Relay runner-group
-  allowlist has to allow the new commit. Publishing waits for the checks and
-  for the release environment. A superseded version is not published.
+  a release path is published. No change starts, skips or repeats a release by
+  accident. auto-release.yml keeps its name, because versions use its run number.
+  Its release paths and docs/DEVELOPMENT.md agree.
+- Release order: auto-release.yml pins release-jobs.yml by commit. A change to
+  the latter has no effect until the pin moves, and the Mac Relay runner-group
+  allowlist has to allow the new commit. Nothing is tagged or published until
+  every build passes. A superseded version is not published.
 - Credentials: signing and publishing secrets are read only by jobs in the
   release environment, never by code from a pull request. They do not reach
   logs, arguments, caches or uploaded files. Permissions are the narrowest
