@@ -1,5 +1,6 @@
 //! Absolute review changes relative to one full session checkpoint.
 //! No provider matches, decisions or historical rows are duplicated here.
+use super::reconciliation::{history_ids, replayed_id};
 use super::review::{
     batch_options_key, batches_preserving_names,
     model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
@@ -267,7 +268,43 @@ fn keep<V>(map: &mut BTreeMap<String, V>, keys: &[String]) {
 }
 
 impl ReviewLayout {
-    pub fn restore(self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+    /// Layouts saved before `replayed_id` can use one ID for both the history
+    /// row and the new plays of a song. Give the new plays their own. Both are
+    /// the same song, so either membership can be the new one. Choices stay
+    /// with the history row.
+    fn separate_replays(&mut self, s: &LastFmImportSessionV2) {
+        let history = history_ids(s);
+        if history.is_empty() {
+            return;
+        }
+        for row in &mut self.rows {
+            if !history.contains(row.stable_id.as_str()) {
+                continue;
+            }
+            let id = replayed_id(&row.stable_id, &history);
+            let mut places = Vec::new();
+            for (batch, members) in self.batches.iter().enumerate() {
+                for (place, member) in members.source_ids.iter().enumerate() {
+                    if *member == row.stable_id {
+                        places.push((batch, place));
+                    }
+                }
+            }
+            match places[..] {
+                [_, (batch, place)] => self.batches[batch].source_ids[place] = id.clone(),
+                // A group the user made lists an ID only once.
+                [(batch, place)] => self.batches[batch].source_ids.insert(place + 1, id.clone()),
+                _ => {}
+            }
+            if let Some(key) = self.keys.remove(&row.stable_id) {
+                self.keys.insert(id.clone(), key);
+            }
+            row.stable_id = id;
+        }
+    }
+
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+        self.separate_replays(s);
         if self.cache_id != s.cache_id
             || self.username != s.lastfm_username
             || self.account.as_deref() != s.spotify_account_id.as_deref()

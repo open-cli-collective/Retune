@@ -493,7 +493,13 @@ Cross-file transactions continue to reuse encoded components.
 A fresh random `reviewCheckpoint` field in the V2 file binds
 each layout to one exact base. Full writes and journal replay replace the base
 before removing the previous layout, which is ignored on a generation mismatch.
-Recovery rejects incomplete or duplicate membership. If hydration or a parked
+Older versions left some synced songs in the history under their incremental
+IDs. A new play of one gets an ID of its own, and a layout that used the same
+ID for both is repaired on load. Any other incomplete or duplicate membership
+makes the layout unusable: it is copied to a `.before-repair-*` sibling and
+removed, the checkpoint loads without it, and sync status says so. A layout
+that cannot be read from disk still stops the load, because it may be readable
+next time. If hydration or a parked
 reload changes cached album selections, the next structural change writes
 a full checkpoint so those values survive an unmatched addition.
 For draft-only changes the same file holds a complete set of page options
@@ -518,7 +524,8 @@ layout commits. Its generation then becomes stale. It can be overwritten by
 the next edit or removed with the layout on a full save. A journal for the
 active generation replays after the compacted results. Both layers validate
 membership, uniqueness and collection restrictions. A malformed journal
-blocks hydration. If a save fails, including after rename during parent
+is set aside like an unusable layout, and the compacted results under it stay.
+If a save fails, including after rename during parent
 sync, the service blocks further mutations before releasing the writer gate.
 Restart reloads the surviving generation. Closed-window summaries include
 the journal identity.

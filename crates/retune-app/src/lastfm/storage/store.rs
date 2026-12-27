@@ -809,7 +809,32 @@ impl ImportSessionStore {
                 session = base;
                 Overlay::Base
             }
-            (Err(reason), None) => return Err(reason),
+            // The import itself is fine, so do not lose all of it to its
+            // newest edits. Set aside the newest file first: what is under it
+            // may still be good. Copying fails when a file cannot be read at
+            // all, which can pass, so that still stops the load.
+            (Err(reason), None) => {
+                const LEFT_OUT: &str =
+                    "Retune could not read the latest Last.fm review edits and kept the rest.";
+                let newest = [self.match_journal_path(), self.layout_path()]
+                    .into_iter()
+                    .find(|path| path.exists());
+                let Some(path) = newest else {
+                    return Err(reason);
+                };
+                let kept = keep_original(&path, "the latest Last.fm review edits")?;
+                log::error!(
+                    "Left out the latest Last.fm review edits: {reason}; they are kept at {}",
+                    kept.display()
+                );
+                durable_remove(&path).map_err(|error| {
+                    format!("Could not set aside the latest Last.fm review edits: {error}")
+                })?;
+                if !problems.iter().any(|problem| problem == LEFT_OUT) {
+                    problems.push(LEFT_OUT.into());
+                }
+                return self.load_reporting(problems);
+            }
         };
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
         *self.summary_id.lock().unwrap() =

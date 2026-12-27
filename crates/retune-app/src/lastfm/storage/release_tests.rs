@@ -123,8 +123,11 @@ fn compacted_and_pending_edits_only_reference_their_own_file() {
     let mut tail: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     tail["results"]["sharedV1"][1][0] = 200.into();
-    std::fs::write(path, serde_json::to_vec(&tail).unwrap()).unwrap();
-    assert!(store.load().is_err());
+    std::fs::write(&path, serde_json::to_vec(&tail).unwrap()).unwrap();
+    let mut problems = Vec::new();
+    assert!(store.load_reporting(&mut problems).unwrap().is_some());
+    assert_eq!(problems.len(), 1);
+    assert!(!path.exists());
 }
 
 #[test]

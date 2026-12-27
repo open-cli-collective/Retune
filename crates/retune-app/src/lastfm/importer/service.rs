@@ -7,6 +7,10 @@ use crate::lastfm::publication;
 use crate::lastfm::publication::PublicationHost;
 
 use super::store::{DeferredSaves, ImportStorage, LoadedImport};
+/// The files are only read by a failed load, never changed.
+const LOAD_FAILED: &str =
+    "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again.";
+
 async fn load_importer_stores<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -225,9 +229,11 @@ impl Service {
     }
 
     pub(super) fn ensure_hydrated(&self) -> Result<(), String> {
-        (self.hydration.load(Ordering::Acquire) == 1)
-            .then_some(())
-            .ok_or_else(|| "Retune is still loading Last.fm import state.".to_string())
+        match self.hydration.load(Ordering::Acquire) {
+            1 => Ok(()),
+            2 => Err(LOAD_FAILED.into()),
+            _ => Err("Retune is still loading Last.fm import state.".into()),
+        }
     }
 
     pub(super) fn is_hydrated(&self) -> bool {
@@ -429,7 +435,9 @@ impl Service {
             deferred_saves,
             mappings,
         } = load_importer_stores(move || files.load_with_summary::<crate::store::Cooldown>(closed))
-            .await??;
+            .await
+            .and_then(|loaded| loaded)
+            .inspect_err(|_| self.hydration.store(2, Ordering::Release))?;
         *self.session.lock().await = session.into();
         *self.sync_state.lock().await = Arc::new(sync_state);
         self.deferred_saves.install(deferred_saves).await;
@@ -452,9 +460,9 @@ impl Service {
     }
 
     pub async fn state(&self) -> ImportStateView {
-        if self.hydration.load(Ordering::Acquire) != 1 {
+        if let Err(problem) = self.ensure_hydrated() {
             let mut view = state_view(None);
-            view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
+            view.sync_problem = Some(problem);
             return view;
         }
         let session = self.session.lock().await;
@@ -3067,8 +3075,23 @@ mod hydration_tests {
         std::fs::write(&cache, bytes).unwrap();
         let layout = dir.path().join("lastfm-import-layout.json");
         std::fs::write(&layout, b"broken").unwrap();
-        assert!(restart().hydrate().await.is_err());
-        std::fs::remove_file(layout).unwrap();
+        let recovered = restart();
+        recovered.hydrate().await.unwrap();
+        let problem = recovered.state().await.sync_problem.unwrap();
+        assert!(problem.contains("kept the rest"), "{problem}");
+        recovered.set_importer_window_open(true);
+        assert_eq!(recovered.snapshot().await.unwrap(), session);
+        assert!(!layout.exists());
+        // One that cannot be read at all may be readable next time.
+        std::fs::create_dir(&layout).unwrap();
+        let failed = restart();
+        assert!(failed.hydrate().await.is_err());
+        assert_eq!(
+            failed.state().await.sync_problem.as_deref(),
+            Some(super::LOAD_FAILED)
+        );
+        assert!(layout.is_dir());
+        std::fs::remove_dir(&layout).unwrap();
         let mut changed = session;
         changed.search_terms = !changed.search_terms;
         next.store.save(&changed).unwrap();
