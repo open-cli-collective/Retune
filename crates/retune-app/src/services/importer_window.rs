@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -28,11 +28,34 @@ const OPENING: Duration = Duration::from_secs(30);
 const QUITTING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 struct Open {
-    program: Child,
+    /// None while it is quitting.
+    program: Option<Running>,
     /// None once nothing more is served.
     output: Option<Output>,
-    /// Changes when the program is gone, and with it this.
+    /// Changes when the program is gone.
     gone: watch::Receiver<()>,
+}
+
+struct Running {
+    child: Child,
+    _here: watch::Sender<()>,
+}
+
+impl Running {
+    /// Waits for the program to quit, and stops it if it does not.
+    fn quit(mut self) {
+        let late = Instant::now() + QUITTING;
+        while Instant::now() < late {
+            match self.child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Some(_)) => return,
+                Err(error) => return log::warn!("Lost the importer's program: {error}"),
+            }
+        }
+        if let Err(error) = self.child.kill().and_then(|()| self.child.wait()) {
+            log::warn!("Could not stop the importer's program: {error}");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -62,47 +85,36 @@ impl ImporterWindow {
         }
     }
 
-    /// The program quits when nothing can come from here any more.
-    pub(super) fn close(&self) {
-        self.open().take();
-    }
-
     fn find(&self) -> Found {
         let mut open = self.open();
         let Some(open) = &mut *open else {
             return Found::Nothing;
         };
-        let runs = matches!(open.program.try_wait(), Ok(None));
+        let program = open.program.as_mut();
+        let runs = program.is_some_and(|program| matches!(program.child.try_wait(), Ok(None)));
         match open.output.as_ref().filter(|output| !output.is_closed()) {
             Some(output) if runs => Found::Window(output.clone()),
             _ => Found::Leaving(open.gone.clone()),
         }
     }
 
-    /// Waits for the program to quit, and stops it if it does not.
-    async fn quit(&self) {
-        let late = tokio::time::Instant::now() + QUITTING;
-        loop {
-            {
-                let mut open = self.open();
-                match open.as_mut().map(|open| open.program.try_wait()) {
-                    Some(Ok(None)) if tokio::time::Instant::now() < late => {}
-                    Some(Ok(None)) => {
-                        if let Some(open) = &mut *open {
-                            let _ = open.program.kill();
-                            let _ = open.program.wait();
-                        }
-                        open.take();
-                        return;
-                    }
-                    _ => {
-                        open.take();
-                        return;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    /// Returns when the program is gone. It quits by itself once nothing can
+    /// come from here any more, or else is stopped, also if nobody waits.
+    pub(super) async fn quit(&self) {
+        let (program, mut gone) = {
+            let mut open = self.open();
+            let Some(open) = &mut *open else {
+                return;
+            };
+            open.output = None;
+            (open.program.take(), open.gone.clone())
+        };
+        if let Some(program) = program {
+            tasks::spawn_blocking(move || program.quit());
         }
+        while gone.changed().await.is_ok() {}
+        // There can be another one by now.
+        self.open().take_if(|open| open.program.is_none());
     }
 }
 
@@ -155,17 +167,16 @@ impl Services {
                 .ok_or_else(|| format!("{name} is not installed next to this program."))?;
             start(path).map_err(|error| format!("Could not open the importer: {error}"))
         });
-        let (program, input, lines) = started.await.map_err(|error| error.to_string())??;
+        let (child, input, lines) = started.await.map_err(|error| error.to_string())??;
         let output = Output::new(input);
         let (here, gone) = watch::channel(());
         *self.importer_window.open() = Some(Open {
-            program,
+            program: Some(Running { child, _here: here }),
             output: Some(output.clone()),
             gone,
         });
         let services = Arc::clone(self);
         let serving = tasks::spawn(async move {
-            let _here = here;
             if let Err(error) = serve(&services, lines, &output).await {
                 log::warn!("The importer's window stopped: {error}");
             }
@@ -258,21 +269,33 @@ mod tests {
         services.open_importer(name(&window)).await.unwrap();
         assert!(services.importer_window.open().is_some());
         // It leaves with this program.
-        let id = services
-            .importer_window
-            .open()
-            .as_ref()
-            .unwrap()
-            .program
-            .id();
+        let id = running(&services);
         services.shutdown().await;
-        let gone = || {
-            let mut state = Command::new("/bin/ps");
-            state.args(["-o", "stat=", "-p", &id.to_string()]);
-            let state = state.output().unwrap().stdout;
-            state.is_empty() || state.starts_with(b"Z")
-        };
-        until("gone", gone).await;
+        assert!(is_gone(id));
+    }
+
+    fn running(services: &Services) -> u32 {
+        let open = services.importer_window.open();
+        open.as_ref().unwrap().program.as_ref().unwrap().child.id()
+    }
+
+    fn is_gone(id: u32) -> bool {
+        let mut state = Command::new("/bin/ps");
+        state.args(["-o", "stat=", "-p", &id.to_string()]);
+        state.output().unwrap().stdout.is_empty()
+    }
+
+    #[tokio::test]
+    async fn a_program_that_does_not_quit_is_stopped_with_this_one() {
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        let window = program("echo '{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}'\nexec sleep 60");
+        services.open_importer(name(&window)).await.unwrap();
+        let id = running(&services);
+        assert!(!is_gone(id));
+        services.shutdown().await;
+        assert!(is_gone(id));
+        assert!(services.importer_window.open().is_none());
     }
 
     #[tokio::test]
@@ -317,25 +340,15 @@ mod tests {
         let services = services(data.path());
         let window = program("echo '{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}'\nexec sleep 60");
         services.open_importer(name(&window)).await.unwrap();
-        let id = || {
-            services
-                .importer_window
-                .open()
-                .as_ref()
-                .unwrap()
-                .program
-                .id()
-        };
-        let first = id();
+        let first = running(&services);
         for _ in 0..20_000 {
             services.importer_window.event(&AppEvent::LastfmChanged);
         }
         let error = services.open_importer(name(&window)).await.unwrap_err();
         assert!(error.contains("does not respond"), "{error}");
-        assert_eq!(id(), first);
-        let mut open = services.importer_window.open().take().unwrap();
-        open.program.kill().unwrap();
-        open.program.wait().unwrap();
+        assert_eq!(running(&services), first);
+        services.shutdown().await;
+        assert!(is_gone(first));
     }
 
     #[tokio::test]

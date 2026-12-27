@@ -26,6 +26,9 @@ use tokio::sync::{mpsc, oneshot};
 
 const WINDOW: &str = "lastfm-importer";
 
+/// Without an answer. The window never needs nearly as many at once.
+const MAX_REQUESTS: usize = 128;
+
 type Reply = Result<Box<RawValue>, String>;
 
 struct Waiting {
@@ -101,7 +104,13 @@ impl Frontend {
     async fn ask(&self, method: &str, params: Value, progress: Option<Channel<Value>>) -> Reply {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
-        self.waiting().insert(id, Waiting { reply, progress });
+        {
+            let mut waiting = self.waiting();
+            if waiting.len() >= MAX_REQUESTS {
+                return Err("The player does not respond.".into());
+            }
+            waiting.insert(id, Waiting { reply, progress });
+        }
         let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if self.lines.send(request).await.is_err() {
             self.waiting().remove(&id);
@@ -516,7 +525,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let asks: Vec<_> = (0..200)
+            let asks: Vec<_> = (0..MAX_REQUESTS)
                 .map(|_| {
                     let frontend = Arc::clone(&frontend);
                     tokio::spawn(async move { frontend.ask("getImport", json!({}), None).await })
@@ -526,6 +535,8 @@ mod tests {
             while frontend.waiting().len() < asks.len() {
                 tokio::task::yield_now().await;
             }
+            let more = frontend.ask("getImport", json!({}), None).await;
+            assert!(more.unwrap_err().contains("does not respond"));
             go.send(()).unwrap();
             for ask in asks {
                 assert!(ask.await.unwrap().is_err());
