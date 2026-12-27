@@ -460,9 +460,9 @@ impl SpotifySink {
 }
 
 impl Sink for SpotifySink {
-    fn arm_drain(&mut self, waker: &std::task::Waker) -> Duration {
+    fn arm_drain(&mut self, waker: &std::task::Waker, remaining: Option<Duration>) -> Duration {
         self.output
-            .arm_refill(waker)
+            .arm_refill(waker, remaining)
             .unwrap_or_else(|| self.drain_interval())
     }
 

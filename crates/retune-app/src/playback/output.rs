@@ -321,7 +321,11 @@ impl Output {
 
     /// Wake the producer once a batch has drained. Leave most of the
     /// queue available for decoding, resampling and scheduling jitter.
-    pub(super) fn arm_refill(&mut self, waker: &Waker) -> Option<Duration> {
+    pub(super) fn arm_refill(
+        &mut self,
+        waker: &Waker,
+        remaining: Option<Duration>,
+    ) -> Option<Duration> {
         // The ring may still contain discarded audio. Move any staged
         // replacement into the space freed since the last write.
         if !self.pending.is_empty() {
@@ -333,7 +337,13 @@ impl Output {
         if !shared.refill.get_or_init(|| waker.clone()).will_wake(waker) {
             return None;
         }
-        let reserve = self.limit.mul_f64(0.7);
+        // Decode the tail in smaller batches. EndOfTrack is only reported
+        // after decoding, and the controller needs time to queue the next track.
+        let reserve = if remaining.is_some_and(|time| time <= self.limit) {
+            self.limit.mul_f64(0.95)
+        } else {
+            self.limit.mul_f64(0.7)
+        };
         let samples =
             (reserve.as_secs_f64() * f64::from(queue.rate)) as u64 * u64::from(queue.channels);
         let target = shared
@@ -809,7 +819,10 @@ mod tests {
         let wakes = Arc::new(WakeCount::default());
         let waker = Waker::from(wakes.clone());
         output.write(&ramp(0..200), FORMAT).unwrap();
-        assert_eq!(output.arm_refill(&waker), Some(Duration::from_millis(50)));
+        assert_eq!(
+            output.arm_refill(&waker, None),
+            Some(Duration::from_millis(50))
+        );
         assert_eq!(output.take_for_test(58), ramp(0..58));
         assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
         assert_eq!(output.take_for_test(2), ramp(58..60));
@@ -818,8 +831,22 @@ mod tests {
         output.write(&ramp(200..262), FORMAT).unwrap();
         assert!(output.is_full());
         output.take_for_test(60);
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn final_batch_keeps_more_audio_for_the_gapless_handoff() {
+        let mut output = output();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        output.write(&ramp(0..200), FORMAT).unwrap();
+        output.arm_refill(&waker, Some(Duration::from_millis(100)));
+        output.take_for_test(8);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        output.take_for_test(2);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert_eq!(output.queued(), Duration::from_millis(95));
     }
 
     #[test]
@@ -832,16 +859,16 @@ mod tests {
         output.write(&[0.5; 600], FORMAT).unwrap();
         for _ in 0..2 {
             assert!(output.is_full());
-            output.arm_refill(&waker);
+            output.arm_refill(&waker, None);
         }
         assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
         assert_eq!(output.take_for_test(20), [0.0; 20]);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert!(output.is_full());
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         assert_eq!(output.take_for_test(300), [0.5; 300]);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         assert_eq!(output.take_for_test(300), [0.5; 300]);
         assert!(!output.is_full());
     }
@@ -852,17 +879,17 @@ mod tests {
         let wakes = Arc::new(WakeCount::default());
         let waker = Waker::from(wakes.clone());
         output.write(&[0.25; 200], FORMAT).unwrap();
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         output.control.discard();
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         output.write(&[0.5; 200], FORMAT).unwrap();
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         output.control.lose_device_for_test();
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
         assert!(!output.is_full());
-        output.arm_refill(&waker);
+        output.arm_refill(&waker, None);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 3);
-        assert!(output.arm_refill(Waker::noop()).is_none());
+        assert!(output.arm_refill(Waker::noop(), None).is_none());
     }
 
     #[test]

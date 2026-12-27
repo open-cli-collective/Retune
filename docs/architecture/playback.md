@@ -418,7 +418,10 @@ storage. After queuing the audio it returns the original float64 allocation
 to the active decoder. The device queue owns its samples independently.
 The pinned librespot fork asks the sink whether it is full before decoding.
 With half a second queued, the player arms a one-shot wake for the first
-device buffer that leaves at most 350 ms. It rechecks progress after arming
+device buffer that leaves at most 350 ms. During the estimated last 500 ms
+of decoder input, Retune raises that reserve to 475 ms so the controller has
+time for a gapless handoff. The fork supplies the remaining duration when
+known. The sink rechecks progress after arming
 to catch a concurrent read. Commands, discard and device loss can wake it
 sooner. A 250 ms timeout covers a stalled device. Sinks without a compatible
 waker can still poll. Retune's sink is never full while its device is
