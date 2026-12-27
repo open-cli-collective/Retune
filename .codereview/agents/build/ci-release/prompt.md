@@ -19,7 +19,8 @@ Check the changed files for:
   Its release paths and docs/DEVELOPMENT.md agree.
 - Release order: auto-release.yml pins release-jobs.yml by commit. A change to
   the latter has no effect until the pin moves, and the Mac Relay runner-group
-  allowlist has to allow the new commit. Nothing is tagged or published until
+  allowlist has to allow the new commit. The pin must be a commit on main, or no
+  release can start once the pull request's branch is gone. Nothing is tagged or published until
   every build passes. A superseded version is not published.
 - Credentials: signing and publishing secrets are read only by jobs in the
   release environment, never by code from a pull request. They do not reach

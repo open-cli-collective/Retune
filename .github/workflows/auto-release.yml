@@ -83,7 +83,7 @@ jobs:
   mac:
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: open-cli-collective/Retune/.github/workflows/release-jobs.yml@c1a547db1c34500a00e73d53c3321f75b2a2d959
+    uses: open-cli-collective/Retune/.github/workflows/release-jobs.yml@22c90d34975ed305e57e7a91fa3a381a11edecdb
     with:
       version: ${{ needs.plan.outputs.version }}
       relay: ${{ needs.plan.outputs.relay == 'true' }}
