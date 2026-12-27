@@ -76,15 +76,21 @@ fn sources(from: &LibrarySources) -> String {
     sources.join(", ")
 }
 
+/// What the list knew. For a track of the library, only until that is read.
 fn outside(about: &About) -> Shown {
     let mut lines = vec![
         ("Name", about.name.clone()),
         ("Artist", about.artist.clone()),
         ("Album", about.album.clone()),
         ("Time", minutes(about.secs)),
-        ("In library", "No. Save it to see more".into()),
-        ("Spotify ID", about.uri.clone()),
     ];
+    if about.id.is_none() {
+        lines.push(("In library", "No. Save it to see more".into()));
+        lines.push(match about.uri.strip_prefix("file://") {
+            Some(path) => ("File", path.into()),
+            None => ("Spotify ID", about.uri.clone()),
+        });
+    }
     lines.retain(|(_, value)| !value.is_empty());
     Shown {
         lines,
@@ -186,8 +192,11 @@ impl Info {
         self.reading = Some(cx.spawn(async move |this, cx| {
             let shown = work.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
-                // Without an answer it was just removed.
-                this.shown = shown.unwrap_or_else(|| outside(&this.about));
+                this.shown = shown.unwrap_or_else(|| {
+                    // It was just removed.
+                    this.about.id = None;
+                    outside(&this.about)
+                });
                 cx.notify();
             });
         }));
@@ -378,6 +387,25 @@ mod tests {
             Some("No. Save it to see more"),
         );
         until(&mut rig, window, "Album", None);
+    }
+
+    #[test]
+    fn it_never_calls_a_track_of_the_library_missing() {
+        let mut about = About {
+            id: Some(1),
+            uri: "file:///music/a.wav".into(),
+            name: "Teardrop".into(),
+            artist: String::new(),
+            album: String::new(),
+            secs: 90,
+        };
+        let labels = |about: &About| -> Vec<_> {
+            let lines = outside(about).lines;
+            lines.into_iter().map(|line| line.0).collect()
+        };
+        assert_eq!(labels(&about), ["Name", "Time"]);
+        about.id = None;
+        assert_eq!(labels(&about), ["Name", "Time", "In library", "File"]);
     }
 
     #[test]
