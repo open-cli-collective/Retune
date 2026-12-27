@@ -386,8 +386,11 @@ Episodes and the Web API catalog use separate paths.
 
 During playback Retune requests about 30 seconds of compressed audio ahead of the
 decoder, calculated from the nominal bitrate. This is an asynchronous request
-window, not a guaranteed startup buffer. The decoded queue remains about
-half a second so pause, seek, and track changes stay responsive.
+window. During the first 192 KiB of each range, arriving bytes can flush
+a partial batch if 100 ms has elapsed since the previous publication.
+This needs no timer. The downloader still withholds the last batch until
+the response ends cleanly. The decoded queue remains about half a second
+so pause, seek, and track changes stay responsive.
 
 The AP session and player have separate lifetimes. If the session becomes
 invalid, Retune leaves current playback alone. Before the next Spotify load or
@@ -421,9 +424,8 @@ With half a second queued, the player arms a one-shot wake for the first
 device buffer that leaves at most 350 ms. During the estimated last 500 ms
 of decoder input, Retune raises that reserve to 475 ms so the controller has
 time for a gapless handoff. The fork supplies the remaining duration when
-known. The sink rechecks progress after arming
-to catch a concurrent read. Commands, discard and device loss can wake it
-sooner. A 250 ms timeout covers a stalled device. Sinks without a compatible
+known. The sink rechecks progress after arming to catch a concurrent read.
+Commands, discard and device loss can wake it sooner. A 250 ms timeout covers a stalled device. Sinks without a compatible
 waker can still poll. Retune's sink is never full while its device is
 stopped or lost, because the player starts a sink, and writes to it, only when
 it has room. Ordinary gapless transitions keep the same queue limit. Retune holds
@@ -431,9 +433,10 @@ the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
 the hold. If Play is already next in the command queue when the player
 receives Pause during playback, it reports both transitions without stopping
-the device. It never waits for a possible resume. A terminal stop drains the last samples. The
-player discards the queue on its decoder thread before seeking. This keeps
-a delayed caller from discarding the first samples at the new position.
+the device. It never waits for a possible resume. A terminal stop drains
+the last samples. The player discards the queue on its decoder thread
+before seeking. This keeps a delayed caller from discarding the first
+samples at the new position.
 
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
