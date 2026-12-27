@@ -488,8 +488,13 @@ impl Sink for SpotifySink {
         Ok(())
     }
 
-    /// librespot stops its sink to pause and at the end of the last track. A
-    /// pause is held first, and keeps the queue for later.
+    // A rapid resume can already have released the hold by the time the
+    // player processes the pause. Only a terminal stop should drain.
+    fn pause(&mut self) -> SinkResult<()> {
+        self.output.pause();
+        Ok(())
+    }
+
     fn stop(&mut self) -> SinkResult<()> {
         self.output.drain();
         Ok(())
@@ -772,8 +777,9 @@ mod tests {
         assert!(sink.drain_interval() <= sink.output.queued() / 10);
 
         control.hold();
+        control.release(); // Resume was requested before pause reached the sink.
         let start = std::time::Instant::now();
-        sink.stop().unwrap();
+        sink.pause().unwrap();
         assert!(start.elapsed() < Duration::from_millis(100));
         assert!(sink.output.queued() >= Duration::from_millis(500));
         // The player starts its sink only once the sink has room.
