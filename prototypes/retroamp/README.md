@@ -55,8 +55,16 @@ over to make some.
 
 What is open when Retroamp quits, of the playlist, the library and the Last.fm
 strip, is open the next time it starts. Each is as large as it was, or as large
-as fits on the screen, and the library shows the same tab. This is in
-`retroamp.json` in the data folder. The list of followed artists costs a Spotify
+as fits on the screen, and the library shows the same tab.
+
+On a Mac both windows also open where they were. Every set of connected monitors
+has its own place, so they move when one is plugged in or unplugged, and back
+again. With monitors that are new they stay where they are, unless the one that
+showed them is gone. Only what the user moves is remembered, not what macOS moves
+for a monitor that comes or goes. If a monitor has another resolution than
+before, they keep their distance to its nearest corner, and all of them is shown.
+
+This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
 request, so it is read when the Spotify tab is seen, not when the library opens.
 
 Each tab searches its own side only:

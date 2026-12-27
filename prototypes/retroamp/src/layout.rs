@@ -2,6 +2,7 @@
 //! file has skin pixels, and is no part of a backup.
 use crate::{
     browser::{self, Tab},
+    places::{self, Places},
     player::SCALE,
     playlist::{FEWEST_ROWS, ROWS},
 };
@@ -12,7 +13,7 @@ use std::{fs, io, path::Path};
 
 const FILE: &str = "retroamp.json";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub playlist: bool,
     pub playlist_rows: usize,
@@ -21,6 +22,7 @@ pub struct Layout {
     /// Unknown until the library was open once.
     pub tab: Option<Tab>,
     pub library_size: Size<Pixels>,
+    pub places: Places,
 }
 
 impl Layout {
@@ -49,6 +51,7 @@ impl Layout {
                 _ => None,
             },
             library_size: size(length("width", least.width), length("height", least.height)),
+            places: places::read(&saved["places"]),
         }
     }
 
@@ -67,6 +70,7 @@ impl Layout {
                 "width": f32::from(self.library_size.width) / SCALE,
                 "height": f32::from(self.library_size.height) / SCALE,
             },
+            "places": places::save(&self.places),
         });
         atomic_write(&folder.join(FILE), layout.to_string().as_bytes(), None)
     }
@@ -84,6 +88,7 @@ mod tests {
             library: false,
             tab: None,
             library_size: size(px(width), px(height)),
+            places: Places::new(),
         }
     }
 
@@ -94,17 +99,17 @@ mod tests {
         for open in [
             Layout {
                 playlist: true,
-                ..closed
+                ..closed.clone()
             },
             Layout {
                 lastfm: true,
                 tab: Some(Tab::Library),
-                ..closed
+                ..closed.clone()
             },
             Layout {
                 library: true,
                 tab: Some(Tab::Spotify),
-                ..closed
+                ..closed.clone()
             },
         ] {
             open.save(folder.path()).unwrap();

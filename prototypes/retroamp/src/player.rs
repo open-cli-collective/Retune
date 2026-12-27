@@ -2,10 +2,15 @@
 use crate::{
     art,
     browser::{self, Browser, Tab},
-    dock::{into_view, native::Native, Dock, Opening, Pair},
+    dock::{
+        into_view,
+        native::{self, Native},
+        Dock, Pair,
+    },
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
-    playlist::Playlist,
+    places::{self, Back, Keeper, Next, Windows},
+    playlist::{rows_on, Playlist},
     resize::{self, Pull},
     rows::along,
     Message,
@@ -30,6 +35,9 @@ use tokio::sync::mpsc;
 pub const SCALE: f32 = 2.;
 pub const WIDTH: f32 = 275.;
 pub const HEIGHT: f32 = 116.;
+
+/// How long nothing moves until the windows and monitors are at rest.
+const REST: Duration = Duration::from_secs(1);
 
 /// Left edge, top, width and height, in skin pixels.
 pub type Area = (f32, f32, f32, f32);
@@ -71,6 +79,8 @@ pub struct Player {
     display: Option<Rc<dyn PlatformDisplay>>,
     /// To move the other window along, where the platform can.
     native: Option<Native>,
+    keeper: Keeper,
+    resting: Option<Task<()>>,
     /// Unknown until they have been read.
     connection: Option<ConnectionState>,
     has_music: Option<bool>,
@@ -132,8 +142,28 @@ impl Player {
             this.display = window.display(cx);
             let resized = before.size != this.bounds.size;
             this.with_pair(if resized { Pair::fit } else { Pair::settle }, cx);
+            this.moved(cx);
         })
         .detach();
+        let this = cx.weak_entity();
+        cx.observe_displays(move |_, cx| {
+            let _ = this.update(cx, |this, cx| this.moved(cx));
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            // What moved just before that did not come to rest yet.
+            if this.keeper.rest(&this.windows(cx), places::screens(cx)) == Next::Save {
+                this.save_layout();
+            }
+            async {}
+        })
+        .detach();
+        let native = Native::of(window);
+        let windows = Windows {
+            player: native.as_ref().map_or(window.bounds(), Native::frame),
+            library: None,
+        };
+        let keeper = Keeper::new(layout.places.clone(), &windows, places::screens(cx));
         let display = window.display(cx);
         let screen = display.as_ref().map(|display| display.visible_bounds());
         let mut this = Self {
@@ -150,7 +180,9 @@ impl Player {
             folder,
             bounds: window.bounds(),
             display,
-            native: Native::of(window),
+            native,
+            keeper,
+            resting: None,
             connection: None,
             has_music: None,
             state: PlayerStateEvent::default(),
@@ -279,25 +311,28 @@ impl Player {
         };
         let tab = *self.tab.get_or_insert(first);
         let wanted = self.library_size;
-        let screen = self.screen();
-        let opening = match (screen, &self.native) {
-            (Some(screen), Some(_)) => {
-                Dock::opening(self.bounds, screen, |room| browser::within(wanted, room))
-            }
+        let screens = places::screens(cx);
+        let arranged = self.native.as_ref().and_then(|native| {
+            let player = native.frame();
+            // One that opens by itself was there with the player.
+            let left = self.keeper.library();
+            let back = if focus { Back::New } else { self.keeper.back };
+            let fit = |room| browser::within(wanted, room);
+            let windows = places::both(player, left, back, &screens, fit)?;
+            let from = places::screen_of(player, &screens)?.frame.origin;
+            Some((windows.player, windows.library?, from))
+        });
+        let place = match arranged {
+            // GPUI counts from the player's display.
+            Some((_, (library, _), from)) => library - from,
             // The player cannot move.
-            _ => {
+            None => {
+                let screen = self.screen();
                 let library = screen.map_or(wanted, |screen| browser::within(wanted, screen.size));
-                Opening {
-                    dock: Dock::beside(self.bounds, library, screen),
-                    library,
-                    player: Point::default(),
-                }
+                let dock = Dock::beside(self.bounds, library, screen);
+                Bounds::new(dock.place(self.bounds, library), library)
             }
         };
-        let place = opening
-            .dock
-            .place(self.bounds + opening.player, opening.library);
-        let place = Bounds::new(place, opening.library);
         let mut options = crate::window_options("Retune", place);
         options.display_id = self.display.as_ref().map(|display| display.id());
         // Where it is dragged by us, the system must not drag it as well.
@@ -314,9 +349,10 @@ impl Player {
                 let pair = library.read_with(cx, |library, _| library.pair.clone());
                 pair.ok().flatten()
             });
-            if let (Some(pair), Some(player)) = (pair, moving) {
-                player.move_to(player.frame().origin + opening.player);
-                pair.attach(opening.dock);
+            if let (Some(pair), Some(player), Some(to)) = (pair, moving, arranged) {
+                let (place, (library, dock), _) = to;
+                let place = Bounds::new(place.origin, player.frame().size);
+                pair.arrange(place, library, dock);
             }
             let _ = this.update(cx, |this, cx| {
                 this.opening = None;
@@ -324,6 +360,10 @@ impl Player {
                     Ok(library) => {
                         this.library = Some(library);
                         this.watch_library(library, cx);
+                        if !focus {
+                            let windows = this.windows(cx);
+                            this.keeper.arranged(&windows);
+                        }
                         // Another one may have been asked for meanwhile.
                         if let Some(tab) = this.tab.filter(|&wanted| wanted != tab) {
                             let _ = library.update(cx, |library, _, cx| library.show(tab, cx));
@@ -358,11 +398,82 @@ impl Player {
         }
     }
 
+    fn pair(&self, cx: &App) -> Option<Rc<Pair>> {
+        let library = self.library?.entity(cx).ok()?;
+        library.read(cx).pair.clone()
+    }
+
     fn with_pair(&self, act: fn(&Pair), cx: &mut Context<Self>) {
-        let library = self.library.and_then(|library| library.entity(cx).ok());
-        if let Some(pair) = library.and_then(|library| library.read(cx).pair.clone()) {
+        if let Some(pair) = self.pair(cx) {
             cx.spawn(async move |_, _| act(&pair)).detach();
         }
+    }
+
+    fn windows(&self, cx: &App) -> Windows {
+        let pair = self.pair(cx);
+        Windows {
+            player: self.native.as_ref().map_or(self.bounds, Native::frame),
+            library: pair.map(|pair| (pair.library(), pair.chosen())),
+        }
+    }
+
+    /// A window, or a monitor. Waits until everything is at rest: monitors come
+    /// and go for a moment when a Mac wakes up.
+    pub fn moved(&mut self, cx: &mut Context<Self>) {
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REST).await;
+                if !native::mouse_is_down() {
+                    break;
+                }
+            }
+            let Ok(Some((to, pair, player))) = this.update(cx, Self::rest) else {
+                return;
+            };
+            // Moving a window calls back, so not during an update.
+            match (pair, to.library) {
+                (Some(pair), Some((library, dock))) => pair.arrange(to.player, library, dock),
+                _ => player.set_frame(to.player),
+            }
+            let _ = this.update(cx, |this, cx| {
+                let windows = this.windows(cx);
+                this.keeper.arranged(&windows);
+            });
+        }));
+    }
+
+    /// Where to move the windows, if they have to.
+    fn rest(&mut self, cx: &mut Context<Self>) -> Option<(Windows, Option<Rc<Pair>>, Native)> {
+        let screens = places::screens(cx);
+        let place = match self.keeper.rest(&self.windows(cx), screens.clone()) {
+            Next::Stay => return None,
+            Next::Save => {
+                self.save_layout();
+                return None;
+            }
+            Next::Arrange(place) => place,
+        };
+        let native = self.native.clone()?;
+        if self.playlist.open {
+            let screen = place.player.screen(&screens).map(|screen| screen.free);
+            self.playlist.rows.shown = rows_on(screen, self.playlist_rows);
+            cx.notify();
+        }
+        let size = size(px(WIDTH * SCALE), px(self.height() * SCALE));
+        let player = place.player(size, &screens)?;
+        let back = place.back(&screens);
+        let pair = self.pair(cx);
+        let wanted = self.library_size;
+        let to = match pair {
+            Some(_) => places::both(player, place.library.as_ref(), back, &screens, |room| {
+                browser::within(wanted, room)
+            })?,
+            None => Windows {
+                player,
+                library: None,
+            },
+        };
+        Some((to, pair, native))
     }
 
     pub fn library_resized(&mut self, size: Size<Pixels>) {
@@ -378,6 +489,7 @@ impl Player {
             library: self.library.is_some() || self.opening.is_some(),
             tab: self.tab,
             library_size: self.library_size,
+            places: self.keeper.places.clone(),
         };
         // Not worth a message: the windows are fine until the next start.
         if let Err(error) = layout.save(&self.folder) {

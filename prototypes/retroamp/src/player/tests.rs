@@ -1,6 +1,7 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
 use crate::lastfm::STRIP_HEIGHT;
+use crate::places::tests::{screen, MadeUp};
 use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
 use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
@@ -87,6 +88,10 @@ impl Rig {
         // The services answer from threads of their own.
         cx.allow_parking();
         let (playing, folder) = (Arc::clone(&services), data.path().to_owned());
+        // GPUI gives the display of the tests another name every time.
+        let mut screen = screen("test", 0., 0., 1920., 1080.);
+        screen.free = screen.frame;
+        cx.update(|cx| cx.set_global(MadeUp(vec![screen])));
         let opened = cx.update(|cx| crate::open_player(playing, messages, folder, cx));
         cx.run_until_parked();
         let window = tasks::block_on(opened).unwrap();
@@ -292,6 +297,33 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
         });
         assert_eq!(rig.services.settings().volume, 0);
     }
+}
+
+#[test]
+fn it_opens_where_it_was_left() {
+    let place = |rig: &mut Rig| {
+        let place = rig.cx.update_window(rig.at, |_, window, _| window.bounds());
+        place.unwrap().origin
+    };
+    let mut rig = Rig::open();
+    let middle = place(&mut rig);
+    // One that nobody moved opens in the middle.
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), middle);
+
+    // Moved just before it quits.
+    rig.cx
+        .update_window(rig.at, |root, _, cx| {
+            let player = root.downcast::<Player>().unwrap();
+            player.update(cx, |player, _| {
+                player.bounds.origin = point(px(1300.), px(20.))
+            });
+        })
+        .unwrap();
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), point(px(1300.), px(20.)));
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), point(px(1300.), px(20.)));
 }
 
 #[test]

@@ -7,6 +7,7 @@ mod field;
 mod icon;
 mod lastfm;
 mod layout;
+mod places;
 mod player;
 mod playlist;
 mod resize;
@@ -87,13 +88,26 @@ fn open_player(
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<Player>>> {
     let layout = Layout::read(&folder);
-    let display = cx.primary_display();
-    let screen = display.map(|display| display.visible_bounds());
-    let mut place = Bounds::centered(None, player::opening(&layout, screen), cx);
-    if let Some(screen) = screen {
-        place.origin += dock::into_view(place, screen);
-    }
-    cx.open_window(window_options("Retroamp", place), move |window, cx| {
+    let screens = places::screens(cx);
+    let left = layout.places.get(&places::setup(&screens));
+    let left = left.and_then(|place| {
+        let screen = place.player.screen(&screens)?;
+        let size = player::opening(&layout, Some(screen.free));
+        let mut place = place.player(size, &screens)?;
+        // GPUI counts from the display.
+        place.origin -= screen.frame.origin;
+        Some((place, Some(screen.display)))
+    });
+    let (place, display) = left.unwrap_or_else(|| {
+        let display = cx.primary_display();
+        let screen = display.map(|display| display.visible_bounds());
+        let place = Bounds::centered(None, player::opening(&layout, screen), cx);
+        let into_view = screen.map(|screen| dock::into_view(place, screen));
+        (place + into_view.unwrap_or_default(), None)
+    });
+    let mut options = window_options("Retroamp", place);
+    options.display_id = display;
+    cx.open_window(options, move |window, cx| {
         cx.new(|cx| Player::new(services, messages, folder, layout, window, cx))
     })
 }

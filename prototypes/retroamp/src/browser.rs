@@ -246,7 +246,12 @@ impl Browser {
             // Which edges can be held depends on where the player is.
             cx.notify();
             if let Some(pair) = this.pair.clone() {
-                cx.spawn(async move |_, _| pair.settle()).detach();
+                let player = this.player.clone();
+                cx.spawn(async move |_, cx| {
+                    pair.settle();
+                    let _ = player.update(cx, |player, cx| player.moved(cx));
+                })
+                .detach();
             }
         })
         .detach();

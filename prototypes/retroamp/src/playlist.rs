@@ -107,7 +107,7 @@ impl Playlist {
 }
 
 /// With these the lower edge is still on the screen, also below the Last.fm strip.
-fn rows_on(screen: Option<Bounds<Pixels>>, wanted: usize) -> usize {
+pub fn rows_on(screen: Option<Bounds<Pixels>>, wanted: usize) -> usize {
     let others = HEIGHT + STRIP_HEIGHT + PANEL_HEIGHT - ROWS as f32 * ROW_HEIGHT;
     screen.map_or(wanted, |screen| {
         let rows = (f32::from(screen.size.height) / SCALE - others) / ROW_HEIGHT;
