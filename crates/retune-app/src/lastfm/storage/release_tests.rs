@@ -138,6 +138,30 @@ fn compacted_and_pending_edits_only_reference_their_own_file() {
 }
 
 #[test]
+fn a_bad_journal_costs_only_itself_when_the_import_needs_a_repair_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let expected = with_journal(&store);
+    // The base has no matches, so all of them are from the layout.
+    let mut base: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap();
+    base["matches"] = serde_json::json!({});
+    base["decisions"]["row-0"] = 7.into();
+    let tag = base["reviewCheckpoint"].as_str().unwrap().to_owned();
+    base.as_object_mut().unwrap().remove("reviewCheckpoint");
+    let rest = serde_json::to_string(&base).unwrap();
+    let tagged = format!("{{\"reviewCheckpoint\":\"{tag}\",{}", &rest[1..]);
+    std::fs::write(store.path(), tagged).unwrap();
+    std::fs::write(store.match_journal_path(), "{").unwrap();
+    for _ in 0..2 {
+        // The second time it comes from the repaired file.
+        let loaded = store.load().unwrap().unwrap();
+        assert!(loaded.matches.keys().eq(expected.matches.keys()));
+        assert!(!store.match_journal_path().exists());
+    }
+}
+
+#[test]
 fn a_bad_layout_does_not_cost_the_journal() {
     let dir = tempfile::tempdir().unwrap();
     let store = ImportSessionStore::new(dir.path());

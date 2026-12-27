@@ -70,8 +70,8 @@ fn fits(base: u64, size: usize) -> bool {
 enum Edits {
     /// The disk failed.
     Unread(String),
-    /// What this file contains.
-    Bad(PathBuf, String),
+    /// What the layout contains.
+    Bad(String),
 }
 
 fn restore_matches(
@@ -352,6 +352,23 @@ fn keep_original(path: &Path, description: &str) -> Result<PathBuf, String> {
     fs::copy(path, &copy)
         .map(|_| copy)
         .map_err(|error| format!("Could not copy {description} before repairing it: {error}"))
+}
+
+/// Leaves out a file with bad review edits, and only that.
+fn set_edits_aside(path: &Path, reason: &str, problems: &mut Vec<String>) -> Result<(), String> {
+    const LEFT_OUT: &str =
+        "Retune could not read the latest Last.fm review edits and kept the rest.";
+    let kept = keep_original(path, "the latest Last.fm review edits")?;
+    log::error!(
+        "Left out the latest Last.fm review edits: {reason}; they are kept at {}",
+        kept.display()
+    );
+    durable_remove(path)
+        .map_err(|error| format!("Could not set aside the latest Last.fm review edits: {error}"))?;
+    if !problems.iter().any(|problem| problem == LEFT_OUT) {
+        problems.push(LEFT_OUT.into());
+    }
+    Ok(())
 }
 
 fn repaired(path: &Path, description: &str, lost: &repair::Lost) -> Result<Option<String>, String> {
@@ -764,7 +781,6 @@ impl ImportSessionStore {
             }
         }
         let base = lost.summary().is_some().then(|| session.clone());
-        let bad = |reason| Edits::Bad(self.layout_path(), reason);
         let apply = |session: &mut LastFmImportSessionV2| -> Result<Overlay, Edits> {
             Ok(match layout? {
                 None => Overlay::Base,
@@ -775,7 +791,7 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    layout.restore(session).map_err(bad)?;
+                    layout.restore(session).map_err(Edits::Bad)?;
                     Overlay::Structure
                 }
                 Some(StoredLayout {
@@ -785,7 +801,7 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    drafts.restore(session).map_err(bad)?;
+                    drafts.restore(session).map_err(Edits::Bad)?;
                     Overlay::Drafts
                 }
                 Some(StoredLayout {
@@ -794,15 +810,15 @@ impl ImportSessionStore {
                     drafts: None,
                     matches: Some(Decoded(results)),
                     ..
-                }) => Overlay::Matches(restore_matches(session, results).map_err(bad)?),
+                }) => Overlay::Matches(restore_matches(session, results).map_err(Edits::Bad)?),
                 Some(StoredLayout {
                     compacted: Some(file),
                     layout: None,
                     drafts: None,
                     matches: None,
                     ..
-                }) => Overlay::Journal(self.restore_journal(session, file)?),
-                _ => return Err(bad("Invalid Last.fm review overlay.".into())),
+                }) => Overlay::Journal(self.restore_journal(session, file, problems)?),
+                _ => return Err(Edits::Bad("Invalid Last.fm review overlay.".into())),
             })
         };
         let overlay = match (apply(&mut session), base) {
@@ -810,7 +826,7 @@ impl ImportSessionStore {
             // The disk may work next time, so leave everything as it is.
             (Err(Edits::Unread(reason)), _) => return Err(reason),
             // The newest edits can refer to entries the repair left out.
-            (Err(Edits::Bad(_, reason)), Some(base)) => {
+            (Err(Edits::Bad(reason)), Some(base)) => {
                 for path in [self.layout_path(), self.match_journal_path()] {
                     if !path.exists() {
                         continue;
@@ -826,22 +842,9 @@ impl ImportSessionStore {
                 Overlay::Base
             }
             // The import itself is fine, so do not lose all of it to its
-            // newest edits. Set aside only the bad file: without the journal,
-            // the matches in the layout are still good.
-            (Err(Edits::Bad(path, reason)), None) => {
-                const LEFT_OUT: &str =
-                    "Retune could not read the latest Last.fm review edits and kept the rest.";
-                let kept = keep_original(&path, "the latest Last.fm review edits")?;
-                log::error!(
-                    "Left out the latest Last.fm review edits: {reason}; they are kept at {}",
-                    kept.display()
-                );
-                durable_remove(&path).map_err(|error| {
-                    format!("Could not set aside the latest Last.fm review edits: {error}")
-                })?;
-                if !problems.iter().any(|problem| problem == LEFT_OUT) {
-                    problems.push(LEFT_OUT.into());
-                }
+            // newest edits.
+            (Err(Edits::Bad(reason)), None) => {
+                set_edits_aside(&self.layout_path(), &reason, problems)?;
                 return self.load_reporting(problems);
             }
         };
@@ -882,7 +885,7 @@ impl ImportSessionStore {
             }
         };
         let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
-            .map_err(|_| Edits::Bad(path, "Invalid Last.fm review layout.".into()))?;
+            .map_err(|_| Edits::Bad("Invalid Last.fm review layout.".into()))?;
         if layout.checkpoint == format!("{generation:032x}") {
             return Ok(Some(layout));
         }
