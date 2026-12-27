@@ -417,9 +417,11 @@ The built-in Spotify sink converts decoded PCM to float32 in reusable
 storage. After queuing the audio it returns the original float64 allocation
 to the active decoder. The device queue owns its samples independently.
 The pinned librespot fork asks the sink whether it is full before decoding.
-While half a second is queued the player can still receive commands as a
-reusable timer waits 50 ms between capacity checks. Commands wake the player
-immediately, independently of that timer. Retune's sink is never full while its device is
+With half a second queued, the player arms a one-shot wake for the first
+device buffer that leaves at most 350 ms. It rechecks progress after arming
+to catch a concurrent read. Commands, discard and device loss can wake it
+sooner. A 250 ms timeout covers a stalled device. Sinks without a compatible
+waker can still poll. Retune's sink is never full while its device is
 stopped or lost, because the player starts a sink, and writes to it, only when
 it has room. Ordinary gapless transitions keep the same queue limit. librespot
 stops its sink both to pause and at the end of the last track. Retune holds the

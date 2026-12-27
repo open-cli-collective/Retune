@@ -80,6 +80,13 @@ Output falls back in this order:
 4. After losing a device, one second of retries.
 5. Playback pauses at its position and says why. Play tries again.
 
+The built-in Spotify player parks its dedicated decoder thread when the
+queue fills. On all platforms the device callback checks a sample position
+and wakes that thread by reference once per refill. The producer installs
+the waker. Signaling adds no callback allocation, mutex or channel send.
+The operating system schedules the awakened thread. A timeout on the
+producer keeps device recovery independent of callback activity.
+
 A device that reports no error but takes no samples for three seconds is
 reopened once, and then treated as lost.
 

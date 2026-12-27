@@ -462,9 +462,14 @@ impl SpotifySink {
 }
 
 impl Sink for SpotifySink {
+    fn arm_drain(&mut self, waker: &std::task::Waker) -> Duration {
+        self.output
+            .arm_refill(waker)
+            .unwrap_or_else(|| self.drain_interval())
+    }
+
     fn drain_interval(&self) -> Duration {
-        // Check again after a tenth of our queued audio. Commands wake the
-        // player independently, including a seek that discards this queue.
+        // Fallback for outputs without a registered device callback.
         Duration::from_millis(50)
     }
 
