@@ -435,6 +435,8 @@ fn repeated_spellings_match_individual_aggregation() {
 pub struct ReviewBacklog {
     rows: Vec<SourceRow>,
     keys: BTreeMap<String, String>,
+    /// It is only ever used for one import, whose history stays the same.
+    separated: bool,
 }
 
 impl ReviewBacklog {
@@ -442,15 +444,22 @@ impl ReviewBacklog {
         let mut rows = Vec::new();
         let mut keys = BTreeMap::new();
         aggregate_incremental_scrobbles(&mut rows, &mut keys, events);
-        Self { rows, keys }
+        Self {
+            rows,
+            keys,
+            separated: false,
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    /// Doing this again for the same session changes nothing.
+    /// Looks at the whole history, so only the first time.
     fn separate_from_history(&mut self, session: &LastFmImportSessionV2) {
+        if std::mem::replace(&mut self.separated, true) {
+            return;
+        }
         let history = history_ids(session);
         if history.is_empty() {
             return;

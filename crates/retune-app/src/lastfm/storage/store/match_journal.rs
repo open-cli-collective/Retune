@@ -50,24 +50,29 @@ impl ImportSessionStore {
         &self,
         session: &mut LastFmImportSessionV2,
         file: MatchFile<Decoded>,
-    ) -> Result<MatchJournal, String> {
+    ) -> Result<MatchJournal, Edits> {
+        let layout = |reason| Edits::Bad(self.layout_path(), reason);
+        let tail = |reason| Edits::Bad(self.match_journal_path(), reason);
         let generation = file.generation;
-        validate_generation(&generation)?;
+        validate_generation(&generation).map_err(layout)?;
         let mut journal = MatchJournal {
             generation,
-            compacted: Arc::new(restore_matches(session, file.results.0)?),
+            compacted: Arc::new(restore_matches(session, file.results.0).map_err(layout)?),
             pending: BTreeSet::new(),
         };
         let data = match fs::read(self.match_journal_path()) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(journal),
-            Err(_) => return Err("Could not read the Last.fm match journal.".into()),
+            Err(error) => {
+                let reason = format!("Could not read the Last.fm match journal: {error}");
+                return Err(Edits::Unread(reason));
+            }
         };
-        let tail: MatchFile<Decoded> = serde_json::from_slice(&data)
-            .map_err(|_| "Invalid Last.fm match journal.".to_string())?;
-        validate_generation(&tail.generation)?;
-        if tail.generation == journal.generation {
-            journal.pending = restore_matches(session, tail.results.0)?;
+        let file: MatchFile<Decoded> = serde_json::from_slice(&data)
+            .map_err(|_| tail("Invalid Last.fm match journal.".into()))?;
+        validate_generation(&file.generation).map_err(tail)?;
+        if file.generation == journal.generation {
+            journal.pending = restore_matches(session, file.results.0).map_err(tail)?;
         }
         Ok(journal)
     }

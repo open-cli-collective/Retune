@@ -7,7 +7,7 @@ use super::review::{
     review_phase_allowed, validated_batch_name, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A draft never changes membership. Page numbers are stable within the
 /// exact checkpoint generation selected by the host.
@@ -277,29 +277,45 @@ impl ReviewLayout {
         if history.is_empty() {
             return;
         }
+        let mut replays = HashMap::new();
         for row in &mut self.rows {
             if !history.contains(row.stable_id.as_str()) {
                 continue;
             }
             let id = replayed_id(&row.stable_id, &history);
-            let mut places = Vec::new();
-            for (batch, members) in self.batches.iter().enumerate() {
-                for (place, member) in members.source_ids.iter().enumerate() {
-                    if *member == row.stable_id {
-                        places.push((batch, place));
-                    }
-                }
-            }
-            match places[..] {
-                [_, (batch, place)] => self.batches[batch].source_ids[place] = id.clone(),
-                // A group the user made lists an ID only once.
-                [(batch, place)] => self.batches[batch].source_ids.insert(place + 1, id.clone()),
-                _ => {}
-            }
             if let Some(key) = self.keys.remove(&row.stable_id) {
                 self.keys.insert(id.clone(), key);
             }
-            row.stable_id = id;
+            let old = std::mem::replace(&mut row.stable_id, id.clone());
+            replays.insert(old, (id, 0, 0));
+        }
+        if replays.is_empty() {
+            return;
+        }
+        for id in self.batches.iter().flat_map(|batch| &batch.source_ids) {
+            if let Some((_, places, _)) = replays.get_mut(id) {
+                *places += 1;
+            }
+        }
+        for batch in &mut self.batches {
+            if !batch.source_ids.iter().any(|id| replays.contains_key(id)) {
+                continue;
+            }
+            let mut members = Vec::with_capacity(batch.source_ids.len() + 1);
+            for old in std::mem::take(&mut batch.source_ids) {
+                let Some((new, places, seen)) = replays.get_mut(&old) else {
+                    members.push(old);
+                    continue;
+                };
+                *seen += 1;
+                match (*places, *seen) {
+                    // A group the user made lists an ID only once.
+                    (1, _) => members.extend([old, new.clone()]),
+                    (2, 2) => members.push(new.clone()),
+                    _ => members.push(old),
+                }
+            }
+            batch.source_ids = members;
         }
     }
 

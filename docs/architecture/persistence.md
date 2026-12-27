@@ -497,9 +497,10 @@ Older versions left some synced songs in the history under their incremental
 IDs. A new play of one gets an ID of its own, and a layout that used the same
 ID for both is repaired on load. Any other incomplete or duplicate membership
 makes the layout unusable: it is copied to a `.before-repair-*` sibling and
-removed, the checkpoint loads without it, and sync status says so. A layout
-that cannot be read from disk still stops the load, because it may be readable
-next time. If hydration or a parked
+removed, the checkpoint loads without it, and sync status says so. The same
+goes for a bad match journal, which leaves the layout in use. A layout or
+journal that cannot be read from disk stops the load and changes nothing,
+because it may be readable next time. If hydration or a parked
 reload changes cached album selections, the next structural change writes
 a full checkpoint so those values survive an unmatched addition.
 For draft-only changes the same file holds a complete set of page options

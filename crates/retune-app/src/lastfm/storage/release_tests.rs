@@ -90,10 +90,8 @@ fn sparse_matches_keep_the_parallel_map_shape() {
     assert!(serde_json::to_value(&session).unwrap()["matches"].is_object());
 }
 
-#[test]
-fn compacted_and_pending_edits_only_reference_their_own_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ImportSessionStore::new(dir.path());
+/// An import with matches in both the layout and the journal.
+fn with_journal(store: &ImportSessionStore) -> LastFmImportSessionV2 {
     let mut session = shared_session(16);
     let template = session.matches["row-0"].clone();
     for n in 16..256 {
@@ -119,6 +117,14 @@ fn compacted_and_pending_edits_only_reference_their_own_file() {
     assert!(store.save_matches(&session, &updates).unwrap());
     session.matches.extend(updates);
     assert_eq!(store.load().unwrap().unwrap(), session);
+    session
+}
+
+#[test]
+fn compacted_and_pending_edits_only_reference_their_own_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    with_journal(&store);
     let path = store.match_journal_path();
     let mut tail: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -128,6 +134,37 @@ fn compacted_and_pending_edits_only_reference_their_own_file() {
     assert!(store.load_reporting(&mut problems).unwrap().is_some());
     assert_eq!(problems.len(), 1);
     assert!(!path.exists());
+    assert!(store.layout_path().exists(), "its matches are still good");
+}
+
+#[test]
+fn a_bad_layout_does_not_cost_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    with_journal(&store);
+    std::fs::write(store.layout_path(), "{").unwrap();
+    assert!(store.load().unwrap().is_some());
+    assert!(!store.layout_path().exists());
+    assert!(store.match_journal_path().exists());
+}
+
+#[test]
+fn edits_that_cannot_be_read_stop_the_load_and_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    let session = with_journal(&store);
+    for unread in [store.layout_path(), store.match_journal_path()] {
+        // Reading a folder fails, as a broken disk does.
+        let kept = std::fs::read(&unread).unwrap();
+        std::fs::remove_file(&unread).unwrap();
+        std::fs::create_dir(&unread).unwrap();
+        store.load().unwrap_err();
+        assert!(store.layout_path().exists());
+        assert!(store.match_journal_path().exists());
+        std::fs::remove_dir(&unread).unwrap();
+        std::fs::write(&unread, kept).unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), session);
+    }
 }
 
 #[test]
