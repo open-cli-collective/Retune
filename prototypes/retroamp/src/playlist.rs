@@ -2,6 +2,7 @@
 //! look through and to play from.
 use crate::{
     art,
+    lastfm::STRIP_HEIGHT,
     player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
 };
@@ -95,9 +96,22 @@ impl Playlist {
     }
 }
 
+/// With these the lower edge is still on the screen, also below the Last.fm strip.
+fn most_rows(screen: Option<Pixels>) -> usize {
+    let others = HEIGHT + STRIP_HEIGHT + PANEL_HEIGHT - ROWS as f32 * ROW_HEIGHT;
+    screen.map_or(usize::MAX, |screen| {
+        let rows = (f32::from(screen) / SCALE - others) / ROW_HEIGHT;
+        (rows as usize).max(FEWEST_ROWS)
+    })
+}
+
 impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
+        if self.playlist.open {
+            let screen = self.screen().map(|screen| screen.size.height);
+            self.playlist.rows.shown = self.playlist_rows.min(most_rows(screen));
+        }
         self.fit(window, cx);
         if self.playlist.open {
             let playing = self.state.queue_index.is_some();

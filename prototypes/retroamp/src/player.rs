@@ -62,6 +62,8 @@ pub struct Player {
     /// What it was like when it was last open.
     tab: Option<Tab>,
     library_size: Size<Pixels>,
+    /// How high the user made the playlist. A smaller screen shows fewer rows.
+    pub playlist_rows: usize,
     /// Where the sizes are saved.
     folder: PathBuf,
     /// Where this window is, to open the other next to it.
@@ -122,10 +124,7 @@ impl Player {
         })
         .detach();
         let display = window.display(cx);
-        let screen = display
-            .as_ref()
-            .map(|display| display.visible_bounds().size.height);
-        let sizes = Sizes::read(&folder, screen);
+        let sizes = Sizes::read(&folder);
         let mut this = Self {
             settings: services.settings(),
             services,
@@ -136,6 +135,7 @@ impl Player {
             opening: None,
             tab: None,
             library_size: sizes.library,
+            playlist_rows: sizes.playlist_rows,
             folder,
             bounds: window.bounds(),
             display,
@@ -256,10 +256,7 @@ impl Player {
         };
         let tab = self.tab.unwrap_or(first);
         let wanted = self.library_size;
-        let screen = self
-            .display
-            .as_ref()
-            .map(|display| display.visible_bounds());
+        let screen = self.screen();
         let opening = match (screen, &self.native) {
             (Some(screen), Some(_)) => {
                 Dock::opening(self.bounds, screen, |room| browser::within(wanted, room))
@@ -336,7 +333,7 @@ impl Player {
 
     fn save_sizes(&self) {
         let sizes = Sizes {
-            playlist_rows: self.playlist.rows.shown,
+            playlist_rows: self.playlist_rows,
             library: self.library_size,
         };
         // Not worth a message: the windows are fine until the next start.
@@ -348,6 +345,12 @@ impl Player {
     fn height(&self) -> f32 {
         let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
         HEIGHT + self.playlist.height() + lastfm
+    }
+
+    /// The free part of the display that the player is on now.
+    pub fn screen(&self) -> Option<Bounds<Pixels>> {
+        let display = self.display.as_ref();
+        display.map(|display| display.visible_bounds())
     }
 
     /// Makes room for the parts that are open.
@@ -394,6 +397,7 @@ impl Player {
                     if this.playlist.held.take().is_none() {
                         return;
                     }
+                    this.playlist_rows = this.playlist.rows.shown;
                     this.save_sizes();
                     cx.notify();
                 });

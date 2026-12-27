@@ -51,8 +51,8 @@ resize pointer. The playlist gets higher by whole rows, and stays as wide as the
 player. The library also gets wider: the names of its columns share the room, and
 a wide one adds the artist and the album. An edge that touches the player stays
 there. Both are as large the next time Retroamp starts, or as large as fits on
-the screen. When one opens where it has too little room, the player moves over
-to make some. The sizes are in `retroamp.json` in the data folder.
+the screen. On a Mac, when one opens where it has too little room, the player
+moves over to make some. The sizes are in `retroamp.json` in the data folder.
 
 Each tab searches its own side only:
 

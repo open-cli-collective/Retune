@@ -657,6 +657,30 @@ fn both_windows_open_as_large_as_they_were_left() {
 }
 
 #[test]
+fn a_smaller_screen_does_not_change_what_was_chosen() {
+    let folder = tempfile::tempdir().unwrap();
+    let saved = r#"{"playlistRows":60,"library":{"width":900,"height":802}}"#;
+    let file = folder.path().join("retroamp.json");
+    std::fs::write(&file, saved).unwrap();
+    let mut rig = Rig::open_in(folder);
+    // The display of the tests has 1920 x 1080 points.
+    rig.key("p");
+    let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
+    assert_eq!(rows, (39, 60));
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.redraw();
+    let library = rig.see(window, |browser, _| browser.extra);
+    assert_eq!(HEIGHT + library.height, 532.);
+
+    // Only what the user drags is saved anew.
+    resize(&mut rig, window, 100., 90.);
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains(r#""playlistRows":60"#), "{saved}");
+    assert!(saved.contains(r#""width":500.0"#), "{saved}");
+}
+
+#[test]
 fn a_larger_library_shows_more_of_it() {
     let mut rig = Rig::open();
     rig.press(crate::player::tests::skin(117., 61.));
