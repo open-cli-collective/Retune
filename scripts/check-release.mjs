@@ -72,18 +72,21 @@ for (const path of [
 }
 assert.doesNotMatch(read(`${workflowDirectory}/ci.yml`), /secrets|LASTFM/, 'pull request builds must not receive credentials')
 
-// The Mac Relay only runs release-jobs.yml at a pinned commit, so an edit without
-// a new pin would silently release with the old steps.
+// GitHub only finds release-jobs.yml at a commit that a branch or tag contains.
+// A squash merge leaves the pull request's own commits on neither, and then no
+// release can start. So the pin must already be on main.
 const macRelease = `${workflowDirectory}/release-jobs.yml`
 const pin = read(`${workflowDirectory}/auto-release.yml`).match(/\/release-jobs\.yml@([0-9a-f]{40})$/m)?.[1]
 assert.ok(pin, 'auto-release.yml must pin release-jobs.yml')
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 try {
-  git('cat-file', '-e', `${pin}^{commit}`)
+  git('merge-base', '--is-ancestor', pin, 'origin/main')
 } catch {
-  git('fetch', '--no-tags', 'origin', pin)
+  assert.fail(`auto-release.yml pins release-jobs.yml at ${pin}, which is not on origin/main`)
 }
-assert.equal(git('show', `${pin}:${macRelease}`), read(macRelease), `${macRelease} differs from the commit pinned in auto-release.yml`)
+if (git('show', `${pin}:${macRelease}`) !== read(macRelease)) {
+  console.log(`::warning::${macRelease} differs from its pin. Releases keep the old steps until auto-release.yml pins the merged commit.`)
+}
 
 required(buildInstall, '.env.lastfm.local')
 required(buildInstall, 'chmod 600')
