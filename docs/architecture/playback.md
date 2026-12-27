@@ -426,7 +426,9 @@ stopped or lost, because the player starts a sink, and writes to it, only when
 it has room. Ordinary gapless transitions keep the same queue limit. Retune holds
 the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
-the hold. A terminal stop drains the last samples. A seek discards the queue as well.
+the hold. A terminal stop drains the last samples. The
+player discards the queue on its decoder thread before seeking. This keeps
+a delayed caller from discarding the first samples at the new position.
 
 The second primary press on an enabled Spotify library or playlist row sends a
 best-effort hint to the existing built-in player before double-click release.
