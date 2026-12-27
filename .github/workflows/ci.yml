@@ -14,7 +14,7 @@ jobs:
   # The steps are in .github/actions/mac-relay/macos.
   macos:
     if: github.event.pull_request.draft == false
-    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@a7b2aa268a019092782bf5559c5aa0e85e011e23
+    uses: open-cli-collective/mac-relay/.github/workflows/build.yml@97149e9eec877cf2db0a57b204b1c481697e11a2
     with:
       task: macos
       hosted: macos-15
