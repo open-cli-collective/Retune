@@ -82,6 +82,10 @@ use retune_app::{
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
 
+What only your frontend needs, such as the size of its windows, belongs in a file
+of its own in the data folder. `api::atomic_write` replaces that without ever
+leaving half a file.
+
 `retune_app::tasks` runs futures, so a frontend needs no async runtime of its
 own. [`examples/rust`](../examples/rust/src/main.rs) is the smallest frontend, and
 [Retroamp](../prototypes/retroamp) is one with a window.

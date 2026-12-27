@@ -24,7 +24,7 @@ pub struct Lastfm {
 impl Player {
     pub fn toggle_lastfm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lastfm.open = !self.lastfm.open;
-        self.fit(window);
+        self.fit(window, cx);
         cx.notify();
     }
 

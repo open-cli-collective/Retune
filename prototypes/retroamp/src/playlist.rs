@@ -2,6 +2,7 @@
 //! look through and to play from.
 use crate::{
     art,
+    lastfm::STRIP_HEIGHT,
     player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
 };
@@ -19,7 +20,7 @@ use std::{ops::Range, sync::Arc};
 pub const PANEL_HEIGHT: f32 = 146.;
 pub const ROW_HEIGHT: f32 = 9.;
 pub const ROWS: usize = 13;
-const FEWEST_ROWS: usize = 4;
+pub const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
@@ -49,24 +50,22 @@ pub struct Playlist {
     choosing: Option<Task<()>>,
 }
 
-impl Default for Playlist {
-    fn default() -> Self {
+impl Playlist {
+    pub fn new(rows: usize) -> Self {
         Self {
             open: false,
             source: ListSource::Library,
             name: ALL_MUSIC.into(),
             list: None,
             choices: None,
-            rows: Rows::new(ROWS, ROW_HEIGHT),
+            rows: Rows::new(rows, ROW_HEIGHT),
             held: None,
             point: false,
             loading: None,
             choosing: None,
         }
     }
-}
 
-impl Playlist {
     pub fn len(&self) -> usize {
         match (&self.choices, &self.list) {
             (Some(choices), _) => choices.len(),
@@ -97,10 +96,23 @@ impl Playlist {
     }
 }
 
+/// With these the lower edge is still on the screen, also below the Last.fm strip.
+fn most_rows(screen: Option<Pixels>) -> usize {
+    let others = HEIGHT + STRIP_HEIGHT + PANEL_HEIGHT - ROWS as f32 * ROW_HEIGHT;
+    screen.map_or(usize::MAX, |screen| {
+        let rows = (f32::from(screen) / SCALE - others) / ROW_HEIGHT;
+        (rows as usize).max(FEWEST_ROWS)
+    })
+}
+
 impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
-        self.fit(window);
+        if self.playlist.open {
+            let screen = self.screen().map(|screen| screen.size.height);
+            self.playlist.rows.shown = self.playlist_rows.min(most_rows(screen));
+        }
+        self.fit(window, cx);
         if self.playlist.open {
             let playing = self.state.queue_index.is_some();
             if playing || self.playlist.source == ListSource::Queue {
@@ -127,7 +139,7 @@ impl Player {
         let rows = rows.saturating_add_signed(moved).max(FEWEST_ROWS);
         if rows != self.playlist.rows.shown {
             self.playlist.rows.shown = rows;
-            self.fit(window);
+            self.fit(window, cx);
             cx.notify();
         }
     }

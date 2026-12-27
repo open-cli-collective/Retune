@@ -86,10 +86,10 @@ impl Rig {
         );
         // The services answer from threads of their own.
         cx.allow_parking();
-        let playing = Arc::clone(&services);
+        let (playing, folder) = (Arc::clone(&services), data.path().to_owned());
         let window = cx
             .open_window(size(px(WIDTH * SCALE), px(HEIGHT * SCALE)), |window, cx| {
-                cx.new(|cx| Player::new(playing, messages, window, cx))
+                cx.new(|cx| Player::new(playing, messages, folder, window, cx))
             })
             .unwrap();
         services.start(Background::Full);
@@ -101,6 +101,20 @@ impl Rig {
             services,
             _data: data,
         }
+    }
+
+    /// Quits, and starts again with the same data.
+    pub fn restart(self) -> Self {
+        tasks::block_on(self.services.shutdown());
+        let Self {
+            cx,
+            services,
+            _data: data,
+            ..
+        } = self;
+        // Only one program can use the folder at a time.
+        drop((cx, services));
+        Self::open_in(data)
     }
 
     pub fn read<T>(&mut self, read: impl FnOnce(&Player) -> T) -> T {

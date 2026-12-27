@@ -23,15 +23,86 @@ pub struct Dock {
     offset: Pixels,
 }
 
+/// How a library opens: how large, and how far the player moves to make room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub dock: Dock,
+    pub library: Size<Pixels>,
+    pub player: Point<Pixels>,
+}
+
+/// How far something has to move to be on the screen. If it is larger, its top
+/// left is, where the title bar starts.
+pub fn into_view(place: Bounds<Pixels>, screen: Bounds<Pixels>) -> Point<Pixels> {
+    let last = screen.bottom_right() - place.bottom_right();
+    let first = screen.origin - place.origin;
+    last.min(&Point::default()).max(&first)
+}
+
 impl Dock {
-    /// The side of the player with the most room, the right one if several have it.
+    /// A side where both windows fit, if there is one. Then the one that shows the
+    /// largest library, and then the one where the player moves the least. `fit`
+    /// makes a library for some room.
+    pub fn opening(
+        player: Bounds<Pixels>,
+        screen: Bounds<Pixels>,
+        fit: impl Fn(Size<Pixels>) -> Size<Pixels>,
+    ) -> Opening {
+        let ways = Self::SIDES.map(|side| {
+            let mut room = screen.size;
+            match side {
+                Side::Left | Side::Right => room.width -= player.size.width,
+                Side::Above | Side::Below => room.height -= player.size.height,
+            }
+            let library = fit(room);
+            let dock = Self {
+                side,
+                offset: px(0.),
+            };
+            let place = Bounds::new(dock.place(player, library), library);
+            Opening {
+                dock,
+                library,
+                player: into_view(player.union(&place), screen),
+            }
+        });
+        let shown = |way: &Opening| {
+            let player = player + way.player;
+            let seen = way.dock.seen(player, way.library, &[screen]);
+            seen * f32::from(way.library.width) * f32::from(way.library.height)
+        };
+        let both = |way: &Opening| {
+            let place = Bounds::new(way.dock.place(player, way.library), way.library);
+            let together = player.union(&place).size;
+            together.width <= screen.size.width && together.height <= screen.size.height
+        };
+        let moved = |way: &Opening| f32::from(way.player.x.abs() + way.player.y.abs());
+        let [first, others @ ..] = ways;
+        others.into_iter().fold(first, |best, other| {
+            if both(&other) != both(&best) {
+                return if both(&other) { other } else { best };
+            }
+            let (more, less) = (shown(&other), shown(&best));
+            // Less than one pixel is no difference.
+            let same = (more - less).abs() < 1.;
+            if (same && moved(&other) < moved(&best)) || (!same && more > less) {
+                other
+            } else {
+                best
+            }
+        })
+    }
+
     /// Never above: its title bar could end up under the menu bar.
+    const SIDES: [Side; 3] = [Side::Right, Side::Left, Side::Below];
+
+    /// The side of the player with the most room, the right one if several have it.
     pub fn beside(
         player: Bounds<Pixels>,
         library: Size<Pixels>,
         screen: Option<Bounds<Pixels>>,
     ) -> Self {
-        let [first, others @ ..] = [Side::Right, Side::Left, Side::Below].map(|side| Self {
+        let [first, others @ ..] = Self::SIDES.map(|side| Self {
             side,
             offset: px(0.),
         });
@@ -522,6 +593,53 @@ mod tests {
         let middle = at(600., 50., 550., 232.);
         assert_eq!(opened(middle, screen), middle.bottom_left());
         assert_eq!(opened(middle, None), middle.top_right());
+    }
+
+    #[test]
+    fn the_player_makes_room_for_a_library_that_opens() {
+        let screen = at(0., 33., 1728., 1020.);
+        let least = size(px(800.), px(524.));
+        let opening_on = |screen, player: Bounds<Pixels>, width, height| {
+            let wanted = size(px(width), px(height));
+            let opening = Dock::opening(player, screen, |room| wanted.min(&room).max(&least));
+            let place = opening.dock.place(player + opening.player, opening.library);
+            let library = Bounds::new(place, opening.library);
+            // All of both is there to be used, whatever the size.
+            for window in [library, player + opening.player] {
+                assert_eq!(into_view(window, screen), Point::default(), "{window:?}");
+            }
+            let moved = (opening.player.x.into(), opening.player.y.into());
+            (opening.dock.side, moved, library.size)
+        };
+        let opening = |player, width, height| opening_on(screen, player, width, height);
+        // In a corner nothing has to move.
+        let corner = at(20., 50., 550., 232.);
+        assert_eq!(opening(corner, 800., 524.), (Side::Right, (0., 0.), least));
+        // In the middle it moves the least it can.
+        let middle = at(589., 427., 550., 232.);
+        assert_eq!(
+            opening(middle, 800., 524.),
+            (Side::Below, (0., -130.), least)
+        );
+        let large = size(px(1120.), px(812.));
+        assert_eq!(
+            opening(middle, 1120., 812.),
+            (Side::Right, (-531., -186.), large)
+        );
+        // One as large as the screen leaves room for the player.
+        let largest = size(px(1728.), px(788.));
+        assert_eq!(
+            opening(middle, 1728., 1020.),
+            (Side::Below, (-589., -394.), largest)
+        );
+        // Beside the player a narrow screen would show all of the library, but
+        // not all of the player. A lower library leaves room for both.
+        let narrow = at(0., 0., 1280., 900.);
+        let lower = size(px(800.), px(668.));
+        assert_eq!(
+            opening_on(narrow, at(365., 334., 550., 232.), 800., 884.),
+            (Side::Below, (0., -334.), lower)
+        );
     }
 
     #[test]

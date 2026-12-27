@@ -2,17 +2,19 @@
 use crate::{
     art,
     browser::{self, Browser, Tab},
-    dock::{native::Native, Dock, Pair},
+    dock::{into_view, native::Native, Dock, Opening, Pair},
     lastfm::{Lastfm, STRIP_HEIGHT},
     playlist::Playlist,
     resize::{self, Pull},
     rows::along,
+    sizes::Sizes,
     Message,
 };
 use gpui::{
-    div, prelude::*, px, rgb, size, Bounds, Context, Div, ExternalPaths, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
-    PlatformDisplay, Point, Render, SharedString, Size, Stateful, Task, Window, WindowHandle,
+    div, point, prelude::*, px, rgb, size, App, Bounds, Context, Div, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, PlatformDisplay, Point, Render, SharedString, Size, Stateful, Task, Window,
+    WindowHandle,
 };
 use retune_app::{
     api::{
@@ -60,6 +62,10 @@ pub struct Player {
     /// What it was like when it was last open.
     tab: Option<Tab>,
     library_size: Size<Pixels>,
+    /// How high the user made the playlist. A smaller screen shows fewer rows.
+    pub playlist_rows: usize,
+    /// Where the sizes are saved.
+    folder: PathBuf,
     /// Where this window is, to open the other next to it.
     bounds: Bounds<Pixels>,
     display: Option<Rc<dyn PlatformDisplay>>,
@@ -90,6 +96,7 @@ impl Player {
     pub fn new(
         services: Arc<Services>,
         mut messages: mpsc::UnboundedReceiver<Message>,
+        folder: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -116,18 +123,22 @@ impl Player {
             this.with_pair(if resized { Pair::fit } else { Pair::settle }, cx);
         })
         .detach();
+        let display = window.display(cx);
+        let sizes = Sizes::read(&folder);
         let mut this = Self {
             settings: services.settings(),
             services,
             focus,
-            playlist: Playlist::default(),
+            playlist: Playlist::new(sizes.playlist_rows),
             lastfm: Lastfm::default(),
             library: None,
             opening: None,
             tab: None,
-            library_size: browser::least(),
+            library_size: sizes.library,
+            playlist_rows: sizes.playlist_rows,
+            folder,
             bounds: window.bounds(),
-            display: window.display(cx),
+            display,
             native: Native::of(window),
             connection: None,
             has_music: None,
@@ -244,19 +255,32 @@ impl Player {
             _ => Tab::Library,
         };
         let tab = self.tab.unwrap_or(first);
-        let area = self.library_size;
-        let screen = self
-            .display
-            .as_ref()
-            .map(|display| display.visible_bounds());
-        let dock = Dock::beside(self.bounds, area, screen);
-        let place = Bounds::new(dock.place(self.bounds, area), area);
+        let wanted = self.library_size;
+        let screen = self.screen();
+        let opening = match (screen, &self.native) {
+            (Some(screen), Some(_)) => {
+                Dock::opening(self.bounds, screen, |room| browser::within(wanted, room))
+            }
+            // The player cannot move.
+            _ => {
+                let library = screen.map_or(wanted, |screen| browser::within(wanted, screen.size));
+                Opening {
+                    dock: Dock::beside(self.bounds, library, screen),
+                    library,
+                    player: Point::default(),
+                }
+            }
+        };
+        let place = opening
+            .dock
+            .place(self.bounds + opening.player, opening.library);
+        let place = Bounds::new(place, opening.library);
         let mut options = crate::window_options("Retune", place);
         options.display_id = self.display.as_ref().map(|display| display.id());
         // Where it is dragged by us, the system must not drag it as well.
         options.is_movable = self.native.is_none();
         let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
-        let native = self.native.clone();
+        let (native, moving) = (self.native.clone(), self.native.clone());
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| Browser::new(services, player, native, tab, window, cx))
         });
@@ -266,8 +290,9 @@ impl Player {
                 let pair = library.read_with(cx, |library, _| library.pair.clone());
                 pair.ok().flatten()
             });
-            if let Some(pair) = pair {
-                pair.attach(dock);
+            if let (Some(pair), Some(player)) = (pair, moving) {
+                player.move_to(player.frame().origin + opening.player);
+                pair.attach(opening.dock);
             }
             let _ = this.update(cx, |this, cx| {
                 this.opening = None;
@@ -288,7 +313,6 @@ impl Player {
             cx.observe_release(&library, |this, library, cx| {
                 this.library = None;
                 this.tab = Some(library.tab);
-                this.library_size = library.size();
                 cx.notify();
             })
             .detach();
@@ -302,14 +326,52 @@ impl Player {
         }
     }
 
-    fn height(&self) -> f32 {
+    pub fn library_resized(&mut self, size: Size<Pixels>) {
+        self.library_size = size;
+        self.save_sizes();
+    }
+
+    fn save_sizes(&self) {
+        let sizes = Sizes {
+            playlist_rows: self.playlist_rows,
+            library: self.library_size,
+        };
+        // Not worth a message: the windows are fine until the next start.
+        if let Err(error) = sizes.save(&self.folder) {
+            eprintln!("{error}");
+        }
+    }
+
+    pub fn height(&self) -> f32 {
         let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
         HEIGHT + self.playlist.height() + lastfm
     }
 
+    /// The free part of the display that the player is on now.
+    pub fn screen(&self) -> Option<Bounds<Pixels>> {
+        let display = self.display.as_ref();
+        display.map(|display| display.visible_bounds())
+    }
+
     /// Makes room for the parts that are open.
-    pub fn fit(&self, window: &mut Window) {
-        window.resize(size(px(WIDTH * SCALE), px(self.height() * SCALE)));
+    pub fn fit(&self, window: &mut Window, cx: &mut App) {
+        let height = px(self.height() * SCALE);
+        window.resize(size(px(WIDTH * SCALE), height));
+        let Some(player) = self.native.clone() else {
+            return;
+        };
+        if self.playlist.held.is_some() || height <= self.bounds.size.height {
+            return;
+        }
+        // What just opened would be of no use below the screen.
+        cx.spawn(async move |_| {
+            if let Some(screen) = player.screen() {
+                let place = player.frame();
+                let up = into_view(place, screen).y.min(px(0.));
+                player.move_to(place.origin + point(px(0.), up));
+            }
+        })
+        .detach();
     }
 
     /// The lower edge of the window, which makes the playlist higher.
@@ -332,7 +394,15 @@ impl Player {
             },
             move |_, cx| {
                 let _ = held.update(cx, |this, cx| {
-                    this.playlist.held = None;
+                    let Some((_, before)) = this.playlist.held.take() else {
+                        return;
+                    };
+                    // A click on the grip chooses nothing.
+                    let rows = this.playlist.rows.shown;
+                    if rows != before {
+                        this.playlist_rows = rows;
+                        this.save_sizes();
+                    }
                     cx.notify();
                 });
             },

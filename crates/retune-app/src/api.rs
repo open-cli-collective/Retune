@@ -3,6 +3,7 @@
 //! `Services`; what happens meanwhile arrives as `AppEvent`s.
 pub use crate::{
     artwork::Cover,
+    durable_file::atomic_write,
     handover::{chosen_frontend, data_folder, installed_frontend, start_frontend},
     lastfm::{
         connection::{credentials_from, Credentials, LastFmState},
