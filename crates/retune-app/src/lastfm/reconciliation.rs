@@ -9,7 +9,7 @@ use retune_core::model::{AlbumKey, HistoryChange, HistoryCount, Library, Rating,
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrobbleMetadata {
@@ -320,6 +320,28 @@ fn incremental_source_id(source_key: &str) -> String {
     format!("incremental:{source_key}")
 }
 
+/// Older versions left synced songs in the history under their incremental
+/// IDs. A new play of one of those songs needs an ID of its own.
+pub(super) fn history_ids(session: &LastFmImportSessionV2) -> HashSet<&str> {
+    session
+        .rows
+        .iter()
+        .map(|row| row.stable_id.as_str())
+        .filter(|id| {
+            id.starts_with("incremental:") && !session.incremental_source_keys.contains_key(*id)
+        })
+        .collect()
+}
+
+/// The ID for a new play of a song whose own ID is in the history.
+pub(super) fn replayed_id(id: &str, history: &HashSet<&str>) -> String {
+    let mut id = id.to_owned();
+    while history.contains(id.as_str()) {
+        id.push_str("\u{1f}again");
+    }
+    id
+}
+
 pub fn aggregate_incremental_scrobbles(
     rows: &mut Vec<SourceRow>,
     source_keys: &mut BTreeMap<String, String>,
@@ -413,6 +435,8 @@ fn repeated_spellings_match_individual_aggregation() {
 pub struct ReviewBacklog {
     rows: Vec<SourceRow>,
     keys: BTreeMap<String, String>,
+    /// It is only ever used for one import, whose history stays the same.
+    separated: bool,
 }
 
 impl ReviewBacklog {
@@ -420,18 +444,43 @@ impl ReviewBacklog {
         let mut rows = Vec::new();
         let mut keys = BTreeMap::new();
         aggregate_incremental_scrobbles(&mut rows, &mut keys, events);
-        Self { rows, keys }
+        Self {
+            rows,
+            keys,
+            separated: false,
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    pub(super) fn same_sources(&self, session: &LastFmImportSessionV2) -> bool {
+    /// Looks at the whole history, so only the first time.
+    fn separate_from_history(&mut self, session: &LastFmImportSessionV2) {
+        if std::mem::replace(&mut self.separated, true) {
+            return;
+        }
+        let history = history_ids(session);
+        if history.is_empty() {
+            return;
+        }
+        for row in &mut self.rows {
+            if history.contains(row.stable_id.as_str()) {
+                let id = replayed_id(&row.stable_id, &history);
+                if let Some(key) = self.keys.remove(&row.stable_id) {
+                    self.keys.insert(id.clone(), key);
+                }
+                row.stable_id = id;
+            }
+        }
+    }
+
+    pub(super) fn same_sources(&mut self, session: &LastFmImportSessionV2) -> bool {
+        self.separate_from_history(session);
         self.keys == session.incremental_source_keys
     }
 
-    pub fn matches(&self, session: &LastFmImportSessionV2) -> bool {
+    pub fn matches(&mut self, session: &LastFmImportSessionV2) -> bool {
         self.same_sources(session)
             && (self.keys.is_empty()
                 || session
@@ -451,29 +500,30 @@ impl ReviewBacklog {
         session: &mut LastFmImportSessionV2,
         changes: &mut QueueChanges,
     ) -> Result<(), Self> {
-        if self.keys == session.incremental_source_keys
-            && refresh_play_totals(session, &mut self.rows, changes)
-        {
+        if self.same_sources(session) && refresh_play_totals(session, &mut self.rows, changes) {
             Ok(())
         } else {
             Err(self)
         }
     }
 
-    pub fn plan(self, session: &LastFmImportSessionV2) -> super::layout::LayoutPlan {
+    pub fn plan(mut self, session: &LastFmImportSessionV2) -> super::layout::LayoutPlan {
+        self.separate_from_history(session);
         super::layout::LayoutPlan::new(session, self.rows, self.keys)
     }
 
     #[cfg(test)]
-    pub fn replace(self, session: &mut LastFmImportSessionV2) {
+    pub fn replace(mut self, session: &mut LastFmImportSessionV2) {
+        self.separate_from_history(session);
         replace_rows(session, self.rows, self.keys, None);
     }
 
     pub fn replace_cached(
-        self,
+        mut self,
         session: &mut LastFmImportSessionV2,
         cache: &mut ReviewClusterCache,
     ) {
+        self.separate_from_history(session);
         replace_rows(session, self.rows, self.keys, Some(cache));
     }
 }
@@ -740,7 +790,7 @@ impl ParkedReview {
         for row in rows {
             let key = source_id(&row.artist, &row.album, &row.track);
             if session.incremental_source_keys.get(&row.stable_id) != Some(&key)
-                || row.stable_id != incremental_source_id(&key)
+                || !row.stable_id.starts_with(&incremental_source_id(&key))
             {
                 return None;
             }

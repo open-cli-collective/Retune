@@ -1,0 +1,17 @@
+name: accuracy
+description: Reviews Retune documentation for claims the repository contradicts, instructions that fail, duplicated or orphaned knowledge, and private data in pictures.
+model_tier: medium
+effort: medium
+file_globs:
+  - "*.md"
+  - "**/*.md"
+  - "docs/**"
+  - "screenshots/**"
+  - ".codereview/**"
+  - "LICENSE"
+  - "*.dc.html"
+  - "support.js"
+applies_when:
+  - A change adds, edits, moves or deletes documentation, agent instructions, reviewer prompts, recorded measurements, design sketches or screenshots, including when the same pull request also changes code.
+required_on_match: true
+needs_full_file_content: true

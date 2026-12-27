@@ -2,6 +2,7 @@
 mod api_coverage;
 mod diagnostics;
 mod external_links;
+mod importer_program;
 mod lastfm;
 mod lastfm_import;
 mod library_commands;
@@ -27,7 +28,7 @@ use retune_app::api::chosen_frontend;
 use retune_app::api::{
     credentials_from, data_folder, installed_frontend, load, AppEvent, Background, BackupImport,
     ConnectionState, Cover, CoverImage, FirstLibrary, Host, PlayerStateEvent, Services,
-    SettingsView, StartupFiles, Theme,
+    SettingsView, StartupFiles, Theme, IMPORTER_WINDOW,
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -111,6 +112,8 @@ fn show_event(app: &tauri::AppHandle, event: AppEvent) -> Result<(), String> {
             }
             Ok(())
         }
+        // Its importer is a window of this program, which has the settings.
+        AppEvent::LastfmSettingsWanted => Ok(()),
         AppEvent::ImportChanged => lastfm_import::commands::emit_import_invalidated(app),
         AppEvent::ImportApplyFinished(result) => {
             lastfm_import::commands::emit_apply_finished(app, result)
@@ -160,7 +163,7 @@ impl MenuChecks {
 
     fn sync_connection(&self, connection: &ConnectionState) -> tauri::Result<()> {
         self.account_status.set_text(if connection.needs_reauth {
-            "Reconnect required"
+            "Connected, new permissions needed"
         } else if connection.connected {
             "Connected"
         } else {
@@ -375,6 +378,7 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
         .item(&get_info)
         .separator()
         .text("sync_spotify", "Sync from Spotify")
+        .text("lastfm_importer", "Last.fm Importer…")
         .separator()
         .text("add_local_files", "Add Local Files…")
         .text("add_local_folder", "Add Local Folder…")
@@ -491,6 +495,15 @@ fn install_file_menu(app: &tauri::AppHandle, settings: &SettingsView) -> tauri::
                     let services = Arc::clone(&handle.state::<AppState>().services);
                     if services.sync_spotify().await.is_err() {
                         let _ = show_event(&handle, AppEvent::SyncFailed);
+                    }
+                });
+            }
+            "lastfm_importer" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let opened = lastfm_import::commands::open_lastfm_importer(app.clone());
+                    if let Err(error) = opened.await {
+                        notify_error(&app, error);
                     }
                 });
             }
@@ -678,6 +691,9 @@ fn open_chosen_player(data: &std::path::Path) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
+    if std::env::args_os().any(|argument| argument == IMPORTER_WINDOW) {
+        return importer_program::run(context);
+    }
     let data = data_folder(&context.config().identifier);
     #[cfg(unix)]
     if let Some(data) = &data {

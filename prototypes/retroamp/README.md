@@ -7,9 +7,8 @@ app and the CLI, and nothing else of Retune.
 The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
 Player > Retune to go back. The music goes on where it was after a short gap,
 and the player that is not in use is not running. Retune opens the one that was
-used last. If Retroamp cannot open, Retune opens instead. The Last.fm importer
-is only in Retune. Nobody has tried it on Windows or Linux yet, so those
-installers do not contain it.
+used last. If Retroamp cannot open, Retune opens instead. Nobody has tried it on
+Windows or Linux yet, so those installers do not contain it.
 
 To run it by itself:
 
@@ -41,11 +40,59 @@ The playlist shows what is playing, in the order it will play. The button under
 it switches to all music or one of the playlists. Double-click a track to play
 from there.
 
-ML opens and closes a window with two tabs. Each searches its own side only:
+ML opens and closes a window with two tabs. On a Mac it sticks to the player and
+moves with it: drag it away by its own title bar, and near an edge of the player
+to attach it again. If a taller player would hide more than half of it, it moves
+to a side that shows more, and back when there is room again.
+
+Drag the grip in the corner to resize either window, or any edge that has a
+resize pointer. The playlist gets higher by whole rows, and stays as wide as the
+player. The library also gets wider: the names of its columns share the room, and
+more of the columns that are on fit. An edge that touches the player stays
+there. On a Mac, when one opens where it has too little room, the player moves
+over to make some.
+
+What is open when Retroamp quits, of the playlist, the library and the Last.fm
+strip, is open the next time it starts. Each is as large as it was, or as large
+as fits on the screen, and the library shows the same tab, lists and
+columns.
+
+On a Mac both windows also open where they were. Every set of connected monitors
+has its own place, so they move when one is plugged in or unplugged, and back
+again. With monitors that are new they stay where they are, unless the one that
+showed them is gone. Only what the user moves is remembered, not what macOS moves
+for a monitor that comes or goes. If a monitor has another resolution than
+before, they keep their distance to its nearest corner, and all of them is shown.
+
+This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
+request, so it is read when the Spotify tab is seen, not when the library opens.
+
+The menus have what is not on the player:
+
+- **Preferences…** (Command-comma), which macOS calls Settings…: sound quality, where Spotify plays, the same
+  volume for all tracks, gaps, what counts as played, the audio cache, how names
+  are sorted, and Spotify. Every click is saved right away.
+- **File > Get Info** (Command-I): everything known about the selected track, or
+  else the one that plays. It changes with the library while it is open.
+- **File > Sync from Spotify** starts one now. Retroamp also syncs by itself, as
+  Retune does.
+- **File > Last.fm Importer…** opens Retune's importer in a window of its own. The
+  music goes on, and its memory is free again once it is closed. It is there when
+  Retune is, as in the Mac app.
+- **File** also adds local files, and exports, restores or merges the library.
+  Restoring asks first, because it replaces the library, and the settings,
+  playlists and Last.fm choices that the backup has.
+- **Account** connects or disconnects Spotify, and shows which it is.
+
+Each tab searches its own side only:
 
 - **LIBRARY**, in green, is the user's own music and playlists. It filters while
   you type. Click the name of a column to sort by it, and again to turn the order
-  around.
+  around. **COLUMNS** chooses the lists at the top, of genres, artists and
+  albums, and the columns of the tracks. Genres are off at first. While a list or
+  column shows them, typing finds them too. Columns that are on but have no room
+  have a gold light: click one to see it instead of another, or make the window
+  wider.
 - **SPOTIFY**, in amber, is all of Spotify: search, artists with everything they
   released, albums, and the artists the user follows. What is in the library
   already is green. The list of searches lasts until the window closes.
@@ -70,6 +117,10 @@ the browser, return to the window to finish. This needs a build with
 `cargo test` clicks the controls of a window nobody sees, plays silent files
 through the real services, and needs an audio output. With
 `RETROAMP_PICTURES=<folder>` it also saves pictures of the window.
+
+On a Mac the Dock shows Retroamp's own icon while it runs. Both players are in one
+app, so Finder, and a Dock icon that is kept while neither runs, show Retune's.
+`python3 assets/icon.py` draws it again.
 
 ## What it showed
 

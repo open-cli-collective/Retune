@@ -72,6 +72,12 @@ editable fields and diagnostics remain selectable. It receives only the commands
 used by its tabs, without playback or private main-channel authority. Account,
 settings, and import status changes arrive as targeted invalidations.
 
+Started with `--lastfm-importer`, the desktop app is only the importer's window,
+for another frontend that has the library. It opens no data folder: the window's
+commands become requests to that frontend, in `importer_program.rs`. A new
+command of the window needs a request there, which its tests check. See
+[Building a frontend](FRONTENDS.md#the-lastfm-importer).
+
 The importer receives the narrow appearance and genre queries it needs. It
 does not receive full settings, Spotify connection or mutation, direct playback control,
 diagnostics, local import, or main-event subscription authority. Shared
@@ -294,9 +300,9 @@ timestamped, hardened, or Apple-notarized. CI creates the ZIP with Apple's
 `ditto -c -k --keepParent` contract, extracts it with `ditto`, and repeats
 code-signature verification against the extracted app.
 
-Windows release runners build x64 natively and cross-compile ARM64 with
+Windows release runners build x64 and ARM64 natively with
 MSVC. The application payload, NSIS uninstaller, and outer installer
-are unsigned. Native x64 and ARM64 runners still verify silent installation,
+are unsigned. The same runners verify silent installation,
 the installed payload's PE machine type, and silent uninstallation.
 
 Signing actions are pinned to immutable commits. Certificate material and
@@ -336,13 +342,12 @@ ownership rules, workflow structure, and deterministic application behavior.
 They do not prove native platform integration or possession of valid signing
 credentials.
 
-Before release, run the Release workflow by `workflow_dispatch` on the exact
-candidate commit after it is reachable from `main`. The prepare job rejects an
-off-main ref before any build job can access signing credentials. Its five
-build jobs must produce the declared asset set. The macOS job must import the
+After changing packaging, run the Release workflow by `workflow_dispatch` on
+`main`; it does nothing on other branches. Its five build jobs must produce the
+declared asset set. The macOS job must import the
 pinned stable certificate, sign the app, and pass `codesign` verification before
-and after ZIP packaging. Both Windows target builds must pass a downstream
-silent install check on native x64 and ARM64 Windows runners. That check verifies
+and after ZIP packaging. Both Windows builds must pass a silent install check on
+their own x64 or ARM64 machine. That check verifies
 installation, PE machine type, and uninstallation. It deliberately does not launch the GUI: headless hosted runners
 cannot provide reliable evidence for a tray/window application, OAuth, media
 controls, or audio devices.

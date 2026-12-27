@@ -1,8 +1,9 @@
 //! Clicks the real controls of an unseen window, against the real services.
 use super::*;
 use crate::lastfm::STRIP_HEIGHT;
-use crate::playlist::{CHOOSE, LIST};
-use gpui::{point, size, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
+use crate::places::tests::{screen, MadeUp};
+use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
+use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
 use serde_json::json;
 use std::{path::Path, time::Instant};
@@ -86,12 +87,17 @@ impl Rig {
         );
         // The services answer from threads of their own.
         cx.allow_parking();
-        let playing = Arc::clone(&services);
-        let window = cx
-            .open_window(size(px(WIDTH * SCALE), px(HEIGHT * SCALE)), |window, cx| {
-                cx.new(|cx| Player::new(playing, messages, window, cx))
-            })
-            .unwrap();
+        let (playing, folder) = (Arc::clone(&services), data.path().to_owned());
+        // GPUI gives the display of the tests another name every time.
+        let mut screen = screen("test", 0., 0., 1920., 1080.);
+        screen.free = screen.frame;
+        cx.update(|cx| cx.set_global(MadeUp(vec![screen])));
+        let opened = cx.update(|cx| {
+            crate::menus::install(&playing, cx);
+            crate::open_player(playing, messages, folder, cx)
+        });
+        cx.run_until_parked();
+        let window = tasks::block_on(opened).unwrap();
         services.start(Background::Full);
         tasks::block_on(services.ready());
         Self {
@@ -103,12 +109,45 @@ impl Rig {
         }
     }
 
+    /// Quits, and starts again with the same data.
+    pub fn restart(self) -> Self {
+        tasks::block_on(self.services.shutdown());
+        let Self {
+            cx,
+            services,
+            _data: data,
+            ..
+        } = self;
+        // Only one program can use the folder at a time.
+        drop((cx, services));
+        Self::open_in(data)
+    }
+
     pub fn read<T>(&mut self, read: impl FnOnce(&Player) -> T) -> T {
         self.cx
             .update_window(self.window.into(), |root, _, cx| {
                 read(root.downcast::<Player>().unwrap().read(cx))
             })
             .unwrap()
+    }
+
+    pub fn with(&mut self, act: impl FnOnce(&mut Player, &mut Window, &mut Context<Player>)) {
+        self.cx
+            .update_window(self.window.into(), |root, window, cx| {
+                let player = root.downcast::<Player>().unwrap();
+                player.update(cx, |player, cx| act(player, window, cx));
+            })
+            .unwrap();
+    }
+
+    pub fn menu(&mut self, action: impl gpui::Action) {
+        self.cx.update(|cx| cx.dispatch_action(&action));
+        self.cx.run_until_parked();
+    }
+
+    #[track_caller]
+    pub fn wait_to_say(&mut self, text: &str) {
+        self.wait(text, |player| player.message.as_deref() == Some(text));
     }
 
     #[track_caller]
@@ -146,7 +185,7 @@ impl Rig {
         });
     }
 
-    fn drag(&mut self, to: Point<Pixels>) {
+    pub fn drag(&mut self, to: Point<Pixels>) {
         self.mouse(MouseMoveEvent {
             position: to,
             pressed_button: Some(MouseButton::Left),
@@ -207,6 +246,12 @@ impl Rig {
         self.let_go(skin(x, y));
     }
 
+    pub fn redraw(&mut self) {
+        self.cx
+            .update_window(self.at, |_, window, cx| draw(window, cx))
+            .unwrap();
+    }
+
     /// Saves what the window looks like, if asked to.
     pub fn picture(&mut self, name: &str) {
         let Some(folder) = std::env::var_os("RETROAMP_PICTURES") else {
@@ -261,14 +306,60 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
             json!({"at": now.as_secs(), "session": session}).to_string(),
         )
         .unwrap();
+        // The playlist was open, before there was anything to show in it.
+        let layout = r#"{"playlistOpen":true}"#;
+        std::fs::write(data.path().join("retroamp.json"), layout).unwrap();
         let mut rig = Rig::open_in(data);
         rig.wait("the same place", |p| {
             p.state.queue_index == Some(1)
                 && p.state.is_playing == playing
                 && (120..125).contains(&p.state.elapsed)
+                && p.playlist.name == "Now playing"
+                && p.playlist.len() == 2
         });
         assert_eq!(rig.services.settings().volume, 0);
     }
+}
+
+#[test]
+fn the_importer_can_ask_for_the_account() {
+    let mut rig = Rig::open();
+    assert!(!rig.read(|player| player.lastfm.open));
+    for _ in 0..2 {
+        // The second time it is open already, and stays so.
+        rig.services.show_lastfm_settings().unwrap();
+        rig.wait("the strip", |player| player.lastfm.open);
+    }
+    // Without Retune next to it there is no importer, and it says so.
+    rig.menu(crate::menus::OpenImporter);
+    rig.wait_to_say("retune-desktop is not installed next to this program.");
+}
+
+#[test]
+fn it_opens_where_it_was_left() {
+    let place = |rig: &mut Rig| {
+        let place = rig.cx.update_window(rig.at, |_, window, _| window.bounds());
+        place.unwrap().origin
+    };
+    let mut rig = Rig::open();
+    let middle = place(&mut rig);
+    // One that nobody moved opens in the middle.
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), middle);
+
+    // Moved just before it quits.
+    rig.cx
+        .update_window(rig.at, |root, _, cx| {
+            let player = root.downcast::<Player>().unwrap();
+            player.update(cx, |player, _| {
+                player.bounds.origin = point(px(1300.), px(20.))
+            });
+        })
+        .unwrap();
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), point(px(1300.), px(20.)));
+    let mut rig = rig.restart();
+    assert_eq!(place(&mut rig), point(px(1300.), px(20.)));
 }
 
 #[test]
@@ -459,6 +550,38 @@ fn the_playlist_shows_what_plays_and_plays_what_it_shows() {
         p.state.queue_index == Some(0) && p.state.is_playing
     });
 
+    // The grip makes room for whole rows, and all else keeps its place.
+    let grip = |rows: f32| skin(WIDTH - 4., HEIGHT + PANEL_HEIGHT - 4. + 9. * rows);
+    rig.press(grip(0.));
+    rig.drag(grip(4.7));
+    rig.let_go(grip(4.7));
+    assert_eq!(height(&mut rig), px((HEIGHT + PANEL_HEIGHT + 45.) * SCALE));
+    rig.picture("playlist-higher.png");
+    rig.key("end");
+    assert_eq!(rig.read(top), 2);
+    rig.double_click(row(17));
+    rig.wait("the last of 18 rows", |p| p.state.queue_index == Some(19));
+    // Without the button the edge stays, wherever the mouse goes.
+    rig.drag(grip(9.));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 18);
+    rig.press(grip(5.));
+    rig.drag(grip(-50.));
+    rig.let_go(grip(-50.));
+    rig.picture("playlist-lowest.png");
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 4);
+    // It opens again the way it was closed.
+    rig.key("p");
+    assert_eq!(height(&mut rig), px(HEIGHT * SCALE));
+    rig.key("p");
+    assert_eq!(height(&mut rig), px((HEIGHT + PANEL_HEIGHT - 81.) * SCALE));
+    rig.press(grip(-9.));
+    rig.drag(grip(0.));
+    rig.let_go(grip(0.));
+    rig.wait("read again", |p| p.playlist.list.is_some());
+    rig.key("home");
+    rig.double_click(row(0));
+    rig.wait("the first row", |p| p.state.queue_index == Some(0));
+
     // The list turns into the order that will play.
     rig.key("s");
     rig.wait("shuffled", |p| {
@@ -528,8 +651,8 @@ fn a_seek_never_lands_on_the_end() {
     assert_eq!(seconds_at(1., Some(200)), 199);
     assert_eq!(seconds_at(0.5, Some(200)), 100);
     assert_eq!(seconds_at(1., None), 0);
-    assert_eq!(position(Slider::Seek, SEEK.0, 0.), 0.);
-    assert_eq!(position(Slider::Seek, SEEK.0 + SEEK.2, 0.), 1.);
+    assert_eq!(along(SEEK.0, SEEK.0, SEEK.2), 0.);
+    assert_eq!(along(SEEK.0 + SEEK.2, SEEK.0, SEEK.2), 1.);
 }
 
 #[test]

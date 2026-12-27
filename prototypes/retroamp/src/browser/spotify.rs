@@ -1,11 +1,12 @@
 //! The SPOTIFY tab: connecting, searching, and the pages of artists and albums.
 use super::{
-    cell, choice, labelled, mine::count, Action, Browser, Cell, Choice, Column, Pane, Row, SIDE,
-    SIDE_ROW,
+    cell, choice, inside, labelled, mine::count, Action, Browser, Cell, Choice, Column, Extra,
+    Pane, Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
 };
 use crate::{
     art,
     field::{field, Field},
+    info::About,
     player::{lit, minutes, place, text, Area},
     playlist::hours,
     rows::Rows,
@@ -35,26 +36,26 @@ const SEARCHES: usize = 8;
 /// Covers are a few hundred kilobytes at most.
 const COVER_LIMIT: usize = 8 << 20;
 
-const ARTISTS: &[Column] = &[("ARTISTS", 143., false)];
-const ALBUMS: &[Column] = &[("ALBUMS", 110., false), ("YEAR", 34., true)];
+const ARTISTS: &[Column] = &[("ARTISTS", 143., false, 1.)];
+const ALBUMS: &[Column] = &[("ALBUMS", 110., false, 1.), ("YEAR", 34., true, 0.)];
 const TRACKS: &[Column] = &[
-    ("TRACKS", 106., false),
-    ("ARTIST", 62., false),
-    ("ALBUM", 86., false),
-    ("TIME", 36., true),
+    ("TRACKS", 106., false, 2.),
+    ("ARTIST", 62., false, 1.),
+    ("ALBUM", 86., false, 1.),
+    ("TIME", 36., true, 0.),
 ];
 const RELEASES: &[Column] = &[
-    ("RELEASE", 164., false),
-    ("TYPE", 50., false),
-    ("YEAR", 34., true),
-    ("TRACKS", 42., true),
+    ("RELEASE", 164., false, 1.),
+    ("TYPE", 50., false, 0.),
+    ("YEAR", 34., true, 0.),
+    ("TRACKS", 42., true, 0.),
 ];
 const ALBUM: &[Column] = &[
-    ("#", 20., true),
-    ("TITLE", 156., false),
-    ("TIME", 34., true),
-    ("RATING", 44., false),
-    ("", 36., false),
+    ("#", 20., true, 0.),
+    ("TITLE", 156., false, 1.),
+    ("TIME", 34., true, 0.),
+    ("RATING", 44., false, 0.),
+    ("", 36., false, 0.),
 ];
 
 /// What a search found so far.
@@ -113,12 +114,13 @@ pub struct Spotify {
     later: bool,
     searches: Vec<String>,
     pub following: Arc<[SearchArtist]>,
+    extra: Extra,
     side: Rows,
     found: Option<Found>,
     /// Opened on top of the search. BACK closes the last.
     pages: Vec<Page>,
     searching: Option<Task<()>>,
-    reading_following: Option<Task<()>>,
+    pub reading_following: Option<Task<()>>,
     reading_connection: Option<Task<()>>,
 }
 
@@ -140,6 +142,7 @@ impl Spotify {
             later: false,
             searches: vec![],
             following: Arc::new([]),
+            extra: Extra::default(),
             side: Rows::new(19, SIDE_ROW),
             found: None,
             pages: vec![],
@@ -152,7 +155,7 @@ impl Spotify {
     pub fn screen(&self, backend: PlaybackBackend) -> Screen {
         match &self.connection {
             None => Screen::Loading,
-            Some(to) if !to.connected || to.needs_reauth => Screen::Connect,
+            Some(to) if !to.connected => Screen::Connect,
             Some(to) if to.needs_playback_permission(backend) && !self.later => Screen::Allow,
             Some(_) => Screen::Browse,
         }
@@ -198,12 +201,46 @@ impl Spotify {
     }
 
     pub fn area(&self, pane: Pane) -> Area {
-        match pane {
-            Pane::Side => SIDE,
-            Pane::Artists => (103., 38., 143., 72.),
-            Pane::Albums => (249., 38., 144., 72.),
-            Pane::Tracks if self.pages.is_empty() => (103., 114., 290., 126.),
-            Pane::Tracks => (103., 111., 290., 129.),
+        match (pane, self.pages.is_empty()) {
+            (Pane::Tracks, false) => self.page_area(),
+            _ => self.found_area(pane),
+        }
+    }
+
+    fn found_area(&self, pane: Pane) -> Area {
+        self.extra
+            .lists_at(pane, 72., &[Pane::Artists, Pane::Albums])
+    }
+
+    /// The list of an artist or an album.
+    fn page_area(&self) -> Area {
+        let extra = self.extra;
+        (
+            103. + extra.side(),
+            111.,
+            290. + extra.lists(),
+            129. + extra.height,
+        )
+    }
+
+    /// Also what is behind the page in view.
+    pub fn fit(&mut self, extra: Extra) {
+        self.extra = extra;
+        let height = |pane| inside(self.found_area(pane), pane);
+        let [side, artists, albums, tracks] =
+            [Pane::Side, Pane::Artists, Pane::Albums, Pane::Tracks].map(height);
+        let page = inside(self.page_area(), Pane::Tracks);
+        self.side.fit(side);
+        if let Some(found) = &mut self.found {
+            found.artists.fit(artists);
+            found.albums.fit(albums);
+            found.tracks.fit(tracks);
+        }
+        for opened in &mut self.pages {
+            match opened {
+                Page::Artist(artist) => artist.rows.fit(page),
+                Page::Album(album) => album.rows.fit(page),
+            }
         }
     }
 
@@ -237,7 +274,9 @@ impl Spotify {
     /// An account that was connected before Retune asked for this.
     fn needs_follow(&self) -> bool {
         let missing = self.connection.iter().flat_map(|to| &to.missing_scopes);
-        missing.into_iter().any(|scope| scope == "user-follow-read")
+        missing
+            .into_iter()
+            .any(|scope| scope.starts_with("user-follow-"))
     }
 
     fn follows(&self, id: &str) -> bool {
@@ -262,6 +301,37 @@ impl Spotify {
             (Some(Page::Artist(artist)), _) => artist.albums.get(row),
             (None, Some(found)) if found.active == Pane::Albums => {
                 found.results.albums.items.get(row)
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected track. Where it is in the library is for that to say.
+    pub fn about(&self) -> Option<About> {
+        let row = self.selected()?;
+        match (self.pages.last(), &self.found) {
+            (Some(Page::Album(album)), _) => {
+                let view = album.view.as_ref()?;
+                let track = view.tracks.get(row)?;
+                Some(About {
+                    id: track.track_id,
+                    uri: track.uri.clone(),
+                    name: track.name.clone(),
+                    artist: view.artist.clone(),
+                    album: view.name.clone(),
+                    secs: track.duration_secs,
+                })
+            }
+            (None, Some(found)) if found.active == Pane::Tracks => {
+                let track = found.results.tracks.items.get(row)?;
+                Some(About {
+                    id: None,
+                    uri: track.uri.clone(),
+                    name: track.name.clone(),
+                    artist: track.artist.clone(),
+                    album: track.alb.clone(),
+                    secs: track.duration_secs,
+                })
             }
             _ => None,
         }
@@ -551,11 +621,12 @@ impl Browser {
         let spotify = &mut self.spotify;
         // An older answer must not replace this.
         spotify.reading_connection = None;
-        let connected = connection.connected && !connection.needs_reauth;
+        let connected = connection.connected;
         spotify.connection = Some(connection);
         spotify.waiting = false;
+        spotify.reading_following = None;
         if connected {
-            self.read_following(cx);
+            self.look_at_spotify(cx);
         } else {
             // Another account has other results.
             spotify.following = Arc::new([]);
@@ -571,6 +642,15 @@ impl Browser {
         self.spotify.later = false;
     }
 
+    /// Asking Spotify counts against the quota, so not before the tab is seen.
+    pub fn look_at_spotify(&mut self, cx: &mut Context<Self>) {
+        let connected = self.spotify.connection.as_ref();
+        let connected = connected.is_some_and(|to| to.connected);
+        if self.tab == Tab::Spotify && connected && self.spotify.reading_following.is_none() {
+            self.read_following(cx);
+        }
+    }
+
     fn read_following(&mut self, cx: &mut Context<Self>) {
         if self.spotify.needs_follow() {
             return;
@@ -581,7 +661,11 @@ impl Browser {
                 this.spotify.following = following;
                 this.spotify.select_side();
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => {
+                // The next look at the tab tries again.
+                this.spotify.reading_following = None;
+                this.say(error, cx);
+            }
         };
         self.spotify.reading_following = Some(self.ask(work, then, cx));
     }
@@ -743,7 +827,6 @@ impl Browser {
             image_url,
             ..
         } = artist;
-        let area = (0., 0., 0., 129.);
         let mut page = Artist {
             id: id.clone(),
             name,
@@ -751,7 +834,7 @@ impl Browser {
             albums: vec![],
             next: None,
             total: None,
-            rows: super::rows(area),
+            rows: super::rows(self.spotify.page_area()),
             reading: vec![],
         };
         if let Some(url) = image_url {
@@ -806,13 +889,12 @@ impl Browser {
         image: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let area = (0., 0., 0., 129.);
         let mut page = Album {
             uri: uri.clone(),
             name,
             picture: None,
             view: None,
-            rows: super::rows(area),
+            rows: super::rows(self.spotify.page_area()),
             reading: vec![],
         };
         if let Some(url) = image {
@@ -1005,6 +1087,9 @@ impl Browser {
         let Some((id, name)) = self.spotify.artist() else {
             return;
         };
+        if self.spotify.needs_follow() {
+            return self.say("Connect again in the list to follow artists", cx);
+        }
         let follow = !self.spotify.follows(&id);
         let work = move |on: Arc<Services>| async move { on.follow_artist(&id, follow).await };
         let then = move |this: &mut Self, result, cx: &mut Context<Self>| match result {
@@ -1024,7 +1109,7 @@ impl Browser {
 
     pub fn spotify_tab(&self, cx: &mut Context<Self>) -> Div {
         match self.screen() {
-            Screen::Loading => panel(),
+            Screen::Loading => panel(self.extra),
             Screen::Connect => self.connect_panel(cx),
             Screen::Allow => self.allow_panel(cx),
             Screen::Browse => self.browse(cx),
@@ -1037,18 +1122,23 @@ impl Browser {
             None if self.spotify.waiting => WAITING.into(),
             None => info.into(),
         };
-        text((10., 242., 380., 14.), 6., art::AMBER, info)
+        let extra = self.extra;
+        let area = (10., 242. + extra.height, 375. + extra.width, 14.);
+        text(area, 6., art::AMBER, info)
     }
 
     fn connect_panel(&self, cx: &mut Context<Self>) -> Div {
         let step = |y, line: String| text((62., y, 326., 10.), 6.5, art::AMBER, line);
-        let again = self.spotify.connection.as_ref();
-        let title = match again.is_some_and(|to| to.needs_reauth) {
-            true => "CONNECT SPOTIFY AGAIN",
-            false => "CONNECT SPOTIFY TO START",
-        };
-        panel()
-            .child(text((7., 52., 386., 14.), 9., art::AMBER, title).text_center())
+        let steps = middle(self.extra)
+            .child(
+                text(
+                    (7., 52., 386., 14.),
+                    9.,
+                    art::AMBER,
+                    "CONNECT SPOTIFY TO START",
+                )
+                .text_center(),
+            )
             .child(step(
                 76.,
                 "1. Create your own free app on Spotify's site.".into(),
@@ -1088,13 +1178,15 @@ impl Browser {
             .child(
                 labelled("connect", CONNECT, "CONNECT")
                     .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-            )
+            );
+        panel(self.extra)
+            .child(steps)
             .child(self.footer("Not connected. Playing needs Spotify Premium."))
     }
 
     fn allow_panel(&self, cx: &mut Context<Self>) -> Div {
         let line = |y, line| text((7., y, 386., 10.), 6.5, art::AMBER, line).text_center();
-        panel()
+        let question = middle(self.extra)
             .child(text((7., 72., 386., 14.), 9., art::AMBER, "ONE MORE STEP").text_center())
             .child(line(
                 96.,
@@ -1110,27 +1202,42 @@ impl Browser {
                     this.spotify.later = true;
                     cx.notify();
                 })),
-            )
+            );
+        panel(self.extra)
+            .child(question)
             .child(self.footer("Connected"))
     }
 
     fn browse(&self, cx: &mut Context<Self>) -> Div {
-        const SIDE_COLUMNS: &[Column] = &[("", 92., false)];
+        const SIDE_COLUMNS: &[Column] = &[("", 92., false, 1.)];
         let spotify = &self.spotify;
+        let extra = self.extra;
+        let wider = |(left, top, width, height): Area| (left, top, width + extra.width, height);
+        let (side, lists) = (extra.side(), extra.lists());
+        let moved = |(left, top, width, height): Area| (left + side, top, width, height);
+        let button = (
+            SEARCH_BUTTON.0 + extra.width,
+            SEARCH_BUTTON.1,
+            SEARCH_BUTTON.2,
+            SEARCH_BUTTON.3,
+        );
         let tab = gpui::div()
-            .child(field(SEARCH, &spotify.search))
+            .child(field(wider(SEARCH), &spotify.search))
             .child(
-                labelled("search", SEARCH_BUTTON, "SEARCH")
+                labelled("search", button, "SEARCH")
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
             )
             .child(self.table(Pane::Side, SIDE_COLUMNS, cx))
             .child(self.bottom(cx));
         match (spotify.pages.last(), &spotify.found) {
             (None, None) => tab
-                .child(place((103., 38., 290., 202.)).child(art::bevel(false, art::LCD)))
+                .child(
+                    place(moved((103., 38., 290. + lists, 202. + extra.height)))
+                        .child(art::bevel(false, art::LCD)),
+                )
                 .child(
                     text(
-                        (103., 130., 290., 14.),
+                        moved((103., 130. + (extra.height / 2.).floor(), 290. + lists, 14.)),
                         6.5,
                         art::AMBER,
                         "Type a name above, then click SEARCH.",
@@ -1168,16 +1275,37 @@ impl Browser {
                     }
                 };
                 tab.child(
-                    labelled("back", BACK, "◂ BACK")
+                    labelled("back", moved(BACK), "◂ BACK")
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                 )
-                .child(text((148., 38., 244., 12.), 6., art::AMBER, self.path()))
-                .child(place((104., 55., 50., 50.)).child(art::bevel(false, art::DARK)))
+                .child(text(
+                    moved((148., 38., 244. + lists, 12.)),
+                    6.,
+                    art::AMBER,
+                    self.path(),
+                ))
+                .child(place(moved((104., 55., 50., 50.))).child(art::bevel(false, art::DARK)))
                 .children(picture.as_ref().map(|picture| {
-                    place((105., 56., 48., 48.)).child(art::picture(Arc::clone(picture)))
+                    place(moved((105., 56., 48., 48.))).child(art::picture(Arc::clone(picture)))
                 }))
-                .child(text((162., 56., 230., 16.), 11., art::AMBER, name.clone()).text_ellipsis())
-                .child(text((162., 74., 230., 10.), 6.5, art::AMBER, about).text_ellipsis())
+                .child(
+                    text(
+                        moved((162., 56., 230. + lists, 16.)),
+                        11.,
+                        art::AMBER,
+                        name.clone(),
+                    )
+                    .text_ellipsis(),
+                )
+                .child(
+                    text(
+                        moved((162., 74., 230. + lists, 10.)),
+                        6.5,
+                        art::AMBER,
+                        about,
+                    )
+                    .text_ellipsis(),
+                )
                 .children(self.page_button(cx))
                 .child(self.table(Pane::Tracks, columns, cx))
             }
@@ -1185,18 +1313,20 @@ impl Browser {
     }
 
     fn page_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (left, top, width, height) = PAGE_BUTTON;
+        let area = (left + self.extra.side(), top, width, height);
         let (action, drawn) = match self.spotify.pages.last()? {
             Page::Artist(artist) => {
                 let Choice { label, light, .. } = self.spotify.follow_choice(&artist.id);
                 let light = light.unwrap_or(art::AMBER_DIM);
-                (Action::Follow, lit("page", PAGE_BUTTON, label, light))
+                (Action::Follow, lit("page", area, label, light))
             }
             Page::Album(album) => {
                 let label = match album.view.as_ref()?.saved_album {
                     true => "REMOVE ALBUM",
                     false => "SAVE ALBUM",
                 };
-                (Action::SavePage, labelled("page", PAGE_BUTTON, label))
+                (Action::SavePage, labelled("page", area, label))
             }
         };
         Some(drawn.on_click(cx.listener(move |this, _, _, cx| this.act_spotify(action, cx))))
@@ -1212,9 +1342,15 @@ impl Browser {
     }
 }
 
-fn panel() -> Div {
+/// What says one thing stays together, in the middle of a larger window.
+fn middle(extra: Extra) -> Div {
+    let half = |length: f32| (length / 2.).floor();
+    place((half(extra.width), half(extra.height), WIDTH, HEIGHT))
+}
+
+fn panel(extra: Extra) -> Div {
     gpui::div().child(
-        place((7., 38., 386., 202.))
+        place((7., 38., 386. + extra.width, 202. + extra.height))
             .bg(rgb(art::LCD))
             .child(art::bevel(false, art::LCD)),
     )

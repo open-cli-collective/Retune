@@ -1,7 +1,8 @@
-//! `retune serve`: the API for programs in any language. Every line is one
-//! JSON-RPC 2.0 message. `docs/FRONTENDS.md` describes it.
+//! The API for other programs, in any language. Every line is one JSON-RPC 2.0
+//! message. `retune serve` offers all of it, and the window of the importer
+//! uses it when another frontend opens it. `docs/FRONTENDS.md` describes it.
+use crate::api::{AppEvent, InvalidRequest, Request, Services};
 use futures_util::{future::BoxFuture, poll, stream::FuturesUnordered, FutureExt, StreamExt};
-use retune_app::api::{AppEvent, InvalidRequest, Request, Services};
 use serde::{de::Error, Deserialize, Deserializer};
 use serde_json::{json, value::RawValue, Value};
 use std::{
@@ -97,6 +98,11 @@ impl Output {
             self.missed.store(true, Ordering::Release);
         }
         sent
+    }
+
+    /// Nobody reads it any more.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lines.is_closed()
     }
 
     pub fn event(&self, event: &AppEvent) {
@@ -368,8 +374,14 @@ mod tests {
 
     fn open() -> (tempfile::TempDir, Arc<Services>) {
         let data = tempfile::tempdir().unwrap();
-        let host = crate::host(None, Default::default());
-        let loaded = retune_app::api::load(data.path(), Default::default()).unwrap();
+        let host = crate::api::Host {
+            version: "0".into(),
+            development_credentials: true,
+            lastfm: None,
+            events: Arc::new(|_| Ok(())),
+            open_url: Arc::new(|_| Ok(())),
+        };
+        let loaded = crate::api::load(data.path(), Default::default()).unwrap();
         let services = Services::open(loaded, host).unwrap();
         (data, services)
     }
@@ -403,7 +415,7 @@ mod tests {
             Err("stopped".into())
         });
         let input = std::io::Cursor::new(input);
-        let (_, served) = retune_app::tasks::block_on(async {
+        let (_, served) = crate::tasks::block_on(async {
             tokio::join!(playing, serve(&services, input, &output))
         });
         served.unwrap();
@@ -425,7 +437,7 @@ mod tests {
         }
         let input: String = (0..REQUESTS).map(|id| line(id, "getPlayer")).collect();
         let input = std::io::Cursor::new(input);
-        retune_app::tasks::block_on(serve(&services, input, &output)).unwrap();
+        crate::tasks::block_on(serve(&services, input, &output)).unwrap();
         for (id, reply) in written.iter().take(REQUESTS).enumerate() {
             let reply: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(reply["id"], id);
@@ -478,7 +490,7 @@ mod tests {
             assert_eq!(written.iter().take(REQUESTS).count(), REQUESTS);
             early
         });
-        retune_app::tasks::block_on(serve(&services, input, &output)).unwrap();
+        crate::tasks::block_on(serve(&services, input, &output)).unwrap();
         assert!(!reader.join().unwrap(), "read more than it can answer");
     }
 }

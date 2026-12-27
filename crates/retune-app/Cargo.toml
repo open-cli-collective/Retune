@@ -12,6 +12,7 @@ silent-output = []
 base64 = "0.22"
 chrono = "0.4"
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "std"] }
 md-5 = "0.10"
 serde_json = { workspace = true, features = ["raw_value"] }
 retune-audio = { path = "../retune-audio" }

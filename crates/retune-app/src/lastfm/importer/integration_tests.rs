@@ -3574,13 +3574,14 @@ async fn structural_backlog_layout_survives_removal_readdition_and_compaction() 
             _ => body["rows"][1] = body["rows"][0].clone(),
         }
         fs::write(&layout, serde_json::to_vec(&record).unwrap()).unwrap();
-        assert!(
-            ImportSessionStore::new(dir.path())
-                .load()
-                .unwrap_err()
-                .contains("membership"),
-            "{corrupt}"
-        );
+        let mut problems = Vec::new();
+        let loaded = ImportSessionStore::new(dir.path())
+            .load_reporting(&mut problems)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded, base, "{corrupt}");
+        assert_eq!(problems.len(), 1, "{corrupt}");
+        assert!(!layout.exists());
     }
     fs::write(&layout, &stale).unwrap();
     // A failed replacement must preserve the prior durable and live layouts.
@@ -15462,6 +15463,7 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
         .page_options
         .insert("legacy".into(), PageOptions::default());
     service.save(expected.clone()).await.unwrap();
+    let original = expected.clone();
     let base = fs::read(service.store.path()).unwrap();
     let path = service.store.layout_path();
     let options = PageOptions {
@@ -15524,8 +15526,27 @@ async fn draft_overlay_accumulates_edits_and_expires_on_compaction() {
             "names" => record["drafts"]["names"]["999"] = serde_json::json!("Unknown"),
             _ => record["drafts"] = serde_json::Value::Null,
         }
-        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-        assert!(load().is_err(), "{bad}");
+        let written = serde_json::to_vec(&record).unwrap();
+        fs::write(&path, &written).unwrap();
+        // The import loads without the bad edits, which are kept in a copy.
+        let mut problems = Vec::new();
+        let loaded = ImportSessionStore::new(dir.path())
+            .load_reporting(&mut problems)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded, original, "{bad}");
+        assert_eq!(problems.len(), 1, "{bad}");
+        assert!(!path.exists());
+        assert!(
+            fs::read_dir(dir.path()).unwrap().any(|file| {
+                let file = file.unwrap();
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with("lastfm-import-layout.json.before-repair-")
+                    && fs::read(file.path()).unwrap() == written
+            }),
+            "{bad}"
+        );
     }
     fs::write(&path, &stale).unwrap();
     expected.page_options.clear();
@@ -17575,7 +17596,138 @@ async fn match_overlay_rejects_corrupt_changes_and_failed_writes_preserve_the_pr
         .push(overlay["matches"][0].clone());
     for invalid in [foreign, duplicate] {
         fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        assert!(store.load().is_err());
+        let mut problems = Vec::new();
+        assert!(store.load_reporting(&mut problems).unwrap().is_some());
+        assert_eq!(problems.len(), 1);
+        assert!(!path.exists());
+    }
+}
+
+/// An import with a synced song that an older version left in the history
+/// under its incremental ID, and a new play of that song.
+#[cfg(test)]
+fn replayed_song() -> (LastFmImportSessionV2, ExternalScrobble, String) {
+    use crate::lastfm::reconciliation::ReviewBacklog;
+    let mut session = apply_test_session();
+    let play = |timestamp| event("Illenium", "Remixes", "Feels Like You", timestamp);
+    ReviewBacklog::aggregate(&[play(5)]).replace(&mut session);
+    session.incremental_source_keys.clear();
+    let id = session.rows.last().unwrap().stable_id.clone();
+    assert!(id.starts_with("incremental:"));
+    session.decisions.insert(
+        id.clone(),
+        RowDecision {
+            status: RowStatus::Skipped,
+        },
+    );
+    // Large enough for the store to keep changes in a separate layout.
+    for i in 0..200 {
+        session
+            .count_modes
+            .insert(format!("spotify:track:{i}"), CountMode::Sum);
+    }
+    (session, play(90), id)
+}
+
+#[test]
+fn a_new_play_of_a_song_in_the_history_gets_its_own_row() {
+    use crate::lastfm::reconciliation::{ParkedReview, ReviewBacklog};
+    let (session, play, id) = replayed_song();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ImportSessionStore::new(dir.path());
+    store.save(&session).unwrap();
+    let layout = ReviewBacklog::aggregate(std::slice::from_ref(&play))
+        .plan(&session)
+        .build(None);
+    assert!(store.save_layout(&layout).unwrap());
+
+    let mut loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.rows.len(), session.rows.len() + 1);
+    let new = loaded.rows.last().unwrap().clone();
+    assert_ne!(new.stable_id, id);
+    assert_eq!((new.play_count, new.latest), (1, 90));
+    assert_eq!(loaded.decisions, session.decisions);
+    let old = loaded.rows.iter().find(|row| row.stable_id == id).unwrap();
+    assert_eq!((old.play_count, old.latest), (1, 5));
+
+    // The same backlog finds the same row, and another play adds to it.
+    assert!(ReviewBacklog::aggregate(std::slice::from_ref(&play)).matches(&loaded));
+    assert!(ParkedReview::capture(&loaded, 0).is_some());
+    let again = [play.clone(), play];
+    assert!(ReviewBacklog::aggregate(&again)
+        .refresh(&mut loaded)
+        .is_ok());
+    assert_eq!(loaded.rows.last().unwrap().stable_id, new.stable_id);
+    assert_eq!(loaded.rows.last().unwrap().play_count, 2);
+}
+
+#[test]
+fn a_layout_that_lists_a_replayed_song_twice_is_repaired() {
+    use crate::lastfm::reconciliation::ReviewBacklog;
+    for custom in [false, true] {
+        let (mut session, play, id) = replayed_song();
+        if custom {
+            let batch = session
+                .batches
+                .iter_mut()
+                .find(|batch| batch.source_ids.contains(&id))
+                .unwrap();
+            batch.custom = true;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = ImportSessionStore::new(dir.path());
+        store.save(&session).unwrap();
+        let layout = ReviewBacklog::aggregate(std::slice::from_ref(&play))
+            .plan(&session)
+            .build(None);
+        assert!(store.save_layout(&layout).unwrap());
+        let good = store.load().unwrap().unwrap();
+        let new = good.rows.last().unwrap().stable_id.clone();
+
+        // What earlier versions saved: one ID for both rows.
+        let path = store.layout_path();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let layout = &mut saved["layout"];
+        let row = layout["rows"].as_array_mut().unwrap().last_mut().unwrap();
+        row["stableId"] = id.clone().into();
+        let keys = layout["keys"].as_object_mut().unwrap();
+        let key = keys.remove(&new).unwrap();
+        keys.insert(id.clone(), key);
+        if custom {
+            // The new row had no group of its own.
+            let batches = layout["batches"].as_array_mut().unwrap();
+            batches.retain(|batch| batch["sourceIds"] != serde_json::json!([new]));
+        } else {
+            for batch in layout["batches"].as_array_mut().unwrap() {
+                for member in batch["sourceIds"].as_array_mut().unwrap() {
+                    if *member == serde_json::json!(new) {
+                        *member = id.clone().into();
+                    }
+                }
+            }
+        }
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let mut problems = Vec::new();
+        let loaded = store.load_reporting(&mut problems).unwrap().unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.rows, good.rows);
+        assert_eq!(loaded.decisions, session.decisions);
+        let mut members = loaded
+            .batches
+            .iter()
+            .flat_map(|batch| batch.source_ids.clone())
+            .collect::<Vec<_>>();
+        let mut rows = loaded
+            .rows
+            .iter()
+            .map(|row| row.stable_id.clone())
+            .collect::<Vec<_>>();
+        members.sort();
+        rows.sort();
+        assert_eq!(members, rows);
+        assert!(ReviewBacklog::aggregate(&[play]).matches(&loaded));
     }
 }
 
@@ -17804,13 +17956,21 @@ async fn failed_match_journal_compaction_preserves_committed_edits() {
     assert_eq!(store.load().unwrap().unwrap(), before);
     let path = dir.path().join("lastfm-import-matches.json");
     let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut damaged = vec![b"{".to_vec()];
     for invalid in ["", "0123456789abcdef0123456789abcdeg"] {
         journal["generation"] = invalid.into();
-        fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
-        assert!(store.load().unwrap_err().contains("generation"));
+        damaged.push(serde_json::to_vec(&journal).unwrap());
     }
-    fs::write(&path, b"{").unwrap();
-    assert!(store.load().is_err());
+    for journal in damaged {
+        fs::write(&path, journal).unwrap();
+        // Only the journal is left out. The compacted edits under it stay.
+        let mut problems = Vec::new();
+        let loaded = store.load_reporting(&mut problems).unwrap().unwrap();
+        assert_eq!(problems.len(), 1);
+        assert!(!path.exists());
+        let edited = loaded.matches.values().filter(|m| m.search_term == "new");
+        assert_eq!(edited.count(), 256);
+    }
 }
 
 #[tokio::test]

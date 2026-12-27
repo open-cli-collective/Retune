@@ -2,12 +2,15 @@
 //! look through and to play from.
 use crate::{
     art,
+    info::About,
+    lastfm::STRIP_HEIGHT,
+    layout::Layout,
     player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
 };
 use gpui::{
-    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
-    SharedString, Stateful, Task, Window,
+    div, prelude::*, px, rgb, uniform_list, Bounds, ClickEvent, Context, Div, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
     api::{ListSource, TrackList},
@@ -15,9 +18,11 @@ use retune_app::{
 };
 use std::{ops::Range, sync::Arc};
 
+/// These are for the number of rows it opens with. Resizing it adds to them.
 pub const PANEL_HEIGHT: f32 = 146.;
-const ROW_HEIGHT: f32 = 9.;
+pub const ROW_HEIGHT: f32 = 9.;
 pub const ROWS: usize = 13;
+pub const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
@@ -38,30 +43,40 @@ pub struct Playlist {
     /// Shown instead of the tracks while picking another list.
     choices: Option<Vec<Choice>>,
     pub rows: Rows,
+    /// Where the mouse took hold of the lower edge, and how many rows there were.
+    pub held: Option<(Pixels, usize)>,
     /// Point at what plays, once the player and the list agree on it.
     point: bool,
+    /// It was open from the start, so nobody chose this list yet. Music that the
+    /// other player hands over comes later.
+    unchosen: bool,
     /// Dropping it forgets the answer.
     loading: Option<Task<()>>,
     choosing: Option<Task<()>>,
 }
 
-impl Default for Playlist {
-    fn default() -> Self {
+impl Playlist {
+    /// As it was left, but no higher than the screen has room for.
+    pub fn new(layout: &Layout, screen: Option<Bounds<Pixels>>) -> Self {
+        let rows = match layout.playlist {
+            true => rows_on(screen, layout.playlist_rows),
+            false => layout.playlist_rows,
+        };
         Self {
-            open: false,
+            open: layout.playlist,
             source: ListSource::Library,
             name: ALL_MUSIC.into(),
             list: None,
             choices: None,
-            rows: Rows::new(ROWS, ROW_HEIGHT),
+            rows: Rows::new(rows, ROW_HEIGHT),
+            held: None,
             point: false,
+            unchosen: layout.playlist,
             loading: None,
             choosing: None,
         }
     }
-}
 
-impl Playlist {
     pub fn len(&self) -> usize {
         match (&self.choices, &self.list) {
             (Some(choices), _) => choices.len(),
@@ -70,34 +85,87 @@ impl Playlist {
         }
     }
 
+    /// How much higher it is than at first.
+    pub fn extra(&self) -> f32 {
+        (self.rows.shown as f32 - ROWS as f32) * ROW_HEIGHT
+    }
+
+    pub fn height(&self) -> f32 {
+        match self.open {
+            true => PANEL_HEIGHT + self.extra(),
+            false => 0.,
+        }
+    }
+
+    pub fn scrollbar(&self) -> Area {
+        let (left, top, width, height) = SCROLLBAR;
+        (left, top, width, height + self.extra())
+    }
+
     pub fn scroll_to(&self, at: f32) {
         self.rows.scroll_to(at, self.len());
     }
 }
 
+/// With these the lower edge is still on the screen, also below the Last.fm strip.
+pub fn rows_on(screen: Option<Bounds<Pixels>>, wanted: usize) -> usize {
+    let others = HEIGHT + STRIP_HEIGHT + PANEL_HEIGHT - ROWS as f32 * ROW_HEIGHT;
+    screen.map_or(wanted, |screen| {
+        let rows = (f32::from(screen.size.height) / SCALE - others) / ROW_HEIGHT;
+        wanted.min((rows as usize).max(FEWEST_ROWS))
+    })
+}
+
 impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
-        self.fit(window);
         if self.playlist.open {
-            let playing = self.state.queue_index.is_some();
-            if playing || self.playlist.source == ListSource::Queue {
-                self.playlist.list = None;
-                (self.playlist.source, self.playlist.name) = match playing {
-                    true => (ListSource::Queue, NOW_PLAYING.into()),
-                    false => (ListSource::Library, ALL_MUSIC.into()),
-                };
-            }
-            self.reload_playlist(true, cx);
+            self.playlist.rows.shown = rows_on(self.screen(), self.playlist_rows);
+        }
+        self.fit(window, cx);
+        if self.playlist.open {
+            self.show_what_plays(cx);
         } else {
             self.playlist.choices = None;
             self.playlist.choosing = None;
         }
+        self.save_layout();
         cx.notify();
+    }
+
+    /// Without any, all music, unless there is a playlist to go on with.
+    fn show_what_plays(&mut self, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
+        let playing = self.state.queue_index.is_some();
+        if playing || self.playlist.source == ListSource::Queue {
+            self.playlist.list = None;
+            (self.playlist.source, self.playlist.name) = match playing {
+                true => (ListSource::Queue, NOW_PLAYING.into()),
+                false => (ListSource::Library, ALL_MUSIC.into()),
+            };
+        }
+        self.reload_playlist(true, cx);
+    }
+
+    /// A row more or less for every row that the mouse moves the lower edge.
+    pub fn pull_playlist(&mut self, mouse: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, rows)) = self.playlist.held else {
+            return;
+        };
+        let moved = ((mouse - from) / px(ROW_HEIGHT * SCALE)).round() as isize;
+        let rows = rows.saturating_add_signed(moved).max(FEWEST_ROWS);
+        if rows != self.playlist.rows.shown {
+            self.playlist.rows.shown = rows;
+            self.fit(window, cx);
+            cx.notify();
+        }
     }
 
     /// Reads what is playing again if its tracks or their order changed.
     pub fn follow_queue(&mut self, cx: &mut Context<Self>) {
+        if self.playlist.unchosen && self.state.queue_index.is_some() {
+            return self.show_what_plays(cx);
+        }
         let playlist = &self.playlist;
         let shown = playlist
             .list
@@ -159,7 +227,7 @@ impl Player {
         }
         playlist.list = Some(Arc::new(list));
         if point {
-            let top = current.unwrap_or(0).saturating_sub(ROWS / 2);
+            let top = current.unwrap_or(0).saturating_sub(playlist.rows.shown / 2);
             playlist.rows.set_top(top, playlist.len());
         }
     }
@@ -173,6 +241,7 @@ impl Player {
     }
 
     pub fn play_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
         if let Some(list) = self.playlist.list.clone() {
             self.start(
                 move |on| async move { on.play_list(&list, Some(row)).await },
@@ -181,7 +250,24 @@ impl Player {
         }
     }
 
+    pub fn playlist_choice(&self) -> Option<About> {
+        let playlist = &self.playlist;
+        if !playlist.open || playlist.choices.is_some() {
+            return None;
+        }
+        let track = playlist.list.as_ref()?.get(playlist.rows.selected?)?;
+        Some(About {
+            id: track.id,
+            uri: track.uri.into(),
+            name: track.name.into(),
+            artist: track.art.into(),
+            album: track.alb.into(),
+            secs: track.duration_secs,
+        })
+    }
+
     fn choose_list(&mut self, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
         if self.playlist.choices.take().is_some() {
             self.reload_playlist(true, cx);
             return cx.notify();
@@ -308,7 +394,10 @@ impl Player {
 
     pub fn playlist_panel(&self, cx: &mut Context<Self>) -> Div {
         let playlist = &self.playlist;
+        let extra = playlist.extra();
         let (left, top, width, height) = LIST;
+        let area = (left, top, width, height + extra);
+        let choose = (CHOOSE.0, CHOOSE.1 + extra, CHOOSE.2, CHOOSE.3);
         let totals = match (&playlist.choices, &playlist.list) {
             (Some(_), _) => "Choose a list".to_owned(),
             (None, Some(list)) => {
@@ -325,20 +414,27 @@ impl Player {
         .track_scroll(&playlist.rows.scroll)
         .size_full();
         div()
-            .child(place((0., HEIGHT, WIDTH, PANEL_HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(
-                place((left - 2., top - 1., width + 3., height + 2.))
+                place((0., HEIGHT, WIDTH, playlist.height())).child(art::bevel(true, art::PANEL)),
+            )
+            .child(
+                place((left - 2., top - 1., width + 3., area.3 + 2.))
                     .child(art::bevel(false, art::LCD)),
             )
-            .child(lettering(LIST, 6., art::GREEN).child(list))
-            .child(playlist.rows.bar(SCROLLBAR, playlist.len()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.drag_to(Slider::List, event.position, cx)
-                }),
-            ))
+            .child(lettering(area, 6., art::GREEN).child(list))
             .child(
-                crate::player::button("lists", CHOOSE)
+                playlist
+                    .rows
+                    .bar(playlist.scrollbar(), playlist.len())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.drag_to(Slider::List, event.position, cx)
+                        }),
+                    ),
+            )
+            .child(
+                crate::player::button("lists", choose)
                     .child(place((5., 5., 7., 5.)).child(art::icon(art::DOWN, art::BRIGHT)))
                     .child(text(
                         (16., 0., CHOOSE.2 - 19., CHOOSE.3),
@@ -348,7 +444,7 @@ impl Player {
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.choose_list(cx))),
             )
-            .child(text((153., 242., 115., 15.), 6., art::GREEN, totals))
+            .child(text((153., choose.1, 110., 15.), 6., art::GREEN, totals))
     }
 }
 

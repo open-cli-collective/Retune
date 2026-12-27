@@ -128,6 +128,7 @@ pub struct Track {
     pub name: String,
     pub artist: String,
     pub album: String,
+    /// "Uncategorized" if there is none.
     pub genre: String,
     pub disc: Option<u32>,
     pub track: Option<u32>,
@@ -584,6 +585,21 @@ impl Services {
     ) -> Result<PlayOutcome, String> {
         self.play_tracks_from(async { Ok(tracks.to_vec()) }, start)
             .await
+    }
+
+    /// Pauses or resumes the track if it is the current one, and says whether
+    /// it is.
+    pub async fn toggle_if_current(self: &Arc<Self>, track: &TrackRef) -> Result<bool, String> {
+        let player = self.player();
+        let current = !player.external
+            && match track {
+                TrackRef::Id(id) => player.track_id == Some(*id),
+                TrackRef::Uri(uri) => player.uri.as_ref() == Some(uri),
+            };
+        if current {
+            self.toggle_playback().await?;
+        }
+        Ok(current)
     }
 
     /// Plays the tracks that `find` returns, such as those of an album on

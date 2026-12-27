@@ -1,6 +1,7 @@
 //! One line of text to type in, also with accents and other input methods.
 use crate::{
     art,
+    menus::{Copy, Cut, Paste, SelectAll},
     player::{place, Area, SCALE},
 };
 use gpui::{
@@ -66,6 +67,23 @@ impl Field {
         }
     }
 
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() {
+            let text = self.text[self.selected.clone()].to_owned();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        self.copy(cx);
+        self.replace(self.selected.clone(), "", cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.text.len();
+        cx.notify();
+    }
+
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let text = one_line(text);
         self.text.replace_range(range.clone(), &text);
@@ -95,17 +113,7 @@ impl Field {
         let mut next = None;
         let command = event.keystroke.modifiers.secondary(cx);
         match event.keystroke.key.as_str() {
-            "v" if command => self.paste(cx),
-            "a" if command => next = Some(0..self.text.len()),
-            "c" | "x" if command => {
-                if start != end {
-                    let text = self.text[start..end].to_owned();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    if event.keystroke.key == "x" {
-                        self.replace(start..end, "", cx);
-                    }
-                }
-            }
+            // For a menu.
             _ if command => return,
             "backspace" if start == end => self.replace(self.before(start)..end, "", cx),
             "delete" if start == end => self.replace(start..self.after(end), "", cx),
@@ -340,6 +348,10 @@ impl Render for Field {
             .size_full()
             .relative()
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut(cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
             .child(art::bevel(false, art::LCD))

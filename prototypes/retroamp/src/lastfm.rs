@@ -2,7 +2,6 @@
 use crate::{
     art,
     player::{button, place, switch, text, Player, HEIGHT, WIDTH},
-    playlist::PANEL_HEIGHT,
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
 use retune_app::{
@@ -22,10 +21,20 @@ pub struct Lastfm {
     reading: Option<Task<()>>,
 }
 
+impl Lastfm {
+    pub fn new(open: bool) -> Self {
+        Self {
+            open,
+            ..Default::default()
+        }
+    }
+}
+
 impl Player {
     pub fn toggle_lastfm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lastfm.open = !self.lastfm.open;
-        self.fit(window);
+        self.fit(window, cx);
+        self.save_layout();
         cx.notify();
     }
 
@@ -123,8 +132,7 @@ impl Player {
     }
 
     pub fn lastfm_strip(&self, cx: &mut Context<Self>) -> Div {
-        let playlist = if self.playlist.open { PANEL_HEIGHT } else { 0. };
-        let top = HEIGHT + playlist;
+        let top = HEIGHT + self.playlist.height();
         let connected = self.connected();
         let (account, left) = match connected {
             true => ("DISCONNECT", 12.),

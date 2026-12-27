@@ -31,6 +31,7 @@ mod playlists;
 mod request;
 mod restore;
 mod restore_latch;
+mod serve;
 mod services;
 mod settings;
 mod settings_session;

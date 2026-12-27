@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "play library",
     "pending-play --cancel",
     "toggle",
+    "toggle u",
     "next",
     "previous",
     "seek 10",
@@ -76,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "lastfm disconnect",
     "import state",
     "import queue",
+    "import keep-open true",
     "import page 1 A B",
     "import combine 1 2",
     "import rename 1 A B N",
@@ -127,6 +129,8 @@ fn parse(line: &str) -> Result<Cli, clap::Error> {
 fn every_request_has_a_command() {
     Cli::command().debug_assert();
     let mut missing: BTreeSet<_> = method_names().iter().cloned().collect();
+    // Only a window asks another one for something.
+    assert!(missing.remove("showLastfmSettings"));
     for line in COMMANDS {
         let cli = parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
         let Some(Action::Command(command)) = cli.action else {

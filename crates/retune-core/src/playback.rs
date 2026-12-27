@@ -31,7 +31,9 @@ impl SnapshotTrack {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     /// Zero-based offset in the active (filtered and possibly shuffled) queue.

@@ -3,6 +3,7 @@
 //! `Services`; what happens meanwhile arrives as `AppEvent`s.
 pub use crate::{
     artwork::Cover,
+    durable_file::atomic_write,
     handover::{chosen_frontend, data_folder, installed_frontend, start_frontend},
     lastfm::{
         connection::{credentials_from, Credentials, LastFmState},
@@ -42,13 +43,14 @@ pub use crate::{
     playlists::Shadow,
     request::{
         method_names, schema, Artwork, BackupReply, Following, InvalidRequest, OnProgress,
-        PlayReply, Request, TrackId,
+        PlayReply, Progress, Request, TrackId,
     },
+    serve::{serve, Output},
     services::{
         AppEvent, Background, BackupImport, BrowseSelection, ConnectionState, Host, KnownView,
         ListRow, ListSource, NavigationRequest, PlaylistTracks, Queue, Services, Sort,
         SpotifyDestination, SpotifyNavigation, SpotifySyncStatus, Track, TrackFilter, TrackList,
-        TrackPage, TrackRef,
+        TrackPage, TrackRef, IMPORTER_WINDOW,
     },
     settings::{BrowserPanes, SettingsPatch, SettingsView, Theme},
     shadow_playlists::{Candidate as ShadowCandidate, Progress as ShadowProgress},
@@ -69,6 +71,8 @@ pub use crate::{
 };
 pub use retune_audio::Artwork as CoverImage;
 pub use retune_core::model::{MergePlayCount, SourceId};
+/// The genre of tracks without one.
+pub use retune_core::UNCATEGORIZED;
 
 /// Where users create the Spotify app that `spotify_client_id` belongs to.
 pub const SPOTIFY_APPS_PAGE: &str = "https://developer.spotify.com/dashboard";

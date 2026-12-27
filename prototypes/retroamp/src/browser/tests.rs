@@ -76,6 +76,18 @@ impl Rig {
     }
 }
 
+/// Drags the grip until the window is that much larger than it was at first.
+fn resize(rig: &mut Rig, window: WindowHandle<Browser>, width: f32, height: f32) {
+    use crate::player::tests::skin;
+    let now = rig.see(window, |browser, _| browser.extra);
+    let corner = |width: f32, height: f32| skin(WIDTH - 4. + width, HEIGHT - 4. + height);
+    rig.press(corner(now.width, now.height));
+    rig.drag(corner(width, height));
+    rig.let_go(corner(width, height));
+    rig.cx.run_until_parked();
+    rig.redraw();
+}
+
 /// The middle of a visible row.
 fn line((left, top, _, _): Area, pane: Pane, row: usize) -> (f32, f32) {
     let height = if pane == Pane::Side { SIDE_ROW } else { ROW };
@@ -111,6 +123,13 @@ fn titles(browser: &Browser) -> Vec<String> {
     rows.map(|mut cells| cells.swap_remove(1)).collect()
 }
 
+fn genre(artist: &str) -> &'static str {
+    match artist {
+        "The Beatles" => "Rock",
+        _ => "Trip Hop",
+    }
+}
+
 fn music(folder: &Path) {
     for (at, (artist, album, year, name, secs)) in [
         ("Massive Attack", "Mezzanine", "1998", "Angel", 379),
@@ -135,6 +154,7 @@ fn music(folder: &Path) {
             ("IART", artist),
             ("IPRD", album),
             ("ICRD", year),
+            ("IGNR", if artist == "Lamb" { "" } else { genre(artist) }),
         ];
         silence(&folder.join(format!("{at}.wav")), secs, &tags);
     }
@@ -168,14 +188,13 @@ fn the_library_finds_plays_and_adds_music() {
                 ["The Beatles", "1"],
             ]
         );
-        assert_eq!(labels(browser), ["PLAY", "+ ADD"]);
+        assert_eq!(labels(browser), ["PLAY", "+ ADD", "COLUMNS"]);
         assert_eq!(browser.mine.info(), "7 tracks, 35:50");
     });
 
     // An artist, in the order the albums came out, then one of them.
-    let artists = mine::area(Pane::Artists);
-    let albums = mine::area(Pane::Albums);
-    let tracks = mine::area(Pane::Tracks);
+    let [artists, albums, tracks] = [Pane::Artists, Pane::Albums, Pane::Tracks]
+        .map(|pane| rig.see(window, |browser, _| browser.area(pane)));
     let (x, y) = line(artists, Pane::Artists, 2);
     rig.click(x, y);
     rig.see(window, |browser, _| {
@@ -273,6 +292,136 @@ fn the_library_finds_plays_and_adds_music() {
     rig.until(window, "top rated", |browser, _| {
         browser.mine.info() == "0 tracks, 0:00"
     });
+    tasks::block_on(rig.services.shutdown());
+}
+
+#[test]
+fn the_user_chooses_the_lists_and_columns() {
+    use columns::tests::at;
+    let mut rig = Rig::open();
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    music(folder.path());
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| p.state.queue_length == 7);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    let switch = |rig: &mut Rig, list, name| {
+        let (x, y) = rig.see(window, |browser, _| at(browser, list, name));
+        rig.click(x, y);
+    };
+    let names = |browser: &Browser| {
+        let columns = browser.shown().columns(browser.area(Pane::Tracks).2);
+        columns.iter().map(|column| column.0).collect::<Vec<_>>()
+    };
+    let search = |rig: &mut Rig, text: &str| {
+        rig.click(200., 23.);
+        rig.type_in(text);
+    };
+    let clear = |rig: &mut Rig, letters| {
+        for _ in 0..letters {
+            rig.key("backspace");
+        }
+    };
+
+    // Without genres in view, their names find nothing.
+    search(&mut rig, "trip");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 0);
+    clear(&mut rig, 4);
+
+    rig.choose(window, Action::Columns);
+    switch(&mut rig, true, "GENRE");
+    // It stays open for the next one. Something has to go for this one.
+    switch(&mut rig, false, "GENRE");
+    rig.picture("library-columns.png");
+    rig.see(window, |browser, _| {
+        assert!(browser.choosing);
+        assert_eq!(names(browser), ["#", "TITLE", "GENRE", "TIME", "PLAYS"]);
+    });
+    // A click elsewhere only closes it.
+    let tracks = rig.see(window, |browser, _| browser.area(Pane::Tracks));
+    let (x, y) = line(tracks, Pane::Tracks, 8);
+    rig.click(x + 250., y);
+    rig.see(window, |browser, _| {
+        assert!(!browser.choosing);
+        assert_eq!(browser.mine.rows(Pane::Tracks).selected, None);
+        assert_eq!(
+            first(browser, Pane::Genres),
+            ["All (2 genres)", "No genre", "Rock", "Trip Hop"]
+        );
+    });
+    rig.picture("library-genres.png");
+
+    // Each list narrows the next ones.
+    let choose = |rig: &mut Rig, pane, row| {
+        let area = rig.see(window, |browser, _| browser.area(pane));
+        let (x, y) = line(area, pane, row);
+        rig.click(x, y);
+    };
+    choose(&mut rig, Pane::Genres, 3);
+    let artists = |browser: &Browser| first(browser, Pane::Artists);
+    rig.see(window, |browser, _| {
+        assert_eq!(
+            artists(browser),
+            ["All (2 artists)", "Massive Attack", "Portishead"]
+        );
+        assert_eq!(browser.len(Pane::Tracks), 5);
+        assert_eq!(list(browser, Pane::Tracks)[0][2], "Trip Hop");
+    });
+    choose(&mut rig, Pane::Artists, 2);
+    choose(&mut rig, Pane::Genres, 1);
+    rig.see(window, |browser, _| {
+        assert_eq!(artists(browser), ["All (1 artist)", "Lamb"]);
+        assert_eq!(titles(browser), ["Górecki"]);
+        assert_eq!(list(browser, Pane::Tracks)[0][2], "");
+    });
+    choose(&mut rig, Pane::Genres, 0);
+    search(&mut rig, "trip");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 5);
+    clear(&mut rig, 4);
+    // The name for none is not a genre to find.
+    search(&mut rig, "uncat");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 0);
+    clear(&mut rig, 5);
+
+    // A list that goes takes its choice along, and the tracks get its room.
+    choose(&mut rig, Pane::Genres, 2);
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 1);
+    rig.choose(window, Action::Columns);
+    for name in ["GENRE", "ARTIST", "ALBUM"] {
+        switch(&mut rig, true, name);
+    }
+    switch(&mut rig, false, "#");
+    rig.key("escape");
+    rig.see(window, |browser, _| {
+        assert!(!browser.choosing);
+        assert_eq!(browser.len(Pane::Tracks), 7);
+        assert_eq!(browser.area(Pane::Tracks).3, 202.);
+        assert_eq!(browser.rows(Pane::Tracks).unwrap().shown, 21);
+    });
+    rig.picture("library-tracks-only.png");
+    let left = rig.see(window, |browser, _| names(browser));
+    assert_eq!(left, ["TITLE", "GENRE", "TIME", "PLAYS", "RATING"]);
+
+    // Sorted by the new column too, with names from A.
+    let genre = tracks.0 + widths(&rig.see(window, |b, _| b.shown().columns(290.)), 290.)[0];
+    rig.click(genre + 20., 43.);
+    rig.until(window, "sorted", |browser, _| {
+        let last = list(browser, Pane::Tracks).pop().unwrap();
+        list(browser, Pane::Tracks)[5][1] == "Trip Hop" && last[1] != "Rock"
+    });
+
+    let mut rig = rig.restart();
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    assert_eq!(rig.see(window, |browser, _| names(browser)), left);
+    assert_eq!(
+        rig.see(window, |browser, _| browser.shown().lists().len()),
+        0
+    );
     tasks::block_on(rig.services.shutdown());
 }
 
@@ -546,13 +695,362 @@ fn spotify_pages_say_what_each_line_can_do() {
         assert_eq!(rig.see(window, |browser, _| browser.path()), path);
     }
 
-    // An account from before Retune asked for the artists.
-    rig.see(window, |browser, cx| {
-        let mut old = connection(true);
-        old.missing_scopes = vec!["user-follow-read".into()];
-        browser.spotify.following = Arc::new([]);
-        browser.connection_changed(old, cx);
-        assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
+    // An account from before Retune asked for the artists still browses.
+    let artists = area(&mut rig, Pane::Artists);
+    let (x, y) = line(artists, Pane::Artists, 0);
+    for missing in [
+        &["user-follow-read", "user-follow-modify"][..],
+        &["user-follow-modify"],
+    ] {
+        rig.see(window, |browser, cx| {
+            let mut old = connection(true);
+            old.needs_reauth = true;
+            old.missing_scopes = missing.iter().map(|scope| scope.to_string()).collect();
+            browser.spotify.following = Arc::new([]);
+            browser.connection_changed(old, cx);
+            browser.message = None;
+            assert_eq!(browser.screen(), Screen::Browse);
+            assert_eq!(browser.path(), "portishead");
+            assert_eq!(first(browser, Pane::Side).last().unwrap(), "Connect again");
+        });
+        rig.click(x, y);
+        rig.choose(window, Action::Follow);
+        rig.see(window, |browser, _| {
+            let said = browser.message.as_ref().unwrap();
+            assert_eq!(said.as_ref(), "Connect again in the list to follow artists");
+        });
+    }
+    tasks::block_on(rig.services.shutdown());
+}
+
+#[test]
+fn lists_and_columns_fill_a_window_of_any_size() {
+    for (width, height) in [(0., 0.), (1., 9.), (77., 100.), (333., 270.), (1500., 700.)] {
+        let extra = Extra { width, height };
+        let (right, bottom) = (393. + width, 240. + height);
+        for top in [72., 82.] {
+            let [side, artists, albums, tracks] =
+                [Pane::Side, Pane::Artists, Pane::Albums, Pane::Tracks]
+                    .map(|pane| extra.lists_at(pane, top, &[Pane::Artists, Pane::Albums]));
+            let ends = |area: Area| (area.0 + area.2, area.1 + area.3);
+            assert_eq!(ends(tracks), (right, bottom));
+            assert_eq!(ends(albums).0, right);
+            assert_eq!(ends(side), (tracks.0 - 4., bottom));
+            assert_eq!(ends(artists), (albums.0 - 3., tracks.1 - 4.));
+            assert_eq!(artists.0, tracks.0);
+            // Any of the lists fill the same room.
+            let all = [Pane::Genres, Pane::Artists, Pane::Albums];
+            for tops in [&all[..], &all[..2], &all[1..], &all[..1], &all[2..]] {
+                let mut left = tracks.0;
+                for &pane in tops {
+                    let area = extra.lists_at(pane, top, tops);
+                    assert_eq!((area.0, area.1, area.3), (left, 38., artists.3));
+                    assert!(area.2 >= 85. && area.2.fract() == 0.);
+                    left = area.0 + area.2 + 3.;
+                }
+                assert_eq!(left - 3., right);
+                assert_eq!(extra.lists_at(Pane::Tracks, top, tops), tracks);
+            }
+            let alone = extra.lists_at(Pane::Tracks, top, &[]);
+            assert_eq!((alone.1, ends(alone)), (38., (right, bottom)));
+            let columns = widths(&Shown::default().columns(tracks.2), tracks.2);
+            assert_eq!(columns.iter().sum::<f32>(), tracks.2);
+            assert!(columns.iter().all(|width| width.fract() == 0.));
+        }
+    }
+    let shared = [
+        ("", 10., false, 2.),
+        ("", 10., true, 0.),
+        ("", 10., false, 1.),
+    ];
+    assert_eq!(widths(&shared, 40.), [17., 10., 13.]);
+}
+
+#[test]
+fn both_windows_open_as_large_as_they_were_left() {
+    use crate::{player::tests::skin, playlist::PANEL_HEIGHT};
+    let bottom = crate::player::HEIGHT + PANEL_HEIGHT - 4.;
+    let mut rig = Rig::open();
+    let player = rig.at;
+    rig.key("p");
+    rig.press(skin(100., bottom + 3.));
+    rig.drag(skin(100., bottom + 3. + 27.));
+    rig.let_go(skin(100., bottom + 3. + 27.));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    resize(&mut rig, window, 61., 30.);
+    let left = Extra {
+        width: 61.,
+        height: 27.,
+    };
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+
+    // Both were open, and only the library was resized last.
+    let mut rig = rig.restart();
+    let window = rig.open_library();
+    rig.redraw();
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+    assert!(rig.read(|p| p.playlist.open));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
+
+    // The playlist does not forget the library, which is closed this time.
+    rig.at = player;
+    rig.click(ML.0, ML.1);
+    rig.wait("closed", |player| player.library.is_none());
+    let mut rig = rig.restart();
+    rig.press(skin(100., bottom + 3. + 27.));
+    rig.drag(skin(100., bottom + 3.));
+    rig.let_go(skin(100., bottom + 3.));
+    let mut rig = rig.restart();
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 13);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.redraw();
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+}
+
+#[test]
+fn what_was_open_opens_again() {
+    use crate::player::Player;
+    let open = |p: &Player| (p.playlist.open, p.lastfm.open, p.library.is_some());
+    let mut rig = Rig::open();
+    let player = rig.at;
+    rig.key("p");
+    rig.key("f");
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.see(window, |browser, cx| browser.show(Tab::Spotify, cx));
+
+    // Quitting closes every window, but that is not what the user left.
+    for _ in 0..2 {
+        rig = rig.restart();
+        let window = rig.open_library();
+        assert_eq!(rig.read(open), (true, true, true));
+        assert_eq!(rig.see(window, |browser, _| browser.tab), Tab::Spotify);
+        rig.at = player;
+        let shown = rig.cx.update_window(player, |_, window, _| window.bounds());
+        let height = rig.read(|p| p.height()) * SCALE;
+        assert_eq!(shown.unwrap().size.height, gpui::px(height));
+    }
+
+    // Only what the user closes stays closed.
+    rig.key("f");
+    rig.click(ML.0, ML.1);
+    rig.wait("closed", |player| player.library.is_none());
+    let mut rig = rig.restart();
+    rig.cx.run_until_parked();
+    assert_eq!(rig.read(open), (true, false, false));
+    rig.key("p");
+    let mut rig = rig.restart();
+    rig.cx.run_until_parked();
+    assert_eq!(rig.read(open), (false, false, false));
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    assert_eq!(rig.see(window, |browser, _| browser.tab), Tab::Spotify);
+}
+
+#[test]
+fn only_the_spotify_tab_asks_spotify() {
+    let mut rig = Rig::open();
+    rig.key("m");
+    let window = rig.open_library();
+    rig.until(window, "ready", |browser, _| {
+        browser.screen() == Screen::Connect
     });
+    let asked = rig.see(window, |browser, cx| {
+        browser.show(Tab::Library, cx);
+        browser.connection_changed(connection(true), cx);
+        let before = browser.spotify.reading_following.is_some();
+        browser.show(Tab::Spotify, cx);
+        (before, browser.spotify.reading_following.is_some())
+    });
+    assert_eq!(asked, (false, true));
+
+    // It fails without an account, and is asked again at the next look.
+    rig.until(window, "failed", |browser, _| {
+        browser.message.is_some() && browser.spotify.reading_following.is_none()
+    });
+    let again = rig.see(window, |browser, cx| {
+        browser.show(Tab::Library, cx);
+        browser.show(Tab::Spotify, cx);
+        browser.spotify.reading_following.is_some()
+    });
+    assert!(again);
+}
+
+#[test]
+fn a_smaller_screen_does_not_change_what_was_chosen() {
+    let folder = tempfile::tempdir().unwrap();
+    let saved = r#"{"playlistRows":60,"library":{"width":900,"height":802}}"#;
+    let file = folder.path().join("retroamp.json");
+    std::fs::write(&file, saved).unwrap();
+    let mut rig = Rig::open_in(folder);
+    let first = rig.at;
+    // The display of the tests has 1920 x 1080 points.
+    rig.key("p");
+    let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
+    assert_eq!(rows, (39, 60));
+    let mut rig = rig.restart();
+    let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
+    assert_eq!(rows, (39, 60));
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.redraw();
+    let library = rig.see(window, |browser, _| browser.extra);
+    assert_eq!(HEIGHT + library.height, 532.);
+
+    // A click on either grip is no choice.
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let library_now = (library.width, library.height);
+    resize(&mut rig, window, library_now.0, library_now.1);
+    let player = rig.read(|p| p.height());
+    rig.at = first;
+    let grip = crate::player::tests::skin(crate::player::WIDTH - 4., player - 4.);
+    rig.press(grip);
+    rig.let_go(grip);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    rig.at = window.into();
+
+    // Only what the user drags is saved anew.
+    resize(&mut rig, window, 100., 90.);
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains(r#""playlistRows":60"#), "{saved}");
+    assert!(saved.contains(r#""width":500.0"#), "{saved}");
+}
+
+#[test]
+fn a_larger_library_shows_more_of_it() {
+    let mut rig = Rig::open();
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    music(folder.path());
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| p.state.queue_length == 7);
+    let player = rig.at;
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    let shown = |browser: &Browser| {
+        [Pane::Side, Pane::Artists, Pane::Albums, Pane::Tracks]
+            .map(|pane| browser.rows(pane).unwrap().shown)
+    };
+    assert_eq!(rig.see(window, |browser, _| shown(browser)), [19, 7, 7, 11]);
+
+    // Any width, and whole rows: one for the top lists, two for the tracks.
+    resize(&mut rig, window, 61., 30.);
+    rig.picture("library-larger.png");
+    rig.see(window, |browser, _| {
+        assert_eq!(
+            browser.extra,
+            Extra {
+                width: 61.,
+                height: 27.
+            }
+        );
+        assert_eq!(shown(browser), [22, 8, 8, 13]);
+    });
+    resize(&mut rig, window, 240., 144.);
+    rig.picture("library-wide.png");
+    // Every control moved along with the corner it is in.
+    let tracks = rig.see(window, |browser, _| {
+        assert_eq!(
+            list(browser, Pane::Tracks)[0][1..4],
+            ["Górecki", "Lamb", "Lamb"]
+        );
+        browser.area(Pane::Tracks)
+    });
+    rig.click(tracks.0 + 20. + 200., tracks.1 + 5.);
+    let artists = |browser: &Browser| {
+        let rows = list(browser, Pane::Tracks).into_iter();
+        rows.map(|row| row[2].clone()).collect::<Vec<_>>()
+    };
+    rig.until(window, "sorted by artist", |browser, _| {
+        artists(browser)[1..5]
+            == [
+                "Massive Attack",
+                "Massive Attack",
+                "Massive Attack",
+                "Portishead",
+            ]
+    });
+    rig.click(tracks.0 + 20. + 200., tracks.1 + 5.);
+    rig.until(window, "and the other way around", |browser, _| {
+        artists(browser)[6] == "Lamb"
+    });
+    let (x, y) = line(tracks, Pane::Tracks, 1);
+    rig.click(x, y);
+    assert_eq!(
+        rig.see(window, |browser, _| browser
+            .mine
+            .rows(Pane::Tracks)
+            .selected),
+        Some(1)
+    );
+    rig.choose(window, Action::Add);
+    rig.until(window, "added", |browser, _| browser.message.is_some());
+
+    // The other tab has the same size, also for what opens later.
+    rig.see(window, |browser, cx| {
+        browser.show(Tab::Spotify, cx);
+    });
+    rig.see(window, |browser, cx| {
+        browser.connection_changed(connection(false), cx)
+    });
+    rig.picture("spotify-wide-allow.png");
+    rig.see(window, |browser, cx| {
+        browser.connection_changed(connection(true), cx);
+        let results = SearchResults {
+            artists: group(vec![artist("Portishead"), artist("Beth Gibbons")], 2),
+            albums: group(vec![album("Third", "Album", "2008", 11, true)], 1),
+            tracks: group(vec![track("Glory Box", "Dummy", 306, true)], 214),
+        };
+        browser.show_results("portishead".into(), results);
+        browser.message = None;
+        assert_eq!(shown(browser), [34, 11, 11, 23]);
+    });
+    rig.picture("search-wide.png");
+    let artists = rig.see(window, |browser, _| browser.area(Pane::Artists));
+    let (x, y) = line(artists, Pane::Artists, 0);
+    rig.double_click(crate::player::tests::skin(x, y));
+    rig.see(window, |browser, cx| {
+        let albums = ArtistAlbumsPage {
+            albums: vec![album("Third", "Album", "2008", 11, true)],
+            next_offset: None,
+            total: 1,
+        };
+        let picture = art::Picture::read(&art::tests::cover()).unwrap();
+        browser.show_artist("portishead", albums, picture);
+        browser.message = None;
+        cx.notify();
+        assert_eq!(browser.rows(Pane::Tracks).unwrap().shown, 28);
+    });
+    rig.picture("artist-wide.png");
+
+    // It stops at the size it had at first, with everything back in place.
+    resize(&mut rig, window, -300., -300.);
+    rig.see(window, |browser, _| {
+        assert_eq!(browser.extra, Extra::default());
+        assert_eq!(browser.rows(Pane::Tracks).unwrap().shown, 12);
+    });
+    rig.click(110., 44.);
+    assert_eq!(rig.see(window, |browser, _| shown(browser)), [19, 6, 6, 12]);
+
+    // The next one opens the way this one was closed.
+    resize(&mut rig, window, 50., 90.);
+    rig.click(WIDTH + 50. - 13., 8.);
+    rig.wait("closed", |player| player.library.is_none());
+    rig.at = player;
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    assert_eq!(
+        rig.see(window, |browser, _| browser.extra),
+        Extra {
+            width: 50.,
+            height: 90.
+        }
+    );
     tasks::block_on(rig.services.shutdown());
 }

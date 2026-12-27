@@ -908,15 +908,16 @@ async fn cancelled_sync_commit_finishes_atomically_and_reports_invalidation_deci
     task.abort();
     hook.release();
 
+    // The settings are published last.
     tokio::time::timeout(Duration::from_secs(2), async {
-        while library.snapshot() != after_library {
+        while !settings.snapshot().spotify_sync_completed {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
     assert_eq!(membership.snapshot(), after_membership);
-    assert!(settings.snapshot().spotify_sync_completed);
+    assert_eq!(library.snapshot(), after_library);
     assert_eq!(
         FsOverlayStore::new(directory.path()).load().unwrap(),
         Some(after_library.clone())

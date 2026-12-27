@@ -23,6 +23,11 @@ impl Rows {
         }
     }
 
+    /// Shows as many rows as fit in that height.
+    pub fn fit(&mut self, height: f32) {
+        self.shown = (height / self.height) as usize;
+    }
+
     /// The last row that can be at the top.
     pub fn last_top(&self, len: usize) -> usize {
         len.saturating_sub(self.shown)

@@ -78,6 +78,17 @@ pub(crate) struct SpotifyPlayRequest {
     pub duration_secs: u64,
 }
 
+impl SpotifyPlayRequest {
+    /// The importer may only play tracks of Spotify.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let id = self
+            .uri
+            .strip_prefix("spotify:track:")
+            .ok_or("Invalid Spotify track URI.")?;
+        spotify_item_link("track", id, SpotifyOpenTarget::App).map(drop)
+    }
+}
+
 #[tauri::command]
 pub(crate) fn lastfm_import_play_track(
     state: tauri::State<'_, crate::AppState>,
@@ -89,8 +100,23 @@ pub(crate) fn lastfm_import_play_track(
 #[derive(Clone, Default, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImporterPlayback {
-    uri: Option<String>,
+    pub uri: Option<String>,
     is_playing: bool,
+}
+
+impl ImporterPlayback {
+    /// The importer only plays Spotify tracks, in this program.
+    pub(crate) fn of(player: &PlayerStateEvent) -> Self {
+        let uri = player
+            .uri
+            .as_ref()
+            .filter(|uri| !player.external && uri.starts_with("spotify:track:"))
+            .cloned();
+        Self {
+            is_playing: uri.is_some() && player.is_playing,
+            uri,
+        }
+    }
 }
 
 #[tauri::command]
@@ -121,15 +147,7 @@ impl MainEventSink {
         &self,
         player: &PlayerStateEvent,
     ) -> Option<ImporterPlayback> {
-        let uri = player
-            .uri
-            .as_ref()
-            .filter(|uri| !player.external && uri.starts_with("spotify:track:"))
-            .cloned();
-        let next = ImporterPlayback {
-            is_playing: uri.is_some() && player.is_playing,
-            uri,
-        };
+        let next = ImporterPlayback::of(player);
         let mut subscription = self.0.lock().expect("main event sink mutex poisoned");
         if subscription.importer_playback == next {
             return None;
@@ -139,11 +157,7 @@ impl MainEventSink {
     }
 
     fn request_spotify_play(&self, track: SpotifyPlayRequest) -> Result<(), String> {
-        let id = track
-            .uri
-            .strip_prefix("spotify:track:")
-            .ok_or("Invalid Spotify track URI.")?;
-        spotify_item_link("track", id, SpotifyOpenTarget::App)?;
+        track.check()?;
         self.send(MainEvent::SpotifyPlayRequested(track))
             .map_err(|error| error.to_string())
     }

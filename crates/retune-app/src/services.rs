@@ -6,6 +6,7 @@ mod backup;
 mod browse;
 mod handover;
 mod importer;
+mod importer_window;
 mod library;
 mod lists;
 mod local_import;
@@ -20,6 +21,8 @@ pub(crate) mod views;
 
 pub use backup::BackupImport;
 pub use browse::{SpotifyDestination, SpotifyNavigation};
+use importer_window::ImporterWindow;
+pub use importer_window::IMPORTER_WINDOW;
 pub use lists::{
     ListRow, ListSource, PlaylistTracks, Queue, Sort, Track, TrackFilter, TrackList, TrackPage,
     TrackRef,
@@ -85,6 +88,8 @@ pub enum AppEvent {
     /// Scheduled or automatic sync failed. The cached library is unchanged.
     SyncFailed,
     LastfmChanged,
+    /// The importer's window asks to show the account and its settings.
+    LastfmSettingsWanted,
     ImportChanged,
     ImportApplyFinished(lastfm::importer::model::ImportApplyFinished),
     Player(PlayerStateEvent),
@@ -143,6 +148,7 @@ pub struct Services {
     playback_effects: PlaybackEffects,
     local_import_active: Arc<AtomicBool>,
     boot: Mutex<Option<startup::Boot>>,
+    importer_window: Arc<ImporterWindow>,
     /// Held while another frontend is started, and until this one has quit.
     switching: tokio::sync::Mutex<()>,
     hydrated: tokio::sync::watch::Sender<u8>,
@@ -161,10 +167,13 @@ impl Services {
         host: Host,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let player = Player::watch();
+        let importer_window = Arc::<ImporterWindow>::default();
         let events: EventSink = {
             let player = Arc::clone(&player);
+            let importer_window = Arc::clone(&importer_window);
             Arc::new(move |event| {
                 Player::observe(&player, &event);
+                importer_window.event(&event);
                 (host.events)(event)
             })
         };
@@ -302,6 +311,7 @@ impl Services {
             player,
             events,
             open_url: host.open_url,
+            importer_window,
             _data_folder: Some(lock),
         }))
     }
@@ -378,6 +388,7 @@ impl Services {
             local_import_active: Default::default(),
             restore_mutations,
             boot: Mutex::new(None),
+            importer_window: Default::default(),
             switching: tokio::sync::Mutex::default(),
             hydrated: tokio::sync::watch::channel(0).0,
             first_view: Mutex::new(None),
