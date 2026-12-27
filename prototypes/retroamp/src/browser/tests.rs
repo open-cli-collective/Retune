@@ -123,6 +123,13 @@ fn titles(browser: &Browser) -> Vec<String> {
     rows.map(|mut cells| cells.swap_remove(1)).collect()
 }
 
+fn genre(artist: &str) -> &'static str {
+    match artist {
+        "The Beatles" => "Rock",
+        _ => "Trip Hop",
+    }
+}
+
 fn music(folder: &Path) {
     for (at, (artist, album, year, name, secs)) in [
         ("Massive Attack", "Mezzanine", "1998", "Angel", 379),
@@ -147,6 +154,7 @@ fn music(folder: &Path) {
             ("IART", artist),
             ("IPRD", album),
             ("ICRD", year),
+            ("IGNR", if artist == "Lamb" { "" } else { genre(artist) }),
         ];
         silence(&folder.join(format!("{at}.wav")), secs, &tags);
     }
@@ -180,7 +188,7 @@ fn the_library_finds_plays_and_adds_music() {
                 ["The Beatles", "1"],
             ]
         );
-        assert_eq!(labels(browser), ["PLAY", "+ ADD"]);
+        assert_eq!(labels(browser), ["PLAY", "+ ADD", "COLUMNS"]);
         assert_eq!(browser.mine.info(), "7 tracks, 35:50");
     });
 
@@ -284,6 +292,136 @@ fn the_library_finds_plays_and_adds_music() {
     rig.until(window, "top rated", |browser, _| {
         browser.mine.info() == "0 tracks, 0:00"
     });
+    tasks::block_on(rig.services.shutdown());
+}
+
+#[test]
+fn the_user_chooses_the_lists_and_columns() {
+    use columns::tests::at;
+    let mut rig = Rig::open();
+    rig.press(crate::player::tests::skin(117., 61.));
+    rig.let_go(crate::player::tests::skin(117., 61.));
+    rig.wait("volume 0", |p| p.settings.volume == 0);
+    let folder = tempfile::Builder::new().prefix("music").tempdir().unwrap();
+    music(folder.path());
+    rig.add_music(folder.path());
+    rig.wait("playing", |p| p.state.queue_length == 7);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    let switch = |rig: &mut Rig, list, name| {
+        let (x, y) = rig.see(window, |browser, _| at(browser, list, name));
+        rig.click(x, y);
+    };
+    let names = |browser: &Browser| {
+        let columns = browser.shown().columns(browser.area(Pane::Tracks).2);
+        columns.iter().map(|column| column.0).collect::<Vec<_>>()
+    };
+    let search = |rig: &mut Rig, text: &str| {
+        rig.click(200., 23.);
+        rig.type_in(text);
+    };
+    let clear = |rig: &mut Rig, letters| {
+        for _ in 0..letters {
+            rig.key("backspace");
+        }
+    };
+
+    // Without genres in view, their names find nothing.
+    search(&mut rig, "trip");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 0);
+    clear(&mut rig, 4);
+
+    rig.choose(window, Action::Columns);
+    switch(&mut rig, true, "GENRE");
+    // It stays open for the next one. Something has to go for this one.
+    switch(&mut rig, false, "GENRE");
+    rig.picture("library-columns.png");
+    rig.see(window, |browser, _| {
+        assert!(browser.choosing);
+        assert_eq!(names(browser), ["#", "TITLE", "GENRE", "TIME", "PLAYS"]);
+    });
+    // A click elsewhere only closes it.
+    let tracks = rig.see(window, |browser, _| browser.area(Pane::Tracks));
+    let (x, y) = line(tracks, Pane::Tracks, 8);
+    rig.click(x + 250., y);
+    rig.see(window, |browser, _| {
+        assert!(!browser.choosing);
+        assert_eq!(browser.mine.rows(Pane::Tracks).selected, None);
+        assert_eq!(
+            first(browser, Pane::Genres),
+            ["All (2 genres)", "No genre", "Rock", "Trip Hop"]
+        );
+    });
+    rig.picture("library-genres.png");
+
+    // Each list narrows the next ones.
+    let choose = |rig: &mut Rig, pane, row| {
+        let area = rig.see(window, |browser, _| browser.area(pane));
+        let (x, y) = line(area, pane, row);
+        rig.click(x, y);
+    };
+    choose(&mut rig, Pane::Genres, 3);
+    let artists = |browser: &Browser| first(browser, Pane::Artists);
+    rig.see(window, |browser, _| {
+        assert_eq!(
+            artists(browser),
+            ["All (2 artists)", "Massive Attack", "Portishead"]
+        );
+        assert_eq!(browser.len(Pane::Tracks), 5);
+        assert_eq!(list(browser, Pane::Tracks)[0][2], "Trip Hop");
+    });
+    choose(&mut rig, Pane::Artists, 2);
+    choose(&mut rig, Pane::Genres, 1);
+    rig.see(window, |browser, _| {
+        assert_eq!(artists(browser), ["All (1 artist)", "Lamb"]);
+        assert_eq!(titles(browser), ["Górecki"]);
+        assert_eq!(list(browser, Pane::Tracks)[0][2], "");
+    });
+    choose(&mut rig, Pane::Genres, 0);
+    search(&mut rig, "trip");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 5);
+    clear(&mut rig, 4);
+    // The name for none is not a genre to find.
+    search(&mut rig, "uncat");
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 0);
+    clear(&mut rig, 5);
+
+    // A list that goes takes its choice along, and the tracks get its room.
+    choose(&mut rig, Pane::Genres, 2);
+    assert_eq!(rig.see(window, |browser, _| browser.len(Pane::Tracks)), 1);
+    rig.choose(window, Action::Columns);
+    for name in ["GENRE", "ARTIST", "ALBUM"] {
+        switch(&mut rig, true, name);
+    }
+    switch(&mut rig, false, "#");
+    rig.key("escape");
+    rig.see(window, |browser, _| {
+        assert!(!browser.choosing);
+        assert_eq!(browser.len(Pane::Tracks), 7);
+        assert_eq!(browser.area(Pane::Tracks).3, 202.);
+        assert_eq!(browser.rows(Pane::Tracks).unwrap().shown, 21);
+    });
+    rig.picture("library-tracks-only.png");
+    let left = rig.see(window, |browser, _| names(browser));
+    assert_eq!(left, ["TITLE", "GENRE", "TIME", "PLAYS", "RATING"]);
+
+    // Sorted by the new column too, with names from A.
+    let genre = tracks.0 + widths(&rig.see(window, |b, _| b.shown().columns(290.)), 290.)[0];
+    rig.click(genre + 20., 43.);
+    rig.until(window, "sorted", |browser, _| {
+        let last = list(browser, Pane::Tracks).pop().unwrap();
+        list(browser, Pane::Tracks)[5][1] == "Trip Hop" && last[1] != "Rock"
+    });
+
+    let mut rig = rig.restart();
+    let window = rig.open_library();
+    rig.until(window, "read", |browser, _| browser.len(Pane::Tracks) == 7);
+    assert_eq!(rig.see(window, |browser, _| names(browser)), left);
+    assert_eq!(
+        rig.see(window, |browser, _| browser.shown().lists().len()),
+        0
+    );
     tasks::block_on(rig.services.shutdown());
 }
 
@@ -593,14 +731,29 @@ fn lists_and_columns_fill_a_window_of_any_size() {
         for top in [72., 82.] {
             let [side, artists, albums, tracks] =
                 [Pane::Side, Pane::Artists, Pane::Albums, Pane::Tracks]
-                    .map(|pane| extra.three(pane, top));
+                    .map(|pane| extra.lists_at(pane, top, &[Pane::Artists, Pane::Albums]));
             let ends = |area: Area| (area.0 + area.2, area.1 + area.3);
             assert_eq!(ends(tracks), (right, bottom));
             assert_eq!(ends(albums).0, right);
             assert_eq!(ends(side), (tracks.0 - 4., bottom));
             assert_eq!(ends(artists), (albums.0 - 3., tracks.1 - 4.));
             assert_eq!(artists.0, tracks.0);
-            let columns = widths(mine::COLUMNS, tracks.2);
+            // Any of the lists fill the same room.
+            let all = [Pane::Genres, Pane::Artists, Pane::Albums];
+            for tops in [&all[..], &all[..2], &all[1..], &all[..1], &all[2..]] {
+                let mut left = tracks.0;
+                for &pane in tops {
+                    let area = extra.lists_at(pane, top, tops);
+                    assert_eq!((area.0, area.1, area.3), (left, 38., artists.3));
+                    assert!(area.2 >= 85. && area.2.fract() == 0.);
+                    left = area.0 + area.2 + 3.;
+                }
+                assert_eq!(left - 3., right);
+                assert_eq!(extra.lists_at(Pane::Tracks, top, tops), tracks);
+            }
+            let alone = extra.lists_at(Pane::Tracks, top, &[]);
+            assert_eq!((alone.1, ends(alone)), (38., (right, bottom)));
+            let columns = widths(&Shown::default().columns(tracks.2), tracks.2);
             assert_eq!(columns.iter().sum::<f32>(), tracks.2);
             assert!(columns.iter().all(|width| width.fract() == 0.));
         }

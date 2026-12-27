@@ -70,6 +70,8 @@ pub use crate::{
 };
 pub use retune_audio::Artwork as CoverImage;
 pub use retune_core::model::{MergePlayCount, SourceId};
+/// The genre of tracks without one.
+pub use retune_core::UNCATEGORIZED;
 
 /// Where users create the Spotify app that `spotify_client_id` belongs to.
 pub const SPOTIFY_APPS_PAGE: &str = "https://developer.spotify.com/dashboard";

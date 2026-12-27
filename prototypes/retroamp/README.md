@@ -49,13 +49,14 @@ to a side that shows more, and back when there is room again.
 Drag the grip in the corner to resize either window, or any edge that has a
 resize pointer. The playlist gets higher by whole rows, and stays as wide as the
 player. The library also gets wider: the names of its columns share the room, and
-a wide one adds the artist and the album. An edge that touches the player stays
+more of the columns that are on fit. An edge that touches the player stays
 there. On a Mac, when one opens where it has too little room, the player moves
 over to make some.
 
 What is open when Retroamp quits, of the playlist, the library and the Last.fm
 strip, is open the next time it starts. Each is as large as it was, or as large
-as fits on the screen, and the library shows the same tab.
+as fits on the screen, and the library shows the same tab, lists and
+columns.
 
 On a Mac both windows also open where they were. Every set of connected monitors
 has its own place, so they move when one is plugged in or unplugged, and back
@@ -71,7 +72,11 @@ Each tab searches its own side only:
 
 - **LIBRARY**, in green, is the user's own music and playlists. It filters while
   you type. Click the name of a column to sort by it, and again to turn the order
-  around.
+  around. **COLUMNS** chooses the lists at the top, of genres, artists and
+  albums, and the columns of the tracks. Genres are off at first. While a list or
+  column shows them, typing finds them too. Columns that are on but have no room
+  have a gold light: click one to see it instead of another, or make the window
+  wider.
 - **SPOTIFY**, in amber, is all of Spotify: search, artists with everything they
   released, albums, and the artists the user follows. What is in the library
   already is green. The list of searches lasts until the window closes.

@@ -207,7 +207,8 @@ impl Spotify {
     }
 
     fn found_area(&self, pane: Pane) -> Area {
-        self.extra.three(pane, 72.)
+        self.extra
+            .lists_at(pane, 72., &[Pane::Artists, Pane::Albums])
     }
 
     /// The list of an artist or an album.

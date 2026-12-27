@@ -1,7 +1,7 @@
 //! The window: what it shows, and what each control asks the services to do.
 use crate::{
     art,
-    browser::{self, Browser, Tab},
+    browser::{self, columns::Shown, Browser, Tab},
     dock::{
         into_view,
         native::{self, Native},
@@ -69,6 +69,8 @@ pub struct Player {
     opening: Option<Task<()>>,
     /// What it was like when it was last open.
     tab: Option<Tab>,
+    /// The lists and columns of the library.
+    shown: Shown,
     library_size: Size<Pixels>,
     /// How high the user made the playlist. A smaller screen shows fewer rows.
     pub playlist_rows: usize,
@@ -175,6 +177,7 @@ impl Player {
             library: None,
             opening: None,
             tab: layout.tab,
+            shown: layout.shown.clone(),
             library_size: layout.library_size,
             playlist_rows: layout.playlist_rows,
             folder,
@@ -339,9 +342,10 @@ impl Player {
         options.is_movable = self.native.is_none();
         options.focus = focus;
         let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
+        let shown = self.shown.clone();
         let (native, moving) = (self.native.clone(), self.native.clone());
         let opened = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Browser::new(services, player, native, tab, window, cx))
+            cx.new(|cx| Browser::new(services, player, native, (tab, shown), window, cx))
         });
         self.opening = Some(cx.spawn(async move |this, cx| {
             let opened = opened.await;
@@ -380,9 +384,11 @@ impl Player {
     fn watch_library(&mut self, library: WindowHandle<Browser>, cx: &mut Context<Self>) {
         if let Ok(library) = library.entity(cx) {
             cx.observe(&library, |this, library, cx| {
-                let tab = Some(library.read(cx).tab);
-                if this.tab != tab {
+                let library = library.read(cx);
+                let tab = Some(library.tab);
+                if this.tab != tab || this.shown != *library.shown() {
                     this.tab = tab;
+                    this.shown = library.shown().clone();
                     this.save_layout();
                 }
             })
@@ -488,6 +494,7 @@ impl Player {
             lastfm: self.lastfm.open,
             library: self.library.is_some() || self.opening.is_some(),
             tab: self.tab,
+            shown: self.shown.clone(),
             library_size: self.library_size,
             places: self.keeper.places.clone(),
         };

@@ -128,6 +128,7 @@ pub struct Track {
     pub name: String,
     pub artist: String,
     pub album: String,
+    /// "Uncategorized" if there is none.
     pub genre: String,
     pub disc: Option<u32>,
     pub track: Option<u32>,
