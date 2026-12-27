@@ -663,6 +663,7 @@ fn a_smaller_screen_does_not_change_what_was_chosen() {
     let file = folder.path().join("retroamp.json");
     std::fs::write(&file, saved).unwrap();
     let mut rig = Rig::open_in(folder);
+    let first = rig.at;
     // The display of the tests has 1920 x 1080 points.
     rig.key("p");
     let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
@@ -672,6 +673,17 @@ fn a_smaller_screen_does_not_change_what_was_chosen() {
     rig.redraw();
     let library = rig.see(window, |browser, _| browser.extra);
     assert_eq!(HEIGHT + library.height, 532.);
+
+    // A click on either grip is no choice.
+    let library_now = (library.width, library.height);
+    resize(&mut rig, window, library_now.0, library_now.1);
+    let player = rig.read(|p| p.height());
+    rig.at = first;
+    let grip = crate::player::tests::skin(crate::player::WIDTH - 4., player - 4.);
+    rig.press(grip);
+    rig.let_go(grip);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    rig.at = window.into();
 
     // Only what the user drags is saved anew.
     resize(&mut rig, window, 100., 90.);

@@ -326,14 +326,18 @@ impl Browser {
             },
             move |window, cx| {
                 let _ = held.update(cx, |this, cx| {
-                    if this.resizing.take().is_none() {
+                    let Some(resizing) = this.resizing.take() else {
                         return;
-                    }
+                    };
                     // After the last step of the mouse, which waits its turn. The
                     // window knows its size before it is drawn that large.
                     cx.spawn_in(window, async move |this, cx| {
                         let _ = this.update_in(cx, |this, window, cx| {
                             let size = window.bounds().size;
+                            // A click on the grip chooses nothing.
+                            if size == resizing.from.size {
+                                return;
+                            }
                             let _ = this
                                 .player
                                 .update(cx, |player, _| player.library_resized(size));

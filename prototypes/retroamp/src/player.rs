@@ -342,7 +342,7 @@ impl Player {
         }
     }
 
-    fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
         HEIGHT + self.playlist.height() + lastfm
     }
@@ -394,11 +394,15 @@ impl Player {
             },
             move |_, cx| {
                 let _ = held.update(cx, |this, cx| {
-                    if this.playlist.held.take().is_none() {
+                    let Some((_, before)) = this.playlist.held.take() else {
                         return;
+                    };
+                    // A click on the grip chooses nothing.
+                    let rows = this.playlist.rows.shown;
+                    if rows != before {
+                        this.playlist_rows = rows;
+                        this.save_sizes();
                     }
-                    this.playlist_rows = this.playlist.rows.shown;
-                    this.save_sizes();
                     cx.notify();
                 });
             },
