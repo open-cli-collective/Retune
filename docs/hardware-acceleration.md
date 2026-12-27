@@ -82,10 +82,11 @@ Output falls back in this order:
 
 The built-in Spotify player parks its dedicated decoder thread when the
 queue fills. On all platforms the device callback checks a sample position
-and wakes that thread by reference once per refill. The producer installs
-the waker. Signaling adds no callback allocation, mutex or channel send.
-The operating system schedules the awakened thread. A timeout on the
-producer keeps device recovery independent of callback activity.
+and wakes that thread by reference once per refill. The producer initializes
+the queue mutex before stream creation and installs the waker. Signaling adds
+no callback allocation, mutex or channel send. The operating system schedules
+the awakened thread. A timeout on the producer keeps device recovery
+independent of callback activity.
 
 A device that reports no error but takes no samples for three seconds is
 reopened once, and then treated as lost.

@@ -157,11 +157,15 @@ impl Queue {
     fn new(channels: u16, rate: u32, limit: Duration) -> Self {
         let frames = (limit.as_secs_f64() * f64::from(rate) * 2.0) as usize;
         let (producer, consumer) = RingBuffer::new(frames * usize::from(channels));
+        let consumer = Arc::new(Mutex::new(consumer));
+        // Some platforms allocate the native mutex lazily on first use.
+        // Do that here, before giving the device callback access.
+        drop(consumer.try_lock());
         Self {
             channels,
             rate,
             producer,
-            consumer: Arc::new(Mutex::new(consumer)),
+            consumer,
         }
     }
 }
