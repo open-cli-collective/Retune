@@ -426,7 +426,9 @@ stopped or lost, because the player starts a sink, and writes to it, only when
 it has room. Ordinary gapless transitions keep the same queue limit. Retune holds
 the output immediately on pause. The player passes an explicit pause to
 the sink so it keeps its queue even when a rapid resume has already released
-the hold. A terminal stop drains the last samples. The
+the hold. If Play is already next in the command queue when the player
+receives Pause during playback, it reports both transitions without stopping
+the device. It never waits for a possible resume. A terminal stop drains the last samples. The
 player discards the queue on its decoder thread before seeking. This keeps
 a delayed caller from discarding the first samples at the new position.
 
