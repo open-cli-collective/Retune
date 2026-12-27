@@ -89,6 +89,18 @@ pub fn least() -> Size<Pixels> {
     size(px(WIDTH * SCALE), px(HEIGHT * SCALE))
 }
 
+/// That large, as far as there is room, and with whole rows.
+pub fn within(wanted: Size<Pixels>, room: Size<Pixels>) -> Size<Pixels> {
+    let whole = |wanted: Pixels, room: Pixels, least: Pixels, step: f32| {
+        least + px(((wanted.min(room) - least) / px(step)).floor().max(0.) * step)
+    };
+    let least = least();
+    size(
+        whole(wanted.width, room.width, least.width, SCALE),
+        whole(wanted.height, room.height, least.height, ROW * SCALE),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tab {
     Library,
@@ -268,14 +280,6 @@ impl Browser {
         }
     }
 
-    pub fn size(&self) -> Size<Pixels> {
-        let extra = self.extra;
-        size(
-            px((WIDTH + extra.width) * SCALE),
-            px((HEIGHT + extra.height) * SCALE),
-        )
-    }
-
     /// Without the player's help the window cannot be moved, so those edges stay.
     fn edges(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let fixed = match &self.pair {
@@ -320,9 +324,22 @@ impl Browser {
             move |mouse, window, cx| {
                 let _ = browser.update(cx, |this, cx| this.resize_to(mouse, window, cx));
             },
-            move |_, cx| {
+            move |window, cx| {
                 let _ = held.update(cx, |this, cx| {
-                    this.resizing = None;
+                    if this.resizing.take().is_none() {
+                        return;
+                    }
+                    // After the last step of the mouse, which waits its turn. The
+                    // window knows its size before it is drawn that large.
+                    cx.spawn_in(window, async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            let size = window.bounds().size;
+                            let _ = this
+                                .player
+                                .update(cx, |player, _| player.library_resized(size));
+                        });
+                    })
+                    .detach();
                     cx.notify();
                 });
             },

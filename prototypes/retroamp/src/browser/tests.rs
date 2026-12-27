@@ -84,6 +84,7 @@ fn resize(rig: &mut Rig, window: WindowHandle<Browser>, width: f32, height: f32)
     rig.press(corner(now.width, now.height));
     rig.drag(corner(width, height));
     rig.let_go(corner(width, height));
+    rig.cx.run_until_parked();
     rig.redraw();
 }
 
@@ -610,6 +611,49 @@ fn lists_and_columns_fill_a_window_of_any_size() {
         ("", 10., false, 1.),
     ];
     assert_eq!(widths(&shared, 40.), [17., 10., 13.]);
+}
+
+#[test]
+fn both_windows_open_as_large_as_they_were_left() {
+    use crate::{player::tests::skin, playlist::PANEL_HEIGHT};
+    let bottom = crate::player::HEIGHT + PANEL_HEIGHT - 4.;
+    let mut rig = Rig::open();
+    let player = rig.at;
+    rig.key("p");
+    rig.press(skin(100., bottom + 3.));
+    rig.drag(skin(100., bottom + 3. + 27.));
+    rig.let_go(skin(100., bottom + 3. + 27.));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    resize(&mut rig, window, 61., 30.);
+    let left = Extra {
+        width: 61.,
+        height: 27.,
+    };
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+
+    // Quit with the library open, and only that one was resized last.
+    let mut rig = rig.restart();
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.redraw();
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+
+    // The playlist does not forget the library, which is closed this time.
+    rig.at = player;
+    let mut rig = rig.restart();
+    rig.key("p");
+    rig.press(skin(100., bottom + 3. + 27.));
+    rig.drag(skin(100., bottom + 3.));
+    rig.let_go(skin(100., bottom + 3.));
+    let mut rig = rig.restart();
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 13);
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.redraw();
+    assert_eq!(rig.see(window, |browser, _| browser.extra), left);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use std::{ops::Range, sync::Arc};
 pub const PANEL_HEIGHT: f32 = 146.;
 pub const ROW_HEIGHT: f32 = 9.;
 pub const ROWS: usize = 13;
-const FEWEST_ROWS: usize = 4;
+pub const FEWEST_ROWS: usize = 4;
 pub const LIST: Area = (9., 121., 250., ROW_HEIGHT * ROWS as f32);
 pub const SCROLLBAR: Area = (262., 121., 7., ROW_HEIGHT * ROWS as f32);
 pub const CHOOSE: Area = (7., 242., 140., 15.);
@@ -49,24 +49,22 @@ pub struct Playlist {
     choosing: Option<Task<()>>,
 }
 
-impl Default for Playlist {
-    fn default() -> Self {
+impl Playlist {
+    pub fn new(rows: usize) -> Self {
         Self {
             open: false,
             source: ListSource::Library,
             name: ALL_MUSIC.into(),
             list: None,
             choices: None,
-            rows: Rows::new(ROWS, ROW_HEIGHT),
+            rows: Rows::new(rows, ROW_HEIGHT),
             held: None,
             point: false,
             loading: None,
             choosing: None,
         }
     }
-}
 
-impl Playlist {
     pub fn len(&self) -> usize {
         match (&self.choices, &self.list) {
             (Some(choices), _) => choices.len(),
@@ -100,7 +98,7 @@ impl Playlist {
 impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
-        self.fit(window);
+        self.fit(window, cx);
         if self.playlist.open {
             let playing = self.state.queue_index.is_some();
             if playing || self.playlist.source == ListSource::Queue {
@@ -127,7 +125,7 @@ impl Player {
         let rows = rows.saturating_add_signed(moved).max(FEWEST_ROWS);
         if rows != self.playlist.rows.shown {
             self.playlist.rows.shown = rows;
-            self.fit(window);
+            self.fit(window, cx);
             cx.notify();
         }
     }

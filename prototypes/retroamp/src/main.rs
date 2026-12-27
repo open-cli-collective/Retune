@@ -8,6 +8,7 @@ mod player;
 mod playlist;
 mod resize;
 mod rows;
+mod sizes;
 
 use gpui::{
     actions, point, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, Pixels,
@@ -152,9 +153,9 @@ fn main() -> ExitCode {
         .detach();
         let area = size(px(WIDTH * SCALE), px(HEIGHT * SCALE));
         let options = window_options("Retroamp", Bounds::centered(None, area, cx));
-        let playing = Arc::clone(&services);
+        let (playing, folder) = (Arc::clone(&services), data.clone());
         let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Player::new(playing, messages, window, cx))
+            cx.new(|cx| Player::new(playing, messages, folder, window, cx))
         });
         install_menus(&services, cx);
         let opening = Arc::clone(&services);
