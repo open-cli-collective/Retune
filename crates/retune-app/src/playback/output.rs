@@ -717,18 +717,29 @@ fn render<T: SizedSample + FromSample<f32>>(
         }
         let frames = queue.slots().min(out.len()) / channels;
         if let Ok(chunk) = queue.read_chunk(frames * channels) {
-            // Reach a new volume over this buffer, which avoids a click.
-            let mut level = gain.unwrap_or(target);
-            let step = (target - level) / frames.max(1) as f32;
-            let (first, second) = chunk.as_slices();
-            let samples = first.iter().chain(second);
-            for (index, (out, sample)) in out.iter_mut().zip(samples).enumerate() {
-                if index % channels == 0 {
-                    level += step;
-                }
-                *out = T::from_sample(sample * level);
-            }
             filled = frames * channels;
+            let (first, second) = chunk.as_slices();
+            let mut level = gain.unwrap_or(target);
+            if level == target {
+                // Keep both contiguous halves vectorizable on a ring wrap.
+                let (head, tail) = out[..filled].split_at_mut(first.len());
+                for (dst, src) in [(head, first), (tail, second)] {
+                    for (out, &sample) in dst.iter_mut().zip(src) {
+                        *out = T::from_sample(sample * target);
+                    }
+                }
+            } else {
+                // Reach a new volume over this buffer, which avoids a click.
+                let step = (target - level) / frames.max(1) as f32;
+                for (index, (out, sample)) in
+                    out.iter_mut().zip(first.iter().chain(second)).enumerate()
+                {
+                    if index % channels == 0 {
+                        level += step;
+                    }
+                    *out = T::from_sample(sample * level);
+                }
+            }
             read += filled as u64;
             chunk.commit_all();
         }
@@ -866,6 +877,17 @@ mod tests {
         assert_eq!(rest, [ramp(4..6), vec![0.0; 2]].concat());
         // Silence is not a position in the track.
         assert_eq!(output.played_since(mark), Duration::from_millis(3));
+    }
+
+    #[test]
+    fn constant_gain_preserves_both_sides_of_a_ring_wrap_and_silences_the_tail() {
+        let mut output = output();
+        output.write(&[0.0; 396], FORMAT).unwrap();
+        output.take_for_test(396);
+        output.control.set_gain(0.5);
+        output.write(&ramp(0..12), FORMAT).unwrap();
+        let expected: Vec<_> = ramp(0..12).iter().map(|s| s * 0.5).collect();
+        assert_eq!(output.take_for_test(14), [expected, vec![0.0; 2]].concat());
     }
 
     #[test]
