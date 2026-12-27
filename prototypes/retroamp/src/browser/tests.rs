@@ -713,6 +713,17 @@ fn only_the_spotify_tab_asks_spotify() {
         (before, browser.spotify.reading_following.is_some())
     });
     assert_eq!(asked, (false, true));
+
+    // It fails without an account, and is asked again at the next look.
+    rig.until(window, "failed", |browser, _| {
+        browser.message.is_some() && browser.spotify.reading_following.is_none()
+    });
+    let again = rig.see(window, |browser, cx| {
+        browser.show(Tab::Library, cx);
+        browser.show(Tab::Spotify, cx);
+        browser.spotify.reading_following.is_some()
+    });
+    assert!(again);
 }
 
 #[test]

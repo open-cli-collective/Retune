@@ -628,7 +628,11 @@ impl Browser {
                 this.spotify.following = following;
                 this.spotify.select_side();
             }
-            Err(error) => this.say(error, cx),
+            Err(error) => {
+                // The next look at the tab tries again.
+                this.spotify.reading_following = None;
+                this.say(error, cx);
+            }
         };
         self.spotify.reading_following = Some(self.ask(work, then, cx));
     }
