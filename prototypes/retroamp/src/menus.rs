@@ -16,10 +16,12 @@ actions!(
     retroamp,
     [
         About,
+        ShowPreferences,
         Hide,
         HideOthers,
         ShowAll,
         Quit,
+        GetInfo,
         SyncSpotify,
         AddMusic,
         ExportLibrary,
@@ -56,6 +58,10 @@ macro_rules! keys {
 
 pub fn install(services: &Arc<Services>, cx: &mut App) {
     cx.on_action(|_: &About, cx| about(cx));
+    cx.on_action(|_: &ShowPreferences, cx| {
+        on_player(cx, |this, _, cx| this.show_preferences(cx));
+    });
+    cx.on_action(|_: &GetInfo, cx| get_info(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -82,6 +88,8 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
     let services = Arc::clone(services);
     cx.on_action(move |_: &ShowRetune, cx| show_retune(Arc::clone(&services), cx));
     cx.bind_keys([
+        KeyBinding::new(keys!(","), ShowPreferences, None),
+        KeyBinding::new(keys!("i"), GetInfo, None),
         KeyBinding::new(keys!("h"), Hide, None),
         KeyBinding::new(keys!("alt-h"), HideOthers, None),
         KeyBinding::new(keys!("q"), Quit, None),
@@ -106,6 +114,8 @@ fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
         Menu::new("Retroamp").items([
             MenuItem::action("About Retroamp", About),
             MenuItem::separator(),
+            MenuItem::action("Preferences…", ShowPreferences),
+            MenuItem::separator(),
             MenuItem::action("Hide Retroamp", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
@@ -113,6 +123,8 @@ fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
             MenuItem::action("Quit Retroamp", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Get Info", GetInfo),
+            MenuItem::separator(),
             MenuItem::action("Sync from Spotify", SyncSpotify),
             MenuItem::separator(),
             MenuItem::action("Add Local Files or Folders…", AddMusic),
@@ -176,6 +188,14 @@ pub fn on_player(
         if let Some(player) = windows.find_map(|window| window.downcast::<Player>()) {
             let _ = player.update(cx, act);
         }
+    });
+}
+
+fn get_info(cx: &mut App) {
+    let front = cx.active_window();
+    on_player(cx, move |this, _, cx| {
+        let library = this.library.map(|library| library.into());
+        this.show_info(front.is_some() && front == library, cx);
     });
 }
 

@@ -11,6 +11,7 @@ use crate::{
         Pair,
     },
     field::FieldEvent,
+    info::About,
     player::{button, lettering, lit, place, text, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
@@ -211,6 +212,8 @@ pub struct Browser {
     pub pair: Option<Rc<Pair>>,
     /// The panel for that is open.
     choosing: bool,
+    /// How the lists are sorted now.
+    ignore_the: bool,
     /// Shown at the bottom for a few seconds.
     message: Option<SharedString>,
     clear_message: Option<Task<()>>,
@@ -278,6 +281,7 @@ impl Browser {
         })
         .detach();
         let mut this = Self {
+            ignore_the: services.settings().ignore_leading_the,
             services,
             player,
             focus,
@@ -390,9 +394,24 @@ impl Browser {
                 self.connection_changed(connection.clone(), cx)
             }
             AppEvent::PlaybackAuthorizationRequired(_) => self.ask_to_allow(),
+            AppEvent::SettingsChanged(_) => {
+                let ignore_the = self.services.settings().ignore_leading_the;
+                if self.ignore_the == ignore_the {
+                    return;
+                }
+                self.ignore_the = ignore_the;
+                self.read_songs(cx);
+            }
             _ => return,
         }
         cx.notify();
+    }
+
+    pub fn about(&self) -> Option<About> {
+        match self.tab {
+            Tab::Library => self.mine.about(),
+            Tab::Spotify => self.spotify.about(),
+        }
     }
 
     pub fn shown(&self) -> &Shown {

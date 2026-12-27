@@ -7,11 +7,14 @@ use crate::{
         native::{self, Native},
         Dock, Pair,
     },
+    frame::Side,
+    info::Info,
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
     menus,
     places::{self, Back, Keeper, Next, Windows},
     playlist::{rows_on, Playlist},
+    preferences::Preferences,
     resize::{self, Pull},
     rows::along,
     Message,
@@ -89,6 +92,8 @@ pub struct Player {
     has_music: Option<bool>,
     /// Someone asked for a sync, and waits for it.
     pub syncing: bool,
+    pub preferences: Side<Preferences>,
+    pub info: Side<Info>,
     /// A question about a backup is open.
     pub asking: bool,
     pub state: PlayerStateEvent,
@@ -195,6 +200,8 @@ impl Player {
             has_music: None,
             syncing: false,
             asking: false,
+            preferences: Side::default(),
+            info: Side::default(),
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -230,13 +237,13 @@ impl Player {
                 self.state = state;
                 if new_track {
                     self.scrolled = 0;
-                    self.read_track();
+                    self.read_track(cx);
                 }
                 self.follow_queue(cx);
                 self.update_scrolling(cx);
             }
             AppEvent::LibraryChanged => {
-                self.read_track();
+                self.read_track(cx);
                 self.reload_playlist(false, cx);
                 self.look_for_music(cx);
             }
@@ -349,7 +356,7 @@ impl Player {
             }
         };
         let mut options = crate::window_options("Retune", place);
-        options.display_id = self.display.as_ref().map(|display| display.id());
+        options.display_id = self.display_id();
         // Where it is dragged by us, the system must not drag it as well.
         options.is_movable = self.native.is_none();
         options.focus = focus;
@@ -427,7 +434,7 @@ impl Player {
         }
     }
 
-    fn windows(&self, cx: &App) -> Windows {
+    pub fn windows(&self, cx: &App) -> Windows {
         let pair = self.pair(cx);
         Windows {
             player: self.native.as_ref().map_or(self.bounds, Native::frame),
@@ -520,6 +527,10 @@ impl Player {
         height(&self.playlist, self.lastfm.open)
     }
 
+    pub fn display_id(&self) -> Option<gpui::DisplayId> {
+        self.display.as_ref().map(|display| display.id())
+    }
+
     /// The free part of the display that the player is on now.
     pub fn screen(&self) -> Option<Bounds<Pixels>> {
         let display = self.display.as_ref();
@@ -582,7 +593,11 @@ impl Player {
         )
     }
 
-    fn read_track(&mut self) {
+    /// Also for Get Info. A new rating sends no event.
+    fn read_track(&mut self, cx: &mut Context<Self>) {
+        if let Some(info) = self.info.window {
+            let _ = info.update(cx, |info, _, cx| info.read(cx));
+        }
         let track = self.state.track_id.and_then(|id| self.services.track(id));
         let track = track.as_ref();
         self.stars = track
@@ -637,7 +652,7 @@ impl Player {
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
         let done = |this: &mut Self, (), cx: &mut Context<Self>| {
-            this.read_track();
+            this.read_track(cx);
             cx.notify();
         };
         self.ask(work, done, cx);
@@ -781,7 +796,7 @@ impl Player {
         );
     }
 
-    fn rate(&mut self, stars: u8, cx: &mut Context<Self>) {
+    pub fn rate(&mut self, stars: u8, cx: &mut Context<Self>) {
         if let Some(id) = self.state.track_id {
             self.run(
                 move |on| async move { on.click_track_star(id, stars).await },

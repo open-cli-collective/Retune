@@ -4,14 +4,17 @@ mod browser;
 mod commands;
 mod dock;
 mod field;
+mod frame;
 #[cfg(target_os = "macos")]
 mod icon;
+mod info;
 mod lastfm;
 mod layout;
 mod menus;
 mod places;
 mod player;
 mod playlist;
+mod preferences;
 mod resize;
 mod rows;
 

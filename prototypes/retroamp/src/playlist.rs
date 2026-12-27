@@ -2,6 +2,7 @@
 //! look through and to play from.
 use crate::{
     art,
+    info::About,
     lastfm::STRIP_HEIGHT,
     layout::Layout,
     player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
@@ -247,6 +248,22 @@ impl Player {
                 cx,
             );
         }
+    }
+
+    pub fn playlist_choice(&self) -> Option<About> {
+        let playlist = &self.playlist;
+        if !playlist.open || playlist.choices.is_some() {
+            return None;
+        }
+        let track = playlist.list.as_ref()?.get(playlist.rows.selected?)?;
+        Some(About {
+            id: track.id,
+            uri: track.uri.into(),
+            name: track.name.into(),
+            artist: track.art.into(),
+            album: track.alb.into(),
+            secs: track.duration_secs,
+        })
     }
 
     fn choose_list(&mut self, cx: &mut Context<Self>) {

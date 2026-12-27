@@ -6,6 +6,7 @@ use super::{
 use crate::{
     art,
     field::{field, Field},
+    info::About,
     player::{minutes, Area},
     playlist::hours,
     rows::Rows,
@@ -369,6 +370,18 @@ impl Mine {
 
     fn song(&self, row: usize) -> Option<&Song> {
         self.found.get(row).map(|&at| &self.songs[at])
+    }
+
+    pub fn about(&self) -> Option<About> {
+        let song = self.song(self.track_rows.selected?)?;
+        Some(About {
+            id: song.id,
+            uri: song.uri.clone(),
+            name: song.name.clone(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            secs: song.secs,
+        })
     }
 
     fn view_at(&self, row: usize) -> Option<View> {
