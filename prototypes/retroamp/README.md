@@ -50,9 +50,14 @@ Drag the grip in the corner to resize either window, or any edge that has a
 resize pointer. The playlist gets higher by whole rows, and stays as wide as the
 player. The library also gets wider: the names of its columns share the room, and
 a wide one adds the artist and the album. An edge that touches the player stays
-there. Both are as large the next time Retroamp starts, or as large as fits on
-the screen. On a Mac, when one opens where it has too little room, the player
-moves over to make some. The sizes are in `retroamp.json` in the data folder.
+there. On a Mac, when one opens where it has too little room, the player moves
+over to make some.
+
+What is open when Retroamp quits, of the playlist, the library and the Last.fm
+strip, is open the next time it starts. Each is as large as it was, or as large
+as fits on the screen, and the library shows the same tab. This is in
+`retroamp.json` in the data folder. The list of followed artists costs a Spotify
+request, so it is read when the Spotify tab is seen, not when the library opens.
 
 Each tab searches its own side only:
 

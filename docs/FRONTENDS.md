@@ -82,7 +82,7 @@ use retune_app::{
    value instead, for frontends that receive them from elsewhere.
 5. `Services::shutdown` saves everything before the program ends.
 
-What only your frontend needs, such as the size of its windows, belongs in a file
+What only your frontend needs, such as which windows are open, belongs in a file
 of its own in the data folder. `api::atomic_write` replaces that without ever
 leaving half a file.
 

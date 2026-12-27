@@ -3,12 +3,13 @@
 use crate::{
     art,
     lastfm::STRIP_HEIGHT,
+    layout::Layout,
     player::{lettering, minutes, place, text, Area, Player, Slider, HEIGHT, SCALE, WIDTH},
     rows::Rows,
 };
 use gpui::{
-    div, prelude::*, px, rgb, uniform_list, ClickEvent, Context, Div, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Stateful, Task, Window,
+    div, prelude::*, px, rgb, uniform_list, Bounds, ClickEvent, Context, Div, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Stateful, Task, Window,
 };
 use retune_app::{
     api::{ListSource, TrackList},
@@ -45,15 +46,23 @@ pub struct Playlist {
     pub held: Option<(Pixels, usize)>,
     /// Point at what plays, once the player and the list agree on it.
     point: bool,
+    /// It was open from the start, so nobody chose this list yet. Music that the
+    /// other player hands over comes later.
+    unchosen: bool,
     /// Dropping it forgets the answer.
     loading: Option<Task<()>>,
     choosing: Option<Task<()>>,
 }
 
 impl Playlist {
-    pub fn new(rows: usize) -> Self {
+    /// As it was left, but no higher than the screen has room for.
+    pub fn new(layout: &Layout, screen: Option<Bounds<Pixels>>) -> Self {
+        let rows = match layout.playlist {
+            true => rows_on(screen, layout.playlist_rows),
+            false => layout.playlist_rows,
+        };
         Self {
-            open: false,
+            open: layout.playlist,
             source: ListSource::Library,
             name: ALL_MUSIC.into(),
             list: None,
@@ -61,6 +70,7 @@ impl Playlist {
             rows: Rows::new(rows, ROW_HEIGHT),
             held: None,
             point: false,
+            unchosen: layout.playlist,
             loading: None,
             choosing: None,
         }
@@ -97,11 +107,11 @@ impl Playlist {
 }
 
 /// With these the lower edge is still on the screen, also below the Last.fm strip.
-fn most_rows(screen: Option<Pixels>) -> usize {
+fn rows_on(screen: Option<Bounds<Pixels>>, wanted: usize) -> usize {
     let others = HEIGHT + STRIP_HEIGHT + PANEL_HEIGHT - ROWS as f32 * ROW_HEIGHT;
-    screen.map_or(usize::MAX, |screen| {
-        let rows = (f32::from(screen) / SCALE - others) / ROW_HEIGHT;
-        (rows as usize).max(FEWEST_ROWS)
+    screen.map_or(wanted, |screen| {
+        let rows = (f32::from(screen.size.height) / SCALE - others) / ROW_HEIGHT;
+        wanted.min((rows as usize).max(FEWEST_ROWS))
     })
 }
 
@@ -109,25 +119,31 @@ impl Player {
     pub fn toggle_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.playlist.open = !self.playlist.open;
         if self.playlist.open {
-            let screen = self.screen().map(|screen| screen.size.height);
-            self.playlist.rows.shown = self.playlist_rows.min(most_rows(screen));
+            self.playlist.rows.shown = rows_on(self.screen(), self.playlist_rows);
         }
         self.fit(window, cx);
         if self.playlist.open {
-            let playing = self.state.queue_index.is_some();
-            if playing || self.playlist.source == ListSource::Queue {
-                self.playlist.list = None;
-                (self.playlist.source, self.playlist.name) = match playing {
-                    true => (ListSource::Queue, NOW_PLAYING.into()),
-                    false => (ListSource::Library, ALL_MUSIC.into()),
-                };
-            }
-            self.reload_playlist(true, cx);
+            self.show_what_plays(cx);
         } else {
             self.playlist.choices = None;
             self.playlist.choosing = None;
         }
+        self.save_layout();
         cx.notify();
+    }
+
+    /// Without any, all music, unless there is a playlist to go on with.
+    fn show_what_plays(&mut self, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
+        let playing = self.state.queue_index.is_some();
+        if playing || self.playlist.source == ListSource::Queue {
+            self.playlist.list = None;
+            (self.playlist.source, self.playlist.name) = match playing {
+                true => (ListSource::Queue, NOW_PLAYING.into()),
+                false => (ListSource::Library, ALL_MUSIC.into()),
+            };
+        }
+        self.reload_playlist(true, cx);
     }
 
     /// A row more or less for every row that the mouse moves the lower edge.
@@ -146,6 +162,9 @@ impl Player {
 
     /// Reads what is playing again if its tracks or their order changed.
     pub fn follow_queue(&mut self, cx: &mut Context<Self>) {
+        if self.playlist.unchosen && self.state.queue_index.is_some() {
+            return self.show_what_plays(cx);
+        }
         let playlist = &self.playlist;
         let shown = playlist
             .list
@@ -221,6 +240,7 @@ impl Player {
     }
 
     pub fn play_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
         if let Some(list) = self.playlist.list.clone() {
             self.start(
                 move |on| async move { on.play_list(&list, Some(row)).await },
@@ -230,6 +250,7 @@ impl Player {
     }
 
     fn choose_list(&mut self, cx: &mut Context<Self>) {
+        self.playlist.unchosen = false;
         if self.playlist.choices.take().is_some() {
             self.reload_playlist(true, cx);
             return cx.notify();

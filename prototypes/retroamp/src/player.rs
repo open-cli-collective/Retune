@@ -4,10 +4,10 @@ use crate::{
     browser::{self, Browser, Tab},
     dock::{into_view, native::Native, Dock, Opening, Pair},
     lastfm::{Lastfm, STRIP_HEIGHT},
+    layout::Layout,
     playlist::Playlist,
     resize::{self, Pull},
     rows::along,
-    sizes::Sizes,
     Message,
 };
 use gpui::{
@@ -64,7 +64,7 @@ pub struct Player {
     library_size: Size<Pixels>,
     /// How high the user made the playlist. A smaller screen shows fewer rows.
     pub playlist_rows: usize,
-    /// Where the sizes are saved.
+    /// Where the layout is saved.
     folder: PathBuf,
     /// Where this window is, to open the other next to it.
     bounds: Bounds<Pixels>,
@@ -92,11 +92,22 @@ pub struct Player {
     looking: Option<Task<()>>,
 }
 
+fn height(playlist: &Playlist, lastfm: bool) -> f32 {
+    HEIGHT + playlist.height() + if lastfm { STRIP_HEIGHT } else { 0. }
+}
+
+/// How large the player opens, with what was open below it.
+pub fn opening(layout: &Layout, screen: Option<Bounds<Pixels>>) -> Size<Pixels> {
+    let height = height(&Playlist::new(layout, screen), layout.lastfm);
+    size(px(WIDTH * SCALE), px(height * SCALE))
+}
+
 impl Player {
     pub fn new(
         services: Arc<Services>,
         mut messages: mpsc::UnboundedReceiver<Message>,
         folder: PathBuf,
+        layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -124,18 +135,18 @@ impl Player {
         })
         .detach();
         let display = window.display(cx);
-        let sizes = Sizes::read(&folder);
+        let screen = display.as_ref().map(|display| display.visible_bounds());
         let mut this = Self {
             settings: services.settings(),
             services,
             focus,
-            playlist: Playlist::new(sizes.playlist_rows),
-            lastfm: Lastfm::default(),
+            playlist: Playlist::new(&layout, screen),
+            lastfm: Lastfm::new(layout.lastfm),
             library: None,
             opening: None,
-            tab: None,
-            library_size: sizes.library,
-            playlist_rows: sizes.playlist_rows,
+            tab: layout.tab,
+            library_size: layout.library_size,
+            playlist_rows: layout.playlist_rows,
             folder,
             bounds: window.bounds(),
             display,
@@ -156,6 +167,14 @@ impl Player {
             looking: None,
         };
         this.look_for_music(cx);
+        this.reload_playlist(true, cx);
+        if layout.library {
+            // It needs a finished player. The keys stay with that one.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| this.open_library(false, cx));
+            })
+            .detach();
+        }
         this
     }
 
@@ -236,7 +255,6 @@ impl Player {
 
     /// On that tab, or the last one.
     pub fn show_library(&mut self, tab: Option<Tab>, cx: &mut Context<Self>) {
-        self.tab = tab.or(self.tab);
         if let Some(library) = self.library {
             let _ = library.update(cx, |library, window, cx| {
                 if let Some(tab) = tab {
@@ -246,7 +264,12 @@ impl Player {
             });
             return;
         }
-        if self.opening.is_some() {
+        self.tab = tab.or(self.tab);
+        self.open_library(true, cx);
+    }
+
+    fn open_library(&mut self, focus: bool, cx: &mut Context<Self>) {
+        if self.library.is_some() || self.opening.is_some() {
             return;
         }
         // Spotify comes first for someone who has no music yet.
@@ -254,7 +277,7 @@ impl Player {
             Some(false) => Tab::Spotify,
             _ => Tab::Library,
         };
-        let tab = self.tab.unwrap_or(first);
+        let tab = *self.tab.get_or_insert(first);
         let wanted = self.library_size;
         let screen = self.screen();
         let opening = match (screen, &self.native) {
@@ -279,6 +302,7 @@ impl Player {
         options.display_id = self.display.as_ref().map(|display| display.id());
         // Where it is dragged by us, the system must not drag it as well.
         options.is_movable = self.native.is_none();
+        options.focus = focus;
         let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
         let (native, moving) = (self.native.clone(), self.native.clone());
         let opened = cx.open_window(options, move |window, cx| {
@@ -300,6 +324,11 @@ impl Player {
                     Ok(library) => {
                         this.library = Some(library);
                         this.watch_library(library, cx);
+                        // Another one may have been asked for meanwhile.
+                        if let Some(tab) = this.tab.filter(|&wanted| wanted != tab) {
+                            let _ = library.update(cx, |library, _, cx| library.show(tab, cx));
+                        }
+                        this.save_layout();
                     }
                     Err(error) => this.say(error.to_string(), cx),
                 }
@@ -310,9 +339,19 @@ impl Player {
 
     fn watch_library(&mut self, library: WindowHandle<Browser>, cx: &mut Context<Self>) {
         if let Ok(library) = library.entity(cx) {
+            cx.observe(&library, |this, library, cx| {
+                let tab = Some(library.read(cx).tab);
+                if this.tab != tab {
+                    this.tab = tab;
+                    this.save_layout();
+                }
+            })
+            .detach();
             cx.observe_release(&library, |this, library, cx| {
                 this.library = None;
                 this.tab = Some(library.tab);
+                // Not when quitting: the player is gone by then.
+                this.save_layout();
                 cx.notify();
             })
             .detach();
@@ -328,23 +367,26 @@ impl Player {
 
     pub fn library_resized(&mut self, size: Size<Pixels>) {
         self.library_size = size;
-        self.save_sizes();
+        self.save_layout();
     }
 
-    fn save_sizes(&self) {
-        let sizes = Sizes {
+    pub fn save_layout(&self) {
+        let layout = Layout {
+            playlist: self.playlist.open,
             playlist_rows: self.playlist_rows,
-            library: self.library_size,
+            lastfm: self.lastfm.open,
+            library: self.library.is_some() || self.opening.is_some(),
+            tab: self.tab,
+            library_size: self.library_size,
         };
         // Not worth a message: the windows are fine until the next start.
-        if let Err(error) = sizes.save(&self.folder) {
+        if let Err(error) = layout.save(&self.folder) {
             eprintln!("{error}");
         }
     }
 
     pub fn height(&self) -> f32 {
-        let lastfm = if self.lastfm.open { STRIP_HEIGHT } else { 0. };
-        HEIGHT + self.playlist.height() + lastfm
+        height(&self.playlist, self.lastfm.open)
     }
 
     /// The free part of the display that the player is on now.
@@ -401,7 +443,7 @@ impl Player {
                     let rows = this.playlist.rows.shown;
                     if rows != before {
                         this.playlist_rows = rows;
-                        this.save_sizes();
+                        this.save_layout();
                     }
                     cx.notify();
                 });

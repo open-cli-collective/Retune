@@ -369,6 +369,7 @@ impl Browser {
 
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.look_at_spotify(cx);
         cx.notify();
     }
 
@@ -419,7 +420,7 @@ impl Browser {
         };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(PlayOutcome::Connect) => {
-                this.tab = Tab::Spotify;
+                this.show(Tab::Spotify, cx);
                 this.say("Connect Spotify to play this", cx);
             }
             // The player hears of a missing permission by itself.

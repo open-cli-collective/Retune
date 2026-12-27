@@ -1,7 +1,7 @@
 //! The SPOTIFY tab: connecting, searching, and the pages of artists and albums.
 use super::{
     cell, choice, inside, labelled, mine::count, Action, Browser, Cell, Choice, Column, Extra,
-    Pane, Row, HEIGHT, SIDE_ROW, WIDTH,
+    Pane, Row, Tab, HEIGHT, SIDE_ROW, WIDTH,
 };
 use crate::{
     art,
@@ -119,7 +119,7 @@ pub struct Spotify {
     /// Opened on top of the search. BACK closes the last.
     pages: Vec<Page>,
     searching: Option<Task<()>>,
-    reading_following: Option<Task<()>>,
+    pub reading_following: Option<Task<()>>,
     reading_connection: Option<Task<()>>,
 }
 
@@ -591,8 +591,9 @@ impl Browser {
         let connected = connection.connected;
         spotify.connection = Some(connection);
         spotify.waiting = false;
+        spotify.reading_following = None;
         if connected {
-            self.read_following(cx);
+            self.look_at_spotify(cx);
         } else {
             // Another account has other results.
             spotify.following = Arc::new([]);
@@ -606,6 +607,15 @@ impl Browser {
     /// Someone pressed play, so this cannot wait any longer.
     pub fn ask_to_allow(&mut self) {
         self.spotify.later = false;
+    }
+
+    /// Asking Spotify counts against the quota, so not before the tab is seen.
+    pub fn look_at_spotify(&mut self, cx: &mut Context<Self>) {
+        let connected = self.spotify.connection.as_ref();
+        let connected = connected.is_some_and(|to| to.connected);
+        if self.tab == Tab::Spotify && connected && self.spotify.reading_following.is_none() {
+            self.read_following(cx);
+        }
     }
 
     fn read_following(&mut self, cx: &mut Context<Self>) {

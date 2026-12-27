@@ -2,7 +2,7 @@
 use super::*;
 use crate::lastfm::STRIP_HEIGHT;
 use crate::playlist::{CHOOSE, LIST, PANEL_HEIGHT, SCROLLBAR};
-use gpui::{point, size, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
+use gpui::{point, AnyWindowHandle, HeadlessAppContext, Modifiers, Point, WindowHandle};
 use retune_app::api::{Background, LastFmState};
 use serde_json::json;
 use std::{path::Path, time::Instant};
@@ -87,11 +87,9 @@ impl Rig {
         // The services answer from threads of their own.
         cx.allow_parking();
         let (playing, folder) = (Arc::clone(&services), data.path().to_owned());
-        let window = cx
-            .open_window(size(px(WIDTH * SCALE), px(HEIGHT * SCALE)), |window, cx| {
-                cx.new(|cx| Player::new(playing, messages, folder, window, cx))
-            })
-            .unwrap();
+        let opened = cx.update(|cx| crate::open_player(playing, messages, folder, cx));
+        cx.run_until_parked();
+        let window = tasks::block_on(opened).unwrap();
         services.start(Background::Full);
         tasks::block_on(services.ready());
         Self {
@@ -281,11 +279,16 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
             json!({"at": now.as_secs(), "session": session}).to_string(),
         )
         .unwrap();
+        // The playlist was open, before there was anything to show in it.
+        let layout = r#"{"playlistOpen":true}"#;
+        std::fs::write(data.path().join("retroamp.json"), layout).unwrap();
         let mut rig = Rig::open_in(data);
         rig.wait("the same place", |p| {
             p.state.queue_index == Some(1)
                 && p.state.is_playing == playing
                 && (120..125).contains(&p.state.elapsed)
+                && p.playlist.name == "Now playing"
+                && p.playlist.len() == 2
         });
         assert_eq!(rig.services.settings().volume, 0);
     }
