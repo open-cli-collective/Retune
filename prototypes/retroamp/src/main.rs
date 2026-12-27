@@ -3,6 +3,8 @@ mod art;
 mod browser;
 mod dock;
 mod field;
+#[cfg(target_os = "macos")]
+mod icon;
 mod lastfm;
 mod layout;
 mod player;
@@ -156,6 +158,8 @@ fn main() -> ExitCode {
         }
     };
     gpui_platform::application().run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        icon::show();
         cx.on_window_closed(|cx, _| {
             // The other window comes and goes.
             let mut windows = cx.windows().into_iter();

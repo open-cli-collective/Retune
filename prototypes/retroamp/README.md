@@ -89,6 +89,10 @@ the browser, return to the window to finish. This needs a build with
 through the real services, and needs an audio output. With
 `RETROAMP_PICTURES=<folder>` it also saves pictures of the window.
 
+On a Mac the Dock shows Retroamp's own icon while it runs. Both players are in one
+app, so Finder, and a Dock icon that is kept while neither runs, show Retune's.
+`python3 assets/icon.py` draws it again.
+
 ## What it showed
 
 A native frontend needs little code of its own: it draws, and calls `Services`.
