@@ -92,7 +92,10 @@ impl Rig {
         let mut screen = screen("test", 0., 0., 1920., 1080.);
         screen.free = screen.frame;
         cx.update(|cx| cx.set_global(MadeUp(vec![screen])));
-        let opened = cx.update(|cx| crate::open_player(playing, messages, folder, cx));
+        let opened = cx.update(|cx| {
+            crate::menus::install(&playing, cx);
+            crate::open_player(playing, messages, folder, cx)
+        });
         cx.run_until_parked();
         let window = tasks::block_on(opened).unwrap();
         services.start(Background::Full);
@@ -126,6 +129,25 @@ impl Rig {
                 read(root.downcast::<Player>().unwrap().read(cx))
             })
             .unwrap()
+    }
+
+    pub fn with(&mut self, act: impl FnOnce(&mut Player, &mut Window, &mut Context<Player>)) {
+        self.cx
+            .update_window(self.window.into(), |root, window, cx| {
+                let player = root.downcast::<Player>().unwrap();
+                player.update(cx, |player, cx| act(player, window, cx));
+            })
+            .unwrap();
+    }
+
+    pub fn menu(&mut self, action: impl gpui::Action) {
+        self.cx.update(|cx| cx.dispatch_action(&action));
+        self.cx.run_until_parked();
+    }
+
+    #[track_caller]
+    pub fn wait_to_say(&mut self, text: &str) {
+        self.wait(text, |player| player.message.as_deref() == Some(text));
     }
 
     #[track_caller]
@@ -297,6 +319,20 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
         });
         assert_eq!(rig.services.settings().volume, 0);
     }
+}
+
+#[test]
+fn the_importer_can_ask_for_the_account() {
+    let mut rig = Rig::open();
+    assert!(!rig.read(|player| player.lastfm.open));
+    for _ in 0..2 {
+        // The second time it is open already, and stays so.
+        rig.services.show_lastfm_settings().unwrap();
+        rig.wait("the strip", |player| player.lastfm.open);
+    }
+    // Without Retune next to it there is no importer, and it says so.
+    rig.menu(crate::menus::OpenImporter);
+    rig.wait_to_say("retune-desktop is not installed next to this program.");
 }
 
 #[test]

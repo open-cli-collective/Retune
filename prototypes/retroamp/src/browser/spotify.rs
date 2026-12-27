@@ -6,6 +6,7 @@ use super::{
 use crate::{
     art,
     field::{field, Field},
+    info::About,
     player::{lit, minutes, place, text, Area},
     playlist::hours,
     rows::Rows,
@@ -207,7 +208,8 @@ impl Spotify {
     }
 
     fn found_area(&self, pane: Pane) -> Area {
-        self.extra.three(pane, 72.)
+        self.extra
+            .lists_at(pane, 72., &[Pane::Artists, Pane::Albums])
     }
 
     /// The list of an artist or an album.
@@ -299,6 +301,37 @@ impl Spotify {
             (Some(Page::Artist(artist)), _) => artist.albums.get(row),
             (None, Some(found)) if found.active == Pane::Albums => {
                 found.results.albums.items.get(row)
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected track. Where it is in the library is for that to say.
+    pub fn about(&self) -> Option<About> {
+        let row = self.selected()?;
+        match (self.pages.last(), &self.found) {
+            (Some(Page::Album(album)), _) => {
+                let view = album.view.as_ref()?;
+                let track = view.tracks.get(row)?;
+                Some(About {
+                    id: track.track_id,
+                    uri: track.uri.clone(),
+                    name: track.name.clone(),
+                    artist: view.artist.clone(),
+                    album: view.name.clone(),
+                    secs: track.duration_secs,
+                })
+            }
+            (None, Some(found)) if found.active == Pane::Tracks => {
+                let track = found.results.tracks.items.get(row)?;
+                Some(About {
+                    id: None,
+                    uri: track.uri.clone(),
+                    name: track.name.clone(),
+                    artist: track.artist.clone(),
+                    album: track.alb.clone(),
+                    secs: track.duration_secs,
+                })
             }
             _ => None,
         }

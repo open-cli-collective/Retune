@@ -1,23 +1,29 @@
 //! A small GPUI player on the same services as the desktop app and the CLI.
 mod art;
 mod browser;
+mod commands;
 mod dock;
 mod field;
+mod frame;
 #[cfg(target_os = "macos")]
 mod icon;
+mod info;
 mod lastfm;
 mod layout;
+mod menus;
 mod places;
 mod player;
 mod playlist;
+mod preferences;
 mod resize;
 mod rows;
 
 use gpui::{
-    actions, point, prelude::*, px, App, Bounds, KeyBinding, Menu, MenuItem, Pixels, Task,
-    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
+    point, prelude::*, px, App, Bounds, Pixels, Task, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions,
 };
 use layout::Layout;
+use menus::RETUNE;
 use player::Player;
 use retune_app::{
     api::{self, credentials_from, AppEvent, Background, Host, Services},
@@ -29,11 +35,6 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::mpsc;
-
-/// The other player. It is there when both are in one app.
-const RETUNE: &str = "retune-desktop";
-
-actions!(retroamp, [Quit, ShowRetune, ShowRetroamp]);
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -112,38 +113,6 @@ fn open_player(
     })
 }
 
-fn install_menus(services: &Arc<Services>, cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &ShowRetroamp, _| {});
-    let services = Arc::clone(services);
-    cx.on_action(move |_: &ShowRetune, cx| {
-        let services = Arc::clone(&services);
-        cx.spawn(async move |cx| {
-            let leaving = Arc::clone(&services);
-            // The switch needs the services' own runtime.
-            let left = tasks::spawn(async move { leaving.switch_to(RETUNE).await }).await;
-            match left
-                .map_err(|error| error.to_string())
-                .and_then(|left| left)
-            {
-                Ok(()) => cx.update(|cx| cx.quit()),
-                Err(error) => services.notify_error(error),
-            }
-        })
-        .detach();
-    });
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    let mut menus = vec![Menu::new("Retroamp").items([MenuItem::action("Quit Retroamp", Quit)])];
-    if api::installed_frontend(RETUNE).is_some() {
-        let player = Menu::new("Player").items([
-            MenuItem::action("Retune", ShowRetune),
-            MenuItem::action("Retroamp", ShowRetroamp).checked(true),
-        ]);
-        menus.push(Menu::new("View").items([MenuItem::submenu(player)]));
-    }
-    cx.set_menus(menus);
-}
-
 /// Nobody is left without a player because this one cannot open.
 fn open_retune_instead(error: impl std::fmt::Display, data: &Path) {
     eprintln!("{error}");
@@ -189,8 +158,8 @@ fn main() -> ExitCode {
             async {}
         })
         .detach();
+        menus::install(&services, cx);
         let opened = open_player(Arc::clone(&services), messages, data.clone(), cx);
-        install_menus(&services, cx);
         let opening = Arc::clone(&services);
         cx.spawn(async move |cx| match opened.await {
             Ok(_) => {

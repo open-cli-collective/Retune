@@ -1,7 +1,7 @@
 //! Which parts are open and how large they are, saved for the next start. The
 //! file has skin pixels, and is no part of a backup.
 use crate::{
-    browser::{self, Tab},
+    browser::{self, columns::Shown, Tab},
     places::{self, Places},
     player::SCALE,
     playlist::{FEWEST_ROWS, ROWS},
@@ -21,6 +21,8 @@ pub struct Layout {
     pub library: bool,
     /// Unknown until the library was open once.
     pub tab: Option<Tab>,
+    /// Its lists and columns.
+    pub shown: Shown,
     pub library_size: Size<Pixels>,
     pub places: Places,
 }
@@ -50,6 +52,7 @@ impl Layout {
                 Some("spotify") => Some(Tab::Spotify),
                 _ => None,
             },
+            shown: Shown::read(&library["lists"], &library["columns"]),
             library_size: size(length("width", least.width), length("height", least.height)),
             places: places::read(&saved["places"]),
         }
@@ -60,6 +63,7 @@ impl Layout {
             Tab::Library => "library",
             Tab::Spotify => "spotify",
         });
+        let (lists, columns) = self.shown.save();
         let layout = json!({
             "playlistOpen": self.playlist,
             "playlistRows": self.playlist_rows,
@@ -67,6 +71,8 @@ impl Layout {
             "library": {
                 "open": self.library,
                 "tab": tab,
+                "lists": lists,
+                "columns": columns,
                 "width": f32::from(self.library_size.width) / SCALE,
                 "height": f32::from(self.library_size.height) / SCALE,
             },
@@ -87,6 +93,7 @@ mod tests {
             lastfm: false,
             library: false,
             tab: None,
+            shown: Shown::default(),
             library_size: size(px(width), px(height)),
             places: Places::new(),
         }

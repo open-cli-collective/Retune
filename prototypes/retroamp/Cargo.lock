@@ -6026,6 +6026,7 @@ dependencies = [
  "cpal",
  "dirs 7.0.0",
  "flate2",
+ "futures-util",
  "icu_collator",
  "icu_locale_core",
  "keyring",

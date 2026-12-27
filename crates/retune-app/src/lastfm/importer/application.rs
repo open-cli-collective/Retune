@@ -213,7 +213,7 @@ where
             let _ = self.readable().await?;
         }
         let mut view = self.service.state().await;
-        if loading {
+        if loading && view.sync_problem.is_none() {
             view.sync_problem = Some("Retune is still loading Last.fm import state.".into());
         }
         if view.phase.is_none() {

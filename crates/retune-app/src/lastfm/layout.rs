@@ -1,12 +1,13 @@
 //! Absolute review changes relative to one full session checkpoint.
 //! No provider matches, decisions or historical rows are duplicated here.
+use super::reconciliation::{history_ids, replayed_id};
 use super::review::{
     batch_options_key, batches_preserving_names,
     model::{ImportBatch, ImportPhase, LastFmImportSessionV2, PageOptions, SourceRow},
     review_phase_allowed, validated_batch_name, ReviewClusterCache,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A draft never changes membership. Page numbers are stable within the
 /// exact checkpoint generation selected by the host.
@@ -267,7 +268,59 @@ fn keep<V>(map: &mut BTreeMap<String, V>, keys: &[String]) {
 }
 
 impl ReviewLayout {
-    pub fn restore(self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+    /// Layouts saved before `replayed_id` can use one ID for both the history
+    /// row and the new plays of a song. Give the new plays their own. Both are
+    /// the same song, so either membership can be the new one. Choices stay
+    /// with the history row.
+    fn separate_replays(&mut self, s: &LastFmImportSessionV2) {
+        let history = history_ids(s);
+        if history.is_empty() {
+            return;
+        }
+        let mut replays = HashMap::new();
+        for row in &mut self.rows {
+            if !history.contains(row.stable_id.as_str()) {
+                continue;
+            }
+            let id = replayed_id(&row.stable_id, &history);
+            if let Some(key) = self.keys.remove(&row.stable_id) {
+                self.keys.insert(id.clone(), key);
+            }
+            let old = std::mem::replace(&mut row.stable_id, id.clone());
+            replays.insert(old, (id, 0, 0));
+        }
+        if replays.is_empty() {
+            return;
+        }
+        for id in self.batches.iter().flat_map(|batch| &batch.source_ids) {
+            if let Some((_, places, _)) = replays.get_mut(id) {
+                *places += 1;
+            }
+        }
+        for batch in &mut self.batches {
+            if !batch.source_ids.iter().any(|id| replays.contains_key(id)) {
+                continue;
+            }
+            let mut members = Vec::with_capacity(batch.source_ids.len() + 1);
+            for old in std::mem::take(&mut batch.source_ids) {
+                let Some((new, places, seen)) = replays.get_mut(&old) else {
+                    members.push(old);
+                    continue;
+                };
+                *seen += 1;
+                match (*places, *seen) {
+                    // A group the user made lists an ID only once.
+                    (1, _) => members.extend([old, new.clone()]),
+                    (2, 2) => members.push(new.clone()),
+                    _ => members.push(old),
+                }
+            }
+            batch.source_ids = members;
+        }
+    }
+
+    pub fn restore(mut self, s: &mut LastFmImportSessionV2) -> Result<(), String> {
+        self.separate_replays(s);
         if self.cache_id != s.cache_id
             || self.username != s.lastfm_username
             || self.account.as_deref() != s.spotify_account_id.as_deref()

@@ -1,5 +1,6 @@
 //! The RETUNE window: the user's own library and all of Spotify, each on a
 //! tab of its own. A tab searches its own side only.
+pub mod columns;
 mod mine;
 mod spotify;
 
@@ -10,10 +11,12 @@ use crate::{
         Pair,
     },
     field::FieldEvent,
+    info::About,
     player::{button, lettering, lit, place, text, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
 };
+use columns::Shown;
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, ClickEvent, Context, Div, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
@@ -68,18 +71,32 @@ impl Extra {
         (self.height / ROW / 3.).floor() * ROW
     }
 
-    /// Two lists side by side at the top, and one below them.
-    fn three(self, pane: Pane, height: f32) -> Area {
-        let (lists, upper) = (self.lists(), self.upper());
-        let (left, half) = (103. + self.side(), (lists / 2.).floor());
+    /// The `tops` side by side at the top, and the tracks below them.
+    fn lists_at(self, pane: Pane, height: f32, tops: &[Pane]) -> Area {
+        let left = 103. + self.side();
+        let width = 290. + self.lists();
+        // Of the height, without the gap to the tracks.
+        let top = match tops {
+            [] => 0.,
+            _ => height + self.upper(),
+        };
         match pane {
             Pane::Side => (SIDE.0, SIDE.1, SIDE.2 + self.side(), SIDE.3 + self.height),
-            Pane::Artists => (left, 38., 143. + half, height + upper),
-            Pane::Albums => (left + 146. + half, 38., 144. + lists - half, height + upper),
             Pane::Tracks => {
-                let top = 42. + height;
-                let rest = 240. - top + self.height - upper;
-                (left, top + upper, 290. + lists, rest)
+                let from = if tops.is_empty() { 38. } else { 42. + top };
+                (left, from, width, 240. + self.height - from)
+            }
+            _ => {
+                let Some(at) = tops.iter().position(|&other| other == pane) else {
+                    return (left, 38., 0., 0.);
+                };
+                // Genres have no second column, so they need a little less.
+                let share = |pane: &Pane| if *pane == Pane::Genres { 6. } else { 7. };
+                let shares = |tops: &[Pane]| tops.iter().map(share).sum::<f32>();
+                let room = width - 3. * (tops.len() - 1) as f32;
+                let end = |count: usize| (room * shares(&tops[..count]) / shares(tops)).floor();
+                let gaps = 3. * at as f32;
+                (left + end(at) + gaps, 38., end(at + 1) - end(at), top)
             }
         }
     }
@@ -111,6 +128,8 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pane {
     Side,
+    /// Only in the library.
+    Genres,
     Artists,
     Albums,
     Tracks,
@@ -160,6 +179,8 @@ pub enum Action {
     SavePage,
     Follow,
     More,
+    /// Chooses what the library shows.
+    Columns,
 }
 
 pub struct Choice {
@@ -189,6 +210,10 @@ pub struct Browser {
     resizing: Option<Stretch>,
     /// This window and the player, where they can stick together.
     pub pair: Option<Rc<Pair>>,
+    /// The panel for that is open.
+    choosing: bool,
+    /// How the lists are sorted now.
+    ignore_the: bool,
     /// Shown at the bottom for a few seconds.
     message: Option<SharedString>,
     clear_message: Option<Task<()>>,
@@ -211,13 +236,13 @@ impl Browser {
         services: Arc<Services>,
         player: WeakEntity<Player>,
         player_window: Option<Native>,
-        tab: Tab,
+        (tab, shown): (Tab, Shown),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mine = Mine::new(cx);
+        let mine = Mine::new(shown, cx);
         let spotify = Spotify::new(services.settings().spotify_client_id, cx);
         cx.subscribe(&mine.search, |this, _, event, cx| {
             if matches!(event, FieldEvent::Changed) {
@@ -256,6 +281,7 @@ impl Browser {
         })
         .detach();
         let mut this = Self {
+            ignore_the: services.settings().ignore_leading_the,
             services,
             player,
             focus,
@@ -266,6 +292,7 @@ impl Browser {
             extra: Extra::default(),
             resizing: None,
             pair,
+            choosing: false,
             message: None,
             clear_message: None,
         };
@@ -367,13 +394,33 @@ impl Browser {
                 self.connection_changed(connection.clone(), cx)
             }
             AppEvent::PlaybackAuthorizationRequired(_) => self.ask_to_allow(),
+            AppEvent::SettingsChanged(_) => {
+                let ignore_the = self.services.settings().ignore_leading_the;
+                if self.ignore_the == ignore_the {
+                    return;
+                }
+                self.ignore_the = ignore_the;
+                self.read_songs(cx);
+            }
             _ => return,
         }
         cx.notify();
     }
 
+    pub fn about(&self) -> Option<About> {
+        match self.tab {
+            Tab::Library => self.mine.about(),
+            Tab::Spotify => self.spotify.about(),
+        }
+    }
+
+    pub fn shown(&self) -> &Shown {
+        &self.mine.shown
+    }
+
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.choosing = false;
         self.look_at_spotify(cx);
         cx.notify();
     }
@@ -542,6 +589,10 @@ impl Browser {
         if event.keystroke.modifiers.modified() {
             return;
         }
+        if self.choosing && event.keystroke.key == "escape" {
+            self.choosing = false;
+            return cx.notify();
+        }
         let pane = match self.tab {
             Tab::Library => self.mine.active,
             Tab::Spotify => self.spotify.active(),
@@ -630,7 +681,7 @@ impl Browser {
     fn lines(
         &self,
         pane: Pane,
-        columns: &'static [Column],
+        columns: &[Column],
         shown: Range<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
@@ -682,7 +733,9 @@ impl Browser {
     }
 
     /// A list, and the names of its columns if it has any.
-    fn table(&self, pane: Pane, columns: &'static [Column], cx: &mut Context<Self>) -> Div {
+    fn table(&self, pane: Pane, columns: impl Into<Rc<[Column]>>, cx: &mut Context<Self>) -> Div {
+        let columns: Rc<[Column]> = columns.into();
+        let of_lines = Rc::clone(&columns);
         let area = self.area(pane);
         let (left, top, width, height) = area;
         let header = header(pane);
@@ -693,12 +746,12 @@ impl Browser {
         let list = uniform_list(
             ("list", pane as usize),
             len,
-            cx.processor(move |this, shown, _, cx| this.lines(pane, columns, shown, cx)),
+            cx.processor(move |this, shown, _, cx| this.lines(pane, &of_lines, shown, cx)),
         )
         .track_scroll(&rows.scroll)
         .size_full();
         let mut at = left;
-        let widths = widths(columns, width);
+        let widths = widths(&columns, width);
         let names = columns.iter().zip(widths).filter(|_| header > 0.);
         let names = names.map(|(column, width)| {
             let (name, _, right, _) = *column;
@@ -859,6 +912,7 @@ impl Render for Browser {
                 Tab::Spotify => self.spotify_tab(cx),
             })
             .children(self.edges(cx))
+            .children(self.columns_panel(cx))
             .children(self.resizing.is_some().then(|| self.follow_edge(cx)))
     }
 }

@@ -1,16 +1,20 @@
 //! The window: what it shows, and what each control asks the services to do.
 use crate::{
     art,
-    browser::{self, Browser, Tab},
+    browser::{self, columns::Shown, Browser, Tab},
     dock::{
         into_view,
         native::{self, Native},
         Dock, Pair,
     },
+    frame::Side,
+    info::Info,
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
+    menus,
     places::{self, Back, Keeper, Next, Windows},
     playlist::{rows_on, Playlist},
+    preferences::Preferences,
     resize::{self, Pull},
     rows::along,
     Message,
@@ -69,6 +73,8 @@ pub struct Player {
     opening: Option<Task<()>>,
     /// What it was like when it was last open.
     tab: Option<Tab>,
+    /// The lists and columns of the library.
+    shown: Shown,
     library_size: Size<Pixels>,
     /// How high the user made the playlist. A smaller screen shows fewer rows.
     pub playlist_rows: usize,
@@ -82,8 +88,14 @@ pub struct Player {
     keeper: Keeper,
     resting: Option<Task<()>>,
     /// Unknown until they have been read.
-    connection: Option<ConnectionState>,
+    pub connection: Option<ConnectionState>,
     has_music: Option<bool>,
+    /// Someone asked for a sync, and waits for it.
+    pub syncing: bool,
+    pub preferences: Side<Preferences>,
+    pub info: Side<Info>,
+    /// A question about a backup is open.
+    pub asking: bool,
     pub state: PlayerStateEvent,
     pub settings: SettingsView,
     pub stars: u8,
@@ -175,6 +187,7 @@ impl Player {
             library: None,
             opening: None,
             tab: layout.tab,
+            shown: layout.shown.clone(),
             library_size: layout.library_size,
             playlist_rows: layout.playlist_rows,
             folder,
@@ -185,6 +198,10 @@ impl Player {
             resting: None,
             connection: None,
             has_music: None,
+            syncing: false,
+            asking: false,
+            preferences: Side::default(),
+            info: Side::default(),
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -220,13 +237,13 @@ impl Player {
                 self.state = state;
                 if new_track {
                     self.scrolled = 0;
-                    self.read_track();
+                    self.read_track(cx);
                 }
                 self.follow_queue(cx);
                 self.update_scrolling(cx);
             }
             AppEvent::LibraryChanged => {
-                self.read_track();
+                self.read_track(cx);
                 self.reload_playlist(false, cx);
                 self.look_for_music(cx);
             }
@@ -235,10 +252,22 @@ impl Player {
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
             AppEvent::LastfmChanged => self.read_lastfm(cx),
+            AppEvent::LastfmSettingsWanted => {
+                // From the importer, which is a program of its own.
+                cx.activate(true);
+                menus::on_player(cx, |this, window, cx| {
+                    window.activate_window();
+                    if !this.lastfm.open {
+                        this.toggle_lastfm(window, cx);
+                    }
+                });
+            }
             AppEvent::PlaybackAuthorizationRequired(_) => {
                 self.say("Spotify needs one more OK to play", cx);
                 self.show_library(Some(Tab::Spotify), cx);
             }
+            // Only of a sync that someone waits for.
+            AppEvent::SyncProgress(text) if self.syncing && !text.is_empty() => self.say(text, cx),
             AppEvent::LocalImportStarted => self.say("Adding music...", cx),
             // Failures were already reported, and must stay readable.
             AppEvent::LocalImportComplete(summary)
@@ -259,7 +288,10 @@ impl Player {
         self.looking = Some(cx.spawn(async move |this, cx| {
             if let Ok(Ok(connection)) = look.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.connection = Some(connection);
+                    if this.connection.as_ref() != Some(&connection) {
+                        menus::show(Some(&connection), cx);
+                        this.connection = Some(connection);
+                    }
                     cx.notify();
                 });
             }
@@ -334,14 +366,15 @@ impl Player {
             }
         };
         let mut options = crate::window_options("Retune", place);
-        options.display_id = self.display.as_ref().map(|display| display.id());
+        options.display_id = self.display_id();
         // Where it is dragged by us, the system must not drag it as well.
         options.is_movable = self.native.is_none();
         options.focus = focus;
         let (services, player) = (Arc::clone(&self.services), cx.weak_entity());
+        let shown = self.shown.clone();
         let (native, moving) = (self.native.clone(), self.native.clone());
         let opened = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Browser::new(services, player, native, tab, window, cx))
+            cx.new(|cx| Browser::new(services, player, native, (tab, shown), window, cx))
         });
         self.opening = Some(cx.spawn(async move |this, cx| {
             let opened = opened.await;
@@ -380,9 +413,11 @@ impl Player {
     fn watch_library(&mut self, library: WindowHandle<Browser>, cx: &mut Context<Self>) {
         if let Ok(library) = library.entity(cx) {
             cx.observe(&library, |this, library, cx| {
-                let tab = Some(library.read(cx).tab);
-                if this.tab != tab {
+                let library = library.read(cx);
+                let tab = Some(library.tab);
+                if this.tab != tab || this.shown != *library.shown() {
                     this.tab = tab;
+                    this.shown = library.shown().clone();
                     this.save_layout();
                 }
             })
@@ -409,7 +444,7 @@ impl Player {
         }
     }
 
-    fn windows(&self, cx: &App) -> Windows {
+    pub fn windows(&self, cx: &App) -> Windows {
         let pair = self.pair(cx);
         Windows {
             player: self.native.as_ref().map_or(self.bounds, Native::frame),
@@ -488,6 +523,7 @@ impl Player {
             lastfm: self.lastfm.open,
             library: self.library.is_some() || self.opening.is_some(),
             tab: self.tab,
+            shown: self.shown.clone(),
             library_size: self.library_size,
             places: self.keeper.places.clone(),
         };
@@ -499,6 +535,10 @@ impl Player {
 
     pub fn height(&self) -> f32 {
         height(&self.playlist, self.lastfm.open)
+    }
+
+    pub fn display_id(&self) -> Option<gpui::DisplayId> {
+        self.display.as_ref().map(|display| display.id())
     }
 
     /// The free part of the display that the player is on now.
@@ -563,7 +603,11 @@ impl Player {
         )
     }
 
-    fn read_track(&mut self) {
+    /// Also for Get Info. A new rating sends no event.
+    fn read_track(&mut self, cx: &mut Context<Self>) {
+        if let Some(info) = self.info.window {
+            let _ = info.update(cx, |info, _, cx| info.read(cx));
+        }
         let track = self.state.track_id.and_then(|id| self.services.track(id));
         let track = track.as_ref();
         self.stars = track
@@ -617,14 +661,28 @@ impl Player {
     where
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
+        let done = |this: &mut Self, (), cx: &mut Context<Self>| {
+            this.read_track(cx);
+            cx.notify();
+        };
+        self.ask(work, done, cx);
+    }
+
+    /// The same, with something to do afterwards.
+    pub fn ask<T, F>(
+        &self,
+        work: impl FnOnce(Arc<Services>) -> F,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
         let work = tasks::spawn(work(Arc::clone(&self.services)));
         cx.spawn(async move |this, cx| {
             let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    this.read_track();
-                    cx.notify();
-                }
+                Ok(answer) => then(this, answer, cx),
                 Err(error) => this.say(error, cx),
             });
         })
@@ -636,23 +694,17 @@ impl Player {
     where
         F: Future<Output = Result<PlayOutcome, String>> + Send + 'static,
     {
-        let work = tasks::spawn(work(Arc::clone(&self.services)));
-        cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(PlayOutcome::Connect) => {
-                    this.say("Connect Spotify to start", cx);
-                    this.show_library(Some(Tab::Spotify), cx);
-                }
-                // An event tells about a missing permission.
-                Ok(_) => {}
-                Err(error) => this.say(error, cx),
-            });
-        })
-        .detach();
+        let done = |this: &mut Self, outcome, cx: &mut Context<Self>| {
+            // An event tells about a missing permission.
+            if outcome == PlayOutcome::Connect {
+                this.say("Connect Spotify to start", cx);
+                this.show_library(Some(Tab::Spotify), cx);
+            }
+        };
+        self.ask(work, done, cx);
     }
 
-    fn play(&mut self, cx: &mut Context<Self>) {
+    pub fn play(&mut self, cx: &mut Context<Self>) {
         match (self.state.uri.is_some(), self.state.is_playing) {
             // The chosen list if it is in view, or all music.
             (false, _) => match (self.playlist.open, self.playlist.rows.selected) {
@@ -664,7 +716,7 @@ impl Player {
         }
     }
 
-    fn pause(&mut self, cx: &mut Context<Self>) {
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
         if self.state.uri.is_some() {
             self.run(|on| async move { on.toggle_playback().await }, cx);
         }
@@ -676,7 +728,7 @@ impl Player {
         }
     }
 
-    fn step(&mut self, direction: i8, cx: &mut Context<Self>) {
+    pub fn step(&mut self, direction: i8, cx: &mut Context<Self>) {
         if self.state.uri.is_some() {
             self.run(move |on| async move { on.step(direction).await }, cx);
         }
@@ -754,7 +806,7 @@ impl Player {
         );
     }
 
-    fn rate(&mut self, stars: u8, cx: &mut Context<Self>) {
+    pub fn rate(&mut self, stars: u8, cx: &mut Context<Self>) {
         if let Some(id) = self.state.track_id {
             self.run(
                 move |on| async move { on.click_track_star(id, stars).await },
@@ -776,7 +828,7 @@ impl Player {
         self.start(add, cx);
     }
 
-    fn choose_files(&mut self, cx: &mut Context<Self>) {
+    pub fn choose_files(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,

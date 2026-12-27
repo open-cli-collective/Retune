@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    api::{AppEvent, PlayerStateEvent},
+    services::player::Player,
+};
 use retune_core::model::NewTrack;
 use std::time::Duration;
 
@@ -267,4 +271,30 @@ async fn list_timings_for_50_000_tracks() {
     let start = std::time::Instant::now();
     services.play_list(&list, Some(3)).await.unwrap();
     timed("jump in the queue", start);
+}
+
+#[tokio::test]
+async fn only_the_current_track_is_toggled() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = services(dir.path(), library(2));
+    let track = |uri: &str| TrackRef::Uri(uri.into());
+    assert!(!services.toggle_if_current(&track("a")).await.unwrap());
+    let mut player = PlayerStateEvent {
+        uri: Some("a".into()),
+        track_id: Some(1),
+        ..Default::default()
+    };
+    // What another device plays is not the current track here.
+    for external in [false, true] {
+        player.external = external;
+        Player::observe(&services.player, &AppEvent::Player(player.clone()));
+        for current in [track("a"), TrackRef::Id(1)] {
+            // There is nothing to pause, which only the current track finds out.
+            let toggled = services.toggle_if_current(&current).await;
+            assert_eq!(toggled != Ok(false), !external);
+        }
+        for other in [track("b"), TrackRef::Id(0)] {
+            assert_eq!(services.toggle_if_current(&other).await, Ok(false));
+        }
+    }
 }

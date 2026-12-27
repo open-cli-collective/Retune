@@ -66,6 +66,14 @@ fn fits(base: u64, size: usize) -> bool {
     size <= COMPACT_LAYOUT_BYTES && (size as u64) < base
 }
 
+/// Why the newest review edits could not be used.
+enum Edits {
+    /// The disk failed.
+    Unread(String),
+    /// What the layout contains.
+    Bad(String),
+}
+
 fn restore_matches(
     session: &mut LastFmImportSessionV2,
     results: Vec<MatchResult>,
@@ -344,6 +352,23 @@ fn keep_original(path: &Path, description: &str) -> Result<PathBuf, String> {
     fs::copy(path, &copy)
         .map(|_| copy)
         .map_err(|error| format!("Could not copy {description} before repairing it: {error}"))
+}
+
+/// Leaves out a file with bad review edits, and only that.
+fn set_edits_aside(path: &Path, reason: &str, problems: &mut Vec<String>) -> Result<(), String> {
+    const LEFT_OUT: &str =
+        "Retune could not read the latest Last.fm review edits and kept the rest.";
+    let kept = keep_original(path, "the latest Last.fm review edits")?;
+    log::error!(
+        "Left out the latest Last.fm review edits: {reason}; they are kept at {}",
+        kept.display()
+    );
+    durable_remove(path)
+        .map_err(|error| format!("Could not set aside the latest Last.fm review edits: {error}"))?;
+    if !problems.iter().any(|problem| problem == LEFT_OUT) {
+        problems.push(LEFT_OUT.into());
+    }
+    Ok(())
 }
 
 fn repaired(path: &Path, description: &str, lost: &repair::Lost) -> Result<Option<String>, String> {
@@ -714,9 +739,9 @@ impl ImportSessionStore {
             .flatten();
             let decoded = super::checkpoint::decode(&bytes);
             let layout = match worker {
-                Some(task) => task
-                    .join()
-                    .unwrap_or_else(|_| Err("Last.fm layout load task stopped.".into())),
+                Some(task) => task.join().unwrap_or_else(|_| {
+                    Err(Edits::Unread("Last.fm layout load task stopped.".into()))
+                }),
                 None => read_layout(),
             };
             (decoded, layout)
@@ -756,7 +781,7 @@ impl ImportSessionStore {
             }
         }
         let base = lost.summary().is_some().then(|| session.clone());
-        let apply = |session: &mut LastFmImportSessionV2| -> Result<Overlay, String> {
+        let apply = |session: &mut LastFmImportSessionV2| -> Result<Overlay, Edits> {
             Ok(match layout? {
                 None => Overlay::Base,
                 Some(StoredLayout {
@@ -766,7 +791,7 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    layout.restore(session)?;
+                    layout.restore(session).map_err(Edits::Bad)?;
                     Overlay::Structure
                 }
                 Some(StoredLayout {
@@ -776,7 +801,7 @@ impl ImportSessionStore {
                     matches: None,
                     ..
                 }) => {
-                    drafts.restore(session)?;
+                    drafts.restore(session).map_err(Edits::Bad)?;
                     Overlay::Drafts
                 }
                 Some(StoredLayout {
@@ -785,31 +810,43 @@ impl ImportSessionStore {
                     drafts: None,
                     matches: Some(Decoded(results)),
                     ..
-                }) => Overlay::Matches(restore_matches(session, results)?),
+                }) => Overlay::Matches(restore_matches(session, results).map_err(Edits::Bad)?),
                 Some(StoredLayout {
                     compacted: Some(file),
                     layout: None,
                     drafts: None,
                     matches: None,
                     ..
-                }) => Overlay::Journal(self.restore_journal(session, file)?),
-                _ => return Err("Invalid Last.fm review overlay.".into()),
+                }) => Overlay::Journal(self.restore_journal(session, file, problems)?),
+                _ => return Err(Edits::Bad("Invalid Last.fm review overlay.".into())),
             })
         };
         let overlay = match (apply(&mut session), base) {
             (Ok(overlay), _) => overlay,
+            // The disk may work next time, so leave everything as it is.
+            (Err(Edits::Unread(reason)), _) => return Err(reason),
             // The newest edits can refer to entries the repair left out.
-            (Err(reason), Some(base)) => {
-                let kept = keep_original(&self.layout_path(), "the latest Last.fm review edits")?;
-                log::warn!(
-                    "Left out the latest Last.fm review edits, which no longer match the repaired import: {reason}; they are kept at {}",
-                    kept.display()
-                );
+            (Err(Edits::Bad(reason)), Some(base)) => {
+                for path in [self.layout_path(), self.match_journal_path()] {
+                    if !path.exists() {
+                        continue;
+                    }
+                    let kept = keep_original(&path, "the latest Last.fm review edits")?;
+                    log::warn!(
+                        "Left out the latest Last.fm review edits, which no longer match the repaired import: {reason}; they are kept at {}",
+                        kept.display()
+                    );
+                }
                 problems.push("The latest review edits did not fit the repaired import.".into());
                 session = base;
                 Overlay::Base
             }
-            (Err(reason), None) => return Err(reason),
+            // The import itself is fine, so do not lose all of it to its
+            // newest edits.
+            (Err(Edits::Bad(reason)), None) => {
+                set_edits_aside(&self.layout_path(), &reason, problems)?;
+                return self.load_reporting(problems);
+            }
         };
         *self.checkpoint.lock().unwrap() = generation.map(|id| Checkpoint { id, overlay });
         *self.summary_id.lock().unwrap() =
@@ -837,15 +874,18 @@ impl ImportSessionStore {
         self.path.with_file_name("lastfm-import-layout.json")
     }
 
-    fn read_layout(&self, generation: u128) -> Result<Option<StoredLayout<ReviewLayout>>, String> {
+    fn read_layout(&self, generation: u128) -> Result<Option<StoredLayout<ReviewLayout>>, Edits> {
         let path = self.layout_path();
         let data = match fs::read(&path) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err("Could not read the Last.fm review layout.".into()),
+            Err(error) => {
+                let reason = format!("Could not read the Last.fm review layout: {error}");
+                return Err(Edits::Unread(reason));
+            }
         };
         let layout: StoredLayout<ReviewLayout> = serde_json::from_slice(&data)
-            .map_err(|_| "Invalid Last.fm review layout.".to_string())?;
+            .map_err(|_| Edits::Bad("Invalid Last.fm review layout.".into()))?;
         if layout.checkpoint == format!("{generation:032x}") {
             return Ok(Some(layout));
         }
