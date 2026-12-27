@@ -74,12 +74,14 @@ The menus have what is not on the player:
   are sorted, and Spotify. Every click is saved right away.
 - **File > Get Info** (Command-I): everything known about the selected track, or
   else the one that plays. It changes with the library while it is open.
-- **File > Sync from Spotify** only runs when chosen.
+- **File > Sync from Spotify** starts one now. Retroamp also syncs by itself, as
+  Retune does.
 - **File > Last.fm Importer…** opens Retune's importer in a window of its own. The
   music goes on, and its memory is free again once it is closed. It is there when
   Retune is, as in the Mac app.
 - **File** also adds local files, and exports, restores or merges the library.
-  Restoring asks first, because it replaces everything.
+  Restoring asks first, because it replaces the library, and the settings,
+  playlists and Last.fm choices that the backup has.
 - **Account** connects or disconnects Spotify, and shows which it is.
 
 Each tab searches its own side only:

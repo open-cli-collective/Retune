@@ -22,7 +22,10 @@ fn read<T: DeserializeOwned>(text: &str) -> Result<T, String> {
 
 /// Runs a single command and stays until what it started is finished.
 pub async fn run_to_end(services: &Arc<Services>, command: Command) -> Result<(), String> {
-    let plays = matches!(command, Command::Play(_));
+    let plays = matches!(
+        command,
+        Command::Play(_) | Command::Toggle { track: Some(_) }
+    );
     let imports = matches!(
         command,
         Command::Lastfm(Lastfm::Finish | Lastfm::Sync)
@@ -153,7 +156,10 @@ pub fn request(command: Command) -> Result<Request, String> {
                 start,
             },
         },
-        Command::Toggle => Request::TogglePlayback {},
+        Command::Toggle { track: None } => Request::TogglePlayback {},
+        Command::Toggle { track: Some(track) } => Request::ToggleTrack {
+            track: track_ref(track),
+        },
         Command::Status => Request::GetPlayer {},
         Command::Wait => Request::WaitUntilIdle {},
         Command::Pause => Request::Pause {},
@@ -214,11 +220,14 @@ pub fn request(command: Command) -> Result<Request, String> {
 }
 
 fn track_refs(tracks: Vec<String>) -> Vec<TrackRef> {
-    let track = |text: String| match text.parse() {
+    tracks.into_iter().map(track_ref).collect()
+}
+
+fn track_ref(text: String) -> TrackRef {
+    match text.parse() {
         Ok(id) => TrackRef::Id(id),
         Err(_) => TrackRef::Uri(text),
-    };
-    tracks.into_iter().map(track).collect()
+    }
 }
 
 fn edit_request(edit: Edit) -> Request {

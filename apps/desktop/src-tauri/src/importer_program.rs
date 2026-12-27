@@ -3,7 +3,9 @@
 //! window asks for goes there as lines of JSON, and so do the answers back.
 //! `docs/FRONTENDS.md` describes this.
 use crate::{
-    external_links, lastfm_import::commands::build_importer_window, main_events::ImporterPlayback,
+    external_links,
+    lastfm_import::commands::build_importer_window,
+    main_events::{ImporterPlayback, SpotifyPlayRequest},
 };
 use retune_app::api::PlayerStateEvent;
 use serde::Deserialize;
@@ -13,14 +15,14 @@ use std::{
     io::{BufRead, Write},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
     },
 };
 use tauri::{
     ipc::{Channel, Invoke, InvokeBody, InvokeError, InvokeResponseBody, JavaScriptChannelId},
     Emitter, Manager,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 const WINDOW: &str = "lastfm-importer";
 
@@ -31,11 +33,13 @@ struct Waiting {
     progress: Option<Channel<Value>>,
 }
 
+type Requests = Arc<Mutex<HashMap<u64, Waiting>>>;
+
 /// The frontend that has the library open.
-#[derive(Default)]
 struct Frontend {
     next: AtomicU64,
-    waiting: Mutex<HashMap<u64, Waiting>>,
+    lines: mpsc::Sender<Value>,
+    waiting: Requests,
     playback: Mutex<ImporterPlayback>,
 }
 
@@ -55,15 +59,43 @@ struct Problem {
     message: String,
 }
 
-fn say(message: &Value) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{message}")?;
-    out.flush()
+fn lock(waiting: &Requests) -> MutexGuard<'_, HashMap<u64, Waiting>> {
+    waiting.lock().expect("requests mutex poisoned")
+}
+
+/// The commands without a request, as the window sends them.
+#[derive(Deserialize)]
+struct PlayTrack {
+    track: SpotifyPlayRequest,
 }
 
 impl Frontend {
-    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Waiting>> {
-        self.waiting.lock().expect("requests mutex poisoned")
+    /// The other program does not read on while it has too much to do, so
+    /// writing has a thread of its own.
+    fn new(mut out: impl Write + Send + 'static) -> Self {
+        let (lines, mut next) = mpsc::channel::<Value>(64);
+        let waiting = Requests::default();
+        let unanswered = Arc::clone(&waiting);
+        std::thread::spawn(move || {
+            while let Some(line) = next.blocking_recv() {
+                if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+            // First takes no more, so that nothing can wait after this.
+            drop(next);
+            lock(&unanswered).clear();
+        });
+        Self {
+            next: AtomicU64::new(0),
+            lines,
+            waiting,
+            playback: Mutex::default(),
+        }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, HashMap<u64, Waiting>> {
+        lock(&self.waiting)
     }
 
     async fn ask(&self, method: &str, params: Value, progress: Option<Channel<Value>>) -> Reply {
@@ -71,7 +103,7 @@ impl Frontend {
         let (reply, answer) = oneshot::channel();
         self.waiting().insert(id, Waiting { reply, progress });
         let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if say(&request).is_err() {
+        if self.lines.send(request).await.is_err() {
             self.waiting().remove(&id);
         }
         answer
@@ -103,19 +135,24 @@ impl Frontend {
         playback.clone()
     }
 
-    async fn play(&self, uri: &str) -> Result<(), String> {
-        if self.playback().uri.as_deref() == Some(uri) {
-            return self.ask("togglePlayback", json!({}), None).await.map(drop);
-        }
-        let play = json!({ "tracks": [uri] });
-        let reply: Value = self.ask_for("playTracks", play).await?;
+    /// Also pauses or resumes it, if it is what plays there.
+    async fn play(&self, track: &SpotifyPlayRequest) -> Result<(), String> {
+        track.check()?;
+        let play = json!({ "track": track.uri });
+        let reply: Value = self.ask_for("toggleTrack", play).await?;
         match reply["started"].as_bool() {
             Some(true) => Ok(()),
             _ => Err("Allow Spotify playback in the player’s window first.".into()),
         }
     }
 
-    fn read(&self, line: &str, window: &tauri::AppHandle) {
+    /// Asks what plays, and tells the window if that is news.
+    async fn look_at_player(&self) -> Result<Option<ImporterPlayback>, String> {
+        let player = self.ask_for("getPlayer", json!({})).await?;
+        Ok(self.plays(&player))
+    }
+
+    fn read(self: &Arc<Self>, line: &str, window: &tauri::AppHandle) {
         let Ok(line) = serde_json::from_str::<Line>(line) else {
             return;
         };
@@ -162,6 +199,12 @@ impl Frontend {
             (None, Some("missed")) => {
                 tell(window, "lastfm-import-changed", ());
                 tell(window, "lastfm-changed", ());
+                let (this, window) = (Arc::clone(self), window.clone());
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(Some(playback)) = this.look_at_player().await {
+                        tell(&window, "lastfm-import-playback", playback);
+                    }
+                });
             }
             (None, Some("show")) => show(window),
             _ => {}
@@ -267,7 +310,8 @@ fn request(command: &str, args: &Value) -> Option<(&'static str, Value)> {
             "acceptImport",
             json!({
                 "batch": batch(),
-                "rows": args["selectedIds"],
+                // Without a list, the request would take every row.
+                "rows": args["selectedIds"].as_array().map_or(json!(false), |ids| json!(ids)),
                 "archiveRest": args["archiveRemainder"],
                 "options": args["options"],
                 "next": args["next"],
@@ -301,13 +345,13 @@ async fn answer(
             return json(json!({ "theme": settings["theme"] }));
         }
         "lastfm_import_playback" => {
-            let player = frontend.ask_for("getPlayer", json!({})).await?;
-            frontend.plays(&player);
+            frontend.look_at_player().await?;
             return json(json!(frontend.playback()));
         }
         "lastfm_import_play_track" => {
-            let uri = args["track"]["uri"].as_str().unwrap_or_default();
-            frontend.play(uri).await?;
+            let PlayTrack { track } =
+                serde_json::from_value(args).map_err(|error| error.to_string())?;
+            frontend.play(&track).await?;
             return json(Value::Null);
         }
         "open_external_destination" => {
@@ -357,8 +401,9 @@ fn handle(frontend: &Arc<Frontend>, invoke: Invoke<tauri::Wry>) -> bool {
 
 pub(crate) fn run(mut context: tauri::Context) {
     context.config_mut().app.windows.clear();
-    let frontend = Arc::<Frontend>::default();
+    let frontend = Arc::new(Frontend::new(std::io::stdout()));
     let commands = Arc::clone(&frontend);
+    let lines = frontend.lines.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(move |invoke| handle(&commands, invoke))
@@ -373,10 +418,14 @@ pub(crate) fn run(mut context: tauri::Context) {
                 // The player has quit, and with it the library.
                 app.exit(0);
             });
-            say(&json!({ "jsonrpc": "2.0", "method": "ready" }))?;
-            say(&json!({
-                "jsonrpc": "2.0", "method": "setImporterOpen", "params": { "open": true },
-            }))?;
+            for line in [
+                json!({ "jsonrpc": "2.0", "method": "ready" }),
+                json!({
+                    "jsonrpc": "2.0", "method": "setImporterOpen", "params": { "open": true },
+                }),
+            ] {
+                lines.try_send(line)?;
+            }
             Ok(())
         })
         .run(context)
@@ -433,8 +482,93 @@ mod tests {
     }
 
     #[test]
+    fn accepting_needs_a_list_of_rows() {
+        for (ids, valid) in [
+            (json!([]), true),
+            (json!(null), false),
+            (json!("row"), false),
+        ] {
+            let mut args = sample();
+            args["selectedIds"] = ids;
+            let (method, params) = request("lastfm_import_apply", &args).unwrap();
+            assert_eq!(Request::read(method, params).is_ok(), valid);
+        }
+    }
+
+    /// Takes nothing until it is told to, and then breaks.
+    struct Stuck(std::sync::mpsc::Receiver<()>);
+
+    impl Write for Stuck {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_player_that_does_not_read_blocks_only_the_requests() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let frontend = Arc::new(Frontend::new(Stuck(wait)));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let asks: Vec<_> = (0..200)
+                .map(|_| {
+                    let frontend = Arc::clone(&frontend);
+                    tokio::spawn(async move { frontend.ask("getImport", json!({}), None).await })
+                })
+                .collect();
+            // They run on this only thread, so writing here would never return.
+            while frontend.waiting().len() < asks.len() {
+                tokio::task::yield_now().await;
+            }
+            go.send(()).unwrap();
+            for ask in asks {
+                assert!(ask.await.unwrap().is_err());
+            }
+        });
+        assert!(frontend.waiting().is_empty());
+    }
+
+    #[test]
+    fn it_plays_only_spotify_tracks() {
+        let (asked, requests) = std::sync::mpsc::channel();
+        struct Heard(std::sync::mpsc::Sender<Vec<u8>>);
+        impl Write for Heard {
+            fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(text.to_vec());
+                Ok(text.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let frontend = Frontend::new(Heard(asked));
+        for uri in [
+            "",
+            "file:///a.wav",
+            "spotify:track:",
+            "spotify:track:a/b",
+            "spotify:album:a",
+        ] {
+            let track = json!({
+                "uri": uri, "name": "N", "artist": "A", "album": "B", "durationSecs": 1,
+            });
+            let args = json!({ "track": track });
+            let play = answer(&frontend, "lastfm_import_play_track", args, None);
+            assert!(tauri::async_runtime::block_on(play).is_err(), "{uri}");
+        }
+        drop(frontend);
+        assert!(requests.recv().is_err(), "nothing was asked");
+    }
+
+    #[test]
     fn only_a_change_of_playback_is_news() {
-        let frontend = Frontend::default();
+        let frontend = Frontend::new(std::io::sink());
         let mut player = PlayerStateEvent {
             uri: Some("spotify:track:one".into()),
             is_playing: true,

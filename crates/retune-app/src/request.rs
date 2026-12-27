@@ -158,6 +158,15 @@ requests! { |services, progress|
     };
     /// Pause if playing, otherwise resume.
     TogglePlayback {} -> () = services.toggle_playback().await;
+    /// Pause or resume this track if it is the current one, otherwise play it.
+    /// `started` is also true after a pause.
+    ToggleTrack { track: TrackRef } -> PlayReply = {
+        if services.toggle_if_current(&track).await? {
+            return Ok(PlayOutcome::Started.into());
+        }
+        let play = services.play_tracks(std::slice::from_ref(&track), None);
+        services.until_started(play).await.map(PlayReply::from)
+    };
     /// Pause playback.
     Pause {} -> () = services.set_playing(false).await;
     /// Continue paused or stopped playback.

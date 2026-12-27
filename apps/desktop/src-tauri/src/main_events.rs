@@ -78,6 +78,17 @@ pub(crate) struct SpotifyPlayRequest {
     pub duration_secs: u64,
 }
 
+impl SpotifyPlayRequest {
+    /// The importer may only play tracks of Spotify.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let id = self
+            .uri
+            .strip_prefix("spotify:track:")
+            .ok_or("Invalid Spotify track URI.")?;
+        spotify_item_link("track", id, SpotifyOpenTarget::App).map(drop)
+    }
+}
+
 #[tauri::command]
 pub(crate) fn lastfm_import_play_track(
     state: tauri::State<'_, crate::AppState>,
@@ -146,11 +157,7 @@ impl MainEventSink {
     }
 
     fn request_spotify_play(&self, track: SpotifyPlayRequest) -> Result<(), String> {
-        let id = track
-            .uri
-            .strip_prefix("spotify:track:")
-            .ok_or("Invalid Spotify track URI.")?;
-        spotify_item_link("track", id, SpotifyOpenTarget::App)?;
+        track.check()?;
         self.send(MainEvent::SpotifyPlayRequested(track))
             .map_err(|error| error.to_string())
     }

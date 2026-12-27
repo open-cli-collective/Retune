@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "play library",
     "pending-play --cancel",
     "toggle",
+    "toggle u",
     "next",
     "previous",
     "seek 10",

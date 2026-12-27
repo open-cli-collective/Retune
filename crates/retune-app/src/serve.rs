@@ -100,6 +100,11 @@ impl Output {
         sent
     }
 
+    /// Nobody reads it any more.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lines.is_closed()
+    }
+
     pub fn event(&self, event: &AppEvent) {
         if let Ok(event) = serde_json::to_value(event) {
             self.notify("event", event);

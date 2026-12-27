@@ -587,6 +587,21 @@ impl Services {
             .await
     }
 
+    /// Pauses or resumes the track if it is the current one, and says whether
+    /// it is.
+    pub async fn toggle_if_current(self: &Arc<Self>, track: &TrackRef) -> Result<bool, String> {
+        let player = self.player();
+        let current = !player.external
+            && match track {
+                TrackRef::Id(id) => player.track_id == Some(*id),
+                TrackRef::Uri(uri) => player.uri.as_ref() == Some(uri),
+            };
+        if current {
+            self.toggle_playback().await?;
+        }
+        Ok(current)
+    }
+
     /// Plays the tracks that `find` returns, such as those of an album on
     /// Spotify. Whatever is played or stopped while it looks wins.
     pub async fn play_tracks_from(

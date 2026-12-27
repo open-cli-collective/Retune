@@ -17,22 +17,38 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::watch;
 
 /// The argument that asks a program for only the window of the importer.
 /// `docs/FRONTENDS.md` says what that program has to do.
 pub const IMPORTER_WINDOW: &str = "--lastfm-importer";
 const OPENING: Duration = Duration::from_secs(30);
 
+/// How long the program may take to quit by itself.
+const QUITTING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
 struct Open {
     program: Child,
-    output: Output,
+    /// None once nothing more is served.
+    output: Option<Output>,
+    /// Changes when the program is gone, and with it this.
+    gone: watch::Receiver<()>,
 }
 
 #[derive(Default)]
 pub(super) struct ImporterWindow {
+    /// Stays until the program is gone, so there is never a second one.
     open: Mutex<Option<Open>>,
     /// A second request waits for the window of the first.
     opening: tokio::sync::Mutex<()>,
+}
+
+/// What to do when the importer is wanted.
+enum Found {
+    Nothing,
+    Window(Output),
+    /// It is closing.
+    Leaving(watch::Receiver<()>),
 }
 
 impl ImporterWindow {
@@ -41,8 +57,8 @@ impl ImporterWindow {
     }
 
     pub(super) fn event(&self, event: &AppEvent) {
-        if let Some(open) = &*self.open() {
-            open.output.event(event);
+        if let Some(output) = self.open().as_ref().and_then(|open| open.output.as_ref()) {
+            output.event(event);
         }
     }
 
@@ -51,17 +67,42 @@ impl ImporterWindow {
         self.open().take();
     }
 
-    /// Brings the window to the front, if it is there.
-    fn show(&self) -> bool {
-        self.open().as_mut().is_some_and(|open| {
-            matches!(open.program.try_wait(), Ok(None)) && open.output.notify("show", json!({}))
-        })
+    fn find(&self) -> Found {
+        let mut open = self.open();
+        let Some(open) = &mut *open else {
+            return Found::Nothing;
+        };
+        let runs = matches!(open.program.try_wait(), Ok(None));
+        match open.output.as_ref().filter(|output| !output.is_closed()) {
+            Some(output) if runs => Found::Window(output.clone()),
+            _ => Found::Leaving(open.gone.clone()),
+        }
     }
 
-    fn is(&self, program: u32) -> bool {
-        self.open()
-            .as_ref()
-            .is_some_and(|open| open.program.id() == program)
+    /// Waits for the program to quit, and stops it if it does not.
+    async fn quit(&self) {
+        let late = tokio::time::Instant::now() + QUITTING;
+        loop {
+            {
+                let mut open = self.open();
+                match open.as_mut().map(|open| open.program.try_wait()) {
+                    Some(Ok(None)) if tokio::time::Instant::now() < late => {}
+                    Some(Ok(None)) => {
+                        if let Some(open) = &mut *open {
+                            let _ = open.program.kill();
+                            let _ = open.program.wait();
+                        }
+                        open.take();
+                        return;
+                    }
+                    _ => {
+                        open.take();
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -100,8 +141,13 @@ impl Services {
     /// goes on here meanwhile. For frontends without an importer.
     pub async fn open_importer(self: &Arc<Self>, program: &str) -> Result<(), String> {
         let _opening = self.importer_window.opening.lock().await;
-        if self.importer_window.show() {
-            return Ok(());
+        match self.importer_window.find() {
+            Found::Nothing => {}
+            Found::Window(output) if output.notify("show", json!({})) => return Ok(()),
+            Found::Window(_) => {
+                return Err("The importer does not respond. Close its window first.".into())
+            }
+            Found::Leaving(mut gone) => while gone.changed().await.is_ok() {},
         }
         let name = program.to_owned();
         let started = tasks::spawn_blocking(move || {
@@ -110,25 +156,26 @@ impl Services {
             start(path).map_err(|error| format!("Could not open the importer: {error}"))
         });
         let (program, input, lines) = started.await.map_err(|error| error.to_string())??;
-        let id = program.id();
         let output = Output::new(input);
+        let (here, gone) = watch::channel(());
         *self.importer_window.open() = Some(Open {
             program,
-            output: output.clone(),
+            output: Some(output.clone()),
+            gone,
         });
         let services = Arc::clone(self);
         let serving = tasks::spawn(async move {
+            let _here = here;
             if let Err(error) = serve(&services, lines, &output).await {
                 log::warn!("The importer's window stopped: {error}");
             }
-            // It may be open again by now.
-            if services.importer_window.is(id) {
-                let closed = services.importer_window.open().take();
-                services.set_importer_open(false);
-                if let Some(mut closed) = closed {
-                    let _ = tasks::spawn_blocking(move || closed.program.wait()).await;
-                }
+            // The program only sees the end of its input once both are gone.
+            drop(output);
+            if let Some(open) = &mut *services.importer_window.open() {
+                open.output = None;
             }
+            services.set_importer_open(false);
+            services.importer_window.quit().await;
         });
         self.background
             .lock()
@@ -226,6 +273,69 @@ mod tests {
             state.is_empty() || state.starts_with(b"Z")
         };
         until("gone", gone).await;
+    }
+
+    #[tokio::test]
+    async fn there_is_one_window_however_the_last_one_ends() {
+        const READY: &str = r#"echo '{"jsonrpc":"2.0","method":"ready"}'"#;
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        let running = data.path().join("running");
+        let twice = data.path().join("twice");
+        // Another one may only start once this one is gone.
+        let around = |end: &str| {
+            let (running, twice) = (running.display(), twice.display());
+            format!(
+                "mkdir '{running}' || touch '{twice}'\n{READY}\n{end}\n\
+                 rmdir '{running}'\n"
+            )
+        };
+        for end in [
+            // At once, while the server may still be finishing.
+            "",
+            // Says nothing more, and leaves when nothing more can come.
+            "exec 1>&-\ncat > /dev/null",
+        ] {
+            let window = program(&around(end));
+            for _ in 0..5 {
+                services.open_importer(name(&window)).await.unwrap();
+                let closing = || !matches!(services.importer_window.find(), Found::Window(_));
+                until("closing", closing).await;
+            }
+            until("closed", || services.importer_window.open().is_none()).await;
+        }
+        assert!(!twice.exists());
+        // One that never leaves is stopped.
+        let window = program(&format!("{READY}\nexec 1>&-\nexec sleep 60"));
+        services.open_importer(name(&window)).await.unwrap();
+        until("stopped", || services.importer_window.open().is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn a_window_that_does_not_read_is_not_replaced() {
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        let window = program("echo '{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}'\nexec sleep 60");
+        services.open_importer(name(&window)).await.unwrap();
+        let id = || {
+            services
+                .importer_window
+                .open()
+                .as_ref()
+                .unwrap()
+                .program
+                .id()
+        };
+        let first = id();
+        for _ in 0..20_000 {
+            services.importer_window.event(&AppEvent::LastfmChanged);
+        }
+        let error = services.open_importer(name(&window)).await.unwrap_err();
+        assert!(error.contains("does not respond"), "{error}");
+        assert_eq!(id(), first);
+        let mut open = services.importer_window.open().take().unwrap();
+        open.program.kill().unwrap();
+        open.program.wait().unwrap();
     }
 
     #[tokio::test]

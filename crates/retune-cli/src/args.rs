@@ -121,7 +121,10 @@ pub enum Command {
     #[command(subcommand)]
     Play(Play),
     /// Pause if playing, otherwise resume.
-    Toggle,
+    Toggle {
+        /// Do so only if this is the current track, otherwise play it.
+        track: Option<String>,
+    },
     /// Show what is playing. While playing, the position can be a second
     /// behind.
     Status,
