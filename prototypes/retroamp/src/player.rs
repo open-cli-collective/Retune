@@ -9,6 +9,7 @@ use crate::{
     },
     lastfm::{Lastfm, STRIP_HEIGHT},
     layout::Layout,
+    menus,
     places::{self, Back, Keeper, Next, Windows},
     playlist::{rows_on, Playlist},
     resize::{self, Pull},
@@ -84,8 +85,12 @@ pub struct Player {
     keeper: Keeper,
     resting: Option<Task<()>>,
     /// Unknown until they have been read.
-    connection: Option<ConnectionState>,
+    pub connection: Option<ConnectionState>,
     has_music: Option<bool>,
+    /// Someone asked for a sync, and waits for it.
+    pub syncing: bool,
+    /// A question about a backup is open.
+    pub asking: bool,
     pub state: PlayerStateEvent,
     pub settings: SettingsView,
     pub stars: u8,
@@ -188,6 +193,8 @@ impl Player {
             resting: None,
             connection: None,
             has_music: None,
+            syncing: false,
+            asking: false,
             state: PlayerStateEvent::default(),
             stars: 0,
             quality: SharedString::default(),
@@ -242,6 +249,8 @@ impl Player {
                 self.say("Spotify needs one more OK to play", cx);
                 self.show_library(Some(Tab::Spotify), cx);
             }
+            // Only of a sync that someone waits for.
+            AppEvent::SyncProgress(text) if self.syncing && !text.is_empty() => self.say(text, cx),
             AppEvent::LocalImportStarted => self.say("Adding music...", cx),
             // Failures were already reported, and must stay readable.
             AppEvent::LocalImportComplete(summary)
@@ -262,7 +271,10 @@ impl Player {
         self.looking = Some(cx.spawn(async move |this, cx| {
             if let Ok(Ok(connection)) = look.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.connection = Some(connection);
+                    if this.connection.as_ref() != Some(&connection) {
+                        menus::show(Some(&connection), cx);
+                        this.connection = Some(connection);
+                    }
                     cx.notify();
                 });
             }
@@ -624,14 +636,28 @@ impl Player {
     where
         F: Future<Output = Result<(), String>> + Send + 'static,
     {
+        let done = |this: &mut Self, (), cx: &mut Context<Self>| {
+            this.read_track();
+            cx.notify();
+        };
+        self.ask(work, done, cx);
+    }
+
+    /// The same, with something to do afterwards.
+    pub fn ask<T, F>(
+        &self,
+        work: impl FnOnce(Arc<Services>) -> F,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
         let work = tasks::spawn(work(Arc::clone(&self.services)));
         cx.spawn(async move |this, cx| {
             let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    this.read_track();
-                    cx.notify();
-                }
+                Ok(answer) => then(this, answer, cx),
                 Err(error) => this.say(error, cx),
             });
         })
@@ -643,23 +669,17 @@ impl Player {
     where
         F: Future<Output = Result<PlayOutcome, String>> + Send + 'static,
     {
-        let work = tasks::spawn(work(Arc::clone(&self.services)));
-        cx.spawn(async move |this, cx| {
-            let result = work.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(PlayOutcome::Connect) => {
-                    this.say("Connect Spotify to start", cx);
-                    this.show_library(Some(Tab::Spotify), cx);
-                }
-                // An event tells about a missing permission.
-                Ok(_) => {}
-                Err(error) => this.say(error, cx),
-            });
-        })
-        .detach();
+        let done = |this: &mut Self, outcome, cx: &mut Context<Self>| {
+            // An event tells about a missing permission.
+            if outcome == PlayOutcome::Connect {
+                this.say("Connect Spotify to start", cx);
+                this.show_library(Some(Tab::Spotify), cx);
+            }
+        };
+        self.ask(work, done, cx);
     }
 
-    fn play(&mut self, cx: &mut Context<Self>) {
+    pub fn play(&mut self, cx: &mut Context<Self>) {
         match (self.state.uri.is_some(), self.state.is_playing) {
             // The chosen list if it is in view, or all music.
             (false, _) => match (self.playlist.open, self.playlist.rows.selected) {
@@ -671,7 +691,7 @@ impl Player {
         }
     }
 
-    fn pause(&mut self, cx: &mut Context<Self>) {
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
         if self.state.uri.is_some() {
             self.run(|on| async move { on.toggle_playback().await }, cx);
         }
@@ -683,7 +703,7 @@ impl Player {
         }
     }
 
-    fn step(&mut self, direction: i8, cx: &mut Context<Self>) {
+    pub fn step(&mut self, direction: i8, cx: &mut Context<Self>) {
         if self.state.uri.is_some() {
             self.run(move |on| async move { on.step(direction).await }, cx);
         }
@@ -783,7 +803,7 @@ impl Player {
         self.start(add, cx);
     }
 
-    fn choose_files(&mut self, cx: &mut Context<Self>) {
+    pub fn choose_files(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,
