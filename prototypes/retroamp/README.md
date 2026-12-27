@@ -50,9 +50,22 @@ Drag the grip in the corner to resize either window, or any edge that has a
 resize pointer. The playlist gets higher by whole rows, and stays as wide as the
 player. The library also gets wider: the names of its columns share the room, and
 a wide one adds the artist and the album. An edge that touches the player stays
-there. Both are as large the next time Retroamp starts, or as large as fits on
-the screen. On a Mac, when one opens where it has too little room, the player
-moves over to make some. The sizes are in `retroamp.json` in the data folder.
+there. On a Mac, when one opens where it has too little room, the player moves
+over to make some.
+
+What is open when Retroamp quits, of the playlist, the library and the Last.fm
+strip, is open the next time it starts. Each is as large as it was, or as large
+as fits on the screen, and the library shows the same tab.
+
+On a Mac both windows also open where they were. Every set of connected monitors
+has its own place, so they move when one is plugged in or unplugged, and back
+again. With monitors that are new they stay where they are, unless the one that
+showed them is gone. Only what the user moves is remembered, not what macOS moves
+for a monitor that comes or goes. If a monitor has another resolution than
+before, they keep their distance to its nearest corner, and all of them is shown.
+
+This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
+request, so it is read when the Spotify tab is seen, not when the library opens.
 
 Each tab searches its own side only:
 
@@ -83,6 +96,10 @@ the browser, return to the window to finish. This needs a build with
 `cargo test` clicks the controls of a window nobody sees, plays silent files
 through the real services, and needs an audio output. With
 `RETROAMP_PICTURES=<folder>` it also saves pictures of the window.
+
+On a Mac the Dock shows Retroamp's own icon while it runs. Both players are in one
+app, so Finder, and a Dock icon that is kept while neither runs, show Retune's.
+`python3 assets/icon.py` draws it again.
 
 ## What it showed
 

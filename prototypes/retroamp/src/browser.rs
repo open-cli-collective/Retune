@@ -246,7 +246,12 @@ impl Browser {
             // Which edges can be held depends on where the player is.
             cx.notify();
             if let Some(pair) = this.pair.clone() {
-                cx.spawn(async move |_, _| pair.settle()).detach();
+                let player = this.player.clone();
+                cx.spawn(async move |_, cx| {
+                    pair.settle();
+                    let _ = player.update(cx, |player, cx| player.moved(cx));
+                })
+                .detach();
             }
         })
         .detach();
@@ -369,6 +374,7 @@ impl Browser {
 
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.look_at_spotify(cx);
         cx.notify();
     }
 
@@ -419,7 +425,7 @@ impl Browser {
         };
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(PlayOutcome::Connect) => {
-                this.tab = Tab::Spotify;
+                this.show(Tab::Spotify, cx);
                 this.say("Connect Spotify to play this", cx);
             }
             // The player hears of a missing permission by itself.

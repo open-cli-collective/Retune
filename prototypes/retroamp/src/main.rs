@@ -3,18 +3,22 @@ mod art;
 mod browser;
 mod dock;
 mod field;
+#[cfg(target_os = "macos")]
+mod icon;
 mod lastfm;
+mod layout;
+mod places;
 mod player;
 mod playlist;
 mod resize;
 mod rows;
-mod sizes;
 
 use gpui::{
-    actions, point, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, Pixels,
-    TitlebarOptions, WindowBounds, WindowOptions,
+    actions, point, prelude::*, px, App, Bounds, KeyBinding, Menu, MenuItem, Pixels, Task,
+    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
 };
-use player::{Player, HEIGHT, SCALE, WIDTH};
+use layout::Layout;
+use player::Player;
 use retune_app::{
     api::{self, credentials_from, AppEvent, Background, Host, Services},
     tasks,
@@ -74,6 +78,38 @@ fn window_options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions 
         is_resizable: false,
         ..Default::default()
     }
+}
+
+/// With what was open when it was closed.
+fn open_player(
+    services: Arc<Services>,
+    messages: mpsc::UnboundedReceiver<Message>,
+    folder: PathBuf,
+    cx: &mut App,
+) -> Task<gpui::Result<WindowHandle<Player>>> {
+    let layout = Layout::read(&folder);
+    let screens = places::screens(cx);
+    let left = layout.places.get(&places::setup(&screens));
+    let left = left.and_then(|place| {
+        let screen = place.player.screen(&screens)?;
+        let size = player::opening(&layout, Some(screen.free));
+        let mut place = place.player(size, &screens)?;
+        // GPUI counts from the display.
+        place.origin -= screen.frame.origin;
+        Some((place, Some(screen.display)))
+    });
+    let (place, display) = left.unwrap_or_else(|| {
+        let display = cx.primary_display();
+        let screen = display.map(|display| display.visible_bounds());
+        let place = Bounds::centered(None, player::opening(&layout, screen), cx);
+        let into_view = screen.map(|screen| dock::into_view(place, screen));
+        (place + into_view.unwrap_or_default(), None)
+    });
+    let mut options = window_options("Retroamp", place);
+    options.display_id = display;
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Player::new(services, messages, folder, layout, window, cx))
+    })
 }
 
 fn install_menus(services: &Arc<Services>, cx: &mut App) {
@@ -136,6 +172,8 @@ fn main() -> ExitCode {
         }
     };
     gpui_platform::application().run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        icon::show();
         cx.on_window_closed(|cx, _| {
             // The other window comes and goes.
             let mut windows = cx.windows().into_iter();
@@ -151,12 +189,7 @@ fn main() -> ExitCode {
             async {}
         })
         .detach();
-        let area = size(px(WIDTH * SCALE), px(HEIGHT * SCALE));
-        let options = window_options("Retroamp", Bounds::centered(None, area, cx));
-        let (playing, folder) = (Arc::clone(&services), data.clone());
-        let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Player::new(playing, messages, folder, window, cx))
-        });
+        let opened = open_player(Arc::clone(&services), messages, data.clone(), cx);
         install_menus(&services, cx);
         let opening = Arc::clone(&services);
         cx.spawn(async move |cx| match opened.await {

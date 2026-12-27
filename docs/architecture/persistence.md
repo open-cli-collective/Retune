@@ -59,7 +59,7 @@ desktop invalidates the main window. The caller receives the original error.
 | `library-state-{0,1}.json` | Active generation's ordered library edits since the checkpoint |
 | `settings.json` | UI, sync, and playback preferences |
 | `playlists.json` | Playlist metadata/content cache |
-| `retroamp.json` | How large Retroamp's windows are; written by Retroamp itself, excluded from backup |
+| `retroamp.json` | Which parts of Retroamp are open, how large they are, the library's tab, and where the windows are for each set of monitors; written by Retroamp itself, excluded from backup |
 | `handover.json` | What was playing, for the frontend that the user switches to and no other program; mode 0600 on Unix, read once, ignored after 30 seconds, excluded from backup |
 | `frontend-opening` | Empty; exists while the frontend that was used last starts. If it is still there at the next start, that one crashed and the main one opens |
 | `cooldowns.json` | Typed Spotify endpoint cooldowns |

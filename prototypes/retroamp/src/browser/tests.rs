@@ -633,18 +633,19 @@ fn both_windows_open_as_large_as_they_were_left() {
     };
     assert_eq!(rig.see(window, |browser, _| browser.extra), left);
 
-    // Quit with the library open, and only that one was resized last.
+    // Both were open, and only the library was resized last.
     let mut rig = rig.restart();
-    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
-    rig.click(ML.0, ML.1);
     let window = rig.open_library();
     rig.redraw();
     assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+    assert!(rig.read(|p| p.playlist.open));
+    assert_eq!(rig.read(|p| p.playlist.rows.shown), 16);
 
     // The playlist does not forget the library, which is closed this time.
     rig.at = player;
+    rig.click(ML.0, ML.1);
+    rig.wait("closed", |player| player.library.is_none());
     let mut rig = rig.restart();
-    rig.key("p");
     rig.press(skin(100., bottom + 3. + 27.));
     rig.drag(skin(100., bottom + 3.));
     rig.let_go(skin(100., bottom + 3.));
@@ -654,6 +655,75 @@ fn both_windows_open_as_large_as_they_were_left() {
     let window = rig.open_library();
     rig.redraw();
     assert_eq!(rig.see(window, |browser, _| browser.extra), left);
+}
+
+#[test]
+fn what_was_open_opens_again() {
+    use crate::player::Player;
+    let open = |p: &Player| (p.playlist.open, p.lastfm.open, p.library.is_some());
+    let mut rig = Rig::open();
+    let player = rig.at;
+    rig.key("p");
+    rig.key("f");
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    rig.see(window, |browser, cx| browser.show(Tab::Spotify, cx));
+
+    // Quitting closes every window, but that is not what the user left.
+    for _ in 0..2 {
+        rig = rig.restart();
+        let window = rig.open_library();
+        assert_eq!(rig.read(open), (true, true, true));
+        assert_eq!(rig.see(window, |browser, _| browser.tab), Tab::Spotify);
+        rig.at = player;
+        let shown = rig.cx.update_window(player, |_, window, _| window.bounds());
+        let height = rig.read(|p| p.height()) * SCALE;
+        assert_eq!(shown.unwrap().size.height, gpui::px(height));
+    }
+
+    // Only what the user closes stays closed.
+    rig.key("f");
+    rig.click(ML.0, ML.1);
+    rig.wait("closed", |player| player.library.is_none());
+    let mut rig = rig.restart();
+    rig.cx.run_until_parked();
+    assert_eq!(rig.read(open), (true, false, false));
+    rig.key("p");
+    let mut rig = rig.restart();
+    rig.cx.run_until_parked();
+    assert_eq!(rig.read(open), (false, false, false));
+    rig.click(ML.0, ML.1);
+    let window = rig.open_library();
+    assert_eq!(rig.see(window, |browser, _| browser.tab), Tab::Spotify);
+}
+
+#[test]
+fn only_the_spotify_tab_asks_spotify() {
+    let mut rig = Rig::open();
+    rig.key("m");
+    let window = rig.open_library();
+    rig.until(window, "ready", |browser, _| {
+        browser.screen() == Screen::Connect
+    });
+    let asked = rig.see(window, |browser, cx| {
+        browser.show(Tab::Library, cx);
+        browser.connection_changed(connection(true), cx);
+        let before = browser.spotify.reading_following.is_some();
+        browser.show(Tab::Spotify, cx);
+        (before, browser.spotify.reading_following.is_some())
+    });
+    assert_eq!(asked, (false, true));
+
+    // It fails without an account, and is asked again at the next look.
+    rig.until(window, "failed", |browser, _| {
+        browser.message.is_some() && browser.spotify.reading_following.is_none()
+    });
+    let again = rig.see(window, |browser, cx| {
+        browser.show(Tab::Library, cx);
+        browser.show(Tab::Spotify, cx);
+        browser.spotify.reading_following.is_some()
+    });
+    assert!(again);
 }
 
 #[test]
@@ -668,6 +738,9 @@ fn a_smaller_screen_does_not_change_what_was_chosen() {
     rig.key("p");
     let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
     assert_eq!(rows, (39, 60));
+    let mut rig = rig.restart();
+    let rows = rig.read(|p| (p.playlist.rows.shown, p.playlist_rows));
+    assert_eq!(rows, (39, 60));
     rig.click(ML.0, ML.1);
     let window = rig.open_library();
     rig.redraw();
@@ -675,6 +748,7 @@ fn a_smaller_screen_does_not_change_what_was_chosen() {
     assert_eq!(HEIGHT + library.height, 532.);
 
     // A click on either grip is no choice.
+    let saved = std::fs::read_to_string(&file).unwrap();
     let library_now = (library.width, library.height);
     resize(&mut rig, window, library_now.0, library_now.1);
     let player = rig.read(|p| p.height());

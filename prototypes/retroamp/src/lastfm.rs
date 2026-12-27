@@ -21,10 +21,20 @@ pub struct Lastfm {
     reading: Option<Task<()>>,
 }
 
+impl Lastfm {
+    pub fn new(open: bool) -> Self {
+        Self {
+            open,
+            ..Default::default()
+        }
+    }
+}
+
 impl Player {
     pub fn toggle_lastfm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lastfm.open = !self.lastfm.open;
         self.fit(window, cx);
+        self.save_layout();
         cx.notify();
     }
 

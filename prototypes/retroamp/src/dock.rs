@@ -1,7 +1,8 @@
 //! Keeps the library window at an edge of the player, so that they move as one.
-use crate::resize::Pull;
+use crate::{player::SCALE, resize::Pull};
 use gpui::{point, px, Bounds, Pixels, Point, Size};
 use native::Native;
+use serde_json::{json, Value};
 use std::cell::Cell;
 
 /// How near an edge or a corner has to be to pull the library.
@@ -49,16 +50,11 @@ impl Dock {
         fit: impl Fn(Size<Pixels>) -> Size<Pixels>,
     ) -> Opening {
         let ways = Self::SIDES.map(|side| {
-            let mut room = screen.size;
-            match side {
-                Side::Left | Side::Right => room.width -= player.size.width,
-                Side::Above | Side::Below => room.height -= player.size.height,
-            }
-            let library = fit(room);
             let dock = Self {
                 side,
                 offset: px(0.),
             };
+            let library = fit(dock.room(player.size, screen.size));
             let place = Bounds::new(dock.place(player, library), library);
             Opening {
                 dock,
@@ -91,6 +87,37 @@ impl Dock {
                 best
             }
         })
+    }
+
+    /// What a player leaves of a screen, on that side.
+    pub fn room(self, player: Size<Pixels>, mut screen: Size<Pixels>) -> Size<Pixels> {
+        match self.side {
+            Side::Left | Side::Right => screen.width -= player.width,
+            Side::Above | Side::Below => screen.height -= player.height,
+        }
+        screen
+    }
+
+    pub fn save(self) -> Value {
+        let side = match self.side {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Above => "above",
+            Side::Below => "below",
+        };
+        json!({ "attached": side, "offset": f32::from(self.offset) / SCALE })
+    }
+
+    pub fn read(saved: &Value) -> Option<Self> {
+        let side = match saved["attached"].as_str()? {
+            "left" => Side::Left,
+            "right" => Side::Right,
+            "above" => Side::Above,
+            "below" => Side::Below,
+            _ => return None,
+        };
+        let offset = px(saved["offset"].as_f64()? as f32 * SCALE);
+        Some(Self { side, offset })
     }
 
     /// Never above: its title bar could end up under the menu bar.
@@ -247,10 +274,20 @@ impl Pair {
         }
     }
 
-    pub fn attach(&self, dock: Dock) {
-        self.chosen.set(Some(dock));
-        self.set(Some(dock));
+    /// Puts both there, attached or apart.
+    pub fn arrange(&self, player: Bounds<Pixels>, library: Bounds<Pixels>, dock: Option<Dock>) {
+        // Or it would move along with the player.
+        self.set(None);
+        self.player.set_frame(player);
+        self.library.set_frame(library);
+        self.chosen.set(dock);
+        self.set(dock);
         self.join();
+    }
+
+    /// The edge that the user attached it to.
+    pub fn chosen(&self) -> Option<Dock> {
+        self.chosen.get()
     }
 
     /// The system moves the library along with the player only while attached.
@@ -266,11 +303,13 @@ impl Pair {
     /// Closes the gap, or the overlap, after the player changed its height.
     pub fn fit(&self) {
         if let Some(chosen) = self.chosen.get() {
+            let screens = native::screens().into_iter().map(|screen| screen.free);
+            let screens: Vec<_> = screens.collect();
             self.dock.set(Some(chosen.or_where_seen(
                 self.player.frame(),
                 self.library.frame().size,
                 self.player.screen(),
-                &native::screens(),
+                &screens,
             )));
             self.join();
         }
@@ -353,14 +392,23 @@ impl Pair {
     }
 }
 
+/// A display as the platform knows it.
+pub struct Screen {
+    pub number: u64,
+    pub frame: Bounds<Pixels>,
+    /// What the menu bar and the Dock leave.
+    pub free: Bounds<Pixels>,
+}
+
 /// GPUI cannot move a window, and tells its place only within one display.
 /// Here all displays share one space, with y going down as in GPUI.
 #[cfg(target_os = "macos")]
 pub mod native {
+    use super::Screen;
     use gpui::{point, px, size, Bounds, Pixels, Point, Window};
-    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2::{msg_send, rc::Retained, MainThreadMarker};
     use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindow, NSWindowOrderingMode};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[derive(Clone)]
@@ -421,11 +469,20 @@ pub mod native {
         NSEvent::pressedMouseButtons() != 0
     }
 
-    /// The free part of every display.
-    pub fn screens() -> Vec<Bounds<Pixels>> {
+    pub fn screens() -> Vec<Screen> {
         let screens = MainThreadMarker::new().map(NSScreen::screens);
-        let free = |screen: Retained<NSScreen>| bounds(screen.visibleFrame());
-        screens.into_iter().flatten().map(free).collect()
+        let screen = |screen: Retained<NSScreen>| {
+            let about = screen.deviceDescription();
+            let number = about.objectForKey(ns_string!("NSScreenNumber"))?;
+            // SAFETY: AppKit documents it as a number with an unsigned integer.
+            let number: u32 = unsafe { msg_send![&*number, unsignedIntValue] };
+            Some(Screen {
+                number: number.into(),
+                frame: bounds(screen.frame()),
+                free: bounds(screen.visibleFrame()),
+            })
+        };
+        screens.into_iter().flatten().filter_map(screen).collect()
     }
 
     /// Below the menu bar of the display that has this point.
@@ -491,7 +548,7 @@ pub mod native {
         false
     }
 
-    pub fn screens() -> Vec<Bounds<Pixels>> {
+    pub fn screens() -> Vec<super::Screen> {
         Vec::new()
     }
 
