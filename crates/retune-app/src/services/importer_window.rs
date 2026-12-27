@@ -14,7 +14,11 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -64,6 +68,8 @@ pub(super) struct ImporterWindow {
     open: Mutex<Option<Open>>,
     /// A second request waits for the window of the first.
     opening: tokio::sync::Mutex<()>,
+    /// No window opens any more.
+    shut: Arc<AtomicBool>,
 }
 
 /// What to do when the importer is wanted.
@@ -116,12 +122,23 @@ impl ImporterWindow {
         // There can be another one by now.
         self.open().take_if(|open| open.program.is_none());
     }
+
+    /// Also for a program that is still starting.
+    pub(super) async fn shutdown(&self) {
+        self.shut.store(true, Ordering::Release);
+        self.quit().await;
+        let _opening = self.opening.lock().await;
+        self.quit().await;
+    }
 }
 
 type Started = (Child, ChildStdin, BufReader<ChildStdout>);
 
 /// Returns once the window is there.
-fn start(program: PathBuf) -> std::io::Result<Started> {
+fn start(program: PathBuf, shut: &AtomicBool) -> std::io::Result<Started> {
+    if shut.load(Ordering::Acquire) {
+        return Err(std::io::Error::other("the player is quitting"));
+    }
     let mut child = Command::new(program)
         .arg(IMPORTER_WINDOW)
         .stdin(Stdio::piped())
@@ -135,10 +152,17 @@ fn start(program: PathBuf) -> std::io::Result<Started> {
         let read = lines.read_line(&mut line);
         let _ = said.send(read.map(|_| (lines, line)));
     });
-    let first = first.recv_timeout(OPENING);
+    let late = Instant::now() + OPENING;
+    let first = loop {
+        match first.recv_timeout(Duration::from_millis(50)) {
+            Err(RecvTimeoutError::Timeout)
+                if Instant::now() < late && !shut.load(Ordering::Acquire) => {}
+            first => break first,
+        }
+    };
     if let Ok(Ok((lines, line))) = first {
         let line: Value = serde_json::from_str(&line).unwrap_or_default();
-        if line["method"] == "ready" {
+        if line["method"] == "ready" && !shut.load(Ordering::Acquire) {
             return Ok((child, input, lines));
         }
     }
@@ -162,10 +186,11 @@ impl Services {
             Found::Leaving(mut gone) => while gone.changed().await.is_ok() {},
         }
         let name = program.to_owned();
+        let shut = Arc::clone(&self.importer_window.shut);
         let started = tasks::spawn_blocking(move || {
             let path = installed_frontend(&name)
                 .ok_or_else(|| format!("{name} is not installed next to this program."))?;
-            start(path).map_err(|error| format!("Could not open the importer: {error}"))
+            start(path, &shut).map_err(|error| format!("Could not open the importer: {error}"))
         });
         let (child, input, lines) = started.await.map_err(|error| error.to_string())??;
         let output = Output::new(input);
@@ -332,6 +357,31 @@ mod tests {
         let window = program(&format!("{READY}\nexec 1>&-\nexec sleep 60"));
         services.open_importer(name(&window)).await.unwrap();
         until("stopped", || services.importer_window.open().is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn quitting_also_stops_a_window_that_is_still_opening() {
+        let data = tempfile::tempdir().unwrap();
+        let services = services(data.path());
+        let started = data.path().join("started");
+        let window = program(&format!("echo $$ > '{}'\nexec sleep 60", started.display()));
+        let id = || {
+            let id = std::fs::read_to_string(&started).ok()?;
+            id.trim().parse().ok()
+        };
+        let (first, second, ()) = tokio::join!(
+            services.open_importer(name(&window)),
+            // This one waits for the first.
+            services.open_importer(name(&window)),
+            async {
+                until("started", || id().is_some()).await;
+                services.shutdown().await;
+                assert!(is_gone(id().unwrap()));
+            }
+        );
+        assert!(first.is_err());
+        assert!(second.unwrap_err().contains("quitting"));
+        assert!(services.importer_window.open().is_none());
     }
 
     #[tokio::test]

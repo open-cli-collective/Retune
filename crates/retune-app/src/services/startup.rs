@@ -295,7 +295,7 @@ impl Services {
         for task in tasks {
             task.abort();
         }
-        self.importer_window.quit().await;
+        self.importer_window.shutdown().await;
         self.lastfm.shutdown().await;
         let services = Arc::clone(self);
         match crate::tasks::spawn_blocking(move || services.flush_spotify_catalog()).await {
