@@ -462,6 +462,31 @@ Release `audit_sync_contention`, five interleaved runs of nine samples per case,
 
 In an earlier run, an experiment with concurrent component writes reduced the changed-sync edit from 100.54 to 97.81 ms. We kept sequential writes to avoid additional failure paths for this small difference.
 
+### Spotify playback and output backpressure
+
+Retune `f2ed4ba3` with librespot `d64750b` compared with Retune `dea1fe86` and [the pinned fork through def6853](https://github.com/rianjs/librespot/compare/d64750b...def6853). These figures include the earlier decoder and download changes picked up with the pin.
+
+| Median per 60 s of playback | Main | Integrated | Reduction |
+| --- | ---: | ---: | ---: |
+| Cached interrupt wakeups | 5,736 | 5.5 | 99.9% |
+| Cached context switches | 20,170 | 3,558.5 | 82.4% |
+| Cached process CPU | 809.39 ms | 366.47 ms | 54.7% |
+| Streamed interrupt wakeups | 5,787.5 | 32.5 | 99.4% |
+| Streamed context switches | 20,857.5 | 4,404.5 | 78.9% |
+| Streamed process CPU | 801.93 ms | 560.24 ms | 30.1% |
+
+Two release runs per arm in reverse orders on Apple Silicon. The harness compiled each revision’s player, Retune sink, resampler and CPAL output. It used generated six-minute stereo Vorbis noise with synthetic metadata and key responses, zero stream gain, and either a private cache or a localhost range server. Opening and tail ranges arrived immediately. Middle responses delivered 8 KiB every 70 ms. The 60 s windows started after warmup. Both arms consumed the same total sample count per mode with zero short buffers. CPU readings are provisional due to varying background work.
+
+Including startup, each streaming trial made 79 → 3 range requests. From load dispatch to 20,000 interleaved samples consumed at 48 kHz, the median was 7,463.5 → 300.5 ms. Main exceeded the initial five-second startup limit twice. Both arms then used a 30-second limit. The timing includes about 208 ms of playback and 20 ms polling granularity. The server magnifies the cost of the old midpoint probes. Live Spotify, physical speaker latency and the UI are outside the measurement.
+
+These separate experiments stay outside the fixed interaction totals.
+
+- Against the 50 ms polling version, median cached interrupt wakeups fell from 5,334.5 to 5 in five minutes. Four-minute HTTP context switches rose from 15,824 to 16,883.5 despite fewer interrupt wakeups. CPU results varied by run.
+- A steady-gain 2,048-frame stereo float render including ring writes fell from 5.34 to 0.35 µs. Pre-initializing the queue mutex moved a 64-byte first-use allocation off the device callback.
+- In 150 back-to-back pause/play pairs the median until both events arrived fell from 624.918 to 0.054 ms. Normal pauses took 60.35 → 63.07 ms and ordinary seeks 6.09 → 6.88 ms. An 8 ms injected caller delay caused post-seek audio loss in 124/150 trials before serialization and 0/150 after.
+- With a 400 ms delayed gapless handoff, a uniform 350 ms reserve produced 16 short buffers over 39 transitions. Raising the final reserve to 475 ms restored zero, matching polling. Both policies delivered all 57.6 million samples in separate ten-minute tests with 0–240 ms handoffs.
+- With slower 8 KiB HTTP fragments, three-second outages and 180 ms decoder stalls, two four-minute runs produced 19 and 18 short buffers before progressive opening batches. Both repeats produced zero after the change.
+
 ## Last.fm importer
 
 | Action | Before (ms) | After (ms) | Time saved (ms) | Reduction | Evidence |
