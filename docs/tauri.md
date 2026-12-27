@@ -72,6 +72,12 @@ editable fields and diagnostics remain selectable. It receives only the commands
 used by its tabs, without playback or private main-channel authority. Account,
 settings, and import status changes arrive as targeted invalidations.
 
+Started with `--lastfm-importer`, the desktop app is only the importer's window,
+for another frontend that has the library. It opens no data folder: the window's
+commands become requests to that frontend, in `importer_program.rs`. A new
+command of the window needs a request there, which its tests check. See
+[Building a frontend](FRONTENDS.md#the-lastfm-importer).
+
 The importer receives the narrow appearance and genre queries it needs. It
 does not receive full settings, Spotify connection or mutation, direct playback control,
 diagnostics, local import, or main-event subscription authority. Shared

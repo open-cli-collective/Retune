@@ -4371,6 +4371,7 @@ dependencies = [
  "cpal",
  "dirs",
  "flate2",
+ "futures-util",
  "icu_collator",
  "icu_locale_core",
  "keyring",
@@ -4419,7 +4420,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
- "futures-util",
  "retune-app",
  "serde",
  "serde_json",

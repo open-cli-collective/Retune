@@ -89,8 +89,23 @@ pub(crate) fn lastfm_import_play_track(
 #[derive(Clone, Default, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImporterPlayback {
-    uri: Option<String>,
+    pub uri: Option<String>,
     is_playing: bool,
+}
+
+impl ImporterPlayback {
+    /// The importer only plays Spotify tracks, in this program.
+    pub(crate) fn of(player: &PlayerStateEvent) -> Self {
+        let uri = player
+            .uri
+            .as_ref()
+            .filter(|uri| !player.external && uri.starts_with("spotify:track:"))
+            .cloned();
+        Self {
+            is_playing: uri.is_some() && player.is_playing,
+            uri,
+        }
+    }
 }
 
 #[tauri::command]
@@ -121,15 +136,7 @@ impl MainEventSink {
         &self,
         player: &PlayerStateEvent,
     ) -> Option<ImporterPlayback> {
-        let uri = player
-            .uri
-            .as_ref()
-            .filter(|uri| !player.external && uri.starts_with("spotify:track:"))
-            .cloned();
-        let next = ImporterPlayback {
-            is_playing: uri.is_some() && player.is_playing,
-            uri,
-        };
+        let next = ImporterPlayback::of(player);
         let mut subscription = self.0.lock().expect("main event sink mutex poisoned");
         if subscription.importer_playback == next {
             return None;

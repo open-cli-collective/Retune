@@ -23,6 +23,7 @@ actions!(
         Quit,
         GetInfo,
         SyncSpotify,
+        OpenImporter,
         AddMusic,
         ExportLibrary,
         RestoreLibrary,
@@ -67,6 +68,7 @@ pub fn install(services: &Arc<Services>, cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &SyncSpotify, cx| on_player(cx, |this, _, cx| this.sync_spotify(cx)));
+    cx.on_action(|_: &OpenImporter, cx| on_player(cx, |this, _, cx| this.open_importer(cx)));
     cx.on_action(|_: &AddMusic, cx| on_player(cx, |this, _, cx| this.choose_files(cx)));
     cx.on_action(|_: &ExportLibrary, cx| on_player(cx, |this, _, cx| this.export_library(cx)));
     cx.on_action(|_: &RestoreLibrary, cx| {
@@ -110,6 +112,23 @@ pub fn show(connection: Option<&ConnectionState>, cx: &App) {
 }
 
 fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
+    let mut file = vec![
+        MenuItem::action("Get Info", GetInfo),
+        MenuItem::separator(),
+        MenuItem::action("Sync from Spotify", SyncSpotify),
+    ];
+    if with_retune {
+        // It is a window of that program.
+        file.push(MenuItem::action("Last.fm Importer…", OpenImporter));
+    }
+    file.extend([
+        MenuItem::separator(),
+        MenuItem::action("Add Local Files or Folders…", AddMusic),
+        MenuItem::separator(),
+        MenuItem::action("Export Library…", ExportLibrary),
+        MenuItem::action("Restore Library…", RestoreLibrary),
+        MenuItem::action("Merge Library…", MergeLibrary),
+    ]);
     let mut menus = vec![
         Menu::new("Retroamp").items([
             MenuItem::action("About Retroamp", About),
@@ -122,17 +141,7 @@ fn menus(connection: Option<&ConnectionState>, with_retune: bool) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Retroamp", Quit),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("Get Info", GetInfo),
-            MenuItem::separator(),
-            MenuItem::action("Sync from Spotify", SyncSpotify),
-            MenuItem::separator(),
-            MenuItem::action("Add Local Files or Folders…", AddMusic),
-            MenuItem::separator(),
-            MenuItem::action("Export Library…", ExportLibrary),
-            MenuItem::action("Restore Library…", RestoreLibrary),
-            MenuItem::action("Merge Library…", MergeLibrary),
-        ]),
+        Menu::new("File").items(file),
         Menu::new("Edit").items([
             MenuItem::os_action("Cut", Cut, OsAction::Cut),
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
@@ -283,5 +292,13 @@ mod tests {
         let shown = |with| menus(None, with).iter().any(|menu| menu.name == "View");
         assert!(shown(true));
         assert!(!shown(false));
+        // The importer comes with it.
+        let importer = |with| {
+            let menus = menus(None, with);
+            let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+            names(&file.items).contains(&"Last.fm Importer…")
+        };
+        assert!(importer(true));
+        assert!(!importer(false));
     }
 }

@@ -322,6 +322,20 @@ fn music_from_the_other_player_goes_on_playing_or_paused() {
 }
 
 #[test]
+fn the_importer_can_ask_for_the_account() {
+    let mut rig = Rig::open();
+    assert!(!rig.read(|player| player.lastfm.open));
+    for _ in 0..2 {
+        // The second time it is open already, and stays so.
+        rig.services.show_lastfm_settings().unwrap();
+        rig.wait("the strip", |player| player.lastfm.open);
+    }
+    // Without Retune next to it there is no importer, and it says so.
+    rig.menu(crate::menus::OpenImporter);
+    rig.wait_to_say("retune-desktop is not installed next to this program.");
+}
+
+#[test]
 fn it_opens_where_it_was_left() {
     let place = |rig: &mut Rig| {
         let place = rig.cx.update_window(rig.at, |_, window, _| window.bounds());

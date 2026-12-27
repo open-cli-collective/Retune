@@ -14,7 +14,16 @@ use serde_json::{json, Map, Value};
 use std::{path::PathBuf, sync::Arc};
 
 /// Reports on a request that is still running.
-pub type OnProgress<'a> = &'a (dyn Fn(ShadowProgress) + Send + Sync);
+pub type OnProgress<'a> = &'a (dyn Fn(Progress) + Send + Sync);
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Progress {
+    /// Of copying a playlist.
+    Shadow(ShadowProgress),
+    /// Found so far, by `changeImportAlbum`.
+    Albums(Vec<SearchAlbum>),
+}
 
 macro_rules! requests {
     (|$services:ident, $progress:ident| $(
@@ -261,13 +270,13 @@ requests! { |services, progress|
     ListShadowCandidates {} -> Vec<ShadowCandidate> = services.shadow_candidates().await;
     /// Keep a copy of someone else's playlist. Reports progress.
     ShadowPlaylist { id: String, account: Option<String> } -> ()
-        = services.shadow_playlist(id, account, progress).await;
+        = services.shadow_playlist(id, account, |at| progress(Progress::Shadow(at))).await;
     /// Keep a copy as it is, and stop updating it.
     StopShadowing { id: String } -> () = services.stop_shadowing(id).await;
     /// Update one copy, or all of them. `force` also updates recent copies.
     /// Reports progress.
     RefreshShadows { id: Option<String>, #[serde(default)] force: bool } -> ()
-        = services.refresh_shadows(id, force, progress).await;
+        = services.refresh_shadows(id, force, |at| progress(Progress::Shadow(at))).await;
 
     // Settings and backups
 
@@ -307,6 +316,9 @@ requests! { |services, progress|
     };
     /// Sign out of Last.fm.
     DisconnectLastfm {} -> LastFmState = services.disconnect_lastfm().await;
+    /// Send the event `lastfmSettingsWanted` to the frontend. For a window that
+    /// belongs to it, but has no settings.
+    ShowLastfmSettings {} -> () = services.show_lastfm_settings();
     /// Read plays recorded since the last sync.
     SyncPlays {} -> ImportStateView = {
         services.forget_problem();
@@ -321,6 +333,12 @@ requests! { |services, progress|
     StartImport { defaults: Option<ImportDefaults> } -> ImportStateView = {
         services.forget_problem();
         services.start_import(defaults).await
+    };
+    /// Say that someone looks at the importer, and when they stop. Until then
+    /// it stays in memory, and so do the revisions of `searchImportBatches`.
+    SetImporterOpen { open: bool } -> () = {
+        services.set_importer_open(open);
+        Ok(())
     };
     /// How far the importer has come.
     GetImport {} -> ImportStateView = services.import_state().await;
@@ -379,17 +397,22 @@ requests! { |services, progress|
     /// Search for another track for one row.
     ChangeImportTrack { batch: u32, row: String, query: String } -> Option<ImportPageView>
         = services.change_import_track(batch, &row, &query).await;
-    /// Search for another album for the batch of a row.
+    /// Search for another album for the batch of a row. Reports the albums
+    /// as progress before it matches them.
     ChangeImportAlbum { batch: u32, row: String, query: String } -> Option<ImportPageView>
-        = services.change_import_album(batch, &row, &query, |_| {}).await;
+        = services.change_import_album(batch, &row, &query, |albums| {
+            progress(Progress::Albums(albums.to_vec()))
+        }).await;
     /// Accept rows of a batch, by default every row with a match. Continues
     /// after the reply. `archiveRest` archives the rows that are not accepted.
-    /// The default options are the saved ones.
+    /// The default options are the saved ones. The reply has the `next` batch
+    /// ready to show, if it is already matched.
     AcceptImport {
         batch: ReviewBatchKey,
         rows: Option<Vec<String>>,
         #[serde(default)] archive_rest: bool,
         options: Option<ReviewControls>,
+        next: Option<ReviewBatchKey>,
     } -> ReviewReceipt = {
         let (rows, options) = match (rows, options) {
             (Some(rows), Some(options)) => (rows, options),
@@ -403,7 +426,7 @@ requests! { |services, progress|
             }
         };
         services.forget_problem();
-        services.apply_import(batch, &rows, true, archive_rest, options, None).await
+        services.apply_import(batch, &rows, true, archive_rest, options, next).await
     };
     /// Try a failed batch again.
     RetryImport { batch: u32 } -> ImportStateView = {
@@ -566,7 +589,7 @@ pub fn schema() -> Value {
         method.insert("result".into(), reply);
         methods.insert(name, method.into());
     }
-    let progress: Value = schemas.subschema_for::<ShadowProgress>().into();
+    let progress: Value = schemas.subschema_for::<Progress>().into();
     let event: Value = schemas.subschema_for::<AppEvent>().into();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

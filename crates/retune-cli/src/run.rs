@@ -300,6 +300,7 @@ fn import(command: Import) -> Result<Request, String> {
             cursor,
             limit: limit as usize,
         },
+        Import::KeepOpen { open } => Request::SetImporterOpen { open },
         Import::QueueView { request } => Request::SearchImportBatches {
             request: read(&request)?,
         },
@@ -378,6 +379,7 @@ fn import(command: Import) -> Result<Request, String> {
             rows: (!row.is_empty()).then_some(row),
             archive_rest,
             options: options.as_deref().map(read).transpose()?,
+            next: None,
         },
         Import::Retry { batch } => Request::RetryImport { batch },
         Import::AcceptAll { preview: true } => Request::PreviewAcceptAll {},

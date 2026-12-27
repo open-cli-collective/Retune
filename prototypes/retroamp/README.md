@@ -7,9 +7,8 @@ app and the CLI, and nothing else of Retune.
 The Mac app contains it: choose View > Player > Retroamp in Retune, and View >
 Player > Retune to go back. The music goes on where it was after a short gap,
 and the player that is not in use is not running. Retune opens the one that was
-used last. If Retroamp cannot open, Retune opens instead. The Last.fm importer
-is only in Retune. Nobody has tried it on Windows or Linux yet, so those
-installers do not contain it.
+used last. If Retroamp cannot open, Retune opens instead. Nobody has tried it on
+Windows or Linux yet, so those installers do not contain it.
 
 To run it by itself:
 
@@ -67,6 +66,21 @@ before, they keep their distance to its nearest corner, and all of them is shown
 
 This is in `retroamp.json` in the data folder. The list of followed artists costs a Spotify
 request, so it is read when the Spotify tab is seen, not when the library opens.
+
+The menus have what is not on the player:
+
+- **Preferences…** (Command-comma), which macOS calls Settings…: sound quality, where Spotify plays, the same
+  volume for all tracks, gaps, what counts as played, the audio cache, how names
+  are sorted, and Spotify. Every click is saved right away.
+- **File > Get Info** (Command-I): everything known about the selected track, or
+  else the one that plays. It changes with the library while it is open.
+- **File > Sync from Spotify** only runs when chosen.
+- **File > Last.fm Importer…** opens Retune's importer in a window of its own. The
+  music goes on, and its memory is free again once it is closed. It is there when
+  Retune is, as in the Mac app.
+- **File** also adds local files, and exports, restores or merges the library.
+  Restoring asks first, because it replaces everything.
+- **Account** connects or disconnects Spotify, and shows which it is.
 
 Each tab searches its own side only:
 

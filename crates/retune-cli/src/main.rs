@@ -3,13 +3,12 @@ mod args;
 mod coverage;
 mod output;
 mod run;
-mod serve;
 
 use args::{Action, Cli, Line, LineAction};
 use clap::{error::ErrorKind, CommandFactory, Parser};
 use output::print;
 use retune_app::{
-    api::{self, credentials_from, AppEvent, Background, Host, Services},
+    api::{self, credentials_from, serve, AppEvent, Background, Host, Output, Services},
     tasks,
 };
 use serde_json::json;
@@ -51,8 +50,7 @@ fn main() -> ExitCode {
 }
 
 fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
-    let program =
-        matches!(action, Some(Action::Serve)).then(|| serve::Output::new(std::io::stdout()));
+    let program = matches!(action, Some(Action::Serve)).then(|| Output::new(std::io::stdout()));
     // Loading from disk announces every part. That is only news to a window.
     let loaded = Arc::new(AtomicBool::new(false));
     let services = Services::open(
@@ -68,7 +66,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
                 (_, Some(program)) => {
                     program.notify("ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
                     let input = BufReader::new(std::io::stdin());
-                    serve::serve(&services, input, program).await
+                    serve(&services, input, program).await
                 }
                 (Some(Action::Command(command)), _) => run::run_to_end(&services, *command).await,
                 _ => read_lines(&services).await,
@@ -86,7 +84,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), Error> {
     })
 }
 
-fn host(program: Option<serve::Output>, loaded: Arc<AtomicBool>) -> Host {
+fn host(program: Option<Output>, loaded: Arc<AtomicBool>) -> Host {
     let links = program.clone();
     Host {
         version: env!("CARGO_PKG_VERSION").into(),

@@ -1,5 +1,5 @@
 //! What the menus ask of the player. Each says how it ended.
-use crate::{browser::Tab, player::Player};
+use crate::{browser::Tab, menus::RETUNE, player::Player};
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
 use retune_app::api::{BackupImport, Services};
 use std::{
@@ -36,6 +36,16 @@ impl Player {
         self.ask(
             |on| async move { on.disconnect_spotify().await },
             |this, (), cx| this.say("Spotify disconnected", cx),
+            cx,
+        );
+    }
+
+    /// Retune's own, which works on what is open here.
+    pub fn open_importer(&mut self, cx: &mut Context<Self>) {
+        self.say("Opening the importer...", cx);
+        self.ask(
+            |on| async move { on.open_importer(RETUNE).await },
+            |this, (), cx| this.say("The importer is open", cx),
             cx,
         );
     }

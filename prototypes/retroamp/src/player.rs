@@ -252,6 +252,16 @@ impl Player {
             AppEvent::SettingsChanged(_) => self.settings = self.services.settings(),
             AppEvent::OperationError(text) | AppEvent::Notice(text) => self.say(text, cx),
             AppEvent::LastfmChanged => self.read_lastfm(cx),
+            AppEvent::LastfmSettingsWanted => {
+                // From the importer, which is a program of its own.
+                cx.activate(true);
+                menus::on_player(cx, |this, window, cx| {
+                    window.activate_window();
+                    if !this.lastfm.open {
+                        this.toggle_lastfm(window, cx);
+                    }
+                });
+            }
             AppEvent::PlaybackAuthorizationRequired(_) => {
                 self.say("Spotify needs one more OK to play", cx);
                 self.show_library(Some(Tab::Spotify), cx);

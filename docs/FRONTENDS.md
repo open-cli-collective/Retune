@@ -128,6 +128,32 @@ with Retune and Retroamp, in the menu View > Player.
 The other program gets the data folder in `RETUNE_DATA_DIR`. `api::data_folder`
 reads that, or finds the folder of an app by its identifier.
 
+### The Last.fm importer
+
+Retune's importer can be the window of another frontend, so a frontend needs
+none of its own. Retroamp uses it like this:
+
+- `Services::open_importer` starts the program with the window, or brings the
+  window to the front. Only one program can have the data folder open, so that
+  one does not open it. Everything goes on in yours, including the music. Its
+  memory is free again when the window closes, and it closes with your program.
+- The window can ask for the account's settings, which it does not have. Show
+  yours on the event `lastfmSettingsWanted`.
+
+A frontend can also offer such a window, or start one itself. The program gets
+the argument `--lastfm-importer` (`api::IMPORTER_WINDOW`), writes requests to its
+output and reads the replies and events from its input, in the same lines as
+`retune serve`. So the two can be connected directly. Beyond that:
+
+- Its first line is the notification `ready`, once the window is there. Without
+  it, `open_importer` fails after 30 seconds.
+- It then sends `setImporterOpen`, because the importer otherwise leaves memory
+  after each request, and with it the revisions of `searchImportBatches`.
+- On the notification `show` it brings its window to the front.
+- It quits when its input ends.
+
+In Rust, `api::serve` answers such lines, whatever they come through.
+
 ## State and events
 
 An event says that something changed. `player` and `connectionChanged` carry the

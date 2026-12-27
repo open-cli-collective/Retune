@@ -553,6 +553,12 @@ pub enum Import {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
+    /// Keep the importer in memory between commands, or stop that. Only of use
+    /// when `retune` reads several commands from its input.
+    KeepOpen {
+        #[arg(action = clap::ArgAction::Set)]
+        open: bool,
+    },
     /// Search and sort the batches. Takes the same JSON request as a window's
     /// list, for example '{"kind":"open","sort":"plays","query":"","archived":false}'.
     QueueView {
