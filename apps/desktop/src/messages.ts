@@ -53,6 +53,32 @@ const plainTexts = {
   'playback-stopped': () => t`Playback was stopped.`,
   'spotify-disconnected': () => t`Spotify was disconnected.`,
   'playback-not-started': () => t`Playback has not started.`,
+  'change-not-saved': () => t`The change could not be saved.`,
+  'recovery-required': () => t`Restore recovery is required before changes can be saved. Restart Retune to recover.`,
+  'library-busy': () => t`Another library transaction is already applying.`,
+  'track-not-in-library': () => t`Choose tracks that are still in the Retune library.`,
+  'too-few-tracks-to-merge': () => t`Select at least two distinct tracks to merge.`,
+  'mixed-media-to-merge': () => t`Choose tracks of the same media type.`,
+  'merge-target-gone': () => t`The chosen recording is no longer available.`,
+  'merge-target-invalid': () => t`Choose an existing library entry or a Spotify track.`,
+  'merge-preview-outdated': () => t`These tracks changed while the dialog was open. Reload the merge preview and review the updated history.`,
+  'track-removed': () => t`Restore this track before undoing its merge.`,
+  'track-not-removed': () => t`This track is no longer in Removed tracks.`,
+  'track-not-merged': () => t`This track has no merge to undo.`,
+  'text-too-long': () => t`The text is too long.`,
+  'import-running': () => t`A local import is already running.`,
+  'not-from-spotify': () => t`This track is not from Spotify.`,
+  'spotify-item-unavailable': () => t`Spotify has no page for this.`,
+  'spotify-not-synced': () => t`Sync Spotify before removing a saved track so Retune can preserve tracks supplied by saved albums.`,
+  'playlist-name-invalid': () => t`Playlist name is required and must not be too long.`,
+  'playlist-not-owned': () => t`Only your playlists can be changed.`,
+  'playlist-items-unsupported': () => t`This playlist contains items Retune does not support.`,
+  'playlist-duplicates-not-chosen': () => t`Select every occurrence of a duplicate track before removing it.`,
+  'playlist-reloaded': () => t`Playlist changed elsewhere — reloaded.`,
+  'playlists-outdated': () => t`Playlist data must be refreshed from Spotify before another change.`,
+  'playlist-already-synced': () => t`Your own playlists already sync with Retune.`,
+  'shadowing-not-authorized': () => t`Connect to Spotify and allow built-in playback to shadow playlists.`,
+  'shadow-of-other-account': () => t`This shadow belongs to another Spotify account.`,
 }
 
 type KnownMessage =
@@ -61,6 +87,8 @@ type KnownMessage =
   | { code: 'spotify-limited'; args: { quotaExhausted: boolean; resumeAt: number | null } }
   | { code: 'spotify-sign-in-port-taken'; args: { port: number } }
   | { code: 'spotify-refused'; args: { status: number } }
+  | { code: 'files-not-imported'; args: { count: number } }
+  | { code: 'files-not-for-spotify'; args: { count: number; names: string[] } }
   | { code: 'track-unavailable'; args: { name: string } }
   | { code: 'volume-not-applied' | 'repeat-not-applied' | 'playback-not-resumed'; args: { cause: UserMessage } }
 
@@ -82,6 +110,8 @@ export function messageText(message: UserMessage): string {
       const status = String(known.args.status)
       return t`Spotify refused the request (HTTP ${status}).`
     }
+    case 'files-not-imported': return plural(known.args.count, { one: '# file could not be imported.', other: '# files could not be imported.' })
+    case 'files-not-for-spotify': return filesNotForSpotify(known.args)
     case 'track-unavailable': {
       const { name } = known.args
       return t`${name} is unavailable.`
@@ -100,6 +130,13 @@ export function messageText(message: UserMessage): string {
     }
     default: return message.message
   }
+}
+
+/** `names` has only the first of them. */
+function filesNotForSpotify({ count, names }: { count: number; names: string[] }) {
+  const more = count - names.length
+  const list = formatList(more > 0 ? [...names, t({ message: `${more} more`, comment: 'Last entry of a list of names' })] : names)
+  return t`${plural(count, { one: '# local file can’t be added to Spotify', other: '# local files can’t be added to Spotify' })}: ${list}. Local files stay local.`
 }
 
 function spotifyLimited({ quotaExhausted, resumeAt }: { quotaExhausted: boolean; resumeAt: number | null }) {
