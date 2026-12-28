@@ -80,7 +80,7 @@ Same term in both players unless the Retroamp column says otherwise.
 | album artist | Albuminterpret | | |
 | genre | Genre, pl. Genres (das) | GENRE | *No Genre* → *Ohne Genre*; *All (19 Genres)* → *Alle (19 Genres)*. Genre names from data stay as they are. |
 | rating / rate | Bewertung / bewerten | BEWERTUNG | Stars: *Sterne*. *Top rated* → *Am besten bewertet*. *from the album* → *vom Album*. |
-| play count | Wiedergaben (column), Anzahl der Wiedergaben (prose) | GEHÖRT (column, max 7); Get Info *Wiedergaben* | iTunes German column. *GESPIELT* is 8 letters, one too many for Retroamp. |
+| play count | *Gespielt* (column heading and column menu, 48 px); Wiedergaben (counts, Get Info), Anzahl der Wiedergaben (prose) | GEHÖRT (column, max 7); Get Info *Wiedergaben* | iTunes German column. *GESPIELT* is 8 letters, one too many for Retroamp. |
 | last played / recently played | Zuletzt gespielt | ZULETZT (column); *Zuletzt gehört* (Get Info, max 14); view *Zuletzt gespielt* | *gehört* only where *gespielt* does not fit. |
 | recently added | Zuletzt hinzugefügt | | |
 | most played | Meistgespielt | | |
