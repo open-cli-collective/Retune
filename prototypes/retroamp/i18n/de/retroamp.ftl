@@ -435,3 +435,16 @@ playback-not-started = Die Wiedergabe startete nicht
 volume-not-applied = Lautstärke gespeichert, nicht übernommen: { $cause }
 repeat-not-applied = Schleife gespeichert, nicht übernommen: { $cause }
 playback-not-resumed = Weiterspielen nicht möglich: { $cause }
+
+## What Retune itself reports, about the library
+
+change-not-saved = Die Änderung konnte nicht gespeichert werden
+recovery-required = Mediathek reparieren: Retroamp neu starten
+library-busy = Mediathek belegt. Gleich erneut versuchen
+track-not-in-library = Dieser Titel ist nicht mehr in der Mediathek
+import-running = Es werden bereits Dateien hinzugefügt
+files-not-added = { $count ->
+    [one] { $file } ließ sich nicht hinzufügen
+   *[other] { $count } Dateien nicht hinzugefügt, z. B. { $file }
+}
+sync-before-removing = Vorher von Spotify synchronisieren

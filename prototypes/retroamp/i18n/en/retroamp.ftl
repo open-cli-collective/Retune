@@ -176,7 +176,7 @@ cache-label = Audio cache
 sorting-label = Sorting
 # Max 17
 account-label = Account
-# In front of the choice of the language.
+# In front of the menu that chooses the language.
 # Max 17
 language-label = Language
 # Switches for the quality. All three are in one line, with at most 45 letters together.
@@ -206,7 +206,7 @@ add-all-of-spotify = ADD MY ENTIRE SPOTIFY LIBRARY
 # Switch: connects to Spotify by itself.
 # Max 53
 connect-at-start = CONNECT WHEN RETROAMP STARTS
-# Switch: the language of the computer. The others are ENGLISH and DEUTSCH.
+# First line in the menu of languages: that of the computer. The others are ENGLISH, DEUTSCH and so on.
 # Max 20
 system-language = SYSTEM
 # Switches for how large the store for music may be.
@@ -727,3 +727,20 @@ volume-not-applied = Volume saved, but not set: { $cause }
 repeat-not-applied = Repeat saved, but not set: { $cause }
 # What played before does not go on.
 playback-not-resumed = Cannot go on playing: { $cause }
+
+## What Retune itself reports, about the library. As short as those about Spotify
+
+change-not-saved = The change could not be saved
+# Files may be damaged after restoring a backup went wrong. Nothing can be saved until then.
+recovery-required = Restart Retroamp to repair the library
+# A sync or an import is changing it.
+library-busy = The library is busy. Try again soon
+track-not-in-library = This track is no longer in the library
+import-running = Files are being added already
+# { $file } is the name of the first one.
+files-not-added = { $count ->
+    [one] Could not add { $file }
+   *[other] Could not add { $count } files, such as { $file }
+}
+# Someone removes a track, but nothing was ever synced.
+sync-before-removing = Sync from Spotify before removing tracks

@@ -147,6 +147,12 @@ Development builds also have `EN-XA`: English with accents, brackets and more
 letters. What has no brackets there is not translated, and what ends with an ellipsis
 has little room.
 
+To look at a language, make pictures of all windows, with made-up music:
+
+```bash
+RETROAMP_LANGUAGE=de RETROAMP_PICTURES=<folder> cargo test pictures_to_look_at -- --ignored
+```
+
 For another language, add its file, and a line in each part of `Language` in
 `src/language.rs`. The tests then look for missing texts and values, texts over their
 limit, and texts that are cut off in any window.

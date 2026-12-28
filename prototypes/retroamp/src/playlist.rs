@@ -3,6 +3,7 @@
 use crate::{
     art,
     info::About,
+    label::chooser,
     language::{self, t},
     lastfm::STRIP_HEIGHT,
     layout::Layout,
@@ -447,14 +448,7 @@ impl Player {
                     ),
             )
             .child(
-                crate::player::button("lists", choose)
-                    .child(place((5., 5., 7., 5.)).child(art::icon(art::DOWN, art::BRIGHT)))
-                    .child(text(
-                        (16., 0., CHOOSE.2 - 19., CHOOSE.3),
-                        6.,
-                        art::BRIGHT,
-                        playlist.name(),
-                    ))
+                chooser("lists", choose, playlist.name())
                     .on_click(cx.listener(|this, _, _, cx| this.choose_list(cx))),
             )
             .child(text((153., choose.1, 110., 15.), 6., art::GREEN, totals))
