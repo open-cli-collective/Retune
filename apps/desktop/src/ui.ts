@@ -214,7 +214,7 @@ export const overlayEditTargets = (tracks: readonly { id: number | null; uri: st
 
 export const COLUMN_SPECS: Record<ColumnKey, { width: string; numeric?: boolean }> = {
   disc: { width: '34px', numeric: true }, track: { width: '34px', numeric: true }, name: { width: 'minmax(160px, 1.6fr)' }, time: { width: '52px', numeric: true }, artist: { width: '1.1fr' },
-  album: { width: '1.1fr' }, genre: { width: '.9fr' }, rating: { width: '84px' }, plays: { width: '48px', numeric: true }, kind: { width: '140px' },
+  album: { width: '1.1fr' }, genre: { width: '.9fr' }, rating: { width: '84px' }, plays: { width: '54px', numeric: true }, kind: { width: '140px' },
   bitrate: { width: '64px', numeric: true }, lastPlayed: { width: '88px', numeric: true }, added: { width: '88px', numeric: true }, releaseDate: { width: '88px', numeric: true },
 }
 
