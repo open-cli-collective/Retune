@@ -108,6 +108,12 @@ Texts of the menus, native dialogs and window titles are in
 A new language needs these two files, one line in `languages` in `src/language.ts` and
 its tag in `LANGUAGES` in `src-tauri/src/language.rs`. Tests fail if one is missing.
 
+Retroamp's texts are in `prototypes/retroamp/i18n/<language>/retroamp.ftl`.
+
+Before translating, read the glossary of the language in [`docs/translation`](translation).
+It has the form of address, the word for each thing, and at its end what a native speaker
+should still check. A new language gets one of its own.
+
 ## Release automation
 
 `auto-release.yml` runs on every merge to `main` in three stages:
