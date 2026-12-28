@@ -54,7 +54,7 @@ fn open_and_run(data_dir: &Path, action: Option<Action>) -> Result<(), UserMessa
     // Loading from disk announces every part. That is only news to a window.
     let loaded = Arc::new(AtomicBool::new(false));
     let services = Services::open(
-        api::load(data_dir, Default::default()).map_err(|error| error.to_string())?,
+        api::load(data_dir, Default::default())?,
         host(program.clone(), Arc::clone(&loaded)),
     )
     .map_err(|error| error.to_string())?;

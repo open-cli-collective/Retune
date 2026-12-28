@@ -487,7 +487,7 @@ mod tests {
         };
         assert_eq!(of(&expired["code"])["message"], expired["message"]);
         of(&json!("nothing-to-review"));
-        of(&json!("other"));
+        of(&json!("backup-not-read"));
         assert!(errors.iter().all(|error| error["code"] == FAILED));
     }
 

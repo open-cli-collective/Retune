@@ -1,6 +1,7 @@
 //! A host with no desktop, window or IPC opens app data, recovers an
 //! interrupted sync, edits the library and reopens it.
 use crate::{
+    message::MessageCode,
     settings::Theme,
     spotify_sync_commit::{Change, Journal, Store},
     startup,
@@ -88,8 +89,9 @@ fn a_new_install_saves_the_library_its_host_chose() {
     let first = files.library.clone();
     assert!(!first.tracks().is_empty());
     let second = startup::load(dir.path(), startup::FirstLibrary::Empty);
-    let refused = second.err().expect("one program at a time").to_string();
-    assert!(refused.contains("Another Retune is using"), "{refused}");
+    let refused = second.err().expect("one program at a time");
+    let folder = dir.path().display().to_string();
+    assert_eq!(refused.reason, MessageCode::FolderInUse { folder });
     drop(files);
     let again = startup::load(dir.path(), startup::FirstLibrary::Empty).unwrap();
     assert_eq!(again.library, first);

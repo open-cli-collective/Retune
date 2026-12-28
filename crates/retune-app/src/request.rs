@@ -428,7 +428,7 @@ requests! { |services, progress|
             (Some(rows), Some(options)) => (rows, options),
             (rows, options) => {
                 let page = services.import_page(batch.clone(), false).await?;
-                let page = page.ok_or("This batch no longer exists.")?;
+                let page = page.ok_or(MessageCode::ImportBatchNotFound)?;
                 let matched = page.draft.mapped.iter();
                 let matched = matched.map(|&index| page.rows[index].source.stable_id.clone());
                 let rows = rows.unwrap_or_else(|| matched.collect());

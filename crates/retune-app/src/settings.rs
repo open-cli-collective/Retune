@@ -1,4 +1,5 @@
 //! Persisted settings, public preferences, migration and patch semantics.
+use crate::message::{MessageCode, UserMessage};
 use crate::playback::{PlaybackBackend, RepeatMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -195,16 +196,16 @@ where
 }
 
 impl SettingsPatch {
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        fn string(label: &str, value: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), UserMessage> {
+        fn string(label: &str, value: &str) -> Result<(), UserMessage> {
             (value.len() <= MAX_SETTINGS_PATCH_STRING_BYTES)
                 .then_some(())
-                .ok_or_else(|| format!("{label} is too long."))
+                .ok_or_else(|| MessageCode::TextTooLong.saying(format!("{label} is too long.")))
         }
-        fn strings(label: &str, values: &[String]) -> Result<(), String> {
+        fn strings(label: &str, values: &[String]) -> Result<(), UserMessage> {
             values.iter().try_for_each(|value| string(label, value))
         }
-        fn keys<V>(label: &str, values: &BTreeMap<String, V>) -> Result<(), String> {
+        fn keys<V>(label: &str, values: &BTreeMap<String, V>) -> Result<(), UserMessage> {
             values.keys().try_for_each(|key| string(label, key))
         }
 

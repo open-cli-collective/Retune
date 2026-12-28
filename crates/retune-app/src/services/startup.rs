@@ -25,7 +25,7 @@ use std::{
 
 /// Kept from `open` until `start`.
 pub(super) struct Boot {
-    pub(super) recovery_notice: Option<String>,
+    pub(super) recovery_notice: Option<UserMessage>,
     pub(super) cooldown: Option<Cooldown>,
     pub(super) catalog_hydration: tokio::task::JoinHandle<Result<bool, StoreError>>,
     pub(super) playback_worker: PlaybackWorker,
@@ -49,13 +49,14 @@ impl Services {
             return;
         };
         if let Some(notice) = boot.recovery_notice {
-            let _ = self.emit(AppEvent::Notice(notice.into()));
+            let _ = self.emit(AppEvent::Notice(notice));
         }
         let handed_over = boot.handover.is_some();
         if background == Background::Full {
             let session = boot.handover.and_then(|handover| handover.session);
             if let Some(Err(error)) = session.map(|left| self.playback.expect_session(left)) {
-                self.notify_error(format!("Could not go on with what was playing: {error}"));
+                let cause = error.into();
+                self.notify_error(MessageCode::PlaybackNotResumed { cause });
             }
         }
         let mut tasks = vec![
@@ -97,9 +98,13 @@ impl Services {
                 log::debug!("Skipped stale Spotify catalog hydration");
             }
             Ok(Err(error)) => {
-                self.notify_error(format!("Could not load the Spotify catalog: {error}"))
+                let text = format!("Could not load the Spotify catalog: {error}");
+                self.notify_error(MessageCode::SpotifyLibraryNotLoaded.saying(text))
             }
-            Err(error) => self.notify_error(format!("Spotify catalog hydration failed: {error}")),
+            Err(error) => {
+                let text = format!("Spotify catalog hydration failed: {error}");
+                self.notify_error(MessageCode::SpotifyLibraryNotLoaded.saying(text))
+            }
         }
         self.hydration_done();
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -176,7 +181,7 @@ impl Services {
 
     /// Sets aside a token file that cannot be decrypted, so the user can
     /// connect again.
-    fn load_credentials(&self) -> Result<(ConnectionState, Option<String>), UserMessage> {
+    fn load_credentials(&self) -> Result<(ConnectionState, Option<UserMessage>), UserMessage> {
         match self.token_store.load() {
             Ok(tokens) => Ok((ConnectionState::from_tokens(tokens), None)),
             Err(retune_spotify::Error::TokenStoreCorrupt(error)) => {
@@ -185,13 +190,15 @@ impl Services {
                     self.development_credentials,
                     unix_now(),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| {
+                    MessageCode::SpotifyTokensInaccessible.saying(error.to_string())
+                })?;
+                let moved_to = corrupt.display().to_string();
                 Ok((
                     ConnectionState::from_tokens(None),
-                    Some(format!(
-                        "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {}. Reconnect Spotify to continue.",
-                        corrupt.display()
-                    )),
+                    Some(MessageCode::SpotifySignInDamaged { moved_to: moved_to.clone() }.saying(format!(
+                        "Retune could not load your Spotify credentials ({error}). The damaged file was moved to {moved_to}. Reconnect Spotify to continue."
+                    ))),
                 ))
             }
             Err(error) => {
@@ -214,7 +221,7 @@ impl Services {
         });
         if let Some(notice) = notice {
             log::warn!("{notice}");
-            let _ = self.emit(AppEvent::Notice(notice.into()));
+            let _ = self.emit(AppEvent::Notice(notice));
         }
         if let Err(error) = self.publish_connection().await {
             self.notify_error(error);

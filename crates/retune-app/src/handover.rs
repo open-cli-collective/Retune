@@ -1,6 +1,11 @@
 //! Frontends that are installed next to each other, and what one leaves for
 //! the next: the choice of frontend, and what was playing.
-use crate::{durable_file, playback::PlaybackSession, unix_now};
+use crate::{
+    durable_file,
+    message::{MessageCode, UserMessage},
+    playback::PlaybackSession,
+    unix_now,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -41,13 +46,13 @@ pub(crate) fn leave(
     folder: &Path,
     program: &str,
     session: Option<PlaybackSession>,
-) -> Result<(), String> {
+) -> Result<(), UserMessage> {
     start_after(write(folder, session), folder, program)
 }
 
-fn start_after(written: io::Result<()>, folder: &Path, program: &str) -> Result<(), String> {
+fn start_after(written: io::Result<()>, folder: &Path, program: &str) -> Result<(), UserMessage> {
     let started = written
-        .map_err(|error| error.to_string())
+        .map_err(|error| UserMessage::from(error.to_string()))
         .and_then(|()| start_frontend(program, folder));
     if started.is_err() {
         // A write that failed can have left the file as well.
@@ -113,10 +118,14 @@ pub fn installed_frontend(program: &str) -> Option<PathBuf> {
 
 /// Opens another installed frontend on this data folder. It waits up to half
 /// a minute for this program to quit.
-pub fn start_frontend(program: &str, data_folder: &Path) -> Result<(), String> {
+pub fn start_frontend(program: &str, data_folder: &Path) -> Result<(), UserMessage> {
+    let named = || program.to_owned();
     let path = installed_frontend(program)
-        .ok_or_else(|| format!("{program} is not installed next to this program."))?;
-    let failed = |error: String| format!("Could not start {program}: {error}");
+        .ok_or_else(|| MessageCode::PlayerNotInstalled { program: named() })?;
+    let failed = |error: String| {
+        MessageCode::PlayerNotStarted { program: named() }
+            .saying(format!("Could not start {program}: {error}"))
+    };
     let mut command = match mac_app(&path) {
         // macOS keeps the windows of a program that it did not open itself
         // behind others. The app's main program then becomes the chosen one.

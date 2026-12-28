@@ -223,6 +223,9 @@ they can be shown in another language later. Before 0.5.0, `problem`, `syncProbl
 Many problems still have the code `other`, which means that there is only the
 text. They get a code of their own over time.
 
+`api::load` and `api::start_frontend` fail with a `UserMessage` too. `folder-in-use`, for
+example, means that another Retune has to be closed first.
+
 The events `notice`, `operationError` and `syncProgress` carry the same. A
 `syncProgress` of `null` means that nothing is left to show. The commands of the
 CLI print a failure as `{"error":"<message>","code":"…","args":{…}}`.

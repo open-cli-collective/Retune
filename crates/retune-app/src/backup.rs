@@ -114,11 +114,24 @@ struct BackupV1 {
     lastfm_mappings: Option<PersistedLastFmMappings>,
 }
 
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+fn check_version(version: u32) -> Result<(), UserMessage> {
+    if (1..=SCHEMA_VERSION).contains(&version) {
+        return Ok(());
+    }
+    let text = format!("The backup version {version} is unsupported.");
+    Err(MessageCode::BackupUnsupported.saying(text))
+}
+
 pub(crate) fn write_export_with(
     serialized: Result<Vec<u8>, UserMessage>,
     write: impl FnOnce(&[u8]) -> std::io::Result<()>,
 ) -> Result<(), UserMessage> {
-    write(&serialized?).map_err(|error| error.to_string().into())
+    write(&serialized?).map_err(|error| MessageCode::BackupNotWritten.saying(error.to_string()))
 }
 
 pub(crate) fn snapshot_export_aggregates(
@@ -178,13 +191,22 @@ pub fn import_with_settings_and_mappings(
     restore: bool,
 ) -> Result<ImportedBackup, UserMessage> {
     let json = decode_backup(bytes)?;
-    let envelope: BackupV1 = serde_json::from_slice(&json).map_err(|error| error.to_string())?;
-    if envelope.version == 0 || envelope.version > SCHEMA_VERSION {
-        return Err(format!("The backup version {} is unsupported.", envelope.version).into());
-    }
+    let invalid = |error: String| MessageCode::BackupInvalid.saying(error);
+    let envelope: BackupV1 = serde_json::from_slice(&json).map_err(|error| {
+        // Another version can also have other contents.
+        let version = serde_json::from_slice(&json).map(|Version { version }| version);
+        version
+            .ok()
+            .and_then(|version| check_version(version).err())
+            .unwrap_or_else(|| invalid(error.to_string()))
+    })?;
+    check_version(envelope.version)?;
     let settings = envelope.settings.filter(|_| restore);
     if let Some(settings) = &settings {
-        settings.clone().apply_to(&mut Settings::default())?;
+        settings
+            .clone()
+            .apply_to(&mut Settings::default())
+            .map_err(invalid)?;
     }
     let playlists = envelope.playlists.filter(|_| restore);
     let lastfm_mappings = envelope.lastfm_mappings.filter(|_| restore);
@@ -194,13 +216,15 @@ pub fn import_with_settings_and_mappings(
             mappings.version != LASTFM_MAPPINGS_VERSION
         })
     {
-        return Err("The Last.fm mappings version is unsupported.".into());
+        return Err(
+            MessageCode::BackupUnsupported.saying("The Last.fm mappings version is unsupported.")
+        );
     }
     Ok((envelope.library, settings, playlists, lastfm_mappings))
 }
 
-pub(crate) fn read_backup(path: &Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|error| error.to_string())
+pub(crate) fn read_backup(path: &Path) -> Result<Vec<u8>, UserMessage> {
+    fs::read(path).map_err(|error| MessageCode::BackupNotRead.saying(error.to_string()))
 }
 
 fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, UserMessage> {
@@ -210,7 +234,7 @@ fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, UserMessage> {
     let mut decoded = Vec::new();
     GzDecoder::new(bytes)
         .read_to_end(&mut decoded)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| MessageCode::BackupInvalid.saying(error.to_string()))?;
     Ok(decoded)
 }
 
@@ -505,12 +529,25 @@ mod tests {
     }
 
     #[test]
-    fn unknown_backup_version_is_rejected() {
-        assert!(import_with_settings_and_mappings(
-            br#"{"version":999,"library":{"tracks":[],"album_ratings":[],"next_id":0}}"#,
-            true,
-        )
-        .is_err());
+    fn a_backup_of_another_version_is_told_from_a_damaged_one() {
+        for (json, reason) in [
+            (
+                r#"{"version":999,"library":{"tracks":[],"album_ratings":[],"next_id":0}}"#,
+                MessageCode::BackupUnsupported,
+            ),
+            (
+                r#"{"version":999,"library":"elsewhere"}"#,
+                MessageCode::BackupUnsupported,
+            ),
+            (
+                r#"{"version":1,"library":"elsewhere"}"#,
+                MessageCode::BackupInvalid,
+            ),
+            ("not a backup", MessageCode::BackupInvalid),
+        ] {
+            let refused = import_with_settings_and_mappings(json.as_bytes(), true);
+            assert_eq!(refused.err().unwrap().reason, reason, "{json}");
+        }
     }
 
     #[test]
@@ -522,7 +559,8 @@ mod tests {
 
         assert_eq!(decode_backup(&compressed).unwrap(), plain);
         assert_eq!(decode_backup(&plain).unwrap(), plain);
-        assert!(decode_backup(&compressed[..compressed.len() - 1]).is_err());
+        let cut_off = decode_backup(&compressed[..compressed.len() - 1]);
+        assert_eq!(cut_off.unwrap_err().reason, MessageCode::BackupInvalid);
     }
 
     #[test]

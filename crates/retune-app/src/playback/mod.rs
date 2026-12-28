@@ -884,10 +884,10 @@ impl Playback {
         if !audio_quality::is_supported(bitrate) {
             return Err("Unsupported streaming quality".into());
         }
-        self.audio_cache
-            .usage(bitrate)
-            .await
-            .map_err(|error| format!("Could not measure the audio cache: {error}").into())
+        self.audio_cache.usage(bitrate).await.map_err(|error| {
+            MessageCode::AudioCacheNotMeasured
+                .saying(format!("Could not measure the audio cache: {error}"))
+        })
     }
 
     /// Clears the cache, or only files not played at `bitrate`, without
@@ -913,7 +913,7 @@ impl Playback {
         };
         let turn = turn.await;
         if only_other_qualities && saved_bitrate() != bitrate {
-            return Err("The streaming quality has changed".into());
+            return Err(MessageCode::StreamingQualityChanged.into());
         }
         let qualities = self.audio_cache.qualities();
         turn.run(move |dir| {
@@ -926,7 +926,10 @@ impl Playback {
         })
         .await
         .map(Option::unwrap_or_default)
-        .map_err(|error| format!("Could not clear the audio cache: {error}").into())
+        .map_err(|error| {
+            MessageCode::AudioCacheNotCleared
+                .saying(format!("Could not clear the audio cache: {error}"))
+        })
     }
 
     /// Applies a lowered limit when no session has already done so by opening

@@ -263,6 +263,39 @@ pub enum MessageCode {
     PlayerNotInstalled {
         program: String,
     },
+    PlayerNotStarted {
+        program: String,
+    },
+    /// Changing to another player is already going on.
+    PlayerAlreadyOpening,
+
+    /// Another program has the data folder open. Close it first.
+    FolderInUse {
+        folder: String,
+    },
+    /// Retune cannot start, because something in the data folder cannot be read or
+    /// written.
+    DataNotLoaded,
+    /// Retune started with an empty library. The damaged file is now at `moved_to`.
+    LibraryDamaged {
+        moved_to: String,
+    },
+    /// Connecting again helps. The damaged file is now at `moved_to`.
+    SpotifySignInDamaged {
+        moved_to: String,
+    },
+    /// What was synced from Spotify is missing from the library.
+    SpotifyLibraryNotLoaded,
+    BackupNotWritten,
+    BackupNotRead,
+    /// The file is no backup, or it is damaged.
+    BackupInvalid,
+    /// Another version of Retune made it.
+    BackupUnsupported,
+    AudioCacheNotMeasured,
+    AudioCacheNotCleared,
+    /// The setting changed after it was decided what to delete. Nothing was deleted.
+    StreamingQualityChanged,
 }
 
 impl MessageCode {
@@ -407,6 +440,20 @@ impl MessageCode {
             Self::SpotifyLinkInvalid { expected } => return format!("Paste a valid Spotify {expected} link or URI."),
             Self::SpotifyLinkOfOtherKind { found, expected } => return format!("That Spotify link points to a Spotify {found}, not a Spotify {expected}."),
             Self::PlayerNotInstalled { program } => return format!("{program} is not installed next to this program."),
+            Self::PlayerNotStarted { program } => return format!("Could not start {program}."),
+            Self::PlayerAlreadyOpening => "Another player is already opening.",
+            Self::FolderInUse { folder } => return format!("Another Retune is using {folder}. Close it and try again."),
+            Self::DataNotLoaded => "Retune could not read its data.",
+            Self::LibraryDamaged { moved_to } => return format!("Retune could not load your library. The corrupt file was moved to {moved_to} and an empty library was started."),
+            Self::SpotifySignInDamaged { moved_to } => return format!("Retune could not load your Spotify credentials. The damaged file was moved to {moved_to}. Reconnect Spotify to continue."),
+            Self::SpotifyLibraryNotLoaded => "Could not load the Spotify catalog.",
+            Self::BackupNotWritten => "The backup could not be written.",
+            Self::BackupNotRead => "The backup could not be read.",
+            Self::BackupInvalid => "This file is not a Retune backup, or it is damaged.",
+            Self::BackupUnsupported => "This backup was made by another version of Retune, which this one cannot read.",
+            Self::AudioCacheNotMeasured => "Could not measure the audio cache.",
+            Self::AudioCacheNotCleared => "Could not clear the audio cache.",
+            Self::StreamingQualityChanged => "The streaming quality has changed",
         }
         .into()
     }

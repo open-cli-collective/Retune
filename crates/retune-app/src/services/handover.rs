@@ -13,13 +13,16 @@ impl Services {
     pub async fn switch_to(self: &Arc<Self>, program: &str) -> Result<(), UserMessage> {
         let switching = self.switching.try_lock();
         let Ok(switching) = switching else {
-            return Err("Another player is already opening.".into());
+            return Err(MessageCode::PlayerAlreadyOpening.into());
         };
         let name = program.to_owned();
         let installed =
             crate::tasks::spawn_blocking(move || handover::installed_frontend(&name).is_some());
         if !installed.await.map_err(|error| error.to_string())? {
-            return Err(format!("{program} is not installed next to this program.").into());
+            return Err(MessageCode::PlayerNotInstalled {
+                program: program.to_owned(),
+            }
+            .into());
         }
         let client = self.provider().ok();
         let session = self.playback.hand_over(client.as_deref()).await?;
@@ -28,7 +31,7 @@ impl Services {
         let started =
             crate::tasks::spawn_blocking(move || handover::leave(&folder, &name, session))
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string().into())
                 .and_then(|started| started);
         if started.is_err() {
             self.playback.keep();
@@ -36,7 +39,7 @@ impl Services {
         } else {
             std::mem::forget(switching);
         }
-        started.map_err(Into::into)
+        started
     }
 
     /// Makes this the frontend that opens next time. Call it once the window
@@ -109,11 +112,17 @@ mod tests {
             .unwrap();
         let name = broken.path().file_stem().unwrap().to_str().unwrap();
         let (first, second) = tokio::join!(services.switch_to(name), services.switch_to(name));
-        assert!(first.unwrap_err().message.contains("Could not start"));
-        assert!(second.unwrap_err().message.contains("already"));
+        let not_started = MessageCode::PlayerNotStarted {
+            program: name.into(),
+        };
+        assert_eq!(first.unwrap_err().reason, not_started);
+        assert_eq!(
+            second.unwrap_err().reason,
+            MessageCode::PlayerAlreadyOpening
+        );
         assert_eq!(services.playback.queue().await.len(), 1, "it goes on here");
         assert!(!data.path().join("handover.json").exists());
         let again = services.switch_to(name).await;
-        assert!(again.unwrap_err().message.contains("Could not start"));
+        assert_eq!(again.unwrap_err().reason, not_started);
     }
 }

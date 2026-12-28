@@ -63,7 +63,11 @@ async fn startup_file_recovery_preserves_corrupt_evidence() {
     std::fs::write(dir.path().join("library.json"), "invalid library").unwrap();
     let loaded = load(dir.path().to_path_buf()).await.unwrap();
     assert!(loaded.library.tracks().is_empty());
-    assert!(loaded.recovery_notice.is_some());
+    let notice = loaded.recovery_notice.unwrap();
+    let MessageCode::LibraryDamaged { moved_to } = notice.reason else {
+        panic!("{notice}");
+    };
+    assert!(std::path::Path::new(&moved_to).exists());
     assert!(std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(Result::ok)

@@ -12,14 +12,15 @@ use crate::message::{MessageCode, UserMessage};
 
 use crate::spotify_provider::SearchAlbum;
 
-pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), String> {
+pub(crate) fn validate_queue_view(view: &QueueRequest) -> Result<(), UserMessage> {
     match view {
         QueueRequest::Open { query, .. }
         | QueueRequest::Focus { query, .. }
         | QueueRequest::Filter { query, .. }
             if query.len() > 1024 || query.split_whitespace().nth(32).is_some() =>
         {
-            Err("Last.fm filters support up to 1024 bytes and 32 words.".into())
+            Err(MessageCode::TextTooLong
+                .saying("Last.fm filters support up to 1024 bytes and 32 words."))
         }
         QueueRequest::Rows { pages, .. } if pages.len() > LASTFM_QUEUE_PAGE_LIMIT => {
             Err("Invalid Last.fm queue window.".into())
