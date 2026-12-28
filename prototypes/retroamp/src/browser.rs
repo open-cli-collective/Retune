@@ -13,9 +13,11 @@ use crate::{
     field::FieldEvent,
     info::About,
     label::{fit, in_a_row, labelled, lit, width_of, width_of_lit, GAP},
-    player::{button, lettering, place, text, words, Area, Player, SCALE},
+    language::t,
+    player::{button, lettering, place, text, Area, Player, SCALE},
     resize::{self, Pull, Stretch},
     rows::{along, Rows},
+    words::words,
 };
 use columns::{Heading, Shown};
 use gpui::{
@@ -190,12 +192,12 @@ pub enum Action {
 
 pub struct Choice {
     action: Action,
-    label: &'static str,
+    label: String,
     /// For something that is on or off.
     light: Option<u32>,
 }
 
-fn choice(action: Action, label: &'static str) -> Choice {
+fn choice(action: Action, label: String) -> Choice {
     Choice {
         action,
         label,
@@ -480,7 +482,7 @@ impl Browser {
         let then = |this: &mut Self, result, cx: &mut Context<Self>| match result {
             Ok(PlayOutcome::Connect) => {
                 this.show(Tab::Spotify, cx);
-                this.say("Connect Spotify to play this", cx);
+                this.say(t!("says-connect-to-play"), cx);
             }
             // The player hears of a missing permission by itself.
             Ok(_) => {
@@ -503,10 +505,9 @@ impl Browser {
             on.add_to_queue(&tracks).await?;
             Ok(tracks.len())
         };
-        let then = |this: &mut Self, result, cx: &mut Context<Self>| {
+        let then = |this: &mut Self, result: Result<usize, UserMessage>, cx: &mut Context<Self>| {
             let message = match result {
-                Ok(1) => "Added 1 track to what is playing".into(),
-                Ok(count) => format!("Added {count} tracks to what is playing").into(),
+                Ok(count) => t!("says-added-to-queue", count = count).into(),
                 Err(error) => words(error),
             };
             this.say(message, cx);
@@ -635,8 +636,8 @@ impl Browser {
         let top = 242. + self.extra.height;
         let choices = self.choices();
         let widths = choices.iter().map(|choice| match choice.light {
-            Some(_) => width_of_lit(choice.label, window),
-            None => width_of(choice.label, window),
+            Some(_) => width_of_lit(&choice.label, window),
+            None => width_of(&choice.label, window),
         });
         let room = WIDTH + self.extra.width - left - GRIP - INFO;
         let areas = in_a_row((left, top, 14.), fit(widths.collect(), room));
@@ -809,10 +810,9 @@ impl Browser {
 
     fn tab(&self, tab: Tab, cx: &mut Context<Self>) -> Div {
         let on = self.tab == tab;
-        // At most 11 letters.
         let (left, name, light, dim) = match tab {
-            Tab::Library => (7., "LIBRARY", art::GREEN, art::DIM),
-            Tab::Spotify => (71., "SPOTIFY", art::AMBER, art::AMBER_DIM),
+            Tab::Library => (7., t!("library-tab"), art::GREEN, art::DIM),
+            Tab::Spotify => (71., "SPOTIFY".into(), art::AMBER, art::AMBER_DIM),
         };
         let (top, height) = if on { (17., 17.) } else { (19., 13.) };
         div()

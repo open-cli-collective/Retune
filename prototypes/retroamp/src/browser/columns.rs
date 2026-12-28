@@ -2,6 +2,7 @@
 use super::{Browser, Column, Pane, Tab, HEIGHT};
 use crate::{
     art,
+    language::t,
     player::{place, text, Area},
 };
 use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Stateful};
@@ -34,31 +35,30 @@ pub enum Heading {
 }
 
 impl Heading {
-    /// What the user reads, and how many letters it can have at most. The columns
-    /// that can be chosen never have more than 14.
-    pub fn label(self) -> &'static str {
+    /// What the user reads.
+    pub fn label(self) -> String {
         match self {
-            Self::Nothing => "",
-            Self::Number => "#",
-            Self::Title => "TITLE",            // 14
-            Self::Artist => "ARTIST",          // 14
-            Self::Album => "ALBUM",            // 14
-            Self::Genre => "GENRE",            // 14
-            Self::Year => "YEAR",              // 6
-            Self::Track => "TRACK",            // 7
-            Self::Disc => "DISC",              // 6
-            Self::Time => "TIME",              // 6
-            Self::Plays => "PLAYS",            // 7
-            Self::Rating => "RATING",          // 11
-            Self::LastPlayed => "LAST PLAYED", // 14
-            Self::Added => "ADDED",            // 14
-            Self::Kind => "KIND",              // 14
-            Self::Kbps => "KBPS",              // 7
-            Self::Artists => "ARTISTS",        // 20
-            Self::Albums => "ALBUMS",          // 20
-            Self::Tracks => "TRACKS",          // 10
-            Self::Release => "RELEASE",        // 20
-            Self::Type => "TYPE",              // 13
+            Self::Nothing => String::new(),
+            Self::Number => "#".into(),
+            Self::Title => t!("column-title"),
+            Self::Artist => t!("column-artist"),
+            Self::Album => t!("column-album"),
+            Self::Genre => t!("column-genre"),
+            Self::Year => t!("column-year"),
+            Self::Track => t!("column-track"),
+            Self::Disc => t!("column-disc"),
+            Self::Time => t!("column-time"),
+            Self::Plays => t!("column-plays"),
+            Self::Rating => t!("column-rating"),
+            Self::LastPlayed => t!("column-last-played"),
+            Self::Added => t!("column-added"),
+            Self::Kind => t!("column-kind"),
+            Self::Kbps => t!("column-kbps"),
+            Self::Artists => t!("column-artists"),
+            Self::Albums => t!("column-albums"),
+            Self::Tracks => t!("column-tracks"),
+            Self::Release => t!("column-release"),
+            Self::Type => t!("column-type"),
         }
     }
 }
@@ -288,13 +288,17 @@ impl Browser {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(art::bevel(true, art::PANEL))
-            // At most 13, 24 and 53 letters.
-            .child(text((9., 4., 50., 12.), 6., art::GOLD, "LISTS"))
-            .child(text((69., 4., 90., 12.), 6., art::GOLD, "COLUMNS"))
+            .child(text((9., 4., 50., 12.), 6., art::GOLD, t!("lists-heading")))
+            .child(text(
+                (69., 4., 90., 12.),
+                6.,
+                art::GOLD,
+                t!("columns-heading"),
+            ))
             .children(lists)
             .children(columns)
             .when(narrow, |panel| {
-                let why = "No room for the gold ones. Click one to see it.";
+                let why = t!("no-room");
                 panel.child(text((9., note.1, note.2, note.3), 6., art::GOLD, why))
             });
         Some(

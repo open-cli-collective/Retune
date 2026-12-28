@@ -4,8 +4,10 @@ use crate::{
     art,
     frame::frame,
     label::{fit, in_a_row, labelled, switch, width, width_of, width_of_lit},
+    language::{region, t, Language},
     menus::{ConnectSpotify, DisconnectSpotify},
-    player::{place, text, words, Area, Player},
+    player::{place, text, Area, Player},
+    words::words,
 };
 use gpui::{
     div, prelude::*, Context, Div, Entity, FocusHandle, SharedString, Stateful, Task, Window,
@@ -16,7 +18,6 @@ use retune_app::{
 };
 use std::{future::Future, sync::Arc};
 
-pub const TITLE: &str = "PREFERENCES";
 pub const WIDTH: f32 = 300.;
 pub const HEIGHT: f32 = ACCOUNT + 40.;
 const LEFT: f32 = 78.;
@@ -46,24 +47,27 @@ macro_rules! choice {
 }
 
 struct Line {
-    /// At most 17 letters.
-    label: &'static str,
+    label: String,
     choices: Vec<Choice>,
 }
 
 fn audio(now: &SettingsView) -> Vec<Line> {
-    let quality = [("NORMAL", 96), ("HIGH", 160), ("VERY HIGH", 320)];
+    let quality = [
+        (t!("quality-normal"), 96),
+        (t!("quality-high"), 160),
+        (t!("quality-very-high"), 320),
+    ];
     let quality = quality
         .map(|(name, rate)| choice!(name, now.streaming_bitrate == rate, streaming_bitrate: rate));
     let through = [
-        ("RETROAMP", PlaybackBackend::Local),
-        ("SPOTIFY APP", PlaybackBackend::Connect),
+        ("RETROAMP".to_owned(), PlaybackBackend::Local),
+        (t!("play-with-spotify"), PlaybackBackend::Connect),
     ];
     let through =
         through.map(|(name, to)| choice!(name, now.playback_backend == to, playback_backend: to));
     let played = [50, 75, 90, 100].map(|percent| {
         let name = match percent {
-            100 => "AT THE END".into(),
+            100 => t!("at-the-end"),
             _ => format!("{percent}%"),
         };
         let on = now.play_threshold_percent == percent;
@@ -74,24 +78,24 @@ fn audio(now: &SettingsView) -> Vec<Line> {
         // Retune can choose any size.
         sizes.push(now.audio_cache_gb);
     }
-    let sizes = sizes
-        .into_iter()
-        .map(|gb| choice!(format!("{gb} GB"), now.audio_cache_gb == gb, audio_cache_gb: gb));
+    let sizes = sizes.into_iter().map(
+        |gb| choice!(t!("cache-size", size = gb), now.audio_cache_gb == gb, audio_cache_gb: gb),
+    );
     let (level, gapless) = (now.normalize_volume, now.gapless);
     let line = |label, choices| Line { label, choices };
     vec![
-        line("Quality", quality.into()),
-        line("Play with", through.into()),
+        line(t!("quality-label"), quality.into()),
+        line(t!("play-with-label"), through.into()),
         line(
-            "Volume",
-            vec![choice!("SAME FOR ALL TRACKS", level, normalize_volume: !level)],
+            t!("volume-label"),
+            vec![choice!(t!("same-volume"), level, normalize_volume: !level)],
         ),
         line(
-            "Albums",
-            vec![choice!("NO GAPS BETWEEN TRACKS", gapless, gapless: !gapless)],
+            t!("albums-label"),
+            vec![choice!(t!("no-gaps"), gapless, gapless: !gapless)],
         ),
-        line("Counts as played", played.into()),
-        line("Audio cache", sizes.collect()),
+        line(t!("counts-label"), played.into()),
+        line(t!("cache-label"), sizes.collect()),
     ]
 }
 
@@ -105,24 +109,34 @@ fn library(now: &SettingsView) -> Vec<Line> {
         label,
         choices: vec![choice],
     };
+    let chosen = now.language.as_deref().and_then(Language::serving);
+    let system = choice!(t!("system-language"), chosen.is_none(), language: None);
+    let languages = Language::all().iter().map(|&language| {
+        let tag = Some(language.tag().to_owned());
+        choice!(language.name(), chosen == Some(language), language: tag)
+    });
     vec![
         line(
-            "Sorting",
-            choice!("IGNORE A LEADING \"THE\"", the, ignore_leading_the: !the),
+            t!("sorting-label"),
+            choice!(t!("ignore-the"), the, ignore_leading_the: !the),
         ),
         line(
-            "Spotify",
-            choice!("ADD MY ENTIRE SPOTIFY LIBRARY", all, auto_add_spotify_library: !all),
+            "Spotify".into(),
+            choice!(t!("add-all-of-spotify"), all, auto_add_spotify_library: !all),
         ),
         line(
-            "",
-            choice!("CONNECT WHEN RETROAMP STARTS", start, auto_connect: !start),
+            String::new(),
+            choice!(t!("connect-at-start"), start, auto_connect: !start),
         ),
+        Line {
+            label: t!("language-label"),
+            choices: std::iter::once(system).chain(languages).collect(),
+        },
     ]
 }
 
 /// Its name, how far down it is, and where each choice is.
-type Placed = (&'static str, f32, Vec<(Area, Choice)>);
+type Placed = (String, f32, Vec<(Area, Choice)>);
 
 fn placed(lines: Vec<Line>, top: f32, window: &Window) -> Vec<Placed> {
     let place = |(at, line): (usize, Line)| {
@@ -142,7 +156,7 @@ fn placed(lines: Vec<Line>, top: f32, window: &Window) -> Vec<Placed> {
 const AUDIO: f32 = 30.;
 const CACHE: f32 = AUDIO + 6. * LINE;
 const LIBRARY: f32 = CACHE + 30.;
-const ACCOUNT: f32 = LIBRARY + 3. * LINE;
+const ACCOUNT: f32 = LIBRARY + 4. * LINE;
 
 pub struct Preferences {
     services: Arc<Services>,
@@ -249,10 +263,10 @@ impl Preferences {
 
     fn cache_line(&self, limit: u16) -> String {
         match &self.usage {
-            _ if self.clearing => "Clearing...".into(),
+            _ if self.clearing => t!("cache-clearing"),
             None => String::new(),
-            Some(usage) if usage.bytes == 0 => "Empty".into(),
-            Some(usage) => format!("{} of {limit} GB used", gigabytes(usage.bytes)),
+            Some(usage) if usage.bytes == 0 => t!("cache-empty"),
+            Some(usage) => t!("cache-used", used = gigabytes(usage.bytes), limit = limit),
         }
     }
 
@@ -275,8 +289,8 @@ impl Preferences {
 
 fn gigabytes(bytes: u64) -> String {
     match bytes < GB / 10 {
-        true => "less than 0.1".into(),
-        false => format!("{:.1}", bytes as f64 / GB as f64),
+        true => t!("less-than-a-bit"),
+        false => region().number(format!("{:.1}", bytes as f64 / GB as f64)),
     }
 }
 
@@ -284,7 +298,8 @@ impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.read(cx);
         let (now, connection) = (player.settings.clone(), player.connection.clone());
-        let heading = |top: f32, name| text((9., top - 13., 120., 12.), 6., art::GOLD, name);
+        let heading =
+            |top: f32, name: String| text((9., top - 13., 120., 12.), 6., art::GOLD, name);
         let lines = placed(audio(&now), AUDIO, window).into_iter().chain(placed(
             library(&now),
             LIBRARY,
@@ -298,19 +313,18 @@ impl Render for Preferences {
             .map_or(0, |usage| usage.other_quality_bytes);
         let some = self.usage.as_ref().is_some_and(|usage| usage.bytes > 0);
         let connected = connection.as_ref().is_some_and(|to| to.connected);
-        // At most 24 letters.
         let account = match &connection {
-            None => "",
-            Some(to) if to.needs_reauth => "New permissions needed",
-            Some(to) if to.connected => "Connected",
-            Some(_) => "Not connected",
+            None => String::new(),
+            Some(to) if to.needs_reauth => t!("account-needs-permissions"),
+            Some(to) if to.connected => t!("account-connected"),
+            Some(_) => t!("account-not-connected"),
         };
         let reconnect = connection.as_ref().is_some_and(|to| to.needs_reauth);
         let used = self.cache_line(now.audio_cache_gb);
         let mut clear = vec![];
         if !self.clearing {
-            clear.extend(some.then_some((false, "CLEAR ALL")));
-            clear.extend((others > 0).then_some((true, "CLEAR OTHER QUALITIES")));
+            clear.extend(some.then_some((false, t!("clear-all"))));
+            clear.extend((others > 0).then_some((true, t!("clear-others"))));
         }
         let widths = clear.iter().map(|(_, name)| width_of(name, window));
         let widths = std::iter::once(width(&used, 6., window) + 2.).chain(widths);
@@ -322,51 +336,52 @@ impl Render for Preferences {
                 .on_click(cx.listener(move |this, _, _, cx| this.clear(only_others, cx)))
         });
         let clear: Vec<_> = clear.collect();
-        // At most 77 letters.
         let note = match (&self.problem, now.playback_backend) {
             (Some(problem), _) => (art::GOLD, problem.clone()),
-            (None, PlaybackBackend::Connect) => {
-                let why = "The Spotify app plays, so quality, gaps and cache do not apply.";
-                (art::GREEN, why.into())
-            }
-            (None, _) => (art::GREEN, "Every change is saved right away.".into()),
+            (None, PlaybackBackend::Connect) => (art::GREEN, t!("spotify-app-plays").into()),
+            (None, _) => (art::GREEN, t!("saved-right-away").into()),
         };
-        frame(TITLE, (WIDTH, HEIGHT), &self.focus, window)
-            .child(heading(AUDIO, "AUDIO"))
-            .children(lines)
-            .children(used)
-            .children(clear)
-            .child(heading(LIBRARY, "LIBRARY"))
-            .child(text(
-                (12., ACCOUNT, LEFT - 14., 13.),
-                6.,
-                art::BRIGHT,
-                "Account",
-            ))
-            .child(text((LEFT, ACCOUNT, 90., 13.), 6., art::BRIGHT, account))
-            .when(connection.is_some(), |view| {
-                let connect = !connected || reconnect;
-                let name = match connect {
-                    true => "CONNECT",
-                    false => "DISCONNECT",
-                };
-                let wide = width_of(name, window).clamp(54., ROOM - 92.);
-                view.child(
-                    labelled("account", (LEFT + 92., ACCOUNT, wide, 13.), name).on_click(
-                        move |_, window, cx| match connect {
-                            true => window.dispatch_action(Box::new(ConnectSpotify), cx),
-                            false => window.dispatch_action(Box::new(DisconnectSpotify), cx),
-                        },
-                    ),
-                )
-            })
-            .child(place((7., HEIGHT - 20., WIDTH - 14., 13.)).child(art::bevel(false, art::LCD)))
-            .child(text(
-                (11., HEIGHT - 20., WIDTH - 22., 13.),
-                6.,
-                note.0,
-                note.1,
-            ))
+        frame(
+            t!("preferences-title"),
+            (WIDTH, HEIGHT),
+            &self.focus,
+            window,
+        )
+        .child(heading(AUDIO, t!("audio-heading")))
+        .children(lines)
+        .children(used)
+        .children(clear)
+        .child(heading(LIBRARY, t!("library-heading")))
+        .child(text(
+            (12., ACCOUNT, LEFT - 14., 13.),
+            6.,
+            art::BRIGHT,
+            t!("account-label"),
+        ))
+        .child(text((LEFT, ACCOUNT, 90., 13.), 6., art::BRIGHT, account))
+        .when(connection.is_some(), |view| {
+            let connect = !connected || reconnect;
+            let name = match connect {
+                true => t!("connect-button"),
+                false => t!("disconnect-button"),
+            };
+            let wide = width_of(&name, window).clamp(54., ROOM - 92.);
+            view.child(
+                labelled("account", (LEFT + 92., ACCOUNT, wide, 13.), name).on_click(
+                    move |_, window, cx| match connect {
+                        true => window.dispatch_action(Box::new(ConnectSpotify), cx),
+                        false => window.dispatch_action(Box::new(DisconnectSpotify), cx),
+                    },
+                ),
+            )
+        })
+        .child(place((7., HEIGHT - 20., WIDTH - 14., 13.)).child(art::bevel(false, art::LCD)))
+        .child(text(
+            (11., HEIGHT - 20., WIDTH - 22., 13.),
+            6.,
+            note.0,
+            note.1,
+        ))
     }
 }
 
@@ -375,7 +390,7 @@ impl Player {
         let (services, player) = (Arc::clone(&self.services), cx.entity());
         self.open_side(
             |this| &mut this.preferences,
-            (TITLE.into(), WIDTH, HEIGHT),
+            (t!("preferences-title").into(), WIDTH, HEIGHT),
             move |window, cx| Preferences::new(services, player, window, cx),
             cx,
         );

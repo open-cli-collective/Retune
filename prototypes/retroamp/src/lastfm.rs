@@ -2,7 +2,9 @@
 use crate::{
     art,
     label::{labelled, switch, width_of, width_of_lit},
-    player::{place, text, words, Player, HEIGHT, WIDTH},
+    language::t,
+    player::{place, text, Player, HEIGHT, WIDTH},
+    words::words,
 };
 use gpui::{div, prelude::*, Context, Div, Task, Window};
 use retune_app::{
@@ -69,7 +71,7 @@ impl Player {
             let _ = this.update(cx, |this, cx| {
                 this.lastfm.finishing = false;
                 match result {
-                    Ok(_) => this.say("Last.fm connected", cx),
+                    Ok(_) => this.say(t!("says-lastfm-connected"), cx),
                     // Someone who closed the strip has moved on.
                     Err(error) if this.lastfm.open => this.say(words(error), cx),
                     Err(_) => {}
@@ -97,7 +99,7 @@ impl Player {
 
     fn toggle_scrobbling(&mut self, cx: &mut Context<Self>) {
         if !self.connected() {
-            return self.say("Connect Last.fm first", cx);
+            return self.say(t!("says-connect-lastfm-first"), cx);
         }
         let patch = SettingsPatch {
             lastfm_scrobbling: Some(!self.settings.lastfm_scrobbling),
@@ -119,29 +121,29 @@ impl Player {
 
     pub fn lastfm_line(&self) -> String {
         let Some(fm) = &self.lastfm.state else {
-            return "Last.fm: loading...".into();
+            return t!("lastfm-loading");
         };
         let name = fm.username.as_deref().unwrap_or("Last.fm");
         match fm {
-            _ if fm.pending => "Last.fm: allow Retune in your browser".into(),
-            _ if fm.reconnect_required => "Last.fm: signed out, connect again".into(),
-            _ if !fm.available => "Last.fm: not available".into(),
-            _ if !fm.connected => "Last.fm: not connected".into(),
-            _ if self.settings.lastfm_scrobbling => format!("Last.fm: scrobbling as {name}"),
-            _ => format!("Last.fm: connected as {name}, not scrobbling"),
+            _ if fm.pending => t!("lastfm-allow"),
+            _ if fm.reconnect_required => t!("lastfm-signed-out"),
+            _ if !fm.available => t!("lastfm-not-available"),
+            _ if !fm.connected => t!("lastfm-not-connected"),
+            _ if self.settings.lastfm_scrobbling => t!("lastfm-scrobbling", name = name),
+            _ => t!("lastfm-connected", name = name),
         }
     }
 
     pub fn lastfm_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let top = HEIGHT + self.playlist.height();
         let connected = self.connected();
-        const SCROBBLE: &str = "SCROBBLE";
+        let name = t!("scrobble-switch");
         let account = match connected {
-            true => "DISCONNECT",
-            false => "CONNECT",
+            true => t!("disconnect-button"),
+            false => t!("connect-button"),
         };
-        let scrobble = width_of_lit(SCROBBLE, window).max(52.);
-        let wide = width_of(account, window).max(60.);
+        let scrobble = width_of_lit(&name, window).max(52.);
+        let wide = width_of(&account, window).max(60.);
         div()
             .child(place((0., top, WIDTH, STRIP_HEIGHT)).child(art::bevel(true, art::PANEL)))
             .child(place((7., top + 6., 259., 13.)).child(art::bevel(false, art::LCD)))
@@ -155,7 +157,7 @@ impl Player {
                 switch(
                     "scrobble",
                     (7., top + 21., scrobble, 13.),
-                    SCROBBLE,
+                    name,
                     connected && self.settings.lastfm_scrobbling,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_scrobbling(cx))),
