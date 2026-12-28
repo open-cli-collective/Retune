@@ -226,6 +226,10 @@ msgstr "{name} album preview"
 msgid "{name} by {artist}"
 msgstr "{name} by {artist}"
 
+#: src/messages.ts
+msgid "{name} is unavailable."
+msgstr "{name} is unavailable."
+
 #: src/App.tsx
 msgid "{name} tracks"
 msgstr "{name} tracks"
@@ -464,6 +468,10 @@ msgstr "Audio cache"
 msgid "Audio files and folders"
 msgstr "Audio files and folders"
 
+#: src/messages.ts
+msgid "Audiobook playback isn't supported yet."
+msgstr "Audiobook playback isn't supported yet."
+
 #: src/labels.ts
 msgid "Audiobooks"
 msgstr "Audiobooks"
@@ -500,6 +508,10 @@ msgstr "Bug"
 #: src/dialogViews.tsx
 msgid "Built-in (librespot)"
 msgstr "Built-in (librespot)"
+
+#: src/messages.ts
+msgid "Built-in playback stopped unexpectedly."
+msgstr "Built-in playback stopped unexpectedly."
 
 #: src/App.tsx
 #: src/ShadowDiscovery.tsx
@@ -552,6 +564,14 @@ msgstr "Choose a genre"
 msgid "Choose a rating"
 msgstr "Choose a rating"
 
+#: src/messages.ts
+msgid "Choose a track to play"
+msgstr "Choose a track to play"
+
+#: src/messages.ts
+msgid "Choose an enabled track to play."
+msgstr "Choose an enabled track to play."
+
 #. Button: remove the rating
 #: src/dialogViews.tsx
 msgid "Clear"
@@ -602,6 +622,10 @@ msgstr "Connect to Spotify"
 msgid "Connect to Spotify automatically at launch"
 msgstr "Connect to Spotify automatically at launch"
 
+#: src/messages.ts
+msgid "Connect to Spotify first."
+msgstr "Connect to Spotify first."
+
 #: src/App.tsx
 msgid "Connect to Spotify to search artists and albums."
 msgstr "Connect to Spotify to search artists and albums."
@@ -625,6 +649,10 @@ msgstr "Connecting to Spotify and reading playlist…"
 #: src/dialogViews.tsx
 msgid "Copy Logs"
 msgstr "Copy Logs"
+
+#: src/messages.ts
+msgid "Could not go on with what was playing: {cause}"
+msgstr "Could not go on with what was playing: {cause}"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Could not load removed tracks."
@@ -1100,6 +1128,10 @@ msgstr "Exclude from playback"
 msgid "File"
 msgstr "File"
 
+#: src/messages.ts
+msgid "File playback is unavailable"
+msgstr "File playback is unavailable"
+
 #: src/trackDecisionDialogs.tsx
 msgid "Filter by track, artist or album"
 msgstr "Filter by track, artist or album"
@@ -1307,6 +1339,10 @@ msgstr "less than {smallest} of {maximum} GB used"
 msgid "Library"
 msgstr "Library"
 
+#: src/messages.ts
+msgid "Library changed before playback. Select the track again."
+msgstr "Library changed before playback. Select the track again."
+
 #: src/dialogViews.tsx
 msgid "Library sources"
 msgstr "Library sources"
@@ -1373,6 +1409,14 @@ msgstr "Local audio file"
 #: src/trackDecisionDialogs.tsx
 msgid "Local file"
 msgstr "Local file"
+
+#: src/messages.ts
+msgid "Local playback is unavailable"
+msgstr "Local playback is unavailable"
+
+#: src/messages.ts
+msgid "Local playback resource is not in the library."
+msgstr "Local playback resource is not in the library."
 
 #. Heading: the diagnostic log
 #: src/dialogViews.tsx
@@ -1533,6 +1577,10 @@ msgstr "Not connected"
 msgid "Not Playing"
 msgstr "Not Playing"
 
+#: src/messages.ts
+msgid "Nothing is playing"
+msgstr "Nothing is playing"
+
 #: src/App.tsx
 msgid "Now Playing"
 msgstr "Now Playing"
@@ -1572,6 +1620,10 @@ msgstr "Open on Spotify Web"
 #: src/dialogViews.tsx
 msgid "Open Spotify"
 msgstr "Open Spotify"
+
+#: src/messages.ts
+msgid "Open Spotify on your desktop"
+msgstr "Open Spotify on your desktop"
 
 #: src/dialogViews.tsx
 msgid "Opening Spotify…"
@@ -1649,9 +1701,33 @@ msgstr "Play history"
 msgid "Play through"
 msgstr "Play through"
 
+#: src/messages.ts
+msgid "Playback authorization used a different Spotify account. Try again with the account connected to Retune."
+msgstr "Playback authorization used a different Spotify account. Try again with the account connected to Retune."
+
+#: src/messages.ts
+msgid "Playback has not started."
+msgstr "Playback has not started."
+
+#: src/messages.ts
+msgid "Playback paused because no audio device can be used."
+msgstr "Playback paused because no audio device can be used."
+
 #: src/App.tsx
 msgid "Playback position"
 msgstr "Playback position"
+
+#: src/messages.ts
+msgid "Playback queue is empty."
+msgstr "Playback queue is empty."
+
+#: src/messages.ts
+msgid "Playback was stopped."
+msgstr "Playback was stopped."
+
+#: src/messages.ts
+msgid "Playlist changed before playback. Select the track again."
+msgstr "Playlist changed before playback. Select the track again."
 
 #: src/App.tsx
 msgid "Playlist name"
@@ -1680,6 +1756,10 @@ msgstr "Podcaster"
 #: src/labels.ts
 msgid "Podcasts"
 msgstr "Podcasts"
+
+#: src/messages.ts
+msgid "Port {port} is in use, so Spotify cannot answer."
+msgstr "Port {port} is in use, so Spotify cannot answer."
 
 #: src/dialogViews.tsx
 msgid "Powered by <0>Last.fm</0>."
@@ -1792,6 +1872,10 @@ msgstr "Removed tracks"
 msgid "Removing…"
 msgstr "Removing…"
 
+#: src/messages.ts
+msgid "Repeat mode was saved, but could not be applied: {cause}"
+msgstr "Repeat mode was saved, but could not be applied: {cause}"
+
 #: src/App.tsx
 msgid "Repeat: all"
 msgstr "Repeat: all"
@@ -1811,6 +1895,10 @@ msgstr "Report a problem"
 #: src/libraryViews.tsx
 msgid "Resize column browser"
 msgstr "Resize column browser"
+
+#: src/messages.ts
+msgid "Restarting built-in playback…"
+msgstr "Restarting built-in playback…"
 
 #: src/trackDecisionDialogs.tsx
 msgid "Restore entries with their metadata and history. Restoring here does not save anything in Spotify."
@@ -2044,8 +2132,13 @@ msgid "Single"
 msgstr "Single"
 
 #: src/App.tsx
+#: src/messages.ts
 msgid "Some Spotify features need new permissions. Reconnect to allow them."
 msgstr "Some Spotify features need new permissions. Reconnect to allow them."
+
+#: src/messages.ts
+msgid "Something else was played instead."
+msgstr "Something else was played instead."
 
 #: src/labels.ts
 msgid "Song"
@@ -2067,6 +2160,14 @@ msgstr "Sorting"
 msgid "Spotify · \"{query}\""
 msgstr "Spotify · \"{query}\""
 
+#: src/messages.ts
+msgid "Spotify allows no more requests for now."
+msgstr "Spotify allows no more requests for now."
+
+#: src/messages.ts
+msgid "Spotify allows no more requests until {time}."
+msgstr "Spotify allows no more requests until {time}."
+
 #: src/dialogViews.tsx
 msgid "Spotify app (Connect)"
 msgstr "Spotify app (Connect)"
@@ -2075,13 +2176,37 @@ msgstr "Spotify app (Connect)"
 msgid "Spotify app Client ID"
 msgstr "Spotify app Client ID"
 
+#: src/messages.ts
+msgid "Spotify authorization failed."
+msgstr "Spotify authorization failed."
+
+#: src/messages.ts
+msgid "Spotify authorization is already in progress."
+msgstr "Spotify authorization is already in progress."
+
+#: src/messages.ts
+msgid "Spotify authorization timed out."
+msgstr "Spotify authorization timed out."
+
+#: src/messages.ts
+msgid "Spotify authorization was denied."
+msgstr "Spotify authorization was denied."
+
 #: src/dialogViews.tsx
 msgid "Spotify client ID"
 msgstr "Spotify client ID"
 
+#: src/messages.ts
+msgid "Spotify Client ID is missing. Add it in Preferences, then try again."
+msgstr "Spotify Client ID is missing. Add it in Preferences, then try again."
+
 #: src/dialogViews.tsx
 msgid "Spotify connection"
 msgstr "Spotify connection"
+
+#: src/messages.ts
+msgid "Spotify could not be reached."
+msgstr "Spotify could not be reached."
 
 #: src/App.tsx
 msgid "Spotify disconnected"
@@ -2090,6 +2215,10 @@ msgstr "Spotify disconnected"
 #: src/App.tsx
 msgid "Spotify does not make this playlist’s tracks available to Retune."
 msgstr "Spotify does not make this playlist’s tracks available to Retune."
+
+#: src/messages.ts
+msgid "Spotify has a problem. Try again later."
+msgstr "Spotify has a problem. Try again later."
 
 #: src/dialogViews.tsx
 msgid "Spotify ID"
@@ -2119,6 +2248,22 @@ msgstr "Spotify membership incomplete · sync to check all sources"
 msgid "Spotify order · click to restore"
 msgstr "Spotify order · click to restore"
 
+#: src/messages.ts
+msgid "Spotify playback needs one-time authorization before this track can play."
+msgstr "Spotify playback needs one-time authorization before this track can play."
+
+#: src/messages.ts
+msgid "Spotify playback was reauthorized. Try again."
+msgstr "Spotify playback was reauthorized. Try again."
+
+#: src/messages.ts
+msgid "Spotify refused the request (HTTP {status})."
+msgstr "Spotify refused the request (HTTP {status})."
+
+#: src/messages.ts
+msgid "Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track."
+msgstr "Spotify rejected playback authorization. Spotify Premium is required; authorize playback again before retrying this track."
+
 #: src/dialogViews.tsx
 msgid "Spotify reports this as “{originalGenre}”. Your overlay wins in Retune."
 msgstr "Spotify reports this as “{originalGenre}”. Your overlay wins in Retune."
@@ -2126,6 +2271,10 @@ msgstr "Spotify reports this as “{originalGenre}”. Your overlay wins in Retu
 #: src/spotifyViews.tsx
 msgid "Spotify result filters"
 msgstr "Spotify result filters"
+
+#: src/messages.ts
+msgid "Spotify was disconnected."
+msgstr "Spotify was disconnected."
 
 #: src/App.tsx
 msgid "Stop following “{confirmingName}”?"
@@ -2193,6 +2342,18 @@ msgstr "Text size"
 msgid "The app must have the Web API scope turned on in its dashboard settings."
 msgstr "The app must have the Web API scope turned on in its dashboard settings."
 
+#: src/messages.ts
+msgid "The browser could not be opened."
+msgstr "The browser could not be opened."
+
+#: src/messages.ts
+msgid "The change may have reached Spotify. Check before trying again."
+msgstr "The change may have reached Spotify. Check before trying again."
+
+#: src/messages.ts
+msgid "The queue has changed. Try again."
+msgstr "The queue has changed. Try again."
+
 #: src/trackDecisionDialogs.tsx
 msgid "The selected entries now share one Retune recording. Your Spotify library and local files are unchanged."
 msgstr "The selected entries now share one Retune recording. Your Spotify library and local files are unchanged."
@@ -2200,6 +2361,26 @@ msgstr "The selected entries now share one Retune recording. Your Spotify librar
 #: src/trackDecisionDialogs.tsx
 msgid "The selected tracks could not be loaded."
 msgstr "The selected tracks could not be loaded."
+
+#: src/messages.ts
+msgid "The Spotify connection changed. Try again."
+msgstr "The Spotify connection changed. Try again."
+
+#: src/messages.ts
+msgid "The Spotify Development Mode quota is used up. Try again after {time}."
+msgstr "The Spotify Development Mode quota is used up. Try again after {time}."
+
+#: src/messages.ts
+msgid "The Spotify Development Mode quota is used up. Try again after Spotify resets it."
+msgstr "The Spotify Development Mode quota is used up. Try again after Spotify resets it."
+
+#: src/messages.ts
+msgid "The Spotify sign-in could not be read or saved."
+msgstr "The Spotify sign-in could not be read or saved."
+
+#: src/messages.ts
+msgid "The Spotify sign-in has expired. Connect again."
+msgstr "The Spotify sign-in has expired. Connect again."
 
 #: src/dialogViews.tsx
 msgid "Theme"
@@ -2325,6 +2506,10 @@ msgstr "Unfollow Playlist…"
 msgid "Unknown"
 msgstr "Unknown"
 
+#: src/messages.ts
+msgid "Unknown playlist."
+msgstr "Unknown playlist."
+
 #: src/App.tsx
 msgid "Unknown Track"
 msgstr "Unknown Track"
@@ -2373,6 +2558,10 @@ msgstr "View artist albums in Spotify"
 #: src/App.tsx
 msgid "Volume"
 msgstr "Volume"
+
+#: src/messages.ts
+msgid "Volume was saved, but could not be applied: {cause}"
+msgstr "Volume was saved, but could not be applied: {cause}"
 
 #: src/dialogViews.tsx
 msgid "Web API enabled"

@@ -329,7 +329,7 @@ export function TrackList({ tracks, projection, label, selectedIds, selectionAnc
     }} onClick={() => {
       if (headerDragged.current) return
       onSort(column, sortColumn === column ? !sortDesc : false)
-    }}><span className="track-header-label">{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
+    }}><span className="track-header-label" title={headings[column]}>{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
       event.preventDefault()
       event.stopPropagation()
     }} onDragStart={(event) => {

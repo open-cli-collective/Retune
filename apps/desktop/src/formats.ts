@@ -43,7 +43,9 @@ export const formatShortTime = (seconds: number) => shortTimes().format(seconds 
 /** For sentences. */
 export const formatMoment = (seconds: number) => mediumTimes().format(seconds * 1000)
 
-const spans = perLanguage((language) => (['week', 'day', 'hour', 'minute'] as const).map((unit) => new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'narrow' })))
+// The narrow form is everyday English, but not everyday German: `2 W 2 T`.
+const spans = perLanguage((language) => (['week', 'day', 'hour', 'minute'] as const).map((unit) =>
+  new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: language.startsWith('en') ? 'narrow' : 'short' })))
 const SPAN_SECONDS = [604_800, 86_400, 3_600, 60]
 
 /** `1w 2d 3h`, in whole minutes, with at most three units. Less than a minute is `<1m`. */

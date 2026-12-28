@@ -1312,7 +1312,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
     <button className="section-label playlists-label" aria-expanded={!state.settings.plCollapsed} onClick={onCollapse}><span className={`disclosure ${state.settings.plCollapsed ? 'collapsed' : ''}`} aria-hidden="true">▾</span><span><Trans>Playlists</Trans></span></button>
     <div className="playlist-list">
     {!state.settings.plCollapsed && creating && <div className="playlist-new-row"><input autoFocus aria-label={t`Playlist name`} disabled={createBusy} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
-      if (event.key === 'Enter') void create()
+      if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create()
       else if (event.key === 'Escape') { setCreating(false); setName('') }
     }} /></div>}
     {!state.settings.plCollapsed && playlists?.map((playlist, index) => <Fragment key={playlist.id}>{playlist.shadow && !playlists[index - 1]?.shadow && <div className="section-label"><Trans>Shadowed playlists</Trans></div>}<button
@@ -1772,7 +1772,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
           if (headerDragged.current) return
           const wanted = wantedSort.current
           sortRows(column, wanted.column === column && !wanted.desc)
-        }}><span className="track-header-label">{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
+        }}><span className="track-header-label" title={headings[column]}>{headings[column]}{sortColumn === column ? sortDesc ? ' ▼' : ' ▲' : ''}</span><span className="column-resize-handle" draggable={false} onPointerDown={(event) => beginResize(event, column)} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={cancelResize} onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()
         }} onDragStart={(event) => {
@@ -1959,7 +1959,7 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
       </button>)}</div>
       <footer>{creating
         ? <input autoFocus aria-label={t`Playlist name`} disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Enter') void create()
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create()
         }} />
         : <button type="button" className="new-playlist-button" disabled={local} onClick={() => setCreating(true)}>+ <Trans>New Playlist</Trans></button>}
         <button type="button" className="done-button" onClick={onClose}><Trans>Done</Trans></button></footer>
@@ -2038,9 +2038,9 @@ export function StatusBar({ view, counts = view?.counts, unit, browsePending, sy
   const spotifySegment = spotifySyncStatus.running
     ? <span className="sync-status status-spotify"><span>⟳ {syncPhase ?? t`Syncing from Spotify…`}</span>{syncProgress && <><progress className="sync-meter" max={1} value={syncProgress.fraction} /><span>{syncedTracks(syncProgress.tracks)}</span></>}</span>
     : spotifySyncStatus.connected
-      ? <span className="status-spotify">{sinceSync ? t`Last sync: ${sinceSync}` : t`Last sync: never`} · {pausedUntil
+      ? <span className="status-spotify"><span className="status-facts">{sinceSync ? t`Last sync: ${sinceSync}` : t`Last sync: never`} · {pausedUntil
         ? <span title={t`Spotify is limiting requests until ${pauseEnd}`}>{t`Sync available in ${pause}`}</span>
-        : untilSync ? t`Next sync: ${untilSync}` : t`Next sync: not scheduled`} · <button type="button" className="status-sync-link" disabled={pausedUntil !== null} onClick={onSpotifySync}><Trans>Sync now</Trans></button></span>
+        : untilSync ? t`Next sync: ${untilSync}` : t`Next sync: not scheduled`}</span><span> · </span><button type="button" className="status-sync-link" disabled={pausedUntil !== null} onClick={onSpotifySync}><Trans>Sync now</Trans></button></span>
       : <span className="status-spotify"><Trans>Spotify disconnected</Trans></span>
   const plays = lastfmImport.matchedScrobbles ?? 0
   const lastfmSegment = sourceWork

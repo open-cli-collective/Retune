@@ -28,9 +28,9 @@ use std::{
 #[cfg(unix)]
 use retune_app::api::chosen_frontend;
 use retune_app::api::{
-    credentials_from, data_folder, installed_frontend, load, AppEvent, Background, BackupImport,
-    ConnectionState, FirstLibrary, Host, MediaKeys, Services, SettingsView, StartupFiles, Theme,
-    UserMessage, IMPORTER_WINDOW,
+    credentials_from, data_folder, installed_frontend, load, saved_language, AppEvent, Background,
+    BackupImport, ConnectionState, FirstLibrary, Host, MediaKeys, Services, SettingsView,
+    StartupFiles, Theme, UserMessage, IMPORTER_WINDOW,
 };
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -653,7 +653,7 @@ fn open_main_window(app: &tauri::AppHandle, data_folder: &Path) -> tauri::Result
         .find(|window| window.label == "main")
         .ok_or(tauri::Error::WindowNotFound)?;
     let window = WebviewWindowBuilder::from_config(app, main)?;
-    let chosen = language::saved(data_folder);
+    let chosen = saved_language(data_folder);
     language::show(chosen.as_deref());
     language::tell(window, chosen.as_deref()).build()?;
     Ok(())
