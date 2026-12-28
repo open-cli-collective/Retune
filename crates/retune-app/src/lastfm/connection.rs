@@ -41,6 +41,10 @@ fn storage_failed() -> UserMessage {
         "Last.fm is unavailable because local persistence could not be trusted. Restart Retune to recover.",
     )
 }
+/// Only this problem ends when the user connects again.
+fn can_reconnect(problem: &UserMessage) -> bool {
+    problem.reason == MessageCode::LastfmSessionExpired
+}
 const RETRY_DELAYS: &[Duration] = &[
     Duration::from_secs(1),
     Duration::from_secs(5),
@@ -375,7 +379,8 @@ impl Service {
         if result.is_err() {
             self.runtime.lock().await.storage_problem = true;
         }
-        result.map_err(|error| MessageCode::ChangeNotSaved.saying(error.message))
+        // Last.fm stays unavailable until a restart, whether it was read or written.
+        result.map_err(|error| MessageCode::RecoveryRequired.saying(error.message))
     }
 
     async fn persist_ledger(
@@ -472,7 +477,7 @@ impl Service {
         }
         let runtime = self.runtime.lock().await;
         let problem = self.problem(&runtime);
-        let available = problem.is_none() || runtime.reconnect_required;
+        let available = problem.as_ref().is_none_or(can_reconnect);
         LastFmState {
             available,
             connected: available && runtime.session.is_some(),
@@ -930,7 +935,7 @@ impl Service {
             log::error!("Last.fm local persistence failed while disconnecting");
             self.emit_state().await;
             let errors = errors.iter().map(|error| error.message.as_str());
-            return Err(MessageCode::ChangeNotSaved.saying(errors.collect::<Vec<_>>().join(" ")));
+            return Err(MessageCode::RecoveryRequired.saying(errors.collect::<Vec<_>>().join(" ")));
         }
         log::info!("Last.fm disconnected");
         self.emit_state().await;
@@ -967,7 +972,7 @@ impl Service {
             return Err(MessageCode::LastfmLoading.saying("Retune is still loading Last.fm state."));
         }
         match self.problem(&*self.runtime.lock().await) {
-            Some(problem) if problem.reason != MessageCode::LastfmSessionExpired => Err(problem),
+            Some(problem) if !can_reconnect(&problem) => Err(problem),
             _ => Ok(()),
         }
     }
@@ -3297,6 +3302,31 @@ mod tests {
             assert!(service.session_store.load().unwrap().is_none());
             assert_eq!(service.queue_store.load().unwrap(), queued);
         });
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_that_cannot_be_cleared_offers_no_reconnect() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = Service::new_for_test(directory.path(), true, true);
+        let inner = Arc::get_mut(&mut service).unwrap();
+        inner.credentials = Some(Credentials {
+            api_key: "test-key".into(),
+            shared_secret: "test-secret".into(),
+        });
+        inner.session_store = Arc::new(FailingClearSessionStore);
+        service.runtime.lock().await.session = Some(LastFmSession {
+            username: "user".into(),
+            key: "expired".into(),
+        });
+
+        let expired = service.handle_failure(Failure::Api(9)).await;
+        assert_eq!(expired.reason, MessageCode::LastfmSessionExpired);
+        assert!(service.runtime.lock().await.reconnect_required);
+        let state = service.state().await;
+        assert_eq!((state.available, state.reconnect_required), (false, false));
+        assert_eq!(state.problem, Some(storage_failed().message));
+        let refused = service.connect().await.unwrap_err();
+        assert_eq!(refused, storage_failed());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::message::{MessageCode, UserMessage};
+use crate::message::UserMessage;
 use std::sync::Arc;
 use std::{
     collections::VecDeque,
@@ -74,9 +74,7 @@ impl KeyringSessionStore {
         let account = session_account(app_data_dir, desktop.as_deref());
         keyring::Entry::new(CREDENTIAL_SERVICE, &account)
             .map(|entry| Self { entry })
-            .map_err(|_| {
-                MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable.")
-            })
+            .map_err(|_| "Last.fm credential storage is unavailable.".into())
     }
 }
 impl SessionStore for KeyringSessionStore {
@@ -86,10 +84,7 @@ impl SessionStore for KeyringSessionStore {
                 .map(Some)
                 .map_err(|_| "Stored Last.fm session is invalid.".into()),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => {
-                Err(MessageCode::ChangeNotSaved
-                    .saying("Last.fm credential storage is unavailable."))
-            }
+            Err(_) => Err("Last.fm credential storage is unavailable.".into()),
         }
     }
     fn save(&self, session: &LastFmSession) -> Result<(), UserMessage> {
@@ -102,9 +97,7 @@ impl SessionStore for KeyringSessionStore {
     fn clear(&self) -> Result<(), UserMessage> {
         match self.entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => {
-                Err(MessageCode::ChangeNotSaved.saying("Could not remove the Last.fm session."))
-            }
+            Err(_) => Err("Could not remove the Last.fm session.".into()),
         }
     }
 }
@@ -112,13 +105,13 @@ impl SessionStore for KeyringSessionStore {
 pub(super) struct FailedSessionStore;
 impl SessionStore for FailedSessionStore {
     fn load(&self) -> Result<Option<LastFmSession>, UserMessage> {
-        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
+        Err("Last.fm credential storage is unavailable.".into())
     }
     fn save(&self, _: &LastFmSession) -> Result<(), UserMessage> {
-        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
+        Err("Last.fm credential storage is unavailable.".into())
     }
     fn clear(&self) -> Result<(), UserMessage> {
-        Err(MessageCode::ChangeNotSaved.saying("Last.fm credential storage is unavailable."))
+        Err("Last.fm credential storage is unavailable.".into())
     }
 }
 
