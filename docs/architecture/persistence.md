@@ -642,8 +642,11 @@ retry and report the error.
 The cache limit is the `audioCacheGb` setting. When a completed file pushes it over the
 limit, the least-recently-used entries are removed until it fits. Hits update the
 in-process access order. After relaunch, that order is reconstructed from
-filesystem access time, with modification or creation time as fallbacks, so
-eviction is LRU-like rather than a durable exact playback history.
+filesystem access time, with modification or creation time as fallbacks.
+The scan reads metadata from each directory entry and moves its path into
+the eviction index. A symlink or unexpected change to a non-file at the
+metadata check aborts inventory before eviction. Access times give an
+approximation of playback history.
 
 Cache identity is independent of Retune's library and search projections. Both
 reuse the same entry when Spotify resolves them to the same `FileId`; a different

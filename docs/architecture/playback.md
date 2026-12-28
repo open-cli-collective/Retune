@@ -396,6 +396,19 @@ This needs no timer. The downloader still withholds the last batch until
 the response ends cleanly. The decoded queue remains about half a second
 so pause, seek, and track changes stay responsive.
 
+Pausing stops the downloader from filling the rest of the file on its
+own. Outstanding ranges can still finish, and a seek while paused can
+request a new playback window. An immediately queued resume keeps the
+same download policy. A paused track may therefore take longer to become
+a complete cache hit, especially if connectivity drops before resuming.
+
+During preparation, the fork measures how many bytes the reader uses
+between jumps. After a probe consumes at least one minimum request, a
+new, unreserved probe can request that span plus a quarter block, up to
+two blocks and the end of the file. This applies only when the measured
+throughput times the estimated round trip covers at least three eighths
+of a minimum block. Streaming reads keep the ordinary playback window.
+
 The AP session and player have separate lifetimes. If the session becomes
 invalid, Retune leaves current playback alone. Before the next Spotify load or
 preload, it reconnects the session and installs it on the existing player,
@@ -450,6 +463,9 @@ For built-in Spotify, Retune sends interactive seeks through the fork’s
 a pending position and wake a decoder blocked on a missing range. A new
 seek can reuse the stream and downloaded bytes. The fetcher prioritizes
 the first missing byte even if an earlier read already reserved that range.
+The downloader merges adjacent pending ranges, serves the urgent byte,
+then follows the playback cursor before returning to earlier holes.
+An interrupted response gives back only its unpublished suffix.
 Predictive preload hints allow cancellation across a press and release.
 A manual switch, interactive seek or stop can also wake an ordinary packet
 read waiting for network data. Pause, resume and automatic loads preserve
