@@ -585,7 +585,7 @@ function ImportGenreInput({ value, suggestions, disabled, onDraft, onCommit }: {
     setDraft(next)
     onDraft(next)
   }} onBlur={() => onCommit(draft)} onKeyDown={(event) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       event.currentTarget.blur()
     }
@@ -608,7 +608,7 @@ function BatchNameEditor({ value, target, surface, editing, error, disabled, onB
   }, [active, editing?.selectAll])
   if (active) {
     const errorId = `import-batch-name-error-${target.batchId}`
-    return <span className="import-batch-name-editor"><textarea ref={textarea} rows={1} maxLength={IMPORT_BATCH_NAME_MAX_LENGTH} aria-label={t`Batch name`} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} value={editing.draft} disabled={disabled} onChange={(event) => { blurHandled.current = false; cancelled.current = false; onChange(event.currentTarget.value) }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); blurHandled.current = true; onCommit(editing.draft) } else if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; onCancel() } }} onBlur={() => { if (blurHandled.current || cancelled.current) return; blurHandled.current = true; onCommit(editing.draft) }} /><small id={errorId} className="import-batch-name-error" role={error ? 'alert' : undefined}>{error}</small></span>
+    return <span className="import-batch-name-editor"><textarea ref={textarea} rows={1} maxLength={IMPORT_BATCH_NAME_MAX_LENGTH} aria-label={t`Batch name`} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} value={editing.draft} disabled={disabled} onChange={(event) => { blurHandled.current = false; cancelled.current = false; onChange(event.currentTarget.value) }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); blurHandled.current = true; onCommit(editing.draft) } else if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; onCancel() } }} onBlur={() => { if (blurHandled.current || cancelled.current) return; blurHandled.current = true; onCommit(editing.draft) }} /><small id={errorId} className="import-batch-name-error" role={error ? 'alert' : undefined}>{error}</small></span>
   }
   return <span className="import-batch-name-display"><span>{value}</span><button type="button" className="import-batch-name-pencil" aria-label={t`Rename ${value}`} title={t`Rename batch`} disabled={disabled} onClick={(event) => { event.stopPropagation(); onBegin() }}>✎</button></span>
 }
@@ -1165,7 +1165,7 @@ export function ImportQueueFilter({ value, onValue }: { value: string; onValue: 
     lastEdit.current = now
     timer.current = window.setTimeout(() => onValue(next), rapidEdit ? 12 : 0)
   }} onBlur={() => commit(draft)} onKeyDown={(event) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter') {
       event.preventDefault()
       commit(draft)
     }

@@ -6,6 +6,7 @@ import { I18nProvider } from '@lingui/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AlbumPageView, AudioCacheUsage, BrowseView, DecisionTrack, LastFmImportState, LastFmState, LibrarySources, PlayerState, PlaybackOrigin, Settings, SpotifyNavEntry, SpotifyResults, SpotifySyncStatus, Track, TrackInfo, TrackMergePreview, TrackSort } from '../src/types.ts'
+import { ignoreInputMethodKeys } from '../src/inputMethod.ts'
 import { useTrackWindow } from '../src/useTrackWindow.ts'
 import type { MainEvent } from '../src/ipc.ts'
 
@@ -106,6 +107,7 @@ async function render(element: React.ReactNode) {
   return container
 }
 
+ignoreInputMethodKeys()
 function key(target: Element, value: string, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event)
@@ -2734,6 +2736,17 @@ describe('mounted native interaction boundaries', () => {
     expect(view.querySelectorAll('.playlist-track-row').length).toBeLessThan(100)
   })
 
+  it('hides only the keys of an input method', async () => {
+    const seen: string[] = []
+    const view = await render(<input onKeyDown={({ key }) => seen.push(key)} />)
+    const input = view.querySelector('input')!
+    // Typing a word, confirming it as WebKit does, and going on.
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) for (const value of ['a', ' ', 'Enter', 'Escape']) key(input, value, composing)
+    expect(seen).toEqual([])
+    for (const value of ['Enter', 'Escape', ' ', 's']) key(input, value)
+    expect(seen).toEqual(['Enter', 'Escape', ' ', 's'])
+  })
+
   it('focuses menu items and restores the trigger on Escape', async () => {
     function Harness() {
       const [open, setOpen] = useState(false)
@@ -3483,6 +3496,7 @@ describe('mounted native interaction boundaries', () => {
     genre.focus()
     const beforeEnter = optionCalls().length
     await act(async () => key(genre, 'Enter', { isComposing: true }))
+    await act(async () => key(genre, 'Enter', { keyCode: 229 }))
     expect(optionCalls()).toHaveLength(beforeEnter)
     await act(async () => key(genre, 'Enter'))
     await waitFor(() => expect(optionCalls().length).toBe(beforeEnter + 1))

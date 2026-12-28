@@ -3,12 +3,14 @@ import { createRoot } from 'react-dom/client'
 import { i18n } from '@lingui/core'
 import { I18nProvider } from '@lingui/react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { ignoreInputMethodKeys } from './inputMethod.ts'
 import { showLanguage } from './language.ts'
 import './index.css'
 // Theme and shared dialogs are used by every window.
 import './App.css'
 
 const label = getCurrentWindow().label
+ignoreInputMethodKeys()
 
 const root = createRoot(document.getElementById('root')!)
 // Shown before any language is loaded.

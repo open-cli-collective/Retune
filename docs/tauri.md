@@ -119,6 +119,10 @@ exactly then. Development builds also offer `en-XA`, which is made
 from the English catalog: longer, with accents and brackets, it shows what is not
 translated and what gets cut off.
 
+Japanese, Korean and other languages are typed through an input method, where Enter
+confirms a word and Escape drops it. `ignoreInputMethodKeys` keeps those keys from
+every handler of a window, so a field needs no check of its own.
+
 The menus, native dialogs and the titles of Preferences and the importer belong to
 the shell. Their texts are Fluent files in `src-tauri/i18n`, read with `text!`,
 which the compiler checks. `PLATFORM()` in them picks words that differ by system,

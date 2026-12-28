@@ -614,8 +614,8 @@ function App() {
     return true
   }
   const selectedAlbum = state.sel.alb?.length === 1 ? state.sel.alb[0] : undefined
-  const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.key.length !== 1) return false
+  const handlePrefix = (event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'preventDefault' | 'stopPropagation'>, pane: ActivePane): boolean => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.key.length !== 1) return false
     const context = browseTypeaheadContextKey(pane, state.source, state.sel, browseKey) + state.settings.ignoreLeadingThe
     if (typeahead.current.context !== context) {
       window.clearTimeout(typeahead.current.timer)
@@ -1278,7 +1278,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
   return <><aside className="sidebar" tabIndex={0} onPointerDownCapture={() => { playlistPrefix.current = { text: '', at: 0 } }} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) playlistPrefix.current = { text: '', at: 0 }
   }} onKeyDown={(event) => {
-    if (!event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1
       && (event.target === event.currentTarget || (event.target as Element).closest('.playlist-row, .source-row'))) {
       const now = performance.now()
       if (now - playlistPrefix.current.at > 1000) playlistPrefix.current.text = ''
@@ -1312,7 +1312,7 @@ function Sidebar({ state, playlists: incomingPlaylists, onSource, onPlaylist, on
     <button className="section-label playlists-label" aria-expanded={!state.settings.plCollapsed} onClick={onCollapse}><span className={`disclosure ${state.settings.plCollapsed ? 'collapsed' : ''}`} aria-hidden="true">▾</span><span><Trans>Playlists</Trans></span></button>
     <div className="playlist-list">
     {!state.settings.plCollapsed && creating && <div className="playlist-new-row"><input autoFocus aria-label={t`Playlist name`} disabled={createBusy} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
-      if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create()
+      if (event.key === 'Enter') void create()
       else if (event.key === 'Escape') { setCreating(false); setName('') }
     }} /></div>}
     {!state.settings.plCollapsed && playlists?.map((playlist, index) => <Fragment key={playlist.id}>{playlist.shadow && !playlists[index - 1]?.shadow && <div className="section-label"><Trans>Shadowed playlists</Trans></div>}<button
@@ -1805,7 +1805,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
         onDoubleClick={() => playRow(rowIndex)}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
-          if (!event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1) {
+          if (!event.altKey && !event.ctrlKey && !event.metaKey && event.key.length === 1) {
             const now = performance.now()
             if (now - trackPrefix.current.at > 1000) trackPrefix.current.text = ''
             if (event.key !== ' ' || trackPrefix.current.text) {
@@ -1959,7 +1959,7 @@ function AddToPlaylist({ subject, revision, onAdd, onClose, onError }: {
       </button>)}</div>
       <footer>{creating
         ? <input autoFocus aria-label={t`Playlist name`} disabled={busy.has('new')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create()
+          if (event.key === 'Enter') void create()
         }} />
         : <button type="button" className="new-playlist-button" disabled={local} onClick={() => setCreating(true)}>+ <Trans>New Playlist</Trans></button>}
         <button type="button" className="done-button" onClick={onClose}><Trans>Done</Trans></button></footer>
