@@ -1744,7 +1744,7 @@ function PlaylistView({ playlist, loadPlaylist, ignoreLeadingThe, onTotals, back
     onInfo(chosen)
   }
   const updated = playlist.shadow && formatMoment(playlist.shadow.refreshedAt)
-  const refreshError = playlist.shadow?.error
+  const refreshError = playlist.shadow?.error && messageText(playlist.shadow.error)
   return <div className="playlist-view">
     <SpotifyPageBack label={backLabel} onBack={onBack} />
     <header className="playlist-header"><strong>{name}</strong><span><Plural value={trackCount} one="# track" other="# tracks" />{owner ? <> · <Trans>by {owner}</Trans></> : ''}{columnName ? <> · <Trans>sorted by {columnName}</Trans></> : ''}</span>{playlist.owned && <button disabled={!canChangePlaylist || !selected.size || mutating} onClick={() => void remove()}><Trans comment="Button: remove the selected tracks from the playlist">Remove</Trans></button>}</header>
@@ -2019,7 +2019,7 @@ function useSyncStatusTime({ connected, running, lastFullSync, nextSync, cooldow
 export function StatusBar({ view, counts = view?.counts, unit, browsePending, syncPhase, syncProgress, importStatus, spotifySyncStatus, lastfmImport, onSpotifySync, onLastfmImport, empty }: { view: Pick<BrowseView, 'counts'> | null; counts?: Pick<BrowseView['counts'], 'tracks' | 'totalSecs'> | null; unit: TotalsUnit; browsePending?: boolean; syncPhase?: string; syncProgress?: { tracks: number; fraction: number }; importStatus?: State['importStatus']; spotifySyncStatus: SpotifySyncStatus; lastfmImport: LastFmImportState; onSpotifySync: () => void; onLastfmImport: () => void; empty: boolean }) {
   const { t } = useLingui()
   const sourceWork = lastfmImport.phase === 'downloading' || lastfmImport.phase === 'aggregating'
-  const lastfmLoading = lastfmImport.syncProblem === 'Retune is still loading Last.fm import state.'
+  const lastfmLoading = lastfmImport.syncProblem?.code === 'lastfm-loading'
   const progress = importDownloadProgressLabel(lastfmImport.processedScrobbles, lastfmImport.totalScrobbles, importDownloadPercent(lastfmImport.downloadedPages, lastfmImport.totalPages))
   const now = useSyncStatusTime(spotifySyncStatus)
   const cooldown = spotifySyncStatus.cooldown?.deadline ?? 0

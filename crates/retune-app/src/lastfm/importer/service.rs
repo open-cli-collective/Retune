@@ -202,7 +202,7 @@ impl Service {
             session: Arc::new(Mutex::new(SessionResidency::Unhydrated)),
             sync_state: Arc::new(Mutex::new(Arc::new(LastFmSyncState {
                 version: LASTFM_SYNC_VERSION,
-                sync_problem: Some(UserMessage::from(MessageCode::LastfmLoading).message),
+                sync_problem: Some(MessageCode::LastfmLoading.into()),
                 ..LastFmSyncState::default()
             }))),
             sync_mutation_gate: Arc::new(Mutex::new(())),
@@ -460,7 +460,7 @@ impl Service {
     pub async fn state(&self) -> ImportStateView {
         if let Err(problem) = self.ensure_hydrated() {
             let mut view = state_view(None);
-            view.sync_problem = Some(problem.message);
+            view.sync_problem = Some(problem);
             return view;
         }
         let session = self.session.lock().await;
@@ -477,7 +477,7 @@ impl Service {
             SessionResidency::Parked { view, .. } => (view.as_ref().clone(), None),
             SessionResidency::Unhydrated => {
                 let mut view = state_view(None);
-                view.sync_problem = Some(UserMessage::from(MessageCode::LastfmLoading).message);
+                view.sync_problem = Some(MessageCode::LastfmLoading.into());
                 (view, None)
             }
         };
@@ -3017,7 +3017,12 @@ mod hydration_tests {
             crate::message::MessageCode::LastfmLoading
         );
         assert_eq!(
-            service.state().await.sync_problem.as_deref(),
+            service
+                .state()
+                .await
+                .sync_problem
+                .as_ref()
+                .map(|problem| problem.message.as_str()),
             Some("Retune is still loading Last.fm import state.")
         );
         release.send(()).unwrap();
@@ -3097,7 +3102,7 @@ mod hydration_tests {
         let recovered = restart();
         recovered.hydrate().await.unwrap();
         let problem = recovered.state().await.sync_problem.unwrap();
-        assert!(problem.contains("kept the rest"), "{problem}");
+        assert!(problem.message.contains("kept the rest"), "{problem}");
         recovered.set_importer_window_open(true);
         assert_eq!(recovered.snapshot().await.unwrap(), session);
         assert!(!layout.exists());
@@ -3108,7 +3113,12 @@ mod hydration_tests {
         let not_loaded =
             crate::message::UserMessage::from(crate::message::MessageCode::ImportNotLoaded);
         assert_eq!(
-            failed.state().await.sync_problem.as_deref(),
+            failed
+                .state()
+                .await
+                .sync_problem
+                .as_ref()
+                .map(|problem| problem.message.as_str()),
             Some(not_loaded.message.as_str())
         );
         assert!(layout.is_dir());

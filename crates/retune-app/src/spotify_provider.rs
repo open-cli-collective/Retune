@@ -2125,6 +2125,8 @@ mod tests {
                 id: "artist1".into(),
                 name: "Artist".into(),
                 descriptor: "Modern Classical · 1.2M followers".into(),
+                genre: Some("Modern Classical".into()),
+                followers: Some(1_234_567),
                 image_url: Some("small".into()),
             }
         );

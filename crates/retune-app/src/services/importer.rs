@@ -236,8 +236,9 @@ impl Services {
                 continue;
             }
             let status = self.lastfm_import.sync_status().await;
-            let blocked = status.sync_problem
-                == Some(UserMessage::from(MessageCode::LastfmProRequired).message);
+            let blocked = status
+                .sync_problem
+                .is_some_and(|problem| problem.reason == MessageCode::LastfmProRequired);
             if !should_poll(status.syncing, blocked) {
                 continue;
             }

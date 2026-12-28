@@ -56,8 +56,8 @@ impl Player {
     pub(super) fn observe(player: &watch::Sender<Self>, event: &AppEvent) {
         let problem = match event {
             AppEvent::OperationError(error) => error.clone(),
-            AppEvent::ImportApplyFinished(ImportApplyFinished::Failed { message, .. }) => {
-                message.clone().into()
+            AppEvent::ImportApplyFinished(ImportApplyFinished::Failed { problem, .. }) => {
+                problem.clone()
             }
             AppEvent::Player(state) => {
                 player.send_modify(|player| player.state = state.clone());

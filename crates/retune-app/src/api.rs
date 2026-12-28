@@ -42,6 +42,7 @@ pub use crate::{
     playback_resources::{LibraryOrder, LibraryQueue, PlaybackResource, PlaylistQueue},
     playlist_view::{
         ExternalTrack, PlaylistListView, PlaylistRow, PlaylistTrackView, PlaylistTracksReply,
+        ShadowView,
     },
     playlists::Shadow,
     request::{

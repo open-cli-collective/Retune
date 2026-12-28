@@ -112,13 +112,15 @@ impl PlaylistSession {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shadow {
     pub account: String,
     pub refreshed_at: u64,
     pub attempted_at: u64,
-    pub error: Option<String>,
+    /// Why the last refresh failed.
+    #[serde(flatten, with = "crate::message::saved_error")]
+    pub error: Option<crate::message::UserMessage>,
 }
 
 impl Shadow {

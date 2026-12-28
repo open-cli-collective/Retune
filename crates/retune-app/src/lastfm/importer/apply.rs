@@ -152,7 +152,7 @@ impl Service {
         self.mutate_sync(|state| {
             state.review_jobs().fail(
                 id,
-                failure.message,
+                *failure.message,
                 failure.code,
                 failure.retry_at,
                 crate::unix_now(),
@@ -332,7 +332,13 @@ pub(super) fn save_limit(
             crate::store::CooldownKind::Quota => ApplyFailureCode::SpotifyQuotaExhausted,
         },
         retry_at: Some(limit.deadline),
-        ..ApplyFailure::apply_failed("Spotify is still limiting library saves.")
+        ..ApplyFailure::apply_failed(
+            MessageCode::SpotifyLimited {
+                quota_exhausted: limit.kind == crate::store::CooldownKind::Quota,
+                resume_at: Some(limit.deadline),
+            }
+            .saying("Spotify is still limiting library saves."),
+        )
     }))
 }
 

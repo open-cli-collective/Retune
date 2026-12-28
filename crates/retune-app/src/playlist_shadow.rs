@@ -61,7 +61,7 @@ pub fn apply_refresh(
                 .as_mut()
                 .ok_or("This playlist is no longer shadowed.")?;
             shadow.attempted_at = now;
-            shadow.error = Some(error.message.clone());
+            shadow.error = Some(error.clone());
             Err(error)
         }
     }

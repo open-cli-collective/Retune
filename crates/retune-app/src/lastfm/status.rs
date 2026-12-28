@@ -28,7 +28,7 @@ pub struct ImportStateView<Limit = ()> {
     pub last_synced_at: Option<u64>,
     pub pending_review: usize,
     pub pending_spotify_saves: usize,
-    pub sync_problem: Option<String>,
+    pub sync_problem: Option<UserMessage>,
     pub applying_all: bool,
     pub spotify_limit: Option<Limit>,
 }
@@ -45,7 +45,7 @@ pub struct SyncProgress {
 pub struct SyncStatus {
     pub syncing: bool,
     pub sync_progress: Option<SyncProgress>,
-    pub sync_problem: Option<String>,
+    pub sync_problem: Option<UserMessage>,
     pub last_synced_at: Option<u64>,
     pub pending_review: usize,
     pub pending_spotify_saves: usize,
@@ -128,7 +128,7 @@ impl<Limit> ImportStateView<Limit> {
 
 fn suspension_error() -> RetryableError {
     RetryableError{
-        message:"This import belongs to a different Last.fm or Spotify account than the one connected now.".into(),
+        problem: MessageCode::ImportAccountMismatch.saying("This import belongs to a different Last.fm or Spotify account than the one connected now."),
         attempt:0,
         retryable:false,
     }

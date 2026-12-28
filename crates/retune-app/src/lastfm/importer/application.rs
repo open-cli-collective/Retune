@@ -217,7 +217,7 @@ where
         }
         let mut view = self.service.state().await;
         if loading && view.sync_problem.is_none() {
-            view.sync_problem = Some(UserMessage::from(MessageCode::LastfmLoading).message);
+            view.sync_problem = Some(MessageCode::LastfmLoading.into());
         }
         if view.phase.is_none() {
             view.username = lastfm_username(self.lastfm).await.ok();
@@ -982,6 +982,7 @@ mod tests {
             album_entities: 0,
             track_entities: 0,
             status: Some(super::super::model::QueueStatus::Failed),
+            problem: Some("Spotify rate limited".into()),
             error: Some("Spotify rate limited".into()),
             error_code: Some(code),
             retry_at,

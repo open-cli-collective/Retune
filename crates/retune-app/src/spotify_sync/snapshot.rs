@@ -4,10 +4,10 @@ use super::{
 };
 use retune_core::model::{Library, NewTrack};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// A part of what the user saved in Spotify.
-#[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LibraryKind {
     Tracks,
@@ -59,7 +59,7 @@ pub struct Snapshot {
 }
 
 /// How many items of a section were read. Without a `total` it has not begun.
-#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct SectionProgress {
     pub section: LibraryKind,
     pub done: u32,

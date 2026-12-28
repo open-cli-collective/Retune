@@ -73,7 +73,7 @@ fn apply_failure_wire_contract_is_closed_and_stable() {
             4,
             &crate::lastfm::importer::model::ApplyFailure {
                 code: ApplyFailureCode::SpotifyRateLimited,
-                message: "try later".into(),
+                message: Box::new("try later".into()),
                 endpoint_family: Some("/me/library".into()),
                 retry_at: Some(8_000),
                 ambiguous_outcome: false,

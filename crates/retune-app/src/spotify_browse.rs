@@ -37,6 +37,9 @@ pub struct SearchArtist {
     pub id: String,
     pub name: String,
     pub descriptor: String,
+    /// The first one Spotify names, for frontends that word the rest themselves.
+    pub genre: Option<String>,
+    pub followers: Option<u64>,
     pub image_url: Option<String>,
 }
 
@@ -114,10 +117,7 @@ pub fn title_case(value: &str) -> String {
 }
 
 pub fn artist_descriptor(artist: &Artist) -> String {
-    let mut parts = vec![];
-    if let Some(genre) = artist.genres.first() {
-        parts.push(title_case(genre));
-    }
+    let mut parts = Vec::from_iter(artist_genre(artist));
     if let Some(followers) = &artist.followers {
         parts.push(format!("{} followers", compact_count(followers.total)));
     }
@@ -128,9 +128,20 @@ pub fn artist_descriptor(artist: &Artist) -> String {
     }
 }
 
+fn artist_genre(artist: &Artist) -> Option<String> {
+    artist.genres.first().map(|genre| title_case(genre))
+}
+
+fn artist_followers(artist: &Artist) -> Option<u64> {
+    let followers = artist.followers.as_ref()?;
+    Some(followers.total)
+}
+
 fn search_artist(artist: Artist) -> SearchArtist {
     SearchArtist {
         descriptor: artist_descriptor(&artist),
+        genre: artist_genre(&artist),
+        followers: artist_followers(&artist),
         image_url: image_url(&artist.images),
         id: artist.id,
         name: artist.name,
@@ -521,6 +532,9 @@ pub struct ArtistPageView {
     pub id: String,
     pub name: String,
     pub descriptor: String,
+    /// The first one Spotify names, for frontends that word the rest themselves.
+    pub genre: Option<String>,
+    pub followers: Option<u64>,
     pub image_url: Option<String>,
 }
 
@@ -822,6 +836,8 @@ pub async fn artist_page(
     let _grant = session.commit_revision(revision).await?;
     Ok(ArtistPageView {
         descriptor: artist_descriptor(&artist),
+        genre: artist_genre(&artist),
+        followers: artist_followers(&artist),
         image_url: image_url(&artist.images),
         id: artist.id,
         name: artist.name,

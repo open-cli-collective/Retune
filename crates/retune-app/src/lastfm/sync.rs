@@ -1,12 +1,12 @@
 //! Incremental import policy. The download coordinator applies plans through host I/O.
 use super::reconciliation::settled_through;
-use crate::message::UserMessage;
+use crate::message::{MessageCode, UserMessage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyncPlan {
     Initialize,
-    Pause(&'static str),
+    Pause(UserMessage),
     Continue { bind_spotify: bool, window: Window },
 }
 
@@ -32,9 +32,9 @@ impl SyncPlan {
         };
         if bound.is_some() && bound != connected {
             return Self::Pause(if connected.is_none() {
-                "Last.fm sync is paused until Spotify account identity is available. Connect Spotify and sync your library, then retry here."
+                MessageCode::SpotifyNotConnected.saying("Last.fm sync is paused until Spotify account identity is available. Connect Spotify and sync your library, then retry here.")
             } else {
-                "Last.fm sync is paused because a different Spotify account is connected. Reconnect the Spotify account used for this import, then retry. Your saved progress is preserved."
+                MessageCode::ImportAccountMismatch.saying("Last.fm sync is paused because a different Spotify account is connected. Reconnect the Spotify account used for this import, then retry. Your saved progress is preserved.")
             });
         }
         let to = settled_through(now);

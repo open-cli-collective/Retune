@@ -62,7 +62,7 @@ pub struct LastFmState {
     pub username: Option<String>,
     pub pending: bool,
     pub reconnect_required: bool,
-    pub problem: Option<String>,
+    pub problem: Option<UserMessage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -472,7 +472,9 @@ impl Service {
                 username: None,
                 pending: false,
                 reconnect_required: false,
-                problem: Some("Retune is still loading Last.fm state.".into()),
+                problem: Some(
+                    MessageCode::LastfmLoading.saying("Retune is still loading Last.fm state."),
+                ),
             };
         }
         let runtime = self.runtime.lock().await;
@@ -491,7 +493,7 @@ impl Service {
                 .flatten(),
             pending: available && runtime.pending.is_some(),
             reconnect_required: available && runtime.reconnect_required,
-            problem: problem.map(|problem| problem.message),
+            problem,
         }
     }
 
@@ -1739,7 +1741,10 @@ mod tests {
         let state = service.state().await;
         assert!(!state.available);
         assert_eq!(
-            state.problem.as_deref(),
+            state
+                .problem
+                .as_ref()
+                .map(|problem| problem.message.as_str()),
             Some("Retune is still loading Last.fm state.")
         );
         assert_eq!(
@@ -3324,7 +3329,7 @@ mod tests {
         assert!(service.runtime.lock().await.reconnect_required);
         let state = service.state().await;
         assert_eq!((state.available, state.reconnect_required), (false, false));
-        assert_eq!(state.problem, Some(storage_failed().message));
+        assert_eq!(state.problem, Some(storage_failed()));
         let refused = service.connect().await.unwrap_err();
         assert_eq!(refused, storage_failed());
     }
@@ -3365,7 +3370,10 @@ mod tests {
             let state = service.state().await;
             assert!(!state.available);
             assert_eq!(
-                state.problem.as_deref(),
+                state
+                    .problem
+                    .as_ref()
+                    .map(|problem| problem.message.as_str()),
                 Some("This Retune build cannot use Last.fm because its app identity was rejected.")
             );
         });

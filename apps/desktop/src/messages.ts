@@ -171,7 +171,7 @@ export class CommandError extends Error {
   toString() { return this.message }
 }
 
-const isUserMessage = (reason: unknown): reason is UserMessage =>
+export const isUserMessage = (reason: unknown): reason is UserMessage =>
   typeof reason === 'object' && reason !== null
     && typeof (reason as UserMessage).code === 'string' && typeof (reason as UserMessage).message === 'string'
 

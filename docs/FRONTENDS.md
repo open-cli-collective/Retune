@@ -214,6 +214,12 @@ answered. An argument called `cause` is a message too, with a code of its own:
 `volume-not-applied`, for example, says that the volume was saved, and its `cause`
 why the player does not follow it yet.
 
+State has the same messages: `problem` of the Last.fm connection, `syncProblem` and
+`retryableError` of the importer, `problem` of a batch or `importApplyFinished` that
+failed, and `shadow.error` of a playlist. Those that are saved keep their code, so
+they can be shown in another language later. Before 0.5.0, `problem`, `syncProblem` and
+`shadow.error` were plain text.
+
 Many problems still have the code `other`, which means that there is only the
 text. They get a code of their own over time.
 

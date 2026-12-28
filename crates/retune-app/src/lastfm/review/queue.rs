@@ -1,5 +1,5 @@
 use super::*;
-use crate::message::UserMessage;
+use crate::message::{MessageCode, UserMessage};
 pub const LASTFM_QUEUE_PAGE_LIMIT: usize = 1000;
 pub fn hidden_apply_batches(
     session: &LastFmImportSessionV2,
@@ -289,16 +289,21 @@ pub fn queue_item(
         } else {
             (0, 0)
         };
+    let problem = match failure {
+        Some((_, true)) => Some(MessageCode::ImportBatchUnverified.into()),
+        _ => failed.and_then(|job| job.error.clone()),
+    };
     Some(ImportQueueItem {
         source_search,
         page: batch.page,
         name: resolved_batch_name(batch, &projection),
-        artist:projection.representative_artist,
-        album:projection.representative_album,
+        artist: projection.representative_artist,
+        album: projection.representative_album,
         custom_batch: batch.custom,
         collection_shaped,
         album_label_count: projection.album_labels.len(),
-        play_count,imported_play_count,
+        play_count,
+        imported_play_count,
         remaining_play_count,
         latest,
         source_count: batch.source_ids.len(),
@@ -309,11 +314,8 @@ pub fn queue_item(
         status: failed
             .map(|_| QueueStatus::Failed)
             .or_else(|| queue_status(session, rows)),
-        error: match failure {
-            Some((_,true))=>Some(concat!("The original batch could not be verified. ",
-                "Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.").into()),
-            _=>failed.and_then(|job|job.error.clone()),
-        },
+        error: problem.as_ref().map(|problem| problem.message.clone()),
+        problem,
         error_code: failed.map(|job| job.error_code.unwrap_or_default()),
         retry_at: failed.and_then(|job| job.retry_at),
     })

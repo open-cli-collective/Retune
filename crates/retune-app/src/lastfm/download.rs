@@ -329,8 +329,8 @@ pub async fn run<S: OverlayStore, P: WritePolicy>(
         }
 
         SyncPlan::Pause(message) => {
-            host.problem(Some(message.into())).await?;
-            return Err(message.into());
+            host.problem(Some(message.clone())).await?;
+            return Err(message);
         }
         SyncPlan::Continue {
             bind_spotify,

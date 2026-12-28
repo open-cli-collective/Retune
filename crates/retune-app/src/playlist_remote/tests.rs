@@ -56,7 +56,13 @@ fn shadow_failure_keeps_tracks_and_survives_disk_round_trip() {
     assert_eq!(cache.playlists[0].snapshot_id, before.snapshot_id);
     assert_eq!(cache.playlists[0].shadow.as_ref().unwrap().refreshed_at, 10);
     assert_eq!(
-        cache.playlists[0].shadow.as_ref().unwrap().error.as_deref(),
+        cache.playlists[0]
+            .shadow
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("offline")
     );
     let dir = tempfile::tempdir().unwrap();

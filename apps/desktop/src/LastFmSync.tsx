@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { appGateway } from './appGateway.ts'
 import { initialState } from './appState.ts'
 import { lastfmGateway } from './lastfmGateway.ts'
+import { messageText } from './messages.ts'
 import type { LastFmImportState } from './types.ts'
 import { useTauriInvalidationSnapshot } from './useTauriInvalidationSnapshot.ts'
 
@@ -63,7 +64,8 @@ export function LastFmSync({ state }: { state: LastFmImportState }) {
     }
   }
   const needsConnection = !account.connected || account.reconnectRequired
-  const problem = error ?? accountError ?? (syncing ? pollError : null) ?? account.problem ?? displayed.syncProblem
+  const stateProblem = account.problem ?? displayed.syncProblem
+  const problem = error ?? accountError ?? (syncing ? pollError : null) ?? (stateProblem && messageText(stateProblem))
   const pages = view.syncProgress
   const status = problem ?? (!account.available ? 'Last.fm is unavailable in this build.' : syncing
     ? pages?.totalPages != null

@@ -237,7 +237,7 @@ async fn interrupted_recovery(journal_start: u64) {
 impl DownloadHost for Host {
     async fn problem(&self, message: Option<UserMessage>) -> Result<(), UserMessage> {
         self.mutate(|s| {
-            s.sync_problem = message.map(|message| message.message);
+            s.sync_problem = message;
             Ok(())
         })
         .await
@@ -328,7 +328,13 @@ async fn interrupted_window_resumes_the_unacknowledged_suffix_after_a_probe_retr
     let saved = host.committed().await;
     let cursor = saved.active.as_ref().unwrap();
     assert_eq!((cursor.downloaded_pages, cursor.next_page), (1, 2));
-    assert_eq!(saved.sync_problem.as_deref(), Some("disconnected"));
+    assert_eq!(
+        saved
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
+        Some("disconnected")
+    );
     download(&host, &source, "user", cursor).await.unwrap();
     let state = host.committed().await;
     let events = read_incremental_events(host.store(), &state, "user")

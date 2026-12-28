@@ -143,7 +143,7 @@ impl<'a, H: HistoryHost> HistoryDownload<'a, H> {
                         .filter(|e| e.retryable)
                         .map_or(1, |e| e.attempt.saturating_add(1));
                     s.retryable_error = Some(RetryableError {
-                        message: message.message,
+                        problem: message,
                         attempt,
                         retryable: true,
                     });
@@ -275,7 +275,7 @@ pub async fn drive_history<
         if let Err(message) = result {
             job.edit(phase, |s| {
                 s.retryable_error = Some(RetryableError {
-                    message: message.message,
+                    problem: message,
                     attempt: 0,
                     retryable: false,
                 });

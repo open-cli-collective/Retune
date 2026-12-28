@@ -114,8 +114,7 @@ impl From<store::StoreError> for SpotifyActionFailure {
 
 impl From<SpotifyActionFailure> for ApplyFailure {
     fn from(failure: SpotifyActionFailure) -> Self {
-        let UserMessage { reason, message } = failure.message;
-        let (code, retry_at) = match reason {
+        let (code, retry_at) = match failure.message.reason {
             MessageCode::SpotifyLimited {
                 quota_exhausted: false,
                 resume_at,
@@ -128,10 +127,10 @@ impl From<SpotifyActionFailure> for ApplyFailure {
         };
         Self {
             code,
-            message,
             endpoint_family: failure.endpoint_family,
             retry_at,
-            ambiguous_outcome: reason == MessageCode::SpotifyChangeUncertain,
+            ambiguous_outcome: failure.message.reason == MessageCode::SpotifyChangeUncertain,
+            message: failure.message.into(),
         }
     }
 }

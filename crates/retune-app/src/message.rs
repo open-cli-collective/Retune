@@ -8,7 +8,8 @@ use crate::{
 };
 use retune_core::model::DecisionError;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 use std::fmt;
 
 /// Something to tell the user, such as why a request failed.
@@ -21,7 +22,7 @@ pub struct UserMessage {
 }
 
 /// What a message says, without its words.
-#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(
     tag = "code",
     content = "args",
@@ -216,6 +217,10 @@ pub enum MessageCode {
     ImportAccountMismatch,
     /// The saved import could not be read. It is unchanged.
     ImportNotLoaded,
+    /// Some of what was saved could not be read. A copy of it was kept.
+    LastfmDataRepaired,
+    /// Only the chosen tracks of a failed batch will be imported again.
+    ImportBatchUnverified,
     /// There is no import in review.
     ImportNotActive,
     ImportBatchNotFound,
@@ -375,6 +380,8 @@ impl MessageCode {
             Self::LastfmSignInFailed => "Last.fm authorization failed.",
             Self::ImportAccountMismatch => "The saved Last.fm import belongs to a different account; it is suspended for safety.",
             Self::ImportNotLoaded => "Retune could not load your Last.fm import. Nothing in it was changed. Quit and reopen Retune to try again.",
+            Self::LastfmDataRepaired => "Some saved Last.fm data could not be read. Retune kept the rest.",
+            Self::ImportBatchUnverified => "The original batch could not be verified. Retry Apply will finish only the selected tracks and leave the remaining tracks unchanged.",
             Self::ImportNotActive => "No Last.fm import session is active.",
             Self::ImportBatchNotFound => "Unknown Last.fm import review batch.",
             Self::ImportReviewChanged => "The Last.fm review batch changed. Refresh before editing.",
@@ -400,6 +407,67 @@ impl MessageCode {
         .into()
     }
 }
+
+/// One that another version of Retune saved can have a code that this one does
+/// not know, or none. Its text is still there.
+impl<'de> Deserialize<'de> for UserMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            message: String,
+            #[serde(flatten)]
+            reason: Map<String, Value>,
+        }
+        let Saved { message, reason } = Saved::deserialize(deserializer)?;
+        Ok(known(Value::Object(reason)).saying(message))
+    }
+}
+
+fn known(reason: Value) -> MessageCode {
+    serde_json::from_value(reason).unwrap_or(MessageCode::Other)
+}
+
+/// Saves an optional message as its text, as before there were codes, and the code
+/// in a field beside it. Older versions of Retune only read the text.
+macro_rules! saved_beside_text {
+    ($name:ident, $text:literal, $reason:literal) => {
+        pub(crate) mod $name {
+            use super::*;
+
+            #[derive(Deserialize, Serialize)]
+            struct Saved {
+                #[serde(rename = $text, default)]
+                text: Option<String>,
+                #[serde(rename = $reason, default, skip_serializing_if = "Option::is_none")]
+                reason: Option<Value>,
+            }
+
+            pub fn serialize<S: Serializer>(
+                message: &Option<UserMessage>,
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                let code = message.as_ref().map(|message| &message.reason);
+                let reason = code
+                    .filter(|code| **code != MessageCode::Other)
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(serde::ser::Error::custom)?;
+                let text = message.as_ref().map(|message| message.message.clone());
+                Saved { text, reason }.serialize(serializer)
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Option<UserMessage>, D::Error> {
+                let Saved { text, reason } = Saved::deserialize(deserializer)?;
+                let reason = reason.map_or(MessageCode::Other, known);
+                Ok(text.map(|text| reason.saying(text)))
+            }
+        }
+    };
+}
+saved_beside_text!(saved_sync_problem, "syncProblem", "syncProblemReason");
+saved_beside_text!(saved_error, "error", "errorReason");
 
 impl fmt::Display for UserMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -603,6 +671,48 @@ mod tests {
                 "message": "Partial import (podcasts pending) — run File → Sync later to finish.",
             })
         );
+    }
+
+    #[test]
+    fn a_saved_message_survives_other_versions_of_retune() {
+        #[derive(Debug, Deserialize, PartialEq, Serialize)]
+        struct File {
+            #[serde(flatten, with = "saved_error")]
+            error: Option<UserMessage>,
+        }
+        /// As it was read before there were codes.
+        #[derive(Deserialize)]
+        struct Before {
+            error: Option<String>,
+        }
+        let read = |json: Value| serde_json::from_value::<File>(json).unwrap().error;
+        let limited = MessageCode::SpotifyLimited {
+            quota_exhausted: false,
+            resume_at: Some(90),
+        };
+        for error in [None, Some("Disk full.".into()), Some(limited.into())] {
+            let saved = serde_json::to_value(File {
+                error: error.clone(),
+            })
+            .unwrap();
+            let before: Before = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(
+                before.error,
+                error.as_ref().map(|error| error.message.clone())
+            );
+            assert_eq!(read(saved), error);
+        }
+
+        let text = "Something new.";
+        assert_eq!(read(json!({ "error": text })), Some(text.into()));
+        let unknown = json!({ "code": "from-the-future", "args": { "days": 3 } });
+        assert_eq!(
+            read(json!({ "error": text, "errorReason": unknown })),
+            Some(text.into())
+        );
+        let whole: UserMessage =
+            serde_json::from_value(json!({ "code": "from-the-future", "message": text })).unwrap();
+        assert_eq!(whole, text.into());
     }
 
     #[test]

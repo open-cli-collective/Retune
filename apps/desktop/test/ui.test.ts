@@ -76,6 +76,7 @@ test('Last.fm apply result parser accepts only the closed backend contract', () 
     { status: 'failed', batchId: 1, code: 'unknown', message: 'Failure', retryAt: null },
     { status: 'failed', batchId: 1, code: 'apply-failed', retryAt: null },
     { status: 'failed', batchId: 1, code: 'apply-failed', message: 5, retryAt: null },
+    { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: null, problem: 'Failure' },
     { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure' },
     { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: -1 },
     { status: 'failed', batchId: 1, code: 'apply-failed', message: 'Failure', retryAt: 1.5 },

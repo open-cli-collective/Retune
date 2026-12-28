@@ -163,7 +163,7 @@ async fn postponed_saves_survive_a_restart_and_send_once_for_their_account() {
         &plan(2, "one"),
     )
     .await;
-    assert_eq!(changed.unwrap_err().message, "account changed");
+    assert_eq!(changed.unwrap_err().message.message, "account changed");
     assert_eq!(waiting.waiting(), 4);
 
     let waiting = start(dir.path()).await;
@@ -242,7 +242,7 @@ async fn a_limit_hit_while_saving_needs_details_for_every_new_track() {
         &plan(2, "one"),
     )
     .await;
-    assert_eq!(failed.unwrap_err().message, "offline");
+    assert_eq!(failed.unwrap_err().message.message, "offline");
     assert_eq!(waiting.waiting(), 1);
 }
 

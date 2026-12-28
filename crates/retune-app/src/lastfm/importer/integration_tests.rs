@@ -1349,6 +1349,7 @@ async fn corrupt_incremental_state_is_quarantined_before_fresh_state_is_saved() 
         .await
         .sync_problem
         .unwrap()
+        .message
         .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-sync.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), b"not json");
@@ -1376,6 +1377,7 @@ async fn unsupported_incremental_state_is_quarantined_before_fresh_state_is_save
         .await
         .sync_problem
         .unwrap()
+        .message
         .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-sync.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), bytes);
@@ -1398,6 +1400,7 @@ async fn corrupt_mappings_are_quarantined_before_fresh_mappings_are_saved() {
         .await
         .sync_problem
         .unwrap()
+        .message
         .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-mappings.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), b"not json");
@@ -1428,6 +1431,7 @@ async fn unsupported_mappings_are_quarantined_before_fresh_mappings_are_saved() 
         .await
         .sync_problem
         .unwrap()
+        .message
         .contains("The old file is kept as lastfm-"));
     let quarantined = quarantined_file(dir.path(), "lastfm-mappings.json.quarantine-");
     assert_eq!(fs::read(quarantined).unwrap(), bytes);
@@ -2061,7 +2065,12 @@ async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
     assert!(!mutation.is_finished());
     assert!(Arc::ptr_eq(&before, &service.committed_sync().await));
     assert_ne!(
-        service.sync_snapshot().await.sync_problem.as_deref(),
+        service
+            .sync_snapshot()
+            .await
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("after")
     );
 
@@ -2070,7 +2079,14 @@ async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
     assert!(mutation.await.unwrap_err().is_cancelled());
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if service.sync_snapshot().await.sync_problem.as_deref() == Some("after") {
+            if service
+                .sync_snapshot()
+                .await
+                .sync_problem
+                .as_ref()
+                .map(|problem| problem.message.as_str())
+                == Some("after")
+            {
                 break;
             }
             tokio::task::yield_now().await;
@@ -2079,7 +2095,13 @@ async fn aborted_sync_state_save_finishes_disk_and_memory_publication() {
     .await
     .unwrap();
     assert!(!Arc::ptr_eq(&before, &service.committed_sync().await));
-    assert_ne!(before.sync_problem.as_deref(), Some("after"));
+    assert_ne!(
+        before
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
+        Some("after")
+    );
     assert_eq!(
         service.incremental_store.load().unwrap(),
         service.sync_snapshot().await
@@ -3278,7 +3300,7 @@ async fn source_page_window_retryable_failure_preserves_prefix_and_retry_owner()
     assert_eq!(
         partial.retryable_error,
         Some(RetryableError {
-            message: "rate limited page 3".into(),
+            problem: "rate limited page 3".into(),
             attempt: 1,
             retryable: true,
         })
@@ -4173,7 +4195,7 @@ async fn retry_state_round_trips_without_advancing_the_cursor() {
     service.set_metadata(3, 600).await.unwrap();
     service
         .set_retryable_error(Some(RetryableError {
-            message: "temporary".into(),
+            problem: "temporary".into(),
             attempt: 4,
             retryable: true,
         }))
@@ -11541,7 +11563,7 @@ async fn queued_batches_are_hidden_but_failed_batches_reappear_with_choices() {
             &format!("{}:1", session.cache_id),
             ApplyFailure {
                 code: ApplyFailureCode::SpotifyRateLimited,
-                message: "try again".into(),
+                message: Box::new("try again".into()),
                 endpoint_family: Some("/me/library".into()),
                 retry_at: Some(7_261),
                 ambiguous_outcome: false,
@@ -11641,7 +11663,12 @@ async fn apply_failures_preserve_an_unrelated_incremental_problem() {
         .await
         .unwrap();
     assert_eq!(
-        service.sync_snapshot().await.sync_problem.as_deref(),
+        service
+            .sync_snapshot()
+            .await
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("incremental download is paused")
     );
     service
@@ -11649,7 +11676,12 @@ async fn apply_failures_preserve_an_unrelated_incremental_problem() {
         .await
         .unwrap();
     assert_eq!(
-        service.sync_snapshot().await.sync_problem.as_deref(),
+        service
+            .sync_snapshot()
+            .await
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("incremental download is paused")
     );
 }
@@ -12021,7 +12053,7 @@ async fn each_failed_apply_stage_retries_from_its_persisted_checkpoint() {
         .await;
         assert!(result.is_err());
         service
-            .fail_apply_job(&job.id, result.unwrap_err().message)
+            .fail_apply_job(&job.id, result.unwrap_err().message.message)
             .await
             .unwrap();
         service.enqueue_apply_plan(plan, None).await.unwrap();
@@ -13063,7 +13095,7 @@ async fn legacy_failed_job_without_known_code_restarts_as_apply_failed() {
             &job_id,
             ApplyFailure {
                 code: ApplyFailureCode::SpotifyQuotaExhausted,
-                message: "legacy display message".into(),
+                message: Box::new("legacy display message".into()),
                 endpoint_family: Some("/me/library".into()),
                 retry_at: Some(9_999),
                 ambiguous_outcome: false,
@@ -13085,7 +13117,13 @@ async fn legacy_failed_job_without_known_code_restarts_as_apply_failed() {
     assert_eq!(persisted.plan, plan);
     assert_eq!(persisted.stage, ApplyJobStage::Mappings);
     assert_eq!(persisted.attempt, 1);
-    assert_eq!(persisted.error.as_deref(), Some("legacy display message"));
+    assert_eq!(
+        persisted
+            .error
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
+        Some("legacy display message")
+    );
     assert_eq!(persisted.error_code, None);
     assert_eq!(persisted.retry_at, Some(9_999));
     let projected = restarted.queue_page(0, 10).await.unwrap().items.remove(0);
@@ -13232,7 +13270,12 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
         .await
         .unwrap();
     assert!(view.syncing);
-    assert_eq!(view.sync_problem.as_deref(), Some("active retry status"));
+    assert_eq!(
+        view.sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
+        Some("active retry status")
+    );
     drop(active);
     let mut changes = 0;
     let error = use_cases
@@ -13241,7 +13284,13 @@ async fn sync_preflight_failure_cannot_overwrite_another_runner() {
         .unwrap_err();
     let status = service.sync_status().await;
     assert!(!status.syncing);
-    assert_eq!(status.sync_problem.as_deref(), Some(error.message.as_str()));
+    assert_eq!(
+        status
+            .sync_problem
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
+        Some(error.message.as_str())
+    );
     assert_eq!(changes, 2);
     assert!(service.claim_sync_runner().is_some());
 }
@@ -14840,7 +14889,7 @@ async fn queue_projection_follows_published_edits_and_live_jobs() {
             &format!("{}:1", session.cache_id),
             ApplyFailure {
                 code: ApplyFailureCode::ApplyFailed,
-                message: "retry".into(),
+                message: Box::new("retry".into()),
                 endpoint_family: None,
                 retry_at: None,
                 ambiguous_outcome: false,
@@ -16991,7 +17040,8 @@ async fn unchanged_sync_problem_keeps_the_durable_checkpoint() {
             .load()
             .unwrap()
             .sync_problem
-            .as_deref(),
+            .as_ref()
+            .map(|problem| problem.message.as_str()),
         Some("paused")
     );
     set_sync_problem(&service, None).await.unwrap();
@@ -17078,7 +17128,7 @@ async fn incremental_window_errors_leave_history_retry_state_alone() {
     let service = Service::new(dir.path());
     let mut session = apply_test_session();
     session.retryable_error = Some(RetryableError {
-        message: "unrelated history".into(),
+        problem: "unrelated history".into(),
         attempt: 3,
         retryable: true,
     });

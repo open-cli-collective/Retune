@@ -115,10 +115,12 @@ impl ImportStorage {
         }
         if !load_problems.is_empty() {
             let problem = load_problems.join(" ");
-            sync_state.sync_problem = Some(match sync_state.sync_problem.take() {
+            let text = match sync_state.sync_problem.take() {
                 Some(existing) => format!("{existing} {problem}"),
                 None => problem,
-            });
+            };
+            let repaired = crate::message::MessageCode::LastfmDataRepaired;
+            sync_state.sync_problem = Some(repaired.saying(text));
         }
         Ok(LoadedImport {
             session: StoredSession::Resident(session.map(Box::new)),

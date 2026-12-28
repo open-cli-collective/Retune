@@ -492,7 +492,9 @@ Apply failures preserve a closed code (`spotify-rate-limited`,
 retry deadline from the typed Spotify response through the persisted job, queue
 view, and completion event. Cooldown persistence is best-effort and does not own
 that classification. Legacy failed jobs without a known code retain their
-message, deadline, frozen plan, stage, and attempt and project as `apply-failed`;
+message, deadline, frozen plan, stage, and attempt and project as `apply-failed`.
+The same failure is also projected as `problem`, a `UserMessage`, which replaces the
+closed code, message and deadline once no frontend reads them.
 Retune never derives policy by parsing display text.
 
 Collection applies materialize missing local records from the

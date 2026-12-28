@@ -335,7 +335,7 @@ impl ReviewJobs<'_> {
     pub fn fail(
         &mut self,
         id: &str,
-        message: String,
+        message: UserMessage,
         code: ApplyFailureCode,
         retry_at: Option<u64>,
         now: u64,

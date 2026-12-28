@@ -319,7 +319,8 @@ impl PageOptions {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryableError {
-    pub message: String,
+    #[serde(flatten)]
+    pub problem: UserMessage,
     pub attempt: u32,
     pub retryable: bool,
 }
@@ -415,6 +416,8 @@ pub enum ImportApplyFinished {
     Failed {
         #[serde(rename = "batchId")]
         batch_id: u32,
+        problem: UserMessage,
+        /// Superseded by `problem`, as are the next two.
         code: ApplyFailureCode,
         message: String,
         #[serde(rename = "retryAt")]
@@ -448,6 +451,9 @@ pub struct ImportQueueItem {
     pub track_entities: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<QueueStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<UserMessage>,
+    /// Superseded by `problem`, as is the next one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -607,8 +613,8 @@ pub struct ReviewApplyJob {
     pub stage: ApplyJobStage,
     #[serde(default)]
     pub attempt: u32,
-    #[serde(default)]
-    pub error: Option<String>,
+    #[serde(flatten, with = "crate::message::saved_error")]
+    pub error: Option<UserMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<ApplyFailureCode>,
     #[serde(default)]
@@ -632,17 +638,17 @@ pub struct AcceptAllCursor {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyFailure {
     pub code: ApplyFailureCode,
-    pub message: String,
+    pub message: Box<UserMessage>,
     pub endpoint_family: Option<String>,
     pub retry_at: Option<u64>,
     pub ambiguous_outcome: bool,
 }
 
 impl ApplyFailure {
-    pub fn apply_failed(message: impl Into<String>) -> Self {
+    pub fn apply_failed(message: impl Into<UserMessage>) -> Self {
         Self {
             code: ApplyFailureCode::ApplyFailed,
-            message: message.into(),
+            message: Box::new(message.into()),
             endpoint_family: None,
             retry_at: None,
             ambiguous_outcome: false,
@@ -667,7 +673,7 @@ impl From<String> for ApplyFailure {
 
 impl From<UserMessage> for ApplyFailure {
     fn from(message: UserMessage) -> Self {
-        Self::apply_failed(message.message)
+        Self::apply_failed(message)
     }
 }
 

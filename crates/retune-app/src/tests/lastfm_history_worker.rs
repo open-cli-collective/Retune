@@ -200,7 +200,7 @@ async fn an_interrupted_download_pauses_without_suspending() {
     assert_eq!(session.phase, ImportPhase::Downloading);
     let error = session.retryable_error.as_ref().unwrap();
     assert_eq!(
-        (error.message.as_str(), error.retryable),
+        (error.problem.message.as_str(), error.retryable),
         ("Last.fm is disconnected.", false)
     );
 }

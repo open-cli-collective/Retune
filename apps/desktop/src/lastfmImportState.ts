@@ -1,3 +1,4 @@
+import { isUserMessage, messageText, type UserMessage } from './messages.ts'
 export type ImportSort = 'plays' | 'artist' | 'batch' | 'lastPlayed'
 export type ImportRowSort = 'plays' | 'track' | 'lastPlayed' | 'source'
 export type ImportPhase = 'downloading' | 'aggregating' | 'review' | 'done' | 'suspended'
@@ -12,7 +13,7 @@ export type ImportApplyErrorCode = 'spotify-rate-limited' | 'spotify-quota-exhau
 
 export type ImportApplyResult =
   | { status: 'succeeded'; batchId: number }
-  | { status: 'failed'; batchId: number; code: ImportApplyErrorCode; message: string; retryAt: number | null }
+  | { status: 'failed'; batchId: number; code: ImportApplyErrorCode; message: string; retryAt: number | null; problem?: UserMessage }
 
 const importApplyErrorCodes = new Set<ImportApplyErrorCode>(['spotify-rate-limited', 'spotify-quota-exhausted', 'apply-failed'])
 
@@ -29,10 +30,12 @@ export function parseImportApplyResult(value: unknown): ImportApplyResult | null
       ? { status: 'succeeded', batchId: result.batchId as number }
       : null
   }
-  if (Object.keys(result).length !== 5 || !['status', 'batchId', 'code', 'message', 'retryAt'].every((key) => Object.hasOwn(result, key))) return null
+  const { problem, ...rest } = result
+  if (problem !== undefined && !isUserMessage(problem)) return null
+  if (Object.keys(rest).length !== 5 || !['status', 'batchId', 'code', 'message', 'retryAt'].every((key) => Object.hasOwn(rest, key))) return null
   if (typeof result.code !== 'string' || !importApplyErrorCodes.has(result.code as ImportApplyErrorCode) || typeof result.message !== 'string') return null
   if (result.retryAt !== null && (!Number.isSafeInteger(result.retryAt) || (result.retryAt as number) < 0)) return null
-  return { status: 'failed', batchId: result.batchId as number, code: result.code as ImportApplyErrorCode, message: result.message, retryAt: result.retryAt as number | null }
+  return { status: 'failed', batchId: result.batchId as number, code: result.code as ImportApplyErrorCode, message: result.message, retryAt: result.retryAt as number | null, ...(problem && { problem }) }
 }
 
 export type ImportShortcutContext = {
@@ -508,7 +511,7 @@ export type ImportDownloadState = {
   historyTo: number | null
   syncing?: boolean
   pendingReview?: number
-  syncProblem?: string | null
+  syncProblem?: UserMessage | null
 }
 
 export function importDownloadPercent(downloadedPages: number, totalPages: number | null): number {
@@ -539,7 +542,7 @@ export function importDownloadCopy(state: ImportDownloadState): { detail: string
   const detail = state.syncing
     ? 'Retune is downloading only the new Last.fm plays. Retune-origin scrobbles are deduplicated locally, and the visible review queue stays available while this runs.'
     : state.syncProblem
-      ? state.syncProblem
+      ? messageText(state.syncProblem)
       : state.phase === null
     ? 'Retune takes a fixed snapshot of your Last.fm plays and moves from oldest to newest. You can review every match before anything is applied.'
     : state.phase === 'suspended'

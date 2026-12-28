@@ -211,7 +211,7 @@ describe('Spotify and Last.fm status bar', () => {
       view={null}
       unit="song"
       spotifySyncStatus={spotifyStatus()}
-      lastfmImport={idleLastFmImport({ syncProblem: 'Retune is still loading Last.fm import state.' })}
+      lastfmImport={idleLastFmImport({ syncProblem: { code: 'lastfm-loading', message: 'Retune is still loading Last.fm import state.' } })}
       onSpotifySync={() => {}}
       onLastfmImport={() => {}}
       empty={false}
@@ -2213,7 +2213,7 @@ describe('mounted native interaction boundaries', () => {
       if (command === 'lastfm_import_state') return idleLastFmImport()
       if (command === 'discover_shadow_playlists') return [{ id: 'weekly', name: 'Discover Weekly', owner: 'spotify', account: 'me' }]
       if (command === 'shadow_playlist') { shadowed = true; return null }
-      if (command === 'playlists_list') return shadowed ? [{ id: 'weekly', name: 'Discover Weekly', owned: false, owner: 'spotify', itemsAvailable: true, trackCount: 1, shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: refreshFailed ? 'offline' : null } }] : []
+      if (command === 'playlists_list') return shadowed ? [{ id: 'weekly', name: 'Discover Weekly', owned: false, owner: 'spotify', itemsAvailable: true, trackCount: 1, shadow: { account: 'me', refreshedAt: 100, attemptedAt: 100, error: refreshFailed ? { code: 'other', message: 'offline' } : null } }] : []
       if (command === 'playlist_tracks') return { revision: 'fixture', rows: tracks }
       if (command === 'refresh_shadow_playlists' && args?.force) { refreshFailed = true; throw new Error('offline') }
       if (command === 'play_tracks') return 'started'
@@ -4710,7 +4710,7 @@ describe('Last.fm sync footer', () => {
   })
 
   it('offers Last.fm reconnection and finish authorization in the footer', async () => {
-    const account = { available: true, connected: false, username: 'user', pending: false, reconnectRequired: true, problem: 'Last.fm session expired.' }
+    const account = { available: true, connected: false, username: 'user', pending: false, reconnectRequired: true, problem: { code: 'lastfm-session-expired', message: 'Last.fm session expired.' } }
     invokeMock.mockImplementation(async (command) => {
       if (command === 'lastfm_state') return account
       if (command === 'connect_lastfm') return { ...account, pending: true }

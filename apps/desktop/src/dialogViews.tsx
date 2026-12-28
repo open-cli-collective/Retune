@@ -1,5 +1,6 @@
 import { plural, t } from '@lingui/core/macro'
 import { Trans, useLingui } from '@lingui/react/macro'
+import { messageText } from './messages.ts'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { appGateway } from './appGateway.ts'
@@ -472,6 +473,7 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
   const lastfmScrobbling = lastfmScrobblingDraft ?? settings.lastfmScrobbling
   const [lastfmBusy, setLastfmBusy] = useState(false)
   const [lastfmError, setLastfmError] = useState<string>()
+  const lastfmProblem = lastfm.problem && messageText(lastfm.problem)
   const [removedTracksOpen, setRemovedTracksOpen] = useState(false)
   const tabs: [PreferenceTab, string, string][] = [
     ['appearance', '◑', t`Appearance`],
@@ -559,20 +561,20 @@ export function Preferences({ settings, saving = false, lastfm, lastfmImport, on
           </PreferenceSection>
           <PreferenceSection>
             <PreferenceLine label="Last.fm">
-              {!lastfm.available ? <p className="lastfm-unavailable">{lastfm.problem ?? t`Last.fm scrobbling is unavailable in this build.`}</p> : lastfm.connected ? <>
+              {!lastfm.available ? <p className="lastfm-unavailable">{lastfmProblem ?? t`Last.fm scrobbling is unavailable in this build.`}</p> : lastfm.connected ? <>
                 <div className="preference-split">
                   <span className="lastfm-status-label"><span className="lastfm-status-dot connected" aria-hidden="true" /><Trans>Connected as <strong>{username}</strong></Trans></span>
                   <button type="button" className="preference-pill" onClick={() => void lastfmAction('disconnect')} disabled={lastfmBusy}><Trans>Disconnect</Trans></button>
                 </div>
                 <label className="preference-choice"><input type="checkbox" checked={lastfmScrobbling} onChange={(event) => setLastfmScrobbling(event.target.checked)} /><span><Trans>Scrobble tracks to Last.fm</Trans><small>
-                  {lastfmImport.syncProblem ?? (lastfmImport.pendingReview ? plural(lastfmImport.pendingReview, { one: '# play needs review.', other: '# plays need review.' }) : lastSynced ? t`Last synced ${lastSynced}.` : t`Exact play reconciliation starts with the next sync.`)}
+                  {(lastfmImport.syncProblem && messageText(lastfmImport.syncProblem)) ?? (lastfmImport.pendingReview ? plural(lastfmImport.pendingReview, { one: '# play needs review.', other: '# plays need review.' }) : lastSynced ? t`Last synced ${lastSynced}.` : t`Exact play reconciliation starts with the next sync.`)}
                 </small></span></label>
               </> : <div className="preference-split">
                 <span className="lastfm-status-label"><span className={`lastfm-status-dot${lastfm.pending ? ' pending' : ''}`} aria-hidden="true" />{lastfm.pending ? t`Authorization pending` : t`No Last.fm account`}</span>
                 {lastfm.pending ? <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('finish')} disabled={lastfmBusy}>{lastfmBusy ? t`Finishing…` : t`Finish…`}</button> : <button type="button" className="preference-pill primary" onClick={() => void lastfmAction('connect')} disabled={lastfmBusy}>{lastfmBusy ? t`Opening…` : t`Connect…`}</button>}
               </div>}
-              {lastfm.problem && lastfm.available && <small className="error-text" role="alert">{lastfm.problem}</small>}
-              {lastfmError && lastfmError !== lastfm.problem && <small className="error-text" role="alert">{lastfmError}</small>}
+              {lastfmProblem && lastfm.available && <small className="error-text" role="alert">{lastfmProblem}</small>}
+              {lastfmError && lastfmError !== lastfmProblem && <small className="error-text" role="alert">{lastfmError}</small>}
               <div className="preference-split">
                 <button type="button" className="preference-pill" onClick={onImport}><Trans>Open Last.fm importer</Trans></button>
                 <small className="lastfm-attribution"><Trans>Powered by <a href="https://www.last.fm/" onClick={(event) => { event.preventDefault(); void openExternalDestination({ kind: 'lastFm' }).catch(() => setLastfmError(t`Couldn’t open Last.fm. Try again.`)) }}>Last.fm</a>.</Trans></small>

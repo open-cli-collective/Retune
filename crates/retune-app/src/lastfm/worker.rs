@@ -107,7 +107,8 @@ pub fn apply_failure_event(batch_id: u32, failure: &ApplyFailure) -> ImportApply
     ImportApplyFinished::Failed {
         batch_id,
         code: failure.code,
-        message: failure.message.clone(),
+        problem: (*failure.message).clone(),
+        message: failure.message.message.clone(),
         retry_at: failure.retry_at,
     }
 }

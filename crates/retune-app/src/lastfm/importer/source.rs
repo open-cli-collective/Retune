@@ -223,7 +223,7 @@ mod tests {
         session.total_pages = Some(3);
         session.next_page = 3;
         session.retryable_error = Some(RetryableError {
-            message: "temporary".into(),
+            problem: "temporary".into(),
             attempt: 1,
             retryable: true,
         });

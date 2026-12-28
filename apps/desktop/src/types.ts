@@ -1,3 +1,5 @@
+import type { UserMessage } from './messages.ts'
+
 export type Source = 'music' | 'podcasts' | 'audiobooks'
 export type Theme = 'light' | 'dark' | 'system'
 export type PlaybackBackend = 'connect' | 'local'
@@ -62,7 +64,7 @@ export type LastFmState = {
   username: string | null
   pending: boolean
   reconnectRequired: boolean
-  problem: string | null
+  problem: UserMessage | null
 }
 export type LastFmImportDefaults = {
   importContent: boolean
@@ -84,14 +86,14 @@ export type LastFmImportState = {
   matchedScrobbles: number
   defaults: LastFmImportDefaults
   remaining: number
-  retryableError: { message: string; attempt: number; retryable: boolean } | null
+  retryableError: UserMessage & { attempt: number; retryable: boolean } | null
   searchTerms: boolean
   syncing: boolean
   syncProgress?: { downloadedPages: number; totalPages: number | null } | null
   lastSyncedAt: number | null
   pendingReview: number
   pendingSpotifySaves: number
-  syncProblem: string | null
+  syncProblem: UserMessage | null
   applyingAll: boolean
   spotifyLimit: { kind: 'transient' | 'quota'; deadline: number } | null
 }
@@ -111,7 +113,7 @@ export type PlaylistListView = {
   contains: boolean
   trackCount: number
   itemsAvailable: boolean
-  shadow?: { account: string; refreshedAt: number; attemptedAt: number; error: string | null } | null
+  shadow?: { account: string; refreshedAt: number; attemptedAt: number; error: UserMessage | null } | null
 }
 type RatingView = { stars: number; explicit: boolean }
 export type SearchAlbum = {

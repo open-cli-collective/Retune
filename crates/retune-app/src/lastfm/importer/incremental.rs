@@ -5,8 +5,6 @@ pub(super) async fn set_sync_problem(
     service: &Service,
     message: Option<UserMessage>,
 ) -> Result<(), UserMessage> {
-    // Saved with the sync state, which only has room for the text.
-    let message = message.map(|message| message.message);
     if let Some(problem) = &message {
         if service.sync_status().await.sync_problem.as_ref() != Some(problem) {
             log::warn!(target: crate::DIAGNOSTICS_LOG_TARGET, "Last.fm sync: {problem}");
